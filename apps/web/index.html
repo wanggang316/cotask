@@ -4,13 +4,31 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0c0b0a" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0b0a" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf8f3" />
     <meta
       name="description"
       content="cotask — a fast, keyboard-first task manager. Issues, projects, list & board views."
     />
     <title>cotask</title>
+    <script>
+      // Apply the theme before first paint to avoid a flash. Explicit user
+      // choice (localStorage) wins; otherwise follow the OS preference.
+      (function () {
+        try {
+          var t = localStorage.getItem("cotask_theme");
+          if (t !== "light" && t !== "dark") {
+            t = window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+          }
+          document.documentElement.dataset.theme = t;
+        } catch (e) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

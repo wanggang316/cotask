@@ -1,8 +1,18 @@
-import { Inbox, Layers, Plus, Tag, LogOut, ChevronDown } from "lucide-react";
+import {
+  Inbox,
+  Layers,
+  Plus,
+  Tag,
+  LogOut,
+  ChevronDown,
+  Sun,
+  Moon,
+} from "lucide-react";
 import { useProjects } from "@/hooks/queries";
 import { useFilterStore, type Scope } from "@/store/useFilterStore";
 import { useUIStore } from "@/store/useUIStore";
 import { useAuth } from "@/auth/AuthContext";
+import { useTheme } from "@/hooks/useTheme";
 import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
 import { cn } from "@/lib/cn";
@@ -59,6 +69,7 @@ export function Sidebar() {
   const openProjectModal = useUIStore((s) => s.openProjectModal);
   const openLabelModal = useUIStore((s) => s.openLabelModal);
   const { user, logout } = useAuth();
+  const { theme, toggle: toggleTheme } = useTheme();
 
   const activeProjects = (projects.data ?? []).filter(
     (p) => p.status === "active",
@@ -178,6 +189,14 @@ export function Sidebar() {
               {user.email}
             </div>
           </div>
+          <button
+            onClick={toggleTheme}
+            className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={theme === "dark" ? "Light theme" : "Dark theme"}
+          >
+            {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
           <button
             onClick={logout}
             className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"

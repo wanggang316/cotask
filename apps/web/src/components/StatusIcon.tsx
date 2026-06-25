@@ -53,7 +53,7 @@ export function StatusIcon({ status, className, size = 14 }: StatusIconProps) {
             <circle cx={cx} cy={cy} r={r} fill={c} />
             <path
               d="M5.2 8.1l1.9 1.9 3.7-4"
-              stroke="#0c0b0a"
+              stroke="var(--color-bg)"
               strokeWidth={1.6}
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -66,7 +66,7 @@ export function StatusIcon({ status, className, size = 14 }: StatusIconProps) {
             <circle cx={cx} cy={cy} r={r} fill={c} />
             <path
               d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"
-              stroke="#0c0b0a"
+              stroke="var(--color-bg)"
               strokeWidth={1.5}
               strokeLinecap="round"
               fill="none"
