@@ -5,14 +5,20 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
+  Agent,
   CreateLabelInput,
+  CreateLarkBindingInput,
   CreateProjectInput,
   CreateTaskInput,
   Label,
+  LarkBinding,
   Project,
+  Runtime,
+  Settings,
   Task,
   TaskFilter,
   UpdateProjectInput,
+  UpdateSettingsInput,
   UpdateTaskInput,
   User,
 } from "@cotask/core";
@@ -24,6 +30,10 @@ export const queryKeys = {
   projects: ["projects"] as const,
   labels: ["labels"] as const,
   users: ["users"] as const,
+  settings: ["settings"] as const,
+  agents: ["agents"] as const,
+  runtimes: ["runtimes"] as const,
+  larkBindings: ["lark-bindings"] as const,
 };
 
 export function useTasks(filter: TaskFilter): UseQueryResult<Task[]> {
@@ -133,5 +143,76 @@ export function useDeleteLabel() {
       void qc.invalidateQueries({ queryKey: queryKeys.labels });
       invalidateTasks(qc);
     },
+  });
+}
+
+// ── Settings ────────────────────────────────────────────────────────────────
+export function useSettings(): UseQueryResult<Settings> {
+  return useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => api.settings.get(),
+    staleTime: 60_000,
+  });
+}
+
+export function useUpdateSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UpdateSettingsInput) => api.settings.update(input),
+    // Optimistically reflect the change so the in-flight initial GET can't
+    // clobber a just-applied preference, then settle on the server response.
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: queryKeys.settings });
+      const previous = qc.getQueryData<Settings>(queryKeys.settings);
+      if (previous) {
+        qc.setQueryData<Settings>(queryKeys.settings, { ...previous, ...input } as Settings);
+      }
+      return { previous };
+    },
+    onError: (_e, _input, ctx) => {
+      if (ctx?.previous) qc.setQueryData(queryKeys.settings, ctx.previous);
+    },
+    onSuccess: (settings) => qc.setQueryData(queryKeys.settings, settings),
+  });
+}
+
+// ── Agents / runtimes ───────────────────────────────────────────────────────
+export function useAgents(): UseQueryResult<Agent[]> {
+  return useQuery({
+    queryKey: queryKeys.agents,
+    queryFn: () => api.agents.list(),
+  });
+}
+
+export function useRuntimes(): UseQueryResult<Runtime[]> {
+  return useQuery({
+    queryKey: queryKeys.runtimes,
+    queryFn: () => api.runtimes.list(),
+    // Liveness changes off heartbeats; poll so the online/offline dot stays fresh.
+    refetchInterval: 15_000,
+  });
+}
+
+// ── Lark / Feishu ───────────────────────────────────────────────────────────
+export function useLarkBindings(): UseQueryResult<LarkBinding[]> {
+  return useQuery({
+    queryKey: queryKeys.larkBindings,
+    queryFn: () => api.lark.list(),
+  });
+}
+
+export function useCreateLarkBinding() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateLarkBindingInput) => api.lark.create(input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.larkBindings }),
+  });
+}
+
+export function useDeleteLarkBinding() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.lark.delete(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.larkBindings }),
   });
 }

@@ -1,6 +1,11 @@
+import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { AuthPage } from "@/pages/AuthPage";
 import { AppShell } from "@/components/AppShell";
+import { IssuesPage } from "@/pages/IssuesPage";
+import { AgentsPage } from "@/pages/AgentsPage";
+import { ChatPage } from "@/pages/ChatPage";
+import { SettingsPage } from "@/pages/SettingsPage";
 
 export function App() {
   const { user, loading } = useAuth();
@@ -18,5 +23,16 @@ export function App() {
     return <AuthPage />;
   }
 
-  return <AppShell />;
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route path="/" element={<IssuesPage />} />
+        <Route path="/agents" element={<AgentsPage />} />
+        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/chat/:sessionId" element={<ChatPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
 }

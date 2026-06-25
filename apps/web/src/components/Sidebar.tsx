@@ -7,7 +7,12 @@ import {
   ChevronDown,
   Sun,
   Moon,
+  Bot,
+  MessageSquare,
+  Settings,
 } from "lucide-react";
+import type { ReactNode } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useProjects } from "@/hooks/queries";
 import { useFilterStore, type Scope } from "@/store/useFilterStore";
 import { useUIStore } from "@/store/useUIStore";
@@ -23,27 +28,26 @@ function scopeEquals(a: Scope, b: Scope): boolean {
   return true;
 }
 
-function NavItem({
+function navItemClass(active: boolean): string {
+  return cn(
+    "group relative flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-[13px] transition-colors focus-ring",
+    active
+      ? "bg-[var(--color-elevated)] font-medium text-[var(--color-fg-strong)]"
+      : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]",
+  );
+}
+
+function NavItemInner({
   icon,
   label,
   active,
-  onClick,
 }: {
-  icon: React.ReactNode;
-  label: string;
+  icon: ReactNode;
+  label: ReactNode;
   active: boolean;
-  onClick: () => void;
 }) {
   return (
-    <button
-      onClick={onClick}
-      className={cn(
-        "group relative flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-[13px] transition-colors focus-ring",
-        active
-          ? "bg-[var(--color-elevated)] font-medium text-[var(--color-fg-strong)]"
-          : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]",
-      )}
-    >
+    <>
       {active && (
         <span className="absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[var(--color-accent)]" />
       )}
@@ -58,7 +62,41 @@ function NavItem({
         {icon}
       </span>
       <span className="truncate">{label}</span>
+    </>
+  );
+}
+
+function NavItem({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button onClick={onClick} className={navItemClass(active)}>
+      <NavItemInner icon={icon} label={label} active={active} />
     </button>
+  );
+}
+
+function RouteNavItem({
+  to,
+  icon,
+  label,
+}: {
+  to: string;
+  icon: ReactNode;
+  label: string;
+}) {
+  return (
+    <NavLink to={to} className={({ isActive }) => navItemClass(isActive)}>
+      {({ isActive }) => <NavItemInner icon={icon} label={label} active={isActive} />}
+    </NavLink>
   );
 }
 
@@ -69,11 +107,19 @@ export function Sidebar() {
   const openProjectModal = useUIStore((s) => s.openProjectModal);
   const openLabelModal = useUIStore((s) => s.openLabelModal);
   const { user, logout } = useAuth();
-  const { theme, toggle: toggleTheme } = useTheme();
+  const { resolved, toggle: toggleTheme } = useTheme();
+  const navigate = useNavigate();
+  const location = useLocation();
 
+  const onIssues = location.pathname === "/";
   const activeProjects = (projects.data ?? []).filter(
     (p) => p.status === "active",
   );
+
+  function goScope(next: Scope) {
+    setScope(next);
+    if (!onIssues) navigate("/");
+  }
 
   return (
     <aside className="relative flex h-full w-60 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -97,16 +143,31 @@ export function Sidebar() {
           <NavItem
             icon={<Layers size={15} />}
             label="All Issues"
-            active={scopeEquals(scope, { kind: "all" })}
-            onClick={() => setScope({ kind: "all" })}
+            active={onIssues && scopeEquals(scope, { kind: "all" })}
+            onClick={() => goScope({ kind: "all" })}
           />
           <NavItem
             icon={<Inbox size={15} />}
             label="Inbox"
-            active={scopeEquals(scope, { kind: "noProject" })}
-            onClick={() => setScope({ kind: "noProject" })}
+            active={onIssues && scopeEquals(scope, { kind: "noProject" })}
+            onClick={() => goScope({ kind: "noProject" })}
           />
         </nav>
+
+        {/* Workspace — agents & chat */}
+        <div className="mt-6">
+          <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--color-faint)]">
+            Workspace
+          </div>
+          <nav className="mt-0.5 space-y-0.5">
+            <RouteNavItem to="/agents" icon={<Bot size={15} />} label="Agents" />
+            <RouteNavItem
+              to="/chat"
+              icon={<MessageSquare size={15} />}
+              label="Chat"
+            />
+          </nav>
+        </div>
 
         {/* Projects section */}
         <div className="mt-6">
@@ -133,11 +194,12 @@ export function Sidebar() {
               </button>
             ) : (
               activeProjects.map((p) => {
-                const active = scopeEquals(scope, { kind: "project", id: p.id });
+                const active =
+                  onIssues && scopeEquals(scope, { kind: "project", id: p.id });
                 return (
                   <button
                     key={p.id}
-                    onClick={() => setScope({ kind: "project", id: p.id })}
+                    onClick={() => goScope({ kind: "project", id: p.id })}
                     className={cn(
                       "group relative flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-[13px] transition-colors focus-ring",
                       active
@@ -189,13 +251,28 @@ export function Sidebar() {
               {user.email}
             </div>
           </div>
+          <NavLink
+            to="/settings"
+            className={({ isActive }) =>
+              cn(
+                "rounded-[var(--radius-sm)] p-1.5 transition-colors focus-ring",
+                isActive
+                  ? "bg-[var(--color-elevated)] text-[var(--color-fg)]"
+                  : "text-[var(--color-faint)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
+              )
+            }
+            aria-label="Settings"
+            title="Settings"
+          >
+            <Settings size={15} />
+          </NavLink>
           <button
             onClick={toggleTheme}
             className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            title={theme === "dark" ? "Light theme" : "Dark theme"}
+            aria-label={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={resolved === "dark" ? "Light theme" : "Dark theme"}
           >
-            {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            {resolved === "dark" ? <Sun size={15} /> : <Moon size={15} />}
           </button>
           <button
             onClick={logout}
