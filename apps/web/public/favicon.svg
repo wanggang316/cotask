@@ -1,5 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#08090a" />
-  <rect x="6" y="6" width="20" height="20" rx="5" fill="none" stroke="#6e6ad8" stroke-width="2.5" />
-  <path d="M12 16.5l3 3 5.5-6" fill="none" stroke="#d97757" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <defs>
+    <linearGradient id="cotask-g" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e88a61" />
+      <stop offset="0.5" stop-color="#a874b6" />
+      <stop offset="1" stop-color="#6e6ad8" />
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="9" fill="url(#cotask-g)" />
+  <rect width="32" height="15" rx="9" fill="#ffffff" opacity="0.10" />
+  <path
+    d="M8.5 16.6 L13.6 21.7 L23.6 9.4"
+    fill="none"
+    stroke="#fff"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
 </svg>
