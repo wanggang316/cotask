@@ -1,0 +1,130 @@
+# cotask
+
+A Linear-style task manager — **Web + iOS + CLI** on one Go + SQLite backend.
+Tasks with rich status/priority/labels, projects, list & board (kanban) views
+with filtering, and single-user JWT auth.
+
+> Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
+> architecture. Theme: Linear-primary (dark, compact, purple accent) with
+> Anthropic warm accents.
+
+## Architecture
+
+```
+cotask/  (pnpm + turbo monorepo)
+├── server/                 Go module — backend API + CLI (one module, two binaries)
+│   ├── cmd/cotask-server/  HTTP API server
+│   ├── cmd/cotask/         CLI client
+│   ├── internal/
+│   │   ├── models/         domain types (the API contract source of truth)
+│   │   ├── db/             SQLite connection + embedded migrations (modernc, no CGO)
+│   │   ├── store/          repository layer (users, projects, tasks, labels)
+│   │   ├── auth/           bcrypt + JWT (HS256)
+│   │   ├── httpapi/        chi router, middleware, JSON handlers
+│   │   ├── config/         env-based config
+│   │   └── cli/            cobra commands + HTTP client
+│   └── migrations/         *.sql (embedded into the binary)
+├── packages/core/          @cotask/core — zod schemas + typed ApiClient (shared by web)
+├── apps/web/               @cotask/web — React 19 + Vite + Tailwind v4 + TanStack Query
+└── apps/ios/               Cotask — native SwiftUI app (XcodeGen project)
+```
+
+All four clients speak the **same REST API**. The Go `internal/models` package is
+the contract source of truth; `@cotask/core` (TS/zod) and the SwiftUI `Models`
+mirror it.
+
+## Tech stack
+
+| Layer    | Stack |
+|----------|-------|
+| Backend  | Go 1.26, chi, `modernc.org/sqlite` (pure Go), JWT, bcrypt, ULID |
+| Web      | React 19, Vite 6, TypeScript, Tailwind v4, TanStack Query, Zustand, react-router 7, dnd-kit |
+| iOS      | SwiftUI (iOS 17+), async/await, `@Observable`, URLSession, Keychain |
+| CLI      | Go, cobra, ANSI tables |
+| Tooling  | pnpm workspaces, turbo |
+
+## Data model
+
+- **Task**: `identifier` (e.g. `ENG-12`), title, description, `status`
+  (backlog · todo · in_progress · done · canceled), `priority` (0–4:
+  none/low/medium/high/urgent), project, assignee, labels, estimate, due date,
+  `position` (fractional ordering for the board), timestamps, `completedAt`.
+- **Project**: `key` (e.g. `ENG`), name, color, status (active/archived),
+  per-project task counter that drives task identifiers.
+- **Label**: name + color, many-to-many with tasks.
+- **User**: single-user bootstrap (first registration claims the instance).
+
+## Running it
+
+### 1. Backend
+
+```bash
+cd server
+go build -o bin/cotask-server ./cmd/cotask-server
+COTASK_ADDR=:8080 COTASK_JWT_SECRET=change-me ./bin/cotask-server
+```
+
+Env: `COTASK_ADDR` (`:8080`), `COTASK_DB` (default `~/Library/Application Support/cotask/cotask.db`),
+`COTASK_JWT_SECRET` (set in prod — a random ephemeral secret is used otherwise),
+`COTASK_CORS_ORIGIN` (default `http://localhost:5173`).
+
+### 2. Web
+
+```bash
+pnpm install
+pnpm dev            # vite on :5173, talks to http://localhost:8080/api
+```
+
+Set `VITE_API_URL` to point at a non-default backend (see `apps/web/.env.example`).
+First load shows a one-time "Set up cotask" registration screen.
+
+### 3. CLI
+
+```bash
+cd server
+go build -o bin/cotask ./cmd/cotask
+export COTASK_API=http://localhost:8080/api
+./bin/cotask login --email you@example.com
+./bin/cotask task list --project ENG --status in_progress
+./bin/cotask task create "Fix the build" --project ENG --priority high
+./bin/cotask task done ENG-12
+```
+
+Config is stored at `~/.config/cotask/config.json`.
+
+### 4. iOS
+
+```bash
+cd apps/ios
+xcodegen generate
+open Cotask.xcodeproj    # pick an iPhone simulator and Run
+```
+
+The simulator reaches the host's `localhost:8080` directly
+(`NSAllowsLocalNetworking` is enabled for dev).
+
+## API surface
+
+Base path `/api`. Bearer-token auth. Error envelope `{ "error": string }`.
+
+```
+GET    /health
+GET    /auth/status            -> { initialized }
+POST   /auth/register          -> { token, user }   (403 once initialized)
+POST   /auth/login             -> { token, user }
+GET    /auth/me                -> User
+GET    /users                  -> User[]
+GET    /projects               POST /projects
+GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
+GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
+POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
+GET    /labels                 POST /labels      DELETE /labels/{id}
+```
+
+## Tests
+
+```bash
+cd server && go test ./...     # store + httpapi integration tests
+pnpm --filter @cotask/web typecheck && pnpm --filter @cotask/web build
+cd apps/ios && xcodebuild -scheme Cotask -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
+```
