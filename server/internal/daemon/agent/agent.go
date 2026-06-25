@@ -1,0 +1,74 @@
+// Package agent provides the execution backends that drive a local agent CLI
+// (claude, codex, cursor, opencode) for a single task turn. A Backend spawns
+// the underlying process, streams its timeline as Msg values, and reports a
+// final Result. Backends are stateless and created per task via New.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// Msg is one streamed event from a running backend. Type is one of
+// text|thinking|tool_use|tool_result|error|status. The "status" type carries
+// out-of-band signals (e.g. a discovered SessionID) and is not persisted as a
+// task message.
+type Msg struct {
+	Type      string
+	Tool      string
+	Content   string
+	Input     json.RawMessage
+	Output    string
+	SessionID string
+	Status    string
+}
+
+// Result is the terminal outcome of a backend execution.
+type Result struct {
+	Status    string // completed | failed | cancelled
+	Output    string
+	Error     string
+	SessionID string
+	Usage     []models.TaskUsage
+}
+
+// ExecOptions configures a single Execute call.
+type ExecOptions struct {
+	Model          string
+	ThinkingLevel  string
+	CustomArgs     []string
+	Instructions   string
+	PriorSessionID string
+	WorkDir        string
+}
+
+// Backend runs one agent turn. Execute returns a channel of streamed messages
+// and a one-shot channel carrying the final Result. The msgs channel is closed
+// when streaming ends; the Result is then delivered on done. Cancelling ctx
+// SIGKILLs the underlying process.
+type Backend interface {
+	Execute(ctx context.Context, prompt string, opts ExecOptions) (msgs <-chan Msg, done <-chan Result, err error)
+}
+
+// New returns the backend for a provider. claude has a native stream-json
+// parser; everything else falls back to a one-shot generic backend.
+func New(provider, execPath string) Backend {
+	switch provider {
+	case "claude":
+		return &claudeBackend{execPath: execPath}
+	default:
+		return &genericBackend{provider: provider, execPath: execPath}
+	}
+}
+
+// firstNonEmpty returns the first non-empty string of its arguments.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
