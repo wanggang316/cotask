@@ -1,0 +1,159 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/gump/cotask/server/internal/models"
+)
+
+func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
+	var req models.RegisterRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	runtimes, err := a.store.RegisterRuntimes(r.Context(), userIDFrom(r.Context()), req.DaemonID, req.DeviceName, req.Runtimes)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, models.RegisterResponse{Runtimes: runtimes})
+}
+
+func (a *API) handleDaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var req models.HeartbeatRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	gone, err := a.store.HeartbeatRuntimes(r.Context(), userIDFrom(r.Context()), req.RuntimeIDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, models.HeartbeatResponse{Status: "ok", GoneRuntimes: gone})
+}
+
+func (a *API) handleDaemonClaim(w http.ResponseWriter, r *http.Request) {
+	task, err := a.store.ClaimTask(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, models.ClaimResponse{Task: task})
+}
+
+func (a *API) handleDaemonStart(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	if err := a.store.StartTask(r.Context(), userIDFrom(r.Context()), tid); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	// Carry the task id so the web's pending-task cache (keyed on it for the
+	// running indicator, live timeline and cancel control) is not clobbered.
+	a.hub.Publish(tid, "status", map[string]any{"taskId": tid, "status": "running"})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDaemonSession(w http.ResponseWriter, r *http.Request) {
+	var req models.SessionRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := a.store.SetTaskSession(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "tid"), req.SessionID, req.WorkDir); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDaemonMessages(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	var req models.TaskMessageBatch
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	msgs, err := a.store.AddTaskMessages(r.Context(), userIDFrom(r.Context()), tid, req.Messages)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	for _, m := range msgs {
+		a.hub.Publish(tid, "task_message", m)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := a.store.TaskStatus(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "tid"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, models.StatusResponse{Status: status})
+}
+
+type usageRequest struct {
+	Usage []models.TaskUsage `json:"usage"`
+}
+
+func (a *API) handleDaemonUsage(w http.ResponseWriter, r *http.Request) {
+	var req usageRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := a.store.AddTaskUsage(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "tid"), req.Usage); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDaemonComplete(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	userID := userIDFrom(r.Context())
+	var req models.CompleteRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	res, err := a.store.CompleteTask(r.Context(), userID, tid, req.Output, req.SessionID, req.WorkDir)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if len(req.Usage) > 0 {
+		_ = a.store.AddTaskUsage(r.Context(), userID, tid, req.Usage)
+	}
+	a.hub.Publish(tid, "done", map[string]any{
+		"taskId":    tid,
+		"messageId": res.MessageID,
+		"elapsedMs": res.ElapsedMs,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDaemonFail(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	var req models.FailRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	res, err := a.store.FailTask(r.Context(), userIDFrom(r.Context()), tid, req.Error, req.FailureReason, req.SessionID, req.WorkDir)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	a.hub.Publish(tid, "error", map[string]any{
+		"taskId":        tid,
+		"failureReason": req.FailureReason,
+		"error":         req.Error,
+		"messageId":     res.MessageID,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
