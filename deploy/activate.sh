@@ -98,6 +98,12 @@ log "Restarting cotask-api"
 systemctl restart cotask-api.service
 
 if [[ "$CADDY_RELOAD" == "1" ]]; then
+  # `caddy validate` above runs as root and provisions loggers, so a brand-new
+  # per-site log file is created as root:root — which the caddy service user
+  # then cannot open, failing the reload. Re-home any root-owned log files to
+  # the caddy user before reloading.
+  CADDY_OWNER="$(stat -c '%U:%G' /var/log/caddy 2>/dev/null || echo caddy:caddy)"
+  find /var/log/caddy -maxdepth 1 -type f -user root -exec chown "$CADDY_OWNER" {} + 2>/dev/null || true
   log "Reloading caddy"
   systemctl reload caddy.service
 fi
