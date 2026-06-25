@@ -12,30 +12,40 @@ export function TaskRow({
   project,
   assignee,
   onClick,
+  index = 0,
 }: {
   task: Task;
   project?: Project;
   assignee?: User;
   onClick: () => void;
+  index?: number;
 }) {
-  const overdue = isOverdue(task.dueDate) && task.status !== "done" && task.status !== "canceled";
+  const overdue =
+    isOverdue(task.dueDate) &&
+    task.status !== "done" &&
+    task.status !== "canceled";
   const due = formatDueDate(task.dueDate);
+  const dimmed = task.status === "done" || task.status === "canceled";
 
   return (
     <button
       onClick={onClick}
-      className="group flex w-full items-center gap-2.5 border-b border-[var(--color-hairline)] px-4 py-2 text-left transition-colors hover:bg-[var(--color-elevated)] focus-ring"
+      style={{ "--i": index } as React.CSSProperties}
+      className="group stagger-rise relative flex w-full items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring"
     >
+      <span className="absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 origin-center scale-y-0 rounded-r-full bg-[var(--color-accent)] transition-transform duration-150 group-hover:scale-y-100" />
+
       <PriorityIcon priority={task.priority} size={15} />
       <StatusIcon status={task.status} size={14} />
-      <span className="w-[64px] shrink-0 truncate font-mono text-[12px] text-[var(--color-faint)]">
+      <span className="w-[58px] shrink-0 truncate font-mono text-[11.5px] tracking-tight text-[var(--color-faint)]">
         {task.identifier}
       </span>
       <span
         className={cn(
-          "flex-1 truncate text-[13px] text-[var(--color-fg)]",
-          (task.status === "done" || task.status === "canceled") &&
-            "text-[var(--color-muted)]",
+          "flex-1 truncate text-[13px] transition-colors",
+          dimmed
+            ? "text-[var(--color-muted)] line-through decoration-[var(--color-faint)]/50"
+            : "text-[var(--color-fg)] group-hover:text-[var(--color-fg-strong)]",
         )}
       >
         {task.title}
@@ -48,10 +58,10 @@ export function TaskRow({
       </div>
 
       {project && (
-        <span className="hidden shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--color-muted)] sm:inline-flex">
+        <span className="hidden shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 px-2 py-0.5 text-[11px] text-[var(--color-muted)] sm:inline-flex">
           <span
-            className="h-2 w-2 rounded-full"
-            style={{ backgroundColor: project.color || "#8a8f98" }}
+            className="h-2 w-2 rounded-[2px]"
+            style={{ backgroundColor: project.color || "#8b8178" }}
           />
           {project.key}
         </span>
@@ -60,8 +70,8 @@ export function TaskRow({
       {due && (
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 text-[11px]",
-            overdue ? "text-[#e08a6e]" : "text-[var(--color-faint)]",
+            "flex shrink-0 items-center gap-1 text-[11px] tabular-nums",
+            overdue ? "text-[var(--color-warm)]" : "text-[var(--color-faint)]",
           )}
         >
           <CalendarDays size={12} />
@@ -71,9 +81,9 @@ export function TaskRow({
 
       <span className="flex w-5 shrink-0 justify-center">
         {assignee ? (
-          <Avatar id={assignee.id} name={assignee.name} size={18} />
+          <Avatar id={assignee.id} name={assignee.name} size={19} />
         ) : (
-          <span className="h-[18px] w-[18px] rounded-full border border-dashed border-[var(--color-border)]" />
+          <span className="h-[19px] w-[19px] rounded-full border border-dashed border-[var(--color-border)]" />
         )}
       </span>
     </button>

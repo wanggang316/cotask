@@ -219,7 +219,7 @@ export function TaskModal({
           value={form.title}
           onChange={(e) => patch("title", e.target.value)}
           placeholder="Issue title"
-          className="w-full bg-transparent text-[15px] font-medium text-[var(--color-fg-strong)] placeholder:text-[var(--color-faint)] focus:outline-none"
+          className="w-full bg-transparent text-[17px] font-semibold tracking-tight text-[var(--color-fg-strong)] placeholder:font-normal placeholder:text-[var(--color-faint)] focus:outline-none"
         />
         <Textarea
           value={form.description}
@@ -288,7 +288,7 @@ export function TaskModal({
         </div>
 
         {error && (
-          <div className="rounded-md border border-[#e5675a40] bg-[#e5675a14] px-3 py-2 text-[13px] text-[#e5897e]">
+          <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 py-2 text-[13px] text-[var(--color-danger-fg)]">
             {error}
           </div>
         )}

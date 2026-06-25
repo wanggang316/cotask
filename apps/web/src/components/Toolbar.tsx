@@ -1,8 +1,4 @@
-import {
-  PRIORITY_LIST,
-  STATUS_LIST,
-  type TaskSortBy,
-} from "@cotask/core";
+import { PRIORITY_LIST, STATUS_LIST, type TaskSortBy } from "@cotask/core";
 import {
   ArrowDownUp,
   LayoutGrid,
@@ -54,10 +50,12 @@ export function Toolbar() {
   const openCreateTask = useUIStore((s) => s.openCreateTask);
 
   const projects = useProjects();
-  const activeProjects = (projects.data ?? []).filter((p) => p.status === "active");
+  const activeProjects = (projects.data ?? []).filter(
+    (p) => p.status === "active",
+  );
   const currentProject =
     scope.kind === "project"
-      ? activeProjects.find((p) => p.id === scope.id) ?? null
+      ? (activeProjects.find((p) => p.id === scope.id) ?? null)
       : null;
 
   const title = currentProject ? currentProject.name : scopeTitle();
@@ -65,50 +63,55 @@ export function Toolbar() {
     status.length > 0 || priority.length > 0 || search.trim().length > 0;
 
   const pill =
-    "inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--color-border)] px-2 text-[13px] transition-colors focus-ring";
+    "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border px-2.5 text-[13px] transition-colors focus-ring";
+  const pillIdle =
+    "border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]";
+  const pillActive =
+    "border-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)] text-[var(--color-fg-strong)]";
+  const countBadge =
+    "rounded-full bg-[var(--color-accent)] px-1.5 text-[10px] font-semibold leading-[15px] text-white";
+
+  function segBtn(target: "list" | "board", label: string, icon: React.ReactNode) {
+    const on = view === target;
+    return (
+      <button
+        onClick={() => setView(target)}
+        className={cn(
+          "flex h-6 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-colors",
+          on
+            ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)] shadow-sm"
+            : "text-[var(--color-faint)] hover:text-[var(--color-fg)]",
+        )}
+        title={label}
+      >
+        {icon}
+      </button>
+    );
+  }
 
   return (
-    <div className="flex flex-col gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2.5">
+    <div className="flex flex-col gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
           {currentProject && (
             <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: currentProject.color || "#8a8f98" }}
+              className="h-3 w-3 rounded-[4px]"
+              style={{
+                backgroundColor: currentProject.color || "#8b8178",
+                boxShadow: `0 0 8px ${(currentProject.color || "#8b8178") + "66"}`,
+              }}
             />
           )}
-          <h1 className="truncate text-[14px] font-semibold text-[var(--color-fg-strong)]">
+          <h1 className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
             {title}
           </h1>
         </div>
 
         <div className="flex items-center gap-2">
           {/* View switch */}
-          <div className="flex items-center rounded-md border border-[var(--color-border)] p-0.5">
-            <button
-              onClick={() => setView("list")}
-              className={cn(
-                "flex h-6 w-7 items-center justify-center rounded transition-colors",
-                view === "list"
-                  ? "bg-[var(--color-elevated)] text-[var(--color-fg)]"
-                  : "text-[var(--color-faint)] hover:text-[var(--color-fg)]",
-              )}
-              title="List view"
-            >
-              <ListIcon size={15} />
-            </button>
-            <button
-              onClick={() => setView("board")}
-              className={cn(
-                "flex h-6 w-7 items-center justify-center rounded transition-colors",
-                view === "board"
-                  ? "bg-[var(--color-elevated)] text-[var(--color-fg)]"
-                  : "text-[var(--color-faint)] hover:text-[var(--color-fg)]",
-              )}
-              title="Board view"
-            >
-              <LayoutGrid size={15} />
-            </button>
+          <div className="flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-0.5">
+            {segBtn("list", "List view", <ListIcon size={15} />)}
+            {segBtn("board", "Board view", <LayoutGrid size={15} />)}
           </div>
 
           <Button
@@ -131,20 +134,11 @@ export function Toolbar() {
         {/* Status multiselect */}
         <Dropdown
           trigger={
-            <button
-              className={cn(
-                pill,
-                status.length
-                  ? "border-[var(--color-accent)] text-[var(--color-fg)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]",
-              )}
-            >
+            <button className={cn(pill, status.length ? pillActive : pillIdle)}>
               <SlidersHorizontal size={13} />
               Status
               {status.length > 0 && (
-                <span className="rounded bg-[var(--color-accent)] px-1 text-[10px] text-white">
-                  {status.length}
-                </span>
+                <span className={countBadge}>{status.length}</span>
               )}
             </button>
           }
@@ -168,20 +162,11 @@ export function Toolbar() {
         {/* Priority multiselect */}
         <Dropdown
           trigger={
-            <button
-              className={cn(
-                pill,
-                priority.length
-                  ? "border-[var(--color-accent)] text-[var(--color-fg)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]",
-              )}
-            >
+            <button className={cn(pill, priority.length ? pillActive : pillIdle)}>
               <PriorityIcon priority={3} size={13} />
               Priority
               {priority.length > 0 && (
-                <span className="rounded bg-[var(--color-accent)] px-1 text-[10px] text-white">
-                  {priority.length}
-                </span>
+                <span className={countBadge}>{priority.length}</span>
               )}
             </button>
           }
@@ -208,18 +193,16 @@ export function Toolbar() {
             <button
               className={cn(
                 pill,
-                scope.kind === "project"
-                  ? "border-[var(--color-accent)] text-[var(--color-fg)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]",
+                scope.kind === "project" ? pillActive : pillIdle,
               )}
             >
               {currentProject ? (
                 <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: currentProject.color || "#8a8f98" }}
+                  className="h-2.5 w-2.5 rounded-[3px]"
+                  style={{ backgroundColor: currentProject.color || "#8b8178" }}
                 />
               ) : (
-                <span className="h-2.5 w-2.5 rounded-full border border-[var(--color-faint)]" />
+                <span className="h-2.5 w-2.5 rounded-[3px] border border-[var(--color-faint)]" />
               )}
               {currentProject ? currentProject.name : "Project"}
             </button>
@@ -256,8 +239,8 @@ export function Toolbar() {
                 >
                   <span className="flex items-center gap-2">
                     <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: p.color || "#8a8f98" }}
+                      className="h-2.5 w-2.5 rounded-[3px]"
+                      style={{ backgroundColor: p.color || "#8b8178" }}
                     />
                     {p.name}
                   </span>
@@ -271,7 +254,7 @@ export function Toolbar() {
         <Dropdown
           align="right"
           trigger={
-            <button className={cn(pill, "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]")}>
+            <button className={cn(pill, pillIdle)}>
               <ArrowDownUp size={13} />
               {SORT_LABELS[sortBy]}
               <span className="text-[var(--color-faint)]">
@@ -291,7 +274,7 @@ export function Toolbar() {
                   {SORT_LABELS[key]}
                 </DropdownItem>
               ))}
-              <div className="my-1 border-t border-[var(--color-border)]" />
+              <div className="my-1 border-t border-[var(--color-hairline)]" />
               <DropdownItem
                 selected={sortDir === "asc"}
                 onClick={() => setSort(sortBy, "asc")}
@@ -312,20 +295,20 @@ export function Toolbar() {
         <div className="relative ml-auto">
           <Search
             size={13}
-            className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
           />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search…"
-            className="h-7 w-48 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] focus-ring"
+            className="h-7 w-48 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none transition-[border-color,box-shadow,width] duration-150 focus:w-56 focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]"
           />
         </div>
 
         {hasFilters && (
           <button
             onClick={clearFilters}
-            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-[var(--color-faint)] transition-colors hover:text-[var(--color-fg)] focus-ring"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-md)] px-2 text-[12px] text-[var(--color-faint)] transition-colors hover:text-[var(--color-fg)] focus-ring"
           >
             <X size={12} /> Clear
           </button>

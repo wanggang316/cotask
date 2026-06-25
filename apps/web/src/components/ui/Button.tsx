@@ -3,21 +3,21 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/cn";
 
 const button = cva(
-  "inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors duration-100 focus-ring disabled:opacity-50 disabled:pointer-events-none select-none",
+  "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] font-medium whitespace-nowrap select-none transition-[background-color,border-color,transform,filter,box-shadow] duration-100 ease-out focus-ring disabled:opacity-50 disabled:pointer-events-none active:scale-[0.97]",
   {
     variants: {
       variant: {
         primary:
-          "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-hover)]",
-        warm: "bg-[var(--color-warm)] text-white hover:bg-[var(--color-warm-hover)]",
+          "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] text-white shadow-[var(--shadow-sm),inset_0_1px_0_0_#ffffff33] hover:brightness-110",
+        warm: "bg-gradient-to-b from-[var(--color-warm-hover)] to-[var(--color-warm)] text-white shadow-[var(--shadow-sm),inset_0_1px_0_0_#ffffff33] hover:brightness-110",
         secondary:
-          "bg-[var(--color-elevated)] text-[var(--color-fg)] border border-[var(--color-border)] hover:bg-[var(--color-panel)]",
+          "bg-[var(--color-elevated)] text-[var(--color-fg)] border border-[var(--color-border)] shadow-[inset_0_1px_0_0_#ffffff0d] hover:bg-[var(--color-overlay)] hover:border-[var(--color-line-strong)]",
         ghost:
           "text-[var(--color-muted)] hover:text-[var(--color-fg)] hover:bg-[var(--color-elevated)]",
         outline:
-          "border border-[var(--color-border)] text-[var(--color-fg)] hover:bg-[var(--color-elevated)]",
+          "border border-[var(--color-border)] text-[var(--color-fg)] hover:bg-[var(--color-elevated)] hover:border-[var(--color-line-strong)]",
         danger:
-          "bg-transparent text-[#e5675a] border border-[var(--color-border)] hover:bg-[#e5675a14]",
+          "bg-transparent text-[var(--color-danger)] border border-[var(--color-border)] hover:bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] hover:border-[color-mix(in_srgb,var(--color-danger)_45%,transparent)]",
       },
       size: {
         sm: "h-7 px-2.5 text-xs",

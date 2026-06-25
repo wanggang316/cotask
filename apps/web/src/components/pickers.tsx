@@ -17,7 +17,7 @@ import { Avatar } from "./Avatar";
 import { cn } from "@/lib/cn";
 
 const triggerCls =
-  "inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[13px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-elevated)] focus-ring";
+  "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-[13px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)] focus-ring";
 
 export function StatusPicker({
   value,
@@ -113,7 +113,7 @@ export function ProjectPicker({
           {current ? (
             <span
               className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: current.color || "#8a8f98" }}
+              style={{ backgroundColor: current.color || "#8b8178" }}
             />
           ) : (
             <span className="h-2.5 w-2.5 rounded-full border border-[var(--color-faint)]" />
@@ -148,7 +148,7 @@ export function ProjectPicker({
               <span className="flex items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: p.color || "#8a8f98" }}
+                  style={{ backgroundColor: p.color || "#8b8178" }}
                 />
                 {p.name}
               </span>
@@ -253,7 +253,7 @@ export function LabelsPicker({
               <span className="flex items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: l.color || "#8a8f98" }}
+                  style={{ backgroundColor: l.color || "#8b8178" }}
                 />
                 {l.name}
               </span>

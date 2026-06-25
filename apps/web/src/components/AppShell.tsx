@@ -8,7 +8,7 @@ export function AppShell() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--color-bg)] text-[var(--color-fg)]">
       <Sidebar />
-      <main className="min-w-0 flex-1 bg-[var(--color-bg)]">
+      <main className="atmosphere min-w-0 flex-1">
         <IssuesPage />
       </main>
       <ModalsHost />

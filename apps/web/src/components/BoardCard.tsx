@@ -35,6 +35,8 @@ export function BoardCard({
         transition: sortable.transition,
       };
 
+  const dimmed = task.status === "done" || task.status === "canceled";
+
   return (
     <div
       ref={overlay ? undefined : sortable.setNodeRef}
@@ -45,18 +47,28 @@ export function BoardCard({
         if (!sortable.isDragging) onClick();
       }}
       className={cn(
-        "cursor-grab rounded-md border border-[var(--color-border)] bg-[var(--color-panel)] p-2.5 transition-colors hover:border-[var(--color-accent)]/60 active:cursor-grabbing",
+        "group cursor-grab rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] p-2.5 shadow-[inset_0_1px_0_0_#ffffff0a,var(--shadow-sm)] transition-[transform,border-color,box-shadow] duration-150 active:cursor-grabbing",
+        !overlay &&
+          "animate-fade hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--color-accent)_50%,transparent)] hover:shadow-[var(--shadow-md)]",
         sortable.isDragging && "opacity-40",
-        overlay && "rotate-1 shadow-2xl ring-1 ring-[var(--color-accent)]/40",
+        overlay &&
+          "rotate-[1.5deg] shadow-[var(--shadow-lg)] ring-1 ring-[color-mix(in_srgb,var(--color-accent)_45%,transparent)]",
       )}
     >
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="font-mono text-[11px] text-[var(--color-faint)]">
+        <span className="font-mono text-[11px] tracking-tight text-[var(--color-faint)]">
           {task.identifier}
         </span>
         <PriorityIcon priority={task.priority} size={14} />
       </div>
-      <div className="mb-2 text-[13px] leading-snug text-[var(--color-fg)]">
+      <div
+        className={cn(
+          "mb-2 text-[13px] leading-snug",
+          dimmed
+            ? "text-[var(--color-muted)] line-through decoration-[var(--color-faint)]/50"
+            : "text-[var(--color-fg)]",
+        )}
+      >
         {task.title}
       </div>
       <div className="flex items-center justify-between gap-2">
@@ -67,14 +79,14 @@ export function BoardCard({
           {project && (
             <span className="inline-flex items-center gap-1 text-[10px] text-[var(--color-faint)]">
               <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: project.color || "#8a8f98" }}
+                className="h-2 w-2 rounded-[2px]"
+                style={{ backgroundColor: project.color || "#8b8178" }}
               />
               {project.key}
             </span>
           )}
         </div>
-        {assignee && <Avatar id={assignee.id} name={assignee.name} size={18} />}
+        {assignee && <Avatar id={assignee.id} name={assignee.name} size={19} />}
       </div>
     </div>
   );

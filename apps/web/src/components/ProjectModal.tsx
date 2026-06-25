@@ -6,16 +6,16 @@ import { useCreateProject } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 
 const SWATCHES = [
-  "#6e6ad8",
+  "#7c78e6",
   "#d97757",
-  "#5a82d6",
-  "#5e9e6e",
-  "#e5a04b",
-  "#e0c44a",
+  "#6c8fe0",
+  "#5fa873",
+  "#e5934b",
+  "#e3c24a",
   "#b06ad8",
   "#4aa3a3",
   "#d85a8a",
-  "#8a8f98",
+  "#8b8178",
 ];
 
 function deriveKey(name: string): string {
@@ -156,7 +156,7 @@ export function ProjectModal({
           </div>
         </div>
         {error && (
-          <div className="rounded-md border border-[#e5675a40] bg-[#e5675a14] px-3 py-2 text-[13px] text-[#e5897e]">
+          <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 py-2 text-[13px] text-[var(--color-danger-fg)]">
             {error}
           </div>
         )}

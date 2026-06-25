@@ -34,7 +34,7 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[10vh]">
       <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+        className="fixed inset-0 animate-fade bg-black/55 backdrop-blur-[3px]"
         onClick={onClose}
         aria-hidden
       />
@@ -42,27 +42,27 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         className={cn(
-          "relative w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] shadow-2xl",
+          "panel-raised relative w-full animate-scale-in rounded-[var(--radius-xl)] border border-[var(--color-border)] shadow-[var(--shadow-lg)]",
           width,
         )}
       >
         {title !== undefined && (
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3">
-            <div className="text-[13px] font-medium text-[var(--color-fg-strong)]">
+          <div className="flex items-center justify-between border-b border-[var(--color-hairline)] px-5 py-3.5">
+            <div className="text-[14px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
               {title}
             </div>
             <button
               onClick={onClose}
-              className="rounded-md p-1 text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+              className="-mr-1 rounded-[var(--radius-sm)] p-1 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
               aria-label="Close"
             >
               <X size={15} />
             </button>
           </div>
         )}
-        <div className="px-4 py-4">{children}</div>
+        <div className="px-5 py-4">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-[var(--color-border)] px-4 py-3">
+          <div className="flex items-center justify-end gap-2 border-t border-[var(--color-hairline)] px-5 py-3.5">
             {footer}
           </div>
         )}

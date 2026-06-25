@@ -7,16 +7,16 @@ import { useCreateLabel, useDeleteLabel, useLabels } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 
 const SWATCHES = [
-  "#6e6ad8",
+  "#7c78e6",
   "#d97757",
-  "#5a82d6",
-  "#5e9e6e",
-  "#e5a04b",
-  "#e0c44a",
+  "#6c8fe0",
+  "#5fa873",
+  "#e5934b",
+  "#e3c24a",
   "#b06ad8",
   "#4aa3a3",
   "#d85a8a",
-  "#8a8f98",
+  "#8b8178",
 ];
 
 export function LabelModal({
@@ -105,14 +105,14 @@ export function LabelModal({
               >
                 <span
                   className="h-3 w-3 rounded-full"
-                  style={{ backgroundColor: l.color || "#8a8f98" }}
+                  style={{ backgroundColor: l.color || "#8b8178" }}
                 />
                 <span className="flex-1 text-[13px] text-[var(--color-fg)]">
                   {l.name}
                 </span>
                 <button
                   onClick={() => void deleteLabel.mutateAsync(l.id)}
-                  className="rounded p-1 text-[var(--color-faint)] opacity-0 transition group-hover:opacity-100 hover:text-[#e5675a] focus-ring"
+                  className="rounded p-1 text-[var(--color-faint)] opacity-0 transition group-hover:opacity-100 hover:text-[var(--color-danger)] focus-ring"
                   aria-label={`Delete ${l.name}`}
                 >
                   <Trash2 size={13} />
@@ -123,7 +123,7 @@ export function LabelModal({
         </div>
 
         {error && (
-          <div className="rounded-md border border-[#e5675a40] bg-[#e5675a14] px-3 py-2 text-[13px] text-[#e5897e]">
+          <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 py-2 text-[13px] text-[var(--color-danger-fg)]">
             {error}
           </div>
         )}

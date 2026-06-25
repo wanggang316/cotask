@@ -8,18 +8,23 @@ export function LabelChip({
   label: Label;
   className?: string;
 }) {
+  const color = label.color || "#8b8178";
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-muted)]",
+        "inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-muted)]",
         className,
       )}
+      style={{
+        borderColor: `color-mix(in srgb, ${color} 34%, transparent)`,
+        backgroundColor: `color-mix(in srgb, ${color} 10%, transparent)`,
+      }}
     >
       <span
-        className="h-2 w-2 shrink-0 rounded-full"
-        style={{ backgroundColor: label.color || "#8a8f98" }}
+        className="h-[6px] w-[6px] shrink-0 rounded-full"
+        style={{ backgroundColor: color, boxShadow: `0 0 5px ${color}99` }}
       />
-      <span className="max-w-[110px] truncate">{label.name}</span>
+      <span className="max-w-[120px] truncate">{label.name}</span>
     </span>
   );
 }

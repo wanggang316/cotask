@@ -69,25 +69,24 @@ function Column({
     data: { type: "column", status },
   });
   return (
-    <div className="flex h-full w-72 shrink-0 flex-col">
-      <div className="mb-2 flex items-center gap-2 px-1">
+    <div className="flex h-full w-[284px] shrink-0 flex-col">
+      <div className="mb-2 flex items-center gap-2 px-1.5">
         <StatusIcon status={status} size={14} />
-        <span className="text-[13px] font-medium text-[var(--color-fg)]">
+        <span className="text-[13px] font-semibold text-[var(--color-fg)]">
           {STATUS_META[status].label}
         </span>
-        <span className="text-[12px] text-[var(--color-faint)]">{count}</span>
+        <span className="rounded-full bg-[var(--color-elevated)] px-1.5 text-[11px] font-medium text-[var(--color-faint)]">
+          {count}
+        </span>
         <button
           onClick={onAdd}
-          className="ml-auto rounded p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+          className="ml-auto rounded-[var(--radius-sm)] p-1 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
           aria-label="Add issue"
         >
           <Plus size={14} />
         </button>
       </div>
-      <div
-        ref={setNodeRef}
-        className={cnCol(isOver)}
-      >
+      <div ref={setNodeRef} className={cnCol(isOver)}>
         {children}
       </div>
     </div>
@@ -96,8 +95,10 @@ function Column({
 
 function cnCol(isOver: boolean): string {
   return [
-    "flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto rounded-md border border-[var(--color-hairline)] bg-[var(--color-surface)]/40 p-2 transition-colors",
-    isOver ? "border-[var(--color-accent)]/50 bg-[var(--color-elevated)]/40" : "",
+    "flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto rounded-[var(--radius-lg)] border p-2 transition-colors duration-150",
+    isOver
+      ? "border-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)]"
+      : "border-[var(--color-hairline)] bg-[var(--color-surface)]/35",
   ].join(" ");
 }
 
@@ -213,7 +214,7 @@ export function BoardView() {
 
   if (tasks.isError) {
     return (
-      <div className="flex h-full items-center justify-center text-[13px] text-[#e08a6e]">
+      <div className="flex h-full items-center justify-center text-[13px] text-[var(--color-warm)]">
         Failed to load issues.
       </div>
     );
@@ -227,7 +228,7 @@ export function BoardView() {
       onDragOver={onDragOver}
       onDragEnd={onDragEnd}
     >
-      <div className="flex h-full gap-3 overflow-x-auto p-4">
+      <div className="flex h-full animate-fade gap-3 overflow-x-auto p-4">
         {STATUS_ORDER.map((status) => {
           const items = columns[status];
           return (
@@ -242,9 +243,12 @@ export function BoardView() {
                 strategy={verticalListSortingStrategy}
               >
                 {items.length === 0 ? (
-                  <div className="px-1 py-2 text-center text-[12px] text-[var(--color-faint)]">
-                    No issues
-                  </div>
+                  <button
+                    onClick={() => openCreateTask({ status })}
+                    className="flex items-center justify-center gap-1 rounded-[var(--radius-md)] border border-dashed border-[var(--color-hairline)] px-1 py-3 text-[12px] text-[var(--color-faint)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-muted)] focus-ring"
+                  >
+                    <Plus size={13} /> Add issue
+                  </button>
                 ) : (
                   items.map((t) => (
                     <BoardCard

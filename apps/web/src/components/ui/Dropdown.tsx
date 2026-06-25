@@ -1,9 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/cn";
 
@@ -49,7 +44,7 @@ export function Dropdown({
       {open && (
         <div
           className={cn(
-            "absolute z-40 mt-1 min-w-[200px] overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-elevated)] p-1 shadow-xl",
+            "absolute z-40 mt-1.5 min-w-[210px] origin-top animate-pop overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-overlay)] p-1 shadow-[var(--shadow-pop)] [box-shadow:inset_0_1px_0_0_#ffffff10,var(--shadow-pop)]",
             align === "right" ? "right-0" : "left-0",
             contentClassName,
           )}
@@ -79,7 +74,10 @@ export function DropdownItem({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-panel)]",
+        "flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] transition-colors",
+        selected
+          ? "bg-[color-mix(in_srgb,var(--color-accent)_15%,transparent)] text-[var(--color-fg-strong)]"
+          : "text-[var(--color-fg)] hover:bg-[var(--color-elevated)]",
         className,
       )}
     >
