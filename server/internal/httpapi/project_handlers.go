@@ -1,0 +1,159 @@
+package httpapi
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/store"
+)
+
+type projectCreateRequest struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Color       string `json:"color"`
+	Icon        string `json:"icon"`
+}
+
+func (a *API) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	includeArchived := r.URL.Query().Get("includeArchived") == "true"
+	projects, err := a.store.ListProjects(r.Context(), includeArchived)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, projects)
+}
+
+func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req projectCreateRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Key = strings.ToUpper(strings.TrimSpace(req.Key))
+	if req.Name == "" {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if req.Key == "" {
+		req.Key = deriveKey(req.Name)
+	}
+	if !validKey(req.Key) {
+		writeErr(w, http.StatusBadRequest, "key must be 1-6 letters/digits")
+		return
+	}
+	p, err := a.store.CreateProject(r.Context(), store.ProjectInput{
+		Key:         req.Key,
+		Name:        req.Name,
+		Description: req.Description,
+		Color:       req.Color,
+		Icon:        req.Icon,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			writeErr(w, http.StatusConflict, "a project with that key already exists")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (a *API) handleGetProject(w http.ResponseWriter, r *http.Request) {
+	p, err := a.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+type projectUpdateRequest struct {
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Color       *string `json:"color"`
+	Icon        *string `json:"icon"`
+	Status      *string `json:"status"`
+}
+
+func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	var req projectUpdateRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	fields := map[string]any{}
+	if req.Name != nil {
+		if strings.TrimSpace(*req.Name) == "" {
+			writeErr(w, http.StatusBadRequest, "name cannot be empty")
+			return
+		}
+		fields["name"] = strings.TrimSpace(*req.Name)
+	}
+	if req.Description != nil {
+		fields["description"] = *req.Description
+	}
+	if req.Color != nil {
+		fields["color"] = *req.Color
+	}
+	if req.Icon != nil {
+		fields["icon"] = *req.Icon
+	}
+	if req.Status != nil {
+		st := models.ProjectStatus(*req.Status)
+		if st != models.ProjectActive && st != models.ProjectArchived {
+			writeErr(w, http.StatusBadRequest, "status must be 'active' or 'archived'")
+			return
+		}
+		fields["status"] = string(st)
+	}
+	p, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "id"), fields)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (a *API) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.DeleteProject(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deriveKey builds a 3-letter uppercase key from a project name.
+func deriveKey(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			if b.Len() >= 3 {
+				break
+			}
+		}
+	}
+	key := strings.ToUpper(b.String())
+	if key == "" {
+		key = "PRJ"
+	}
+	return key
+}
+
+func validKey(key string) bool {
+	if len(key) < 1 || len(key) > 6 {
+		return false
+	}
+	for _, r := range key {
+		if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}

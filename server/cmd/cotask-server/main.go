@@ -1,0 +1,70 @@
+// Command cotask-server runs the cotask HTTP API backed by SQLite.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/gump/cotask/server/internal/auth"
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/db"
+	"github.com/gump/cotask/server/internal/httpapi"
+	"github.com/gump/cotask/server/internal/store"
+)
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+
+	if dir := filepath.Dir(cfg.DBPath); dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			slog.Error("create data dir", "err", err)
+			os.Exit(1)
+		}
+	}
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		slog.Error("open database", "err", err)
+		os.Exit(1)
+	}
+	defer database.Close()
+
+	st := store.New(database)
+	issuer := auth.NewIssuer(cfg.JWTSecret)
+	api := httpapi.New(st, issuer, cfg)
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           api.Router(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("server error", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+
+	slog.Info("shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		slog.Error("graceful shutdown failed", "err", err)
+	}
+}
