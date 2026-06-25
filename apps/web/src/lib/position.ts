@@ -1,20 +1,16 @@
-import type { Task } from "@cotask/core";
-
 /**
- * Compute a fractional position for a task being inserted into `ordered`
- * (the destination column's tasks, sorted by position) at index `to`.
- * `to` is the slot index in the column AFTER removing the dragged task.
+ * Fractional position for a task dropped between two neighbours (each a
+ * task's `position`, or undefined at a column edge). Callers reorder the
+ * column with `arrayMove` first, then read off the new slot's neighbours.
  *
- *  - empty column        → 0
- *  - top                 → first - 1
- *  - bottom              → last + 1
- *  - between a and b      → (a + b) / 2
+ *  - empty column         → 0
+ *  - top (no prev)        → next - 1
+ *  - bottom (no next)     → prev + 1
+ *  - between prev & next  → (prev + next) / 2
  */
-export function computePosition(ordered: Task[], to: number): number {
-  if (ordered.length === 0) return 0;
-  if (to <= 0) return ordered[0].position - 1;
-  if (to >= ordered.length) return ordered[ordered.length - 1].position + 1;
-  const before = ordered[to - 1].position;
-  const after = ordered[to].position;
-  return (before + after) / 2;
+export function positionBetween(prev?: number, next?: number): number {
+  if (prev == null && next == null) return 0;
+  if (prev == null) return next! - 1;
+  if (next == null) return prev + 1;
+  return (prev + next) / 2;
 }

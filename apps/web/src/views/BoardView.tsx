@@ -12,6 +12,7 @@ import {
 } from "@dnd-kit/core";
 import {
   SortableContext,
+  arrayMove,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { useDroppable } from "@dnd-kit/core";
@@ -34,7 +35,7 @@ import {
 } from "@/hooks/queries";
 import { useTaskFilter } from "@/hooks/useTaskFilter";
 import { useUIStore } from "@/store/useUIStore";
-import { computePosition } from "@/lib/position";
+import { positionBetween } from "@/lib/position";
 
 type Columns = Record<TaskStatus, Task[]>;
 
@@ -176,22 +177,37 @@ export function BoardView() {
     const toStatus = statusOf(overIdStr);
     if (!toStatus) return;
 
-    // Reconstruct destination column order from current (already-overed) cache.
+    // onDragOver already moved the card into the destination column in the
+    // cache, so the column (including the dragged card) comes straight from it.
     const current = qc.getQueryData<Task[]>(queryKeys.tasks(filter)) ?? allTasks;
-    const destTasks = current
-      .filter((t) => t.status === toStatus && t.id !== activeIdStr)
+    const col = current
+      .filter((t) => t.status === toStatus)
       .sort((a, b) => a.position - b.position);
 
-    // Where in the destination column is the drop target?
-    let to: number;
+    const oldIndex = col.findIndex((t) => t.id === activeIdStr);
+    if (oldIndex === -1) return;
+
+    // Destination slot: the over card's index, or the column tail when the
+    // drop lands on empty column space.
+    let newIndex: number;
     if (overIdStr.startsWith("col:")) {
-      to = destTasks.length;
+      newIndex = col.length - 1;
     } else {
-      const idx = destTasks.findIndex((t) => t.id === overIdStr);
-      to = idx === -1 ? destTasks.length : idx;
+      const i = col.findIndex((t) => t.id === overIdStr);
+      newIndex = i === -1 ? col.length - 1 : i;
     }
 
-    const newPosition = computePosition(destTasks, to);
+    // arrayMove handles drag direction (down vs up) correctly; the fractional
+    // position then comes from the neighbours at the card's new slot.
+    const reordered = arrayMove(col, oldIndex, newIndex);
+    const pos = reordered.findIndex((t) => t.id === activeIdStr);
+    const newPosition = positionBetween(
+      reordered[pos - 1]?.position,
+      reordered[pos + 1]?.position,
+    );
+
+    // No actual move (dropped onto itself / same slot) — skip the write.
+    if (dragged.status === toStatus && dragged.position === newPosition) return;
 
     // Optimistic local update.
     patchCache((prev) =>
