@@ -90,7 +90,7 @@ export function Toolbar() {
   }
 
   return (
-    <div className="flex flex-col gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
+    <div className="relative z-30 flex flex-col gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {currentProject && (
