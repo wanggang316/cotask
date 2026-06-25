@@ -11,18 +11,22 @@ import (
 )
 
 type Config struct {
-	Addr       string // listen address, e.g. ":8080"
-	DBPath     string // sqlite file path
-	JWTSecret  string // HMAC secret for session tokens
-	CORSOrigin string // allowed web origin(s), comma-separated; "*" for any
+	Addr          string // listen address, e.g. ":8080"
+	DBPath        string // sqlite file path
+	JWTSecret     string // HMAC secret for session tokens
+	CORSOrigin    string // allowed web origin(s), comma-separated; "*" for any
+	AppURL        string // public base URL of the deployment, e.g. https://cotask.gumpw.com
+	LarkSecretKey string // base64 32-byte NaCl secretbox key encrypting Lark app secrets
 }
 
 func Load() Config {
 	c := Config{
-		Addr:       getenv("COTASK_ADDR", ":8080"),
-		DBPath:     getenv("COTASK_DB", defaultDBPath()),
-		JWTSecret:  os.Getenv("COTASK_JWT_SECRET"),
-		CORSOrigin: getenv("COTASK_CORS_ORIGIN", "http://localhost:5173"),
+		Addr:          getenv("COTASK_ADDR", ":8080"),
+		DBPath:        getenv("COTASK_DB", defaultDBPath()),
+		JWTSecret:     os.Getenv("COTASK_JWT_SECRET"),
+		CORSOrigin:    getenv("COTASK_CORS_ORIGIN", "http://localhost:5173"),
+		AppURL:        strings.TrimRight(os.Getenv("COTASK_APP_URL"), "/"),
+		LarkSecretKey: os.Getenv("COTASK_LARK_SECRET_KEY"),
 	}
 	if c.JWTSecret == "" {
 		// Ephemeral secret for dev: tokens won't survive a restart, which is

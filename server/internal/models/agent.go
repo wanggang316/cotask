@@ -1,0 +1,167 @@
+package models
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Runtime is a local agent backend (e.g. claude, codex) registered by the
+// daemon running on a user's machine. Presence is derived from LastSeenAt.
+type Runtime struct {
+	ID         string     `json:"id"`
+	DaemonID   string     `json:"daemonId"`
+	Name       string     `json:"name"`
+	Provider   string     `json:"provider"` // claude | codex | cursor | opencode
+	Version    string     `json:"version"`
+	Status     string     `json:"status"` // online | offline
+	LastSeenAt *time.Time `json:"lastSeenAt"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+}
+
+// Agent is a configured persona bound to a runtime.
+type Agent struct {
+	ID                 string    `json:"id"`
+	RuntimeID          string    `json:"runtimeId"`
+	Name               string    `json:"name"`
+	Description        string    `json:"description"`
+	Instructions       string    `json:"instructions"`
+	Model              string    `json:"model"`
+	ThinkingLevel      string    `json:"thinkingLevel"`
+	CustomArgs         []string  `json:"customArgs"`
+	MaxConcurrentTasks int       `json:"maxConcurrentTasks"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
+	// Joined from the runtime for convenience.
+	Provider      string `json:"provider"`
+	RuntimeStatus string `json:"runtimeStatus"` // online | offline
+}
+
+// AgentTask is a unit of work for an agent runtime (one chat turn).
+type AgentTask struct {
+	ID             string     `json:"id"`
+	AgentID        string     `json:"agentId"`
+	RuntimeID      string     `json:"runtimeId"`
+	ChatSessionID  *string    `json:"chatSessionId"`
+	Status         string     `json:"status"` // queued|dispatched|running|completed|failed|cancelled
+	Prompt         string     `json:"prompt"`
+	PriorSessionID *string    `json:"priorSessionId"`
+	WorkDir        *string    `json:"workDir"`
+	Output         string     `json:"output"`
+	Error          string     `json:"error"`
+	FailureReason  string     `json:"failureReason"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	CompletedAt    *time.Time `json:"completedAt"`
+}
+
+// TaskMessage is one entry in an agent's streamed execution timeline.
+type TaskMessage struct {
+	TaskID    string          `json:"taskId"`
+	Seq       int             `json:"seq"`
+	Type      string          `json:"type"` // text|thinking|tool_use|tool_result|error
+	Tool      string          `json:"tool"`
+	Content   string          `json:"content"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	Output    string          `json:"output"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+// TaskUsage records token consumption for a task.
+type TaskUsage struct {
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	InputTokens      int    `json:"inputTokens"`
+	OutputTokens     int    `json:"outputTokens"`
+	CacheReadTokens  int    `json:"cacheReadTokens"`
+	CacheWriteTokens int    `json:"cacheWriteTokens"`
+}
+
+// ── Daemon protocol (shared by the server handlers and the CLI daemon) ──────
+
+// RegisterRequest is sent by the daemon on startup to register its runtimes.
+type RegisterRequest struct {
+	DaemonID   string            `json:"daemonId"`
+	DeviceName string            `json:"deviceName"`
+	CLIVersion string            `json:"cliVersion"`
+	Runtimes   []RuntimeRegister `json:"runtimes"`
+}
+
+type RuntimeRegister struct {
+	Provider string `json:"provider"`
+	Version  string `json:"version"`
+	Name     string `json:"name"`
+}
+
+type RegisterResponse struct {
+	Runtimes []Runtime `json:"runtimes"`
+}
+
+// HeartbeatRequest keeps a daemon's runtimes marked online.
+type HeartbeatRequest struct {
+	RuntimeIDs []string `json:"runtimeIds"`
+}
+
+type HeartbeatResponse struct {
+	Status       string   `json:"status"`
+	GoneRuntimes []string `json:"goneRuntimes"`
+}
+
+// ClaimResponse returns the next queued task for a runtime, or nil.
+type ClaimResponse struct {
+	Task *ClaimedTask `json:"task"`
+}
+
+// ClaimedTask is the fully-resolved work item handed to the daemon.
+type ClaimedTask struct {
+	ID             string   `json:"id"`
+	AgentID        string   `json:"agentId"`
+	Provider       string   `json:"provider"`
+	Prompt         string   `json:"prompt"`
+	Instructions   string   `json:"instructions"`
+	Model          string   `json:"model"`
+	ThinkingLevel  string   `json:"thinkingLevel"`
+	CustomArgs     []string `json:"customArgs"`
+	PriorSessionID string   `json:"priorSessionId"`
+	WorkDir        string   `json:"workDir"`
+}
+
+// TaskMessageBatch is a flush of streamed timeline entries.
+type TaskMessageBatch struct {
+	Messages []TaskMessageInput `json:"messages"`
+}
+
+type TaskMessageInput struct {
+	Seq     int             `json:"seq"`
+	Type    string          `json:"type"`
+	Tool    string          `json:"tool"`
+	Content string          `json:"content"`
+	Input   json.RawMessage `json:"input,omitempty"`
+	Output  string          `json:"output"`
+}
+
+// SessionRequest pins the agent runtime resume pointer onto the task's session.
+type SessionRequest struct {
+	SessionID string `json:"sessionId"`
+	WorkDir   string `json:"workDir"`
+}
+
+// CompleteRequest finalizes a task with the agent's output.
+type CompleteRequest struct {
+	Output    string      `json:"output"`
+	SessionID string      `json:"sessionId"`
+	WorkDir   string      `json:"workDir"`
+	Usage     []TaskUsage `json:"usage"`
+}
+
+// FailRequest finalizes a task with an error.
+type FailRequest struct {
+	Error         string `json:"error"`
+	FailureReason string `json:"failureReason"`
+	SessionID     string `json:"sessionId"`
+	WorkDir       string `json:"workDir"`
+}
+
+// StatusResponse reports a task's current status for cancel polling.
+type StatusResponse struct {
+	Status string `json:"status"`
+}

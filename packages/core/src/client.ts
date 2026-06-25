@@ -1,20 +1,60 @@
 import { z } from "zod";
 import {
+  agentSchema,
   authResponseSchema,
   authStatusSchema,
+  chatMessageSchema,
+  chatSessionSchema,
   labelSchema,
+  larkBindingSchema,
+  pendingTaskSchema,
   projectSchema,
+  runtimeSchema,
+  sendChatMessageResponseSchema,
+  settingsSchema,
+  taskMessageSchema,
   taskSchema,
   userSchema,
+  type Agent,
   type AuthResponse,
   type AuthStatus,
+  type ChatMessage,
+  type ChatSession,
   type Label,
+  type LarkBinding,
+  type PendingTask,
   type Priority,
   type Project,
+  type Runtime,
+  type SendChatMessageResponse,
+  type Settings,
   type Task,
+  type TaskMessage,
   type TaskStatus,
+  type Theme,
   type User,
 } from "./schemas";
+
+export interface UpdateSettingsInput {
+  theme?: Theme;
+  language?: string | null;
+  timezone?: string | null;
+  displayName?: string;
+  avatarUrl?: string | null;
+  profileDescription?: string;
+  preferences?: Record<string, unknown>;
+}
+
+export interface CreateLarkBindingInput {
+  name?: string;
+  appId: string;
+  appSecret: string;
+  verificationToken: string;
+  encryptKey?: string;
+  defaultChatId?: string;
+  region?: "feishu" | "lark";
+  agentId?: string | null;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -251,6 +291,82 @@ export class ApiClient {
       this.request("POST", "/labels", labelSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/labels/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- settings ----
+  readonly settings = {
+    get: (): Promise<Settings> =>
+      this.request("GET", "/settings", settingsSchema),
+    update: (input: UpdateSettingsInput): Promise<Settings> =>
+      this.request("PATCH", "/settings", settingsSchema, input),
+  };
+
+  // ---- agents / runtimes ----
+  readonly agents = {
+    list: (): Promise<Agent[]> =>
+      this.request("GET", "/agents", z.array(agentSchema)),
+    get: (id: string): Promise<Agent> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}`, agentSchema),
+  };
+
+  readonly runtimes = {
+    list: (): Promise<Runtime[]> =>
+      this.request("GET", "/runtimes", z.array(runtimeSchema)),
+  };
+
+  // ---- chat ----
+  readonly chat = {
+    listSessions: (): Promise<ChatSession[]> =>
+      this.request("GET", "/chat/sessions", z.array(chatSessionSchema)),
+    createSession: (input: { agentId: string; title?: string }): Promise<ChatSession> =>
+      this.request("POST", "/chat/sessions", chatSessionSchema, input),
+    getSession: (id: string): Promise<ChatSession> =>
+      this.request("GET", `/chat/sessions/${encodeURIComponent(id)}`, chatSessionSchema),
+    updateSession: (id: string, input: { title: string }): Promise<ChatSession> =>
+      this.request("PATCH", `/chat/sessions/${encodeURIComponent(id)}`, chatSessionSchema, input),
+    deleteSession: (id: string): Promise<void> =>
+      this.request("DELETE", `/chat/sessions/${encodeURIComponent(id)}`, null),
+    listMessages: (sessionId: string): Promise<ChatMessage[]> =>
+      this.request(
+        "GET",
+        `/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+        z.array(chatMessageSchema),
+      ),
+    sendMessage: (sessionId: string, content: string): Promise<SendChatMessageResponse> =>
+      this.request(
+        "POST",
+        `/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+        sendChatMessageResponseSchema,
+        { content },
+      ),
+    pendingTask: (sessionId: string): Promise<PendingTask> =>
+      this.request(
+        "GET",
+        `/chat/sessions/${encodeURIComponent(sessionId)}/pending-task`,
+        pendingTaskSchema,
+      ),
+    markRead: (sessionId: string): Promise<void> =>
+      this.request("POST", `/chat/sessions/${encodeURIComponent(sessionId)}/read`, null),
+    taskMessages: (taskId: string): Promise<TaskMessage[]> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/messages`, z.array(taskMessageSchema)),
+    cancelTask: (taskId: string): Promise<void> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/cancel`, null),
+    /** Absolute SSE URL for a session's live stream (consumed via EventSource). */
+    streamUrl: (sessionId: string, token: string | null): string => {
+      const u = new URL(`${this.baseUrl}/chat/sessions/${encodeURIComponent(sessionId)}/stream`, globalThis.location?.origin ?? "http://localhost");
+      if (token) u.searchParams.set("token", token);
+      return u.toString();
+    },
+  };
+
+  // ---- lark / feishu ----
+  readonly lark = {
+    list: (): Promise<LarkBinding[]> =>
+      this.request("GET", "/integrations/lark/bindings", z.array(larkBindingSchema)),
+    create: (input: CreateLarkBindingInput): Promise<LarkBinding> =>
+      this.request("POST", "/integrations/lark/bindings", larkBindingSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/integrations/lark/bindings/${encodeURIComponent(id)}`, null),
   };
 }
 
