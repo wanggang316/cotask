@@ -13,6 +13,9 @@
   "dependencies": {
     "@cotask/core": "workspace:*",
     "@dnd-kit/core": "catalog:",
+    "@fontsource-variable/fraunces": "catalog:",
+    "@fontsource-variable/hanken-grotesk": "catalog:",
+    "@fontsource-variable/jetbrains-mono": "catalog:",
     "@dnd-kit/sortable": "catalog:",
     "@dnd-kit/utilities": "catalog:",
     "@tanstack/react-query": "catalog:",

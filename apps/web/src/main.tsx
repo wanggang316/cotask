@@ -5,6 +5,11 @@ import { BrowserRouter } from "react-router-dom";
 import { ApiError } from "@cotask/core";
 import { App } from "./App";
 import { AuthProvider } from "./auth/AuthContext";
+// Self-hosted variable fonts: editorial serif (identity), humanist grotesque
+// (UI), and a mono for identifiers — no external CDN dependency.
+import "@fontsource-variable/fraunces/opsz.css";
+import "@fontsource-variable/hanken-grotesk/index.css";
+import "@fontsource-variable/jetbrains-mono/index.css";
 import "./index.css";
 
 const queryClient = new QueryClient({
