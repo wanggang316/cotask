@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// ProjectInput carries the mutable fields for create/update. Pointer fields on
+// update mean "leave unchanged when nil".
+type ProjectInput struct {
+	Key         string
+	Name        string
+	Description string
+	Color       string
+	Icon        string
+}
+
+func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*models.Project, error) {
+	id := newID()
+	now := nowStr()
+	color := in.Color
+	if color == "" {
+		color = "#6e6ad8"
+	}
+	// Append to the end of the project ordering.
+	var maxPos sql.NullFloat64
+	_ = s.db.QueryRowContext(ctx, `SELECT MAX(position) FROM projects`).Scan(&maxPos)
+	pos := 1.0
+	if maxPos.Valid {
+		pos = maxPos.Float64 + 1
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO projects (id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?)`,
+		id, in.Key, in.Name, in.Description, color, in.Icon, pos, now, now)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProject(ctx, id)
+}
+
+func (s *Store) GetProject(ctx context.Context, id string) (*models.Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE id = ?`, id))
+}
+
+// GetProjectByKey resolves a project by its short key (case-insensitive).
+func (s *Store) GetProjectByKey(ctx context.Context, key string) (*models.Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE key = ? COLLATE NOCASE`, key))
+}
+
+func (s *Store) ListProjects(ctx context.Context, includeArchived bool) ([]models.Project, error) {
+	q := projectSelect
+	if !includeArchived {
+		q += ` WHERE status = 'active'`
+	}
+	q += ` ORDER BY position, created_at`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Project{}
+	for rows.Next() {
+		p, err := s.scanProjectRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// UpdateProject applies non-nil fields. status, name etc. are addressed via
+// the typed setters to keep the call sites explicit.
+func (s *Store) UpdateProject(ctx context.Context, id string, fields map[string]any) (*models.Project, error) {
+	if len(fields) == 0 {
+		return s.GetProject(ctx, id)
+	}
+	set := ""
+	args := []any{}
+	for col, val := range fields {
+		if set != "" {
+			set += ", "
+		}
+		set += col + " = ?"
+		args = append(args, val)
+	}
+	set += ", updated_at = ?"
+	args = append(args, nowStr(), id)
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET `+set+` WHERE id = ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetProject(ctx, id)
+}
+
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// nextTaskNumber atomically bumps and returns the per-project task counter.
+// Pass an empty projectID to use the global "inbox" counter stored on a
+// synthetic row is not needed — inbox numbering is handled by the caller.
+func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string) (int, error) {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE projects SET task_counter = task_counter + 1 WHERE id = ?`, projectID); err != nil {
+		return 0, err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT task_counter FROM projects WHERE id = ?`, projectID).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+const projectSelect = `SELECT id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at FROM projects`
+
+func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
+	var p models.Project
+	var created, updated string
+	err := row.Scan(&p.ID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.CreatedAt = parseTime(created)
+	p.UpdatedAt = parseTime(updated)
+	return &p, nil
+}
+
+func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
+	var p models.Project
+	var created, updated string
+	if err := rows.Scan(&p.ID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated); err != nil {
+		return nil, err
+	}
+	p.CreatedAt = parseTime(created)
+	p.UpdatedAt = parseTime(updated)
+	return &p, nil
+}

@@ -1,0 +1,101 @@
+// Package models defines the cotask domain types shared across the store,
+// HTTP handlers and CLI. JSON tags mirror the public API contract that the
+// web, iOS and CLI clients depend on.
+package models
+
+import "time"
+
+// TaskStatus is the Linear-style workflow state of a task.
+type TaskStatus string
+
+const (
+	StatusBacklog    TaskStatus = "backlog"
+	StatusTodo       TaskStatus = "todo"
+	StatusInProgress TaskStatus = "in_progress"
+	StatusDone       TaskStatus = "done"
+	StatusCanceled   TaskStatus = "canceled"
+)
+
+// ValidStatuses is the canonical ordered list of workflow states.
+var ValidStatuses = []TaskStatus{StatusBacklog, StatusTodo, StatusInProgress, StatusDone, StatusCanceled}
+
+func (s TaskStatus) Valid() bool {
+	for _, v := range ValidStatuses {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Done reports whether the status is a terminal completed-ish state.
+func (s TaskStatus) Terminal() bool { return s == StatusDone || s == StatusCanceled }
+
+// Priority follows Linear's 0..4 scale (none, low, medium, high, urgent).
+type Priority int
+
+const (
+	PriorityNone Priority = iota
+	PriorityLow
+	PriorityMedium
+	PriorityHigh
+	PriorityUrgent
+)
+
+func (p Priority) Valid() bool { return p >= PriorityNone && p <= PriorityUrgent }
+
+// ProjectStatus is the lifecycle state of a project.
+type ProjectStatus string
+
+const (
+	ProjectActive   ProjectStatus = "active"
+	ProjectArchived ProjectStatus = "archived"
+)
+
+type User struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type Project struct {
+	ID          string        `json:"id"`
+	Key         string        `json:"key"`
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Color       string        `json:"color"`
+	Icon        string        `json:"icon"`
+	Status      ProjectStatus `json:"status"`
+	TaskCounter int           `json:"taskCounter"`
+	Position    float64       `json:"position"`
+	CreatedAt   time.Time     `json:"createdAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
+}
+
+type Label struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Task struct {
+	ID          string     `json:"id"`
+	Number      int        `json:"number"`
+	Identifier  string     `json:"identifier"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Status      TaskStatus `json:"status"`
+	Priority    Priority   `json:"priority"`
+	ProjectID   *string    `json:"projectId"`
+	AssigneeID  *string    `json:"assigneeId"`
+	Estimate    *int       `json:"estimate"`
+	DueDate     *string    `json:"dueDate"`
+	Position    float64    `json:"position"`
+	Labels      []Label    `json:"labels"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	CompletedAt *time.Time `json:"completedAt"`
+}

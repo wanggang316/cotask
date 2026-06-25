@@ -1,0 +1,94 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+var ErrNotFound = errors.New("not found")
+
+// userRow is the on-disk shape including the password hash, which never leaves
+// the store except via authentication checks.
+type userRow struct {
+	models.User
+	PasswordHash string
+}
+
+// CountUsers returns how many users exist (used to gate single-user bootstrap).
+func (s *Store) CountUsers(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+// CreateUser inserts a new user with an already-hashed password.
+func (s *Store) CreateUser(ctx context.Context, email, name, passwordHash string) (*models.User, error) {
+	id := newID()
+	now := nowStr()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		id, email, name, passwordHash, now, now)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, id)
+}
+
+func (s *Store) GetUser(ctx context.Context, id string) (*models.User, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, email, name, created_at, updated_at FROM users WHERE id = ?`, id)
+	var u models.User
+	var created, updated string
+	if err := row.Scan(&u.ID, &u.Email, &u.Name, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	u.CreatedAt = parseTime(created)
+	u.UpdatedAt = parseTime(updated)
+	return &u, nil
+}
+
+// GetUserByEmailWithHash fetches a user plus password hash for login.
+func (s *Store) GetUserByEmailWithHash(ctx context.Context, email string) (*userRow, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, email, name, password_hash, created_at, updated_at FROM users WHERE email = ?`, email)
+	var u userRow
+	var created, updated string
+	if err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	u.CreatedAt = parseTime(created)
+	u.UpdatedAt = parseTime(updated)
+	return &u, nil
+}
+
+// ListUsers returns all users (used by clients to resolve assignees).
+func (s *Store) ListUsers(ctx context.Context) ([]models.User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, email, name, created_at, updated_at FROM users ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []models.User
+	for rows.Next() {
+		var u models.User
+		var created, updated string
+		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &created, &updated); err != nil {
+			return nil, err
+		}
+		u.CreatedAt = parseTime(created)
+		u.UpdatedAt = parseTime(updated)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
