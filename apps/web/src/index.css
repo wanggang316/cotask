@@ -53,6 +53,9 @@
   --color-scrollbar: #ffffff1f;
   --color-scrollbar-hover: #ffffff33;
 
+  /* Track — the "empty/off" fill for glyphs (e.g. unfilled priority bars) */
+  --color-track: #ffffff2e;
+
   /* Radius */
   --radius-sm: 5px;
   --radius-md: 7px;
@@ -209,6 +212,9 @@
   /* Scrollbar */
   --color-scrollbar: #2a211b2e;
   --color-scrollbar-hover: #2a211b4d;
+
+  /* Track — dark-alpha so unfilled glyph segments read on a light ground */
+  --color-track: #2a211b2b;
 
   /* Elevation — softer, warm-tinted shadows on a light ground */
   --shadow-sm: 0 1px 2px rgba(60, 45, 30, 0.1);

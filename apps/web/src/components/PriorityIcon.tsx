@@ -56,7 +56,7 @@ export function PriorityIcon({ priority, className, size = 16 }: PriorityIconPro
               width={3}
               height={b.h}
               rx={1}
-              fill={on ? meta.color : "#ffffff1f"}
+              fill={on ? meta.color : "var(--color-track)"}
             />
           );
         })}
