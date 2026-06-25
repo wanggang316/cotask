@@ -44,7 +44,7 @@ export function Dropdown({
       {open && (
         <div
           className={cn(
-            "absolute z-40 mt-1.5 min-w-[210px] origin-top animate-pop overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-overlay)] p-1 shadow-[var(--shadow-pop)] [box-shadow:inset_0_1px_0_0_#ffffff10,var(--shadow-pop)]",
+            "absolute z-40 mt-1.5 min-w-[210px] origin-top animate-pop overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-overlay)] p-1 [box-shadow:inset_0_1px_0_0_#ffffff10,var(--shadow-pop)]",
             align === "right" ? "right-0" : "left-0",
             contentClassName,
           )}
