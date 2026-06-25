@@ -1,0 +1,37 @@
+# cotask production Caddy site block.
+# Synced from each release by deploy/activate.sh into
+# /etc/caddy/conf.d/cotask.caddy. The base /etc/caddy/Caddyfile is owned by
+# nanops and imports conf.d/*.caddy — cotask only contributes this block.
+#
+# The static SPA and the API live on one origin: Caddy serves the Vite bundle
+# and reverse-proxies /api/* to the Go server on localhost. Same-origin means
+# the browser never makes a CORS request. The web bundle is built with
+# VITE_API_URL=/api so the client calls this origin directly.
+#
+# `root` resolves through /opt/cotask/current, an atomically-swapped symlink;
+# Caddy follows it per request, so a release swap needs no reload.
+
+cotask.gumpw.com {
+	encode zstd gzip
+
+	root * /opt/cotask/current/web
+
+	# `handle` blocks are mutually exclusive, so /api/* is proxied before the
+	# SPA fallback can rewrite it to /index.html.
+	@api path /api/*
+	handle @api {
+		reverse_proxy localhost:8080
+	}
+
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output file /var/log/caddy/cotask.gumpw.com.log {
+			roll_size 50mb
+			roll_keep 5
+		}
+	}
+}

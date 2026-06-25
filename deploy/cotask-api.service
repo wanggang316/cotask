@@ -1,0 +1,25 @@
+[Unit]
+Description=cotask API (Go + SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/cotask/current
+EnvironmentFile=/opt/cotask/shared/.env
+ExecStart=/opt/cotask/current/bin/cotask-server
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cotask-api
+
+# The server traps SIGTERM/SIGINT and drains in-flight requests (10s budget).
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,110 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-vm
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PNPM_VERSION: "10.30.3"
+      NODE_VERSION: "22"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web bundle
+        # Same-origin in production: the SPA calls /api, which Caddy proxies to
+        # the Go server. Baking VITE_API_URL=/api avoids any cross-origin/CORS.
+        env:
+          VITE_API_URL: /api
+        run: pnpm --filter @cotask/web build
+
+      - name: Build server binary (static, linux/amd64)
+        # modernc.org/sqlite is pure Go, so CGO can stay off — the result is a
+        # single self-contained binary with no shared-library deps on the VM.
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/release/bin
+          cd server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" \
+            -o /tmp/release/bin/cotask-server ./cmd/cotask-server
+
+      - name: Assemble release bundle
+        run: |
+          set -euxo pipefail
+          BUNDLE=/tmp/release
+
+          # Static SPA — Caddy serves this directly.
+          cp -r apps/web/dist "$BUNDLE/web"
+
+          # Deployment templates — activate.sh re-syncs the systemd unit and the
+          # Caddy snippet from each release, so config drift flows through CI.
+          mkdir -p "$BUNDLE/deploy"
+          cp deploy/cotask-api.service "$BUNDLE/deploy/"
+          cp deploy/cotask.caddy       "$BUNDLE/deploy/"
+          cp deploy/activate.sh        "$BUNDLE/deploy/"
+
+          # Release sentinels for /api/health correlation and ops debugging.
+          echo "${{ github.sha }}" > "$BUNDLE/SHA"
+          date -u +%Y-%m-%dT%H:%M:%SZ > "$BUNDLE/BUILT_AT"
+
+          tar -czf release.tgz -C "$BUNDLE" .
+          du -h release.tgz
+
+      - name: Compute release name
+        id: meta
+        run: |
+          SHORT=$(git rev-parse --short HEAD)
+          TS=$(date -u +%Y%m%d-%H%M%S)
+          echo "release_name=${TS}-${SHORT}" >> "$GITHUB_OUTPUT"
+
+      - name: SCP release to VM
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host:     ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key:      ${{ secrets.DEPLOY_SSH_KEY }}
+          port:     ${{ secrets.DEPLOY_PORT || '22' }}
+          source:   release.tgz
+          target:   /tmp/
+
+      - name: Activate release on VM
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host:     ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key:      ${{ secrets.DEPLOY_SSH_KEY }}
+          port:     ${{ secrets.DEPLOY_PORT || '22' }}
+          command_timeout: 5m
+          script_stop: true
+          script: |
+            set -euo pipefail
+            bash /opt/cotask/bin/activate.sh /tmp/release.tgz "${{ steps.meta.outputs.release_name }}"

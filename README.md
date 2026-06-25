@@ -128,3 +128,12 @@ cd server && go test ./...     # store + httpapi integration tests
 pnpm --filter @cotask/web typecheck && pnpm --filter @cotask/web build
 cd apps/ios && xcodebuild -scheme Cotask -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```
+
+## Deployment
+
+Production runs on a single [nanops](https://github.com/wanggang316/nanops)-managed
+VM behind Caddy at **https://cotask.gumpw.com**. A push to `main` builds a
+release (one static Go binary + the Vite bundle), SCPs it to the VM, and an
+`activate.sh` script atomically swaps a `current` symlink. The full pipeline,
+VM layout, one-time setup, and rollback are documented in
+[`deploy/README.md`](deploy/README.md).

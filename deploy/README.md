@@ -1,0 +1,158 @@
+# cotask VM deployment
+
+Production runs on a single nanops-managed VM behind Caddy at
+**https://cotask.gumpw.com**. CI builds a release tarball (one static Go
+binary + the Vite bundle), SCPs it to the VM, and `activate.sh` atomically
+swaps a `current` symlink to the new release. The VM runs no build toolchain
+and holds no source — just the compiled binary and static files.
+
+The VM baseline (Caddy, ufw, the base `/etc/caddy/Caddyfile` that imports
+`conf.d/*.caddy`) is owned by [nanops](https://github.com/wanggang316/nanops).
+cotask only contributes:
+
+- `/opt/cotask/...` — release tree, shared env + database
+- `/etc/systemd/system/cotask-api.service`
+- `/etc/caddy/conf.d/cotask.caddy` — one site block, imported by the base Caddyfile
+
+## Architecture
+
+```
+GitHub main branch
+  └─push─▶ Actions (.github/workflows/deploy.yml)
+              ├─ pnpm build web   (VITE_API_URL=/api → same-origin SPA)
+              ├─ go build         (CGO off → static linux/amd64 binary)
+              ├─ tar release.tgz: bin/cotask-server + web/ + deploy/ templates
+              ├─ SCP release.tgz to VM:/tmp/
+              └─ SSH: bash /opt/cotask/bin/activate.sh /tmp/release.tgz <name>
+                       ├─ tar -xzf into /opt/cotask/releases/<name>/
+                       ├─ install systemd unit + Caddy snippet (if changed)
+                       ├─ ln -sfn releases/<name> /opt/cotask/current  (atomic)
+                       ├─ systemctl restart cotask-api
+                       ├─ systemctl reload caddy   (only if the snippet changed)
+                       ├─ curl /api/health
+                       └─ prune old releases (keep 5)
+```
+
+## VM layout
+
+```
+/opt/cotask/
+├── current            → releases/20260625-abc1234/   (atomic symlink)
+├── releases/
+│   ├── 20260625-abc1234/                            (current)
+│   │   ├── bin/cotask-server   static Go binary
+│   │   ├── web/                Vite static bundle
+│   │   ├── deploy/             systemd unit + Caddy snippet + activate.sh
+│   │   ├── SHA                 git sha of this build
+│   │   └── BUILT_AT            UTC timestamp
+│   └── 20260624-def5678/                            (previous; rollback target)
+├── bin/
+│   └── activate.sh    (installed by install.sh; runs on every deploy)
+└── shared/
+    ├── data/cotask.db (persistent SQLite + WAL)
+    └── .env           (secrets, persistent)
+```
+
+`shared/` is never touched by a deploy — the database and secrets survive every
+release. The symlink swap is atomic, so a deploy never leaves the VM half-installed.
+
+## One-time setup
+
+### 1. Generate a deploy SSH key (on your laptop)
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/cotask-deploy -N "" -C "github-actions cotask deploy"
+ssh-copy-id -i ~/.ssh/cotask-deploy.pub root@<VM_IP>
+```
+
+### 2. GitHub repo secrets
+
+Settings → Secrets and variables → Actions:
+
+| Secret           | Value                                              |
+|------------------|----------------------------------------------------|
+| `DEPLOY_HOST`    | the VM's public IP                                 |
+| `DEPLOY_USER`    | `root`                                             |
+| `DEPLOY_SSH_KEY` | full contents of `~/.ssh/cotask-deploy` (private)  |
+| `DEPLOY_PORT`    | `22` (optional)                                    |
+
+### 3. Bootstrap the VM (project dirs + unit, no app yet)
+
+Run *after* the nanops baseline is in place on the VM.
+
+```bash
+ssh root@<VM_IP>
+git clone <repo-url> /tmp/cotask-bootstrap
+bash /tmp/cotask-bootstrap/deploy/install.sh
+rm -rf /tmp/cotask-bootstrap
+```
+
+The installer creates `/opt/cotask/{releases,bin,shared/data}`, installs
+`activate.sh`, seeds `/opt/cotask/shared/.env` from the template, and enables
+(but does not start) `cotask-api` — there is no release yet.
+
+### 4. Fill in secrets
+
+```bash
+nano /opt/cotask/shared/.env       # set COTASK_JWT_SECRET
+openssl rand -hex 32               # generate one
+```
+
+### 5. Point DNS at the VM
+
+Add an A record for `cotask.gumpw.com` → the VM's IP. Caddy requests a
+Let's Encrypt certificate automatically the first time the domain is hit.
+
+### 6. First deploy
+
+Push to `main` (or Actions → "Build and Deploy" → "Run workflow"). On success,
+`https://cotask.gumpw.com` is live and shows the one-time "Set up cotask"
+registration screen (the first account claims the single-user instance).
+
+## Routine deploys
+
+Every push to `main` triggers the workflow. CI build → SCP → activate is
+~2-4 minutes; the VM portion (extract + swap + restart) is < 10 seconds.
+`shared/data/cotask.db` and `shared/.env` are never touched.
+
+## Rollback
+
+```bash
+ssh root@<VM_IP>
+cd /opt/cotask/releases
+PREV=$(ls -1dt */ | sed -n '2p' | tr -d /)
+ln -sfn "/opt/cotask/releases/$PREV" /opt/cotask/current
+systemctl restart cotask-api
+```
+
+Takes < 5 seconds. Up to 5 prior releases are retained.
+
+## Operations cheatsheet
+
+```bash
+# Tail logs
+journalctl -u cotask-api -f
+tail -f /var/log/caddy/cotask.gumpw.com.log
+
+# Restart (re-reads .env)
+systemctl restart cotask-api
+
+# Current release
+readlink /opt/cotask/current
+cat "$(readlink /opt/cotask/current)/SHA"
+cat "$(readlink /opt/cotask/current)/BUILT_AT"
+
+# Validate + reload Caddy after manual edits
+caddy validate --config /etc/caddy/Caddyfile
+systemctl reload caddy
+
+# Back up the DB (point-in-time snapshot)
+sqlite3 /opt/cotask/shared/data/cotask.db \
+  ".backup /opt/cotask/shared/data/backup-$(date +%Y%m%d-%H%M).db"
+```
+
+## VM sizing
+
+The VM only runs a single static Go binary plus Caddy serving static files —
+SQLite keeps everything in-process. A 512 MB VM is comfortable; 1 GB leaves
+ample headroom.
