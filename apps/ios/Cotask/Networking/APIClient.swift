@@ -1,0 +1,318 @@
+import Foundation
+
+/// Default backend base URL. The iOS simulator can reach the host's localhost
+/// directly, so this works for local development against the Go server.
+let apiBaseURL = "http://localhost:8080/api"
+
+/// Typed transport / API errors surfaced to the UI.
+enum APIError: Error, LocalizedError, Equatable {
+    case invalidURL
+    case network(String)
+    case decoding(String)
+    case unauthorized           // 401 — caller should log out
+    case forbidden(String)      // 403
+    case server(Int, String)    // any other non-2xx with server message
+    case unknown
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "Invalid URL."
+        case .network(let m): return m
+        case .decoding(let m): return "Failed to read server response. \(m)"
+        case .unauthorized: return "Your session expired. Please sign in again."
+        case .forbidden(let m): return m
+        case .server(_, let m): return m
+        case .unknown: return "Something went wrong."
+        }
+    }
+}
+
+/// Server error envelope: `{ "error": string }`.
+private struct ErrorEnvelope: Decodable { let error: String }
+
+/// Centralized async networking against the cotask REST API.
+///
+/// The client is an `actor` so the auth token is mutated and read in a
+/// data-race-free way. It throws `APIError`; on a 401 it surfaces
+/// `.unauthorized` and clears the stored token so the auth gate can react.
+actor APIClient {
+    static let shared = APIClient()
+
+    private let baseURL: String
+    private let session: URLSession
+    private var token: String?
+
+    private let decoder: JSONDecoder = {
+        // All timestamps are decoded as String in the models, so no date
+        // strategy is required here. Keys already match the JSON exactly.
+        JSONDecoder()
+    }()
+
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        return e
+    }()
+
+    init(baseURL: String = apiBaseURL, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.session = session
+        self.token = TokenStore.load()
+    }
+
+    // MARK: - Token management
+
+    func setToken(_ token: String?) {
+        self.token = token
+        if let token {
+            TokenStore.save(token)
+        } else {
+            TokenStore.clear()
+        }
+    }
+
+    var hasToken: Bool { token != nil }
+
+    // MARK: - Request building
+
+    private enum Method: String { case GET, POST, PATCH, DELETE }
+
+    private func makeRequest(
+        _ method: Method,
+        _ path: String,
+        query: [URLQueryItem]? = nil,
+        body: Data? = nil
+    ) throws -> URLRequest {
+        guard var components = URLComponents(string: baseURL + path) else {
+            throw APIError.invalidURL
+        }
+        if let query, !query.isEmpty { components.queryItems = query }
+        guard let url = components.url else { throw APIError.invalidURL }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method.rawValue
+        request.timeoutInterval = 30
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    /// Performs the request, validates the status code and returns the body data.
+    private func perform(_ request: URLRequest) async throws -> Data {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
+
+        switch http.statusCode {
+        case 200...299:
+            return data
+        case 401:
+            // Clear token so the auth gate routes back to login.
+            self.token = nil
+            TokenStore.clear()
+            throw APIError.unauthorized
+        case 403:
+            throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
+        default:
+            throw APIError.server(http.statusCode, serverMessage(data) ?? "Request failed (\(http.statusCode)).")
+        }
+    }
+
+    private func serverMessage(_ data: Data) -> String? {
+        (try? decoder.decode(ErrorEnvelope.self, from: data))?.error
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw APIError.decoding(String(describing: error))
+        }
+    }
+
+    private func send<T: Decodable>(
+        _ method: Method,
+        _ path: String,
+        query: [URLQueryItem]? = nil,
+        body: Encodable? = nil,
+        as type: T.Type
+    ) async throws -> T {
+        let data = try await perform(makeRequest(method, path, query: query, body: encode(body)))
+        return try decode(T.self, from: data)
+    }
+
+    private func sendNoContent(
+        _ method: Method,
+        _ path: String,
+        body: Encodable? = nil
+    ) async throws {
+        _ = try await perform(makeRequest(method, path, body: encode(body)))
+    }
+
+    private func encode(_ body: Encodable?) -> Data? {
+        guard let body else { return nil }
+        return try? encoder.encode(AnyEncodable(body))
+    }
+
+    // MARK: - Health & auth
+
+    func health() async throws {
+        _ = try await perform(makeRequest(.GET, "/health"))
+    }
+
+    func authStatus() async throws -> AuthStatus {
+        try await send(.GET, "/auth/status", as: AuthStatus.self)
+    }
+
+    func register(email: String, password: String, name: String) async throws -> AuthResponse {
+        let body = RegisterRequest(email: email, password: password, name: name)
+        let resp = try await send(.POST, "/auth/register", body: body, as: AuthResponse.self)
+        setToken(resp.token)
+        return resp
+    }
+
+    func login(email: String, password: String) async throws -> AuthResponse {
+        let body = LoginRequest(email: email, password: password)
+        let resp = try await send(.POST, "/auth/login", body: body, as: AuthResponse.self)
+        setToken(resp.token)
+        return resp
+    }
+
+    func me() async throws -> User {
+        try await send(.GET, "/auth/me", as: User.self)
+    }
+
+    func users() async throws -> [User] {
+        try await send(.GET, "/users", as: [User].self)
+    }
+
+    // MARK: - Projects
+
+    func projects(includeArchived: Bool = true) async throws -> [Project] {
+        let query = includeArchived ? [URLQueryItem(name: "includeArchived", value: "true")] : nil
+        return try await send(.GET, "/projects", query: query, as: [Project].self)
+    }
+
+    func createProject(_ req: ProjectCreateRequest) async throws -> Project {
+        try await send(.POST, "/projects", body: req, as: Project.self)
+    }
+
+    func deleteProject(id: String) async throws {
+        try await sendNoContent(.DELETE, "/projects/\(id)")
+    }
+
+    func updateProject(id: String, fields: [String: AnyEncodable]) async throws -> Project {
+        let data = try await perform(
+            makeRequest(.PATCH, "/projects/\(id)", body: try? encoder.encode(fields))
+        )
+        return try decode(Project.self, from: data)
+    }
+
+    // MARK: - Tasks
+
+    func tasks(filter: TaskQuery) async throws -> [Task] {
+        try await send(.GET, "/tasks", query: filter.queryItems, as: [Task].self)
+    }
+
+    func task(id: String) async throws -> Task {
+        try await send(.GET, "/tasks/\(id)", as: Task.self)
+    }
+
+    func createTask(_ req: TaskCreateRequest) async throws -> Task {
+        try await send(.POST, "/tasks", body: req, as: Task.self)
+    }
+
+    /// PATCH a task with a presence map. Only included keys are updated.
+    func updateTask(id: String, fields: [String: AnyEncodable]) async throws -> Task {
+        let body = try encoder.encode(fields)
+        let data = try await perform(makeRequest(.PATCH, "/tasks/\(id)", body: body))
+        return try decode(Task.self, from: data)
+    }
+
+    func deleteTask(id: String) async throws {
+        try await sendNoContent(.DELETE, "/tasks/\(id)")
+    }
+
+    // MARK: - Labels
+
+    func labels() async throws -> [Label] {
+        try await send(.GET, "/labels", as: [Label].self)
+    }
+}
+
+// MARK: - Task query
+
+/// Strongly typed wrapper over the GET /tasks filter query string.
+struct TaskQuery: Equatable {
+    var status: TaskStatus?
+    var priority: Priority?
+    var projectId: String?
+    var noProject: Bool = false
+    var search: String = ""
+    var sortBy: SortBy = .updated
+    var sortDir: SortDir = .desc
+
+    enum SortBy: String, CaseIterable, Identifiable {
+        case updated = "updatedAt"
+        case created = "createdAt"
+        case priority
+        case status
+        case title
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .updated: return "Updated"
+            case .created: return "Created"
+            case .priority: return "Priority"
+            case .status: return "Status"
+            case .title: return "Title"
+            }
+        }
+    }
+
+    enum SortDir: String, CaseIterable, Identifiable {
+        case asc, desc
+        var id: String { rawValue }
+        var title: String { self == .asc ? "Ascending" : "Descending" }
+    }
+
+    var queryItems: [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if let status { items.append(URLQueryItem(name: "status", value: status.rawValue)) }
+        if let priority { items.append(URLQueryItem(name: "priority", value: String(priority.rawValue))) }
+        if noProject {
+            items.append(URLQueryItem(name: "noProject", value: "true"))
+        } else if let projectId {
+            items.append(URLQueryItem(name: "projectId", value: projectId))
+        }
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { items.append(URLQueryItem(name: "search", value: trimmed)) }
+        items.append(URLQueryItem(name: "sortBy", value: sortBy.rawValue))
+        items.append(URLQueryItem(name: "sortDir", value: sortDir.rawValue))
+        return items
+    }
+}
+
+// MARK: - Type-erased Encodable
+
+/// Wraps a heterogeneous Encodable so dictionaries of mixed values and
+/// arbitrary request bodies can be JSON-encoded uniformly.
+struct AnyEncodable: Encodable {
+    private let encodeFunc: (Encoder) throws -> Void
+    init(_ wrapped: Encodable) {
+        self.encodeFunc = wrapped.encode
+    }
+    func encode(to encoder: Encoder) throws {
+        try encodeFunc(encoder)
+    }
+}

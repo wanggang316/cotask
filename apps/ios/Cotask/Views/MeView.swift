@@ -1,0 +1,128 @@
+import SwiftUI
+
+/// Account screen: shows the signed-in user, a few workspace stats, and logout.
+struct MeView: View {
+    @Environment(AppStore.self) private var store
+    let user: User
+
+    private var data: TaskStore { store.data }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 20) {
+                        profileHeader
+                        statsGrid
+                        VStack(spacing: 0) {
+                            infoRow(icon: "envelope", label: "Email", value: user.email)
+                            Divider().overlay(Theme.border).padding(.leading, 44)
+                            infoRow(icon: "calendar", label: "Joined",
+                                    value: DateFormatting.shortDate(from: user.createdAt) ?? "—")
+                            Divider().overlay(Theme.border).padding(.leading, 44)
+                            infoRow(icon: "link", label: "Backend", value: apiBaseURL)
+                        }
+                        .panel()
+
+                        Button(role: .destructive) {
+                            _Concurrency.Task { await store.logout() }
+                        } label: {
+                            HStack {
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                Text("Sign out")
+                            }
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Theme.panel)
+                            .foregroundStyle(Theme.warmAccent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("Me")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbarBackground(Theme.surface, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+        }
+    }
+
+    private var profileHeader: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Theme.accent.opacity(0.2)).frame(width: 76, height: 76)
+                Text(initials)
+                    .font(.title.bold())
+                    .foregroundStyle(Theme.accent)
+            }
+            Text(user.name.isEmpty ? user.email : user.name)
+                .font(.title2.bold())
+                .foregroundStyle(Theme.textPrimary)
+            Text(user.email)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.top, 8)
+    }
+
+    private var statsGrid: some View {
+        HStack(spacing: 12) {
+            statCard(title: "Issues", value: "\(data.tasks.count)", icon: "tray.full")
+            statCard(title: "Open", value: "\(openCount)", icon: "circle")
+            statCard(title: "Projects", value: "\(data.projects.filter { !$0.isArchived }.count)", icon: "folder")
+        }
+    }
+
+    private func statCard(title: String, value: String, icon: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 18))
+                .foregroundStyle(Theme.accent)
+            Text(value)
+                .font(.title3.bold())
+                .foregroundStyle(Theme.textPrimary)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .panel()
+    }
+
+    private func infoRow(icon: String, label: String, value: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 20)
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+            Spacer()
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+    }
+
+    private var openCount: Int {
+        data.tasks.filter { !$0.status.isTerminal }.count
+    }
+
+    private var initials: String {
+        let source = user.name.isEmpty ? user.email : user.name
+        let parts = source.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+        }
+        return String(source.prefix(2)).uppercased()
+    }
+}

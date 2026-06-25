@@ -1,0 +1,243 @@
+import Foundation
+
+// MARK: - Enums
+
+/// Linear-style workflow state. Raw values mirror the backend JSON contract.
+enum TaskStatus: String, Codable, CaseIterable, Identifiable, Hashable {
+    case backlog
+    case todo
+    case inProgress = "in_progress"
+    case done
+    case canceled
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .backlog: return "Backlog"
+        case .todo: return "Todo"
+        case .inProgress: return "In Progress"
+        case .done: return "Done"
+        case .canceled: return "Canceled"
+        }
+    }
+
+    /// SF Symbol used in lists/detail to represent the status.
+    var symbolName: String {
+        switch self {
+        case .backlog: return "circle.dashed"
+        case .todo: return "circle"
+        case .inProgress: return "circle.bottomhalf.filled"
+        case .done: return "checkmark.circle.fill"
+        case .canceled: return "xmark.circle"
+        }
+    }
+
+    var isTerminal: Bool { self == .done || self == .canceled }
+}
+
+/// Priority follows Linear's 0..4 scale.
+enum Priority: Int, Codable, CaseIterable, Identifiable, Hashable {
+    case none = 0
+    case low = 1
+    case medium = 2
+    case high = 3
+    case urgent = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return "No priority"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .urgent: return "Urgent"
+        }
+    }
+
+    /// SF Symbol used to represent the priority level.
+    var symbolName: String {
+        switch self {
+        case .none: return "minus"
+        case .low: return "cellularbars"
+        case .medium: return "cellularbars"
+        case .high: return "cellularbars"
+        case .urgent: return "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+enum ProjectStatus: String, Codable, Hashable {
+    case active
+    case archived
+}
+
+// MARK: - Domain types
+
+struct User: Codable, Identifiable, Hashable {
+    let id: String
+    let email: String
+    let name: String
+    let createdAt: String
+    let updatedAt: String
+}
+
+struct Project: Codable, Identifiable, Hashable {
+    let id: String
+    let key: String
+    let name: String
+    let description: String
+    let color: String
+    let icon: String
+    let status: ProjectStatus
+    let taskCounter: Int
+    let position: Double
+    let createdAt: String
+    let updatedAt: String
+
+    var isArchived: Bool { status == .archived }
+}
+
+struct Label: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let color: String
+    let createdAt: String
+}
+
+struct Task: Codable, Identifiable, Hashable {
+    let id: String
+    let number: Int
+    let identifier: String
+    let title: String
+    let description: String
+    let status: TaskStatus
+    let priority: Priority
+    let projectId: String?
+    let assigneeId: String?
+    let estimate: Int?
+    let dueDate: String?
+    let position: Double
+    let labels: [Label]
+    let createdAt: String
+    let updatedAt: String
+    let completedAt: String?
+
+    /// Status decoded defensively: unknown raw values fall back to `.backlog`
+    /// so a new backend status never crashes the client.
+    enum CodingKeys: String, CodingKey {
+        case id, number, identifier, title, description, status, priority
+        case projectId, assigneeId, estimate, dueDate, position, labels
+        case createdAt, updatedAt, completedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        number = try c.decode(Int.self, forKey: .number)
+        identifier = try c.decode(String.self, forKey: .identifier)
+        title = try c.decode(String.self, forKey: .title)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        status = (try? c.decode(TaskStatus.self, forKey: .status)) ?? .backlog
+        priority = (try? c.decode(Priority.self, forKey: .priority)) ?? .none
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
+        assigneeId = try c.decodeIfPresent(String.self, forKey: .assigneeId)
+        estimate = try c.decodeIfPresent(Int.self, forKey: .estimate)
+        dueDate = try c.decodeIfPresent(String.self, forKey: .dueDate)
+        position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
+        labels = try c.decodeIfPresent([Label].self, forKey: .labels) ?? []
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)
+    }
+}
+
+// MARK: - Auth payloads
+
+struct AuthResponse: Codable {
+    let token: String
+    let user: User
+}
+
+struct AuthStatus: Codable {
+    let initialized: Bool
+}
+
+// MARK: - Request payloads
+
+struct RegisterRequest: Encodable {
+    let email: String
+    let password: String
+    let name: String
+}
+
+struct LoginRequest: Encodable {
+    let email: String
+    let password: String
+}
+
+struct TaskCreateRequest: Encodable {
+    var title: String
+    var description: String
+    var status: String
+    var priority: Int
+    var projectId: String?
+    var assigneeId: String?
+    var estimate: Int?
+    var dueDate: String?
+    var labelIds: [String]
+}
+
+struct ProjectCreateRequest: Encodable {
+    var key: String
+    var name: String
+    var description: String
+    var color: String
+    var icon: String
+}
+
+// MARK: - Helpers
+
+extension Task {
+    /// A short, human friendly due-date string from the RFC3339 timestamp.
+    var dueDateDisplay: String? {
+        guard let dueDate else { return nil }
+        return DateFormatting.shortDate(from: dueDate)
+    }
+
+    var createdAtDisplay: String { DateFormatting.shortDate(from: createdAt) ?? createdAt }
+    var updatedAtDisplay: String { DateFormatting.shortDate(from: updatedAt) ?? updatedAt }
+}
+
+/// Best-effort RFC3339 parsing used only for display; the wire format stays a String.
+enum DateFormatting {
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let display: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        f.locale = Locale.current
+        return f
+    }()
+
+    static func date(from string: String) -> Date? {
+        isoFractional.date(from: string) ?? iso.date(from: string)
+    }
+
+    static func shortDate(from string: String) -> String? {
+        guard let d = date(from: string) else { return nil }
+        return display.string(from: d)
+    }
+}
