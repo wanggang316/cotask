@@ -1,0 +1,41 @@
+packages:
+  - "apps/web"
+  - "packages/*"
+
+catalog:
+  # Core React
+  react: "^19.2.0"
+  react-dom: "^19.2.0"
+  "@types/react": "^19.2.0"
+  "@types/react-dom": "^19.2.0"
+
+  # TypeScript & Node
+  typescript: "^5.9.3"
+  "@types/node": "^22.10.0"
+
+  # Build
+  vite: "^6.0.7"
+  "@vitejs/plugin-react": "^4.3.4"
+
+  # Data layer
+  "@tanstack/react-query": "^5.62.0"
+  zustand: "^5.0.2"
+  zod: "^3.24.1"
+
+  # Routing
+  react-router-dom: "^7.1.1"
+
+  # Styling
+  tailwindcss: "^4.0.0"
+  "@tailwindcss/vite": "^4.0.0"
+  clsx: "^2.1.1"
+  tailwind-merge: "^2.6.0"
+  class-variance-authority: "^0.7.1"
+
+  # Icons
+  lucide-react: "^0.469.0"
+
+  # Drag and drop (kanban)
+  "@dnd-kit/core": "^6.3.1"
+  "@dnd-kit/sortable": "^10.0.0"
+  "@dnd-kit/utilities": "^3.2.2"
