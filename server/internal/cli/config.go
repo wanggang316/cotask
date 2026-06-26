@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 )
 
-// Config is the persisted CLI configuration. It is stored as JSON at
-// $HOME/.config/cotask/config.json (resolved via os.UserConfigDir).
+// Config is the persisted CLI configuration. It is stored as JSON under
+// os.UserConfigDir()/cotask/config.json — i.e. $XDG_CONFIG_HOME (or ~/.config)
+// on Linux and ~/Library/Application Support on macOS.
 type Config struct {
 	APIURL string `json:"apiUrl"`
 	Token  string `json:"token"`
