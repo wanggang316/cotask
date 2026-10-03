@@ -71,6 +71,7 @@ jobs:
           cp deploy/cotask-api.service "$BUNDLE/deploy/"
           cp deploy/cotask.caddy       "$BUNDLE/deploy/"
           cp deploy/activate.sh        "$BUNDLE/deploy/"
+          cp deploy/healthcheck        "$BUNDLE/deploy/"
 
           # Release sentinels for /api/health correlation and ops debugging.
           echo "${{ github.sha }}" > "$BUNDLE/SHA"

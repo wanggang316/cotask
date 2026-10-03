@@ -1,0 +1,4 @@
+# nanops-monitor health probes: <name> <url> [<expected-status>]
+# Read on the VM from /opt/cotask/current/deploy/healthcheck. Expected status defaults to 200.
+api         http://127.0.0.1:8080/api/health
+api-public  https://cotask.gumpw.com/api/health
