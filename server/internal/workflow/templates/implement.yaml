@@ -1,0 +1,28 @@
+# implement: an implementer builds the task in its workspace and delivers a
+# handoff.
+#
+# done     the task moves to In Review, where review-loop starts
+# blocked  the run needs attention
+name: implement
+description: Hand the task to an implementer until it is ready for review
+on:
+  states: [Todo, In Progress]
+roles:
+  implementer:
+    max_attempts: 3
+steps:
+  - transition:
+      state: In Progress
+  - id: work
+    launch: implementer
+    prompt_file: prompts/implement.md
+    resume_prompt_file: prompts/resume.md
+    expect:
+      delivery: handoff
+      sections: ["## Changes", "## Verification", "## Open questions"]
+      verdicts: [done, blocked]
+  - if: steps.work.outcome == 'done'
+    transition:
+      state: In Review
+  - if: steps.work.outcome == 'blocked'
+    attention: The implementer is blocked. Read the handoff in the room.

@@ -1,0 +1,9 @@
+# teardown: when a task with a task context reaches an end state, stop its
+# agents and remove its workspace.
+name: teardown
+description: Clean the workspace of a task that is done or canceled
+on:
+  states: [Done, Canceled]
+  tracked: true
+steps:
+  - close: cleanup

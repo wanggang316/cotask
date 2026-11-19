@@ -1,0 +1,42 @@
+# merge: a merger lands the pull request of the task's branch. The person who
+# moved the task to Merging approved the change; the merger does not judge it
+# and does not change code.
+#
+# merged    the task moves to Done and the workspace is cleaned
+# returned  the change needs work: the task moves back to In Progress
+# blocked   a person must act: the run needs attention
+name: merge
+description: Land the pull request of the task after a person approved it
+on:
+  states: [Merging]
+  tracked: true
+roles:
+  merger:
+    max_attempts: 2
+steps:
+  - id: land
+    launch: merger
+    prompt_file: prompts/merge.md
+    resume_prompt_file: prompts/merge-resume.md
+    timeout-minutes: 90
+    expect:
+      delivery: land
+      sections: ["## Merge"]
+      verdicts: [merged, returned, blocked]
+  - if: steps.land.outcome == 'merged'
+    transition:
+      state: Done
+  - if: steps.land.outcome == 'merged'
+    close: cleanup
+  - if: steps.land.outcome == 'returned'
+    note: |
+      ## Merge note
+
+      The merge was returned. The reason is in the last land delivery in the room.
+      Merge origin/${{ workspace.base ?? 'main' }} into the branch if necessary, resolve the
+      conflicts or repair the failed checks, verify again, push, then deliver again.
+  - if: steps.land.outcome == 'returned'
+    transition:
+      state: In Progress
+  - if: steps.land.outcome == 'blocked'
+    attention: The pull request cannot land without a person. Read the land delivery in the room.

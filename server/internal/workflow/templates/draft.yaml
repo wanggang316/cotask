@@ -1,0 +1,34 @@
+# draft: a dispatcher discusses the task with a person in the room and writes
+# the spec into the task description. The run waits for the first message, so
+# a task that nobody discusses costs no agent turn.
+#
+# The loop ends when a person moves the task out of Backlog (for example to
+# Todo, where implement starts). That interrupts this run.
+name: draft
+description: Discuss the task with a dispatcher until the spec is ready
+on:
+  states: [Backlog]
+roles:
+  dispatcher:
+    max_attempts: 2
+steps:
+  - id: first
+    input: Describe what you need. The dispatcher asks questions and writes the spec.
+  - id: open
+    launch: dispatcher
+    prompt_file: prompts/draft.md
+    resume_prompt_file: prompts/draft-resume.md
+    expect:
+      delivery: reply
+      verdicts: [question, spec]
+  - while: "true"
+    max-iterations: 50
+    steps:
+      - id: answer
+        input: ""
+      - id: follow
+        message: dispatcher
+        prompt_file: prompts/draft-follow.md
+        expect:
+          delivery: reply
+          verdicts: [question, spec]
