@@ -45,6 +45,7 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
+	Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -148,7 +149,7 @@ scanLoop:
 
 	// We have what we need; stop the process and reap it.
 	_ = stdin.Close()
-	_ = cmd.Process.Kill()
+	_ = KillGroup(cmd)
 	_ = cmd.Wait()
 
 	if !haveResult {

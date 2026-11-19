@@ -19,6 +19,10 @@ Each task has a room. A workflow engine in the server drives the room from the s
 
 The engine has no SQL and no HTTP. It reads and writes through one port, `engine.Tx`, inside one transaction for each reconcile.
 
+## Status
+
+Phases 1 to 5 are done. Phase 6 is open.
+
 ## Phases
 
 1. **Definition.** Types, YAML import with stable step ids, validation, expressions with `expr-lang/expr`, embedded templates (`draft`, `implement`, `review-loop`, `merge`, `teardown`).
@@ -26,7 +30,14 @@ The engine has no SQL and no HTTP. It reads and writes through one port, `engine
 3. **Persistence and jobs.** Migration for states, workflows, runs, contexts, room events, job columns. Daemon executes the three job kinds. `cotask deliver`.
 4. **API.** Project states, workflows, project bindings, room (events, message, resolve, stream). Task state changes call the engine. A sweep runs at an interval.
 5. **Web.** Board columns from project states, room status on cards, room panel, workflow page.
-6. **Later.** Graphical editor, `parallel` step kind, external trackers, rename of `agent_tasks` to `jobs`.
+6. **Later.**
+   - Graphical editor for the step tree. The page shows the tree today; a new workflow is written as YAML.
+   - `parallel` step kind. The run state already holds a set of cursors.
+   - Editors for states (rename, order, delete) and for prompts in the app. The API exists.
+   - Rename of the table `agent_tasks` to `jobs`, and a daemon that runs more than one job for a runtime: a workspace or exec job waits today while a turn of the same runtime runs.
+   - A live stream for the detail of a turn. The app reads it again every two seconds today.
+   - States and rooms in the iOS app and the CLI. They show and set the category today.
+   - External trackers (Linear, GitHub) as sync adapters.
 
 ## Differences from agent-workflow
 

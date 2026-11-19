@@ -4,6 +4,11 @@ A Linear-style task manager — **Web + iOS + CLI** on one Go + SQLite backend.
 Tasks with rich status/priority/labels, projects, list & board (kanban) views
 with filtering, and single-user JWT auth.
 
+Each task of a project has a **room**. A workflow engine in the server starts
+coding agents (claude, codex, ...) when a task enters a state, and the room
+shows what they did and where a person must decide. See
+[`docs/workflows.md`](docs/workflows.md).
+
 > Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
 > architecture. Theme: Linear-primary (dark, compact, purple accent) with
 > Anthropic warm accents.
@@ -18,7 +23,10 @@ cotask/  (pnpm + turbo monorepo)
 │   ├── internal/
 │   │   ├── models/         domain types (the API contract source of truth)
 │   │   ├── db/             SQLite connection + embedded migrations (modernc, no CGO)
-│   │   ├── store/          repository layer (users, projects, tasks, labels)
+│   │   ├── workflow/       workflow definitions: YAML import, validation, expressions, templates
+│   │   ├── engine/         runs workflows on tasks; no SQL, one port to the store
+│   │   ├── store/          repository layer (users, projects, tasks, labels, states, workflows, rooms)
+│   │   ├── daemon/         local agent daemon: runs agent turns, shell steps and git worktrees
 │   │   ├── auth/           bcrypt + JWT (HS256)
 │   │   ├── httpapi/        chi router, middleware, JSON handlers
 │   │   ├── config/         env-based config
@@ -46,11 +54,19 @@ mirror it.
 ## Data model
 
 - **Task**: `identifier` (e.g. `ENG-12`), title, description, `status`
-  (backlog · todo · in_progress · done · canceled), `priority` (0–4:
+  (backlog · todo · in_progress · done · canceled — the category of its
+  state), `stateId` (the state in its project), `roomStatus`
+  (idle · working · needs_input · error · done), `priority` (0–4:
   none/low/medium/high/urgent), project, assignee, labels, estimate, due date,
   `position` (fractional ordering for the board), timestamps, `completedAt`.
 - **Project**: `key` (e.g. `ENG`), name, color, status (active/archived),
   per-project task counter that drives task identifiers.
+- **State**: each project owns an ordered list of states; each state has one
+  of the five status values as its category.
+- **Workflow**: a versioned step tree that triggers on states; a project
+  enables workflows and binds each role to an agent.
+- **Room**: the timeline of one task — messages, deliveries, state changes —
+  and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.
 - **User**: single-user bootstrap (first registration claims the instance).
 
@@ -119,17 +135,32 @@ GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
 GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
 POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
 GET    /labels                 POST /labels      DELETE /labels/{id}
+
+GET    /projects/{id}/states   POST /projects/{id}/states
+GET    /states                 PATCH /states/{id}   DELETE /states/{id}
+GET    /workflows              POST /workflows      POST /workflows/validate
+GET    /workflows/{id}         POST /workflows/{id} (new version)   DELETE /workflows/{id}
+GET    /projects/{id}/workflows
+POST   /projects/{id}/workflows/{wid}                (enable, bind roles, set inputs)
+DELETE /projects/{id}/workflows/{wid}
+POST   /projects/{id}/workflows/install-templates
+GET    /projects/{id}/repos    POST /projects/{id}/repos
+GET    /tasks/{id}/room        GET /tasks/{id}/room/events?after=
+POST   /tasks/{id}/room/messages   POST /tasks/{id}/room/resolve
+GET    /tasks/{id}/room/stream (SSE)
+POST   /deliver                (bearer = the turn token of an agent turn)
 ```
 
 ## Design docs
 
+- [`docs/workflows.md`](docs/workflows.md) — how to set up a project, use a room and write a workflow.
 - [`docs/glossary.md`](docs/glossary.md) — the terms of the domain: task, state, room, workflow, run, job.
 - [`docs/adrs/`](docs/adrs/) — the decisions behind the room and the workflow engine.
 
 ## Tests
 
 ```bash
-cd server && go test ./...     # store + httpapi integration tests
+cd server && go test ./...     # workflow, engine, and httpapi integration tests
 pnpm --filter @cotask/web typecheck && pnpm --filter @cotask/web build
 cd apps/ios && xcodebuild -scheme Cotask -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```

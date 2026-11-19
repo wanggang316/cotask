@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gump/cotask/server/internal/daemon/agent"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -84,6 +85,7 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 		cmd.Dir = t.WorkDir
 	}
 	cmd.Env = d.jobEnv(t.Env, "STEP_OUT="+out.Name())
+	agent.Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()

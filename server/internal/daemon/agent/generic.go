@@ -32,6 +32,7 @@ func (b *genericBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
+	Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
