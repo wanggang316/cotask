@@ -36,7 +36,7 @@ Phases 1 to 5 are done. Phase 6 is open.
    - Rename of the table `agent_tasks` to `jobs`.
    - More of the agent management of multica: skills, MCP servers, model discovery, runtime deletion. See ADR 0007 for what is done.
    - A live stream for the detail of a turn. The app reads it again every two seconds today.
-   - States and rooms in the iOS app. It shows and sets the category today. The CLI has `task move` and `room`.
+   - Rooms in the iOS app. It shows the state name and the room status of a task, and sets the category. The CLI has `task move` and `room`.
    - External trackers (Linear, GitHub) as sync adapters.
 
 ## Differences from agent-workflow

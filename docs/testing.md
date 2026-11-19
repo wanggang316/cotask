@@ -66,9 +66,10 @@ The flows below were run by hand on 2026-11-20 with Claude Code 2.1.327 as imple
 | Draft in Backlog | The dispatcher asked one question, then saved a spec with five acceptance criteria into the task |
 | Merge of a branch that conflicts | The merger returned the task; the implementer resolved the conflict in its session; the review ran again; pull request 2 merged |
 | Review with a finding | The reviewer asked for one fix; the implementer fixed it in its session; the second review was clean after one round |
-| Stop a running turn | The agent process ended within a second; "Try again" continued the work |
+| Stop a running turn | The agent process and its children ended; "Try again" continued the work |
 | Daemon restart during a turn | The lost turn failed and ran again as a second attempt; the task reached the gate |
 | Two merges at the same time | One merged; the other was returned, fixed, reviewed again and merged |
+| `scripts/e2e-real.sh` | One task from Todo to Done, with pull request 5 |
 
 ## Environment variables for tests
 

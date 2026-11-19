@@ -106,13 +106,35 @@ struct Label: Codable, Identifiable, Hashable {
     let createdAt: String
 }
 
+/// The status of a task's room: whether agents work on it, and whether it
+/// waits for a person. The server derives it.
+enum RoomStatus: String, Codable, Hashable {
+    case idle, working, needsInput = "needs_input", error, done
+
+    var title: String {
+        switch self {
+        case .idle: return "Idle"
+        case .working: return "Working"
+        case .needsInput: return "Needs input"
+        case .error: return "Error"
+        case .done: return "Done"
+        }
+    }
+}
+
 struct Task: Codable, Identifiable, Hashable {
     let id: String
     let number: Int
     let identifier: String
     let title: String
     let description: String
+    /// The category of the task's state.
     let status: TaskStatus
+    /// The name of the state in the task's project; empty without a project.
+    let state: String
+    /// What a person must know about the task's room.
+    let roomStatus: RoomStatus
+    let roomDetail: String
     let priority: Priority
     let projectId: String?
     let assigneeId: String?
@@ -128,6 +150,7 @@ struct Task: Codable, Identifiable, Hashable {
     /// so a new backend status never crashes the client.
     enum CodingKeys: String, CodingKey {
         case id, number, identifier, title, description, status, priority
+        case state, roomStatus, roomDetail
         case projectId, assigneeId, estimate, dueDate, position, labels
         case createdAt, updatedAt, completedAt
     }
@@ -140,6 +163,10 @@ struct Task: Codable, Identifiable, Hashable {
         title = try c.decode(String.self, forKey: .title)
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         status = (try? c.decode(TaskStatus.self, forKey: .status)) ?? .backlog
+        // Absent on an older server; unknown values fall back to idle.
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
+        roomStatus = (try? c.decode(RoomStatus.self, forKey: .roomStatus)) ?? .idle
+        roomDetail = (try? c.decodeIfPresent(String.self, forKey: .roomDetail)) ?? ""
         priority = (try? c.decode(Priority.self, forKey: .priority)) ?? .none
         projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
         assigneeId = try c.decodeIfPresent(String.self, forKey: .assigneeId)
