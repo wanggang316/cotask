@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Room, RoomResolveAction, Task } from "@cotask/core";
+import type { ProjectState, Room, RoomResolveAction, Task } from "@cotask/core";
 import { Button } from "@/components/ui/Button";
 import { useResolveRoom } from "@/hooks/roomQueries";
 
@@ -8,13 +8,24 @@ const ACTION_LABEL: Record<string, string> = {
   accept: "Accept",
   skip: "Skip step",
   cancel: "Cancel run",
+  restart: "Run again",
 };
 
 /**
  * The decision that waits for the person, if there is one: a run that needs
  * attention, a run that ended without moving the task, or a gate.
  */
-export function RoomDecision({ room, task }: { room: Room; task: Task }) {
+export function RoomDecision({
+  room,
+  task,
+  states,
+  onMove,
+}: {
+  room: Room;
+  task: Task;
+  states: ProjectState[];
+  onMove: (state: ProjectState) => void;
+}) {
   const resolve = useResolveRoom(room.taskId);
   const attention = room.run?.attention ?? null;
   const [verdict, setVerdict] = useState("");
@@ -78,12 +89,24 @@ export function RoomDecision({ room, task }: { room: Room; task: Task }) {
   }
 
   if (room.status === "needs_input" && !room.run) {
+    // A gate. The usual decision is to let the issue continue to the state
+    // that follows; any other state is in the state menu of the header.
+    const index = states.findIndex((s) => s.id === task.stateId);
+    const next = index >= 0 ? states[index + 1] : undefined;
     return (
       <Card
         title={`Waits for you in ${task.state}`}
-        text="No workflow starts in this state. Move the issue with the state menu above when you have decided."
+        text="No workflow starts in this state. The issue continues when you move it."
         error={null}
-      />
+      >
+        {next && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" onClick={() => onMove(next)}>
+              Move to {next.name}
+            </Button>
+          </div>
+        )}
+      </Card>
     );
   }
 

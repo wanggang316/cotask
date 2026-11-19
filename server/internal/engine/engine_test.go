@@ -163,6 +163,25 @@ func TestBlockedVerdictAsksForAttentionAndRetryIsRefused(t *testing.T) {
 	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, ""); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("retry of an attention step: got %v", err)
 	}
+
+	// The person answers in the room and runs the workflow again: the
+	// implementer continues its session and gets the answer.
+	if err := h.e.PostMessage(h.ctx, taskID, "Use CSV."); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.queued()) != 0 {
+		t.Fatal("a message during attention must not start a turn")
+	}
+	if err := h.e.Resolve(h.ctx, taskID, ResolveRestart, ""); err != nil {
+		t.Fatal(err)
+	}
+	again := h.theJob(JobTurn)
+	if again.Spec.PriorSessionID != "session-implementer" || !strings.Contains(again.Spec.Prompt, "Use CSV.") {
+		t.Fatalf("restart must resume the session with the message: %+v", again.Spec)
+	}
+	h.deliver(again, "blocked", handoff)
+	h.wantAttention(AttentionStep)
+
 	// The person moves the task back to Todo: the workflow starts again and
 	// continues the implementer session.
 	h.task().State, h.task().Category = "Todo", "todo"

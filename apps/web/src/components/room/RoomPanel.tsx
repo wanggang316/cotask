@@ -125,7 +125,9 @@ export function RoomPanel({ taskId }: { taskId: string }) {
             onOpenTurn={setTurnJobId}
           />
           <footer className="flex flex-col gap-2.5 border-t border-[var(--color-border)] px-4 py-3">
-            {r && t && <RoomDecision room={r} task={t} />}
+            {r && t && (
+              <RoomDecision room={r} task={t} states={states.data ?? []} onMove={moveTo} />
+            )}
             <RoomComposer taskId={taskId} room={r} projectId={t?.projectId ?? null} />
           </footer>
         </>

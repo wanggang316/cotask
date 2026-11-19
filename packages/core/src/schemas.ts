@@ -505,7 +505,7 @@ export const roomEventSchema = z.object({
 });
 export type RoomEvent = z.infer<typeof roomEventSchema>;
 
-export const ROOM_RESOLVE_ACTIONS = ["retry", "accept", "skip", "cancel"] as const;
+export const ROOM_RESOLVE_ACTIONS = ["retry", "accept", "skip", "cancel", "restart"] as const;
 export type RoomResolveAction = (typeof ROOM_RESOLVE_ACTIONS)[number];
 
 const stringList = z

@@ -142,7 +142,7 @@ func roomRun(run *engine.Run, def *workflow.Definition) *models.RoomRun {
 	attn := &models.RoomAttn{Kind: a.Kind, Reason: a.Reason, StepID: a.StepID, Verdicts: []string{}}
 	switch a.Kind {
 	case engine.AttentionStep:
-		attn.Actions = []string{engine.ResolveCancel}
+		attn.Actions = []string{engine.ResolveRestart, engine.ResolveCancel}
 	case engine.AttentionIncomplete:
 		attn.Actions = []string{engine.ResolveAccept, engine.ResolveRetry, engine.ResolveSkip, engine.ResolveCancel}
 		if def != nil {

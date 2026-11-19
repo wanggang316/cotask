@@ -315,6 +315,18 @@ loop:
 		}
 	}
 
+	// The result can arrive before the last messages are read. The backend
+	// closes msgs when it is done, so read what is left.
+	if msgs != nil {
+		for m := range msgs {
+			if m.SessionID != "" && sessionID == "" {
+				sessionID = m.SessionID
+			}
+			if m.Type != "status" {
+				pending = appendMsg(pending, m)
+			}
+		}
+	}
 	doFlush()
 
 	if cancelledByServer {

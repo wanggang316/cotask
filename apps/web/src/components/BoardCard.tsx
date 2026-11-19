@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Project, Task, User } from "@cotask/core";
@@ -41,9 +42,23 @@ export function BoardCard({
 
   const dimmed = task.status === "done" || task.status === "canceled";
 
+  // The room panel takes space from the board. Keep the card whose room is
+  // open in view.
+  const el = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!selected) return;
+    const id = requestAnimationFrame(() =>
+      el.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [selected]);
+
   return (
     <div
-      ref={overlay ? undefined : sortable.setNodeRef}
+      ref={(node) => {
+        el.current = node;
+        if (!overlay) sortable.setNodeRef(node);
+      }}
       style={style}
       {...(overlay ? {} : sortable.attributes)}
       {...(overlay ? {} : sortable.listeners)}

@@ -3,7 +3,12 @@ import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
 
 function Mono({ children }: { children: React.ReactNode }) {
-  return <span className="font-mono text-[12px] text-[var(--color-fg)]">{children}</span>;
+  // No ligatures: an expression must show the characters as they are typed.
+  return (
+    <span className="font-mono text-[12px] text-[var(--color-fg)] [font-variant-ligatures:none]">
+      {children}
+    </span>
+  );
 }
 
 function Role({ name }: { name: string }) {
@@ -123,7 +128,7 @@ function StepRow({ step, index }: { step: WorkflowStep; index: string }) {
         <div className="min-w-0 flex-1 text-[13px]">
           {step.if && (
             <div className="mb-0.5 text-[12px] text-[var(--color-status-in_progress)]">
-              If <span className="font-mono text-[11.5px]">{step.if}</span>
+              If <span className="font-mono text-[11.5px] [font-variant-ligatures:none]">{step.if}</span>
             </div>
           )}
           <div className="[overflow-wrap:anywhere]">

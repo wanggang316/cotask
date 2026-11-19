@@ -118,6 +118,10 @@ const (
 	ResolveAccept = "accept"
 	ResolveSkip   = "skip"
 	ResolveCancel = "cancel"
+	// ResolveRestart ends the run and starts the workflow again from its
+	// first step. The roles continue their sessions, and the next turn gets
+	// the messages that the person wrote in the meantime.
+	ResolveRestart = "restart"
 )
 
 // Resolve applies a person's decision to a run that needs attention, or to a
@@ -150,6 +154,18 @@ func (o *op) resolve(action, verdict string) error {
 			return o.event(EventResolved, map[string]any{"action": action})
 		}
 		return ErrNoActiveRun
+	}
+
+	if action == ResolveRestart {
+		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+			return err
+		}
+		if o.tc != nil {
+			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+		}
+		// settle starts a new run, because the task is still in a state of
+		// the workflow and a cancelled run does not park it.
+		return o.cancelRun("restarted by a person")
 	}
 
 	if action == ResolveCancel {
