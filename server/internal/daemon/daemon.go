@@ -254,6 +254,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
 		Env:            d.jobEnv(t.Env),
+		WritableDirs:   gitCommonDirs(ctx, workDir),
 	})
 	if err != nil {
 		d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v", err))

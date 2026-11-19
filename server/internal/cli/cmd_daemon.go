@@ -178,11 +178,16 @@ func newDaemonStopCmd(_ *appState) *cobra.Command {
 
 // cotaskHome returns the ~/.cotask directory, creating it if needed.
 func cotaskHome() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	// COTASK_HOME moves the daemon's files (id, pid, log), so that a second
+	// daemon does not share them with the usual one.
+	dir := os.Getenv("COTASK_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".cotask")
 	}
-	dir := filepath.Join(home, ".cotask")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

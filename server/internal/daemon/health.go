@@ -11,8 +11,16 @@ import (
 )
 
 // HealthAddr is the loopback address of the daemon's health/control server.
-// Binding it doubles as the singleton lock: only one daemon can listen at once.
-const HealthAddr = "127.0.0.1:19514"
+// COTASK_DAEMON_ADDR overrides it, so that a second daemon (a test, another
+// workspace) can run next to the usual one.
+var HealthAddr = envOr("COTASK_DAEMON_ADDR", "127.0.0.1:19514")
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // HealthInfo is the payload returned by GET /health.
 type HealthInfo struct {

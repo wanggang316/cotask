@@ -18,6 +18,10 @@ import (
 // workspaceBase is the directory under which the daemon creates the working
 // directories of tasks.
 func workspaceBase() (string, error) {
+	// COTASK_WORKSPACES moves the directories, for a test or a second disk.
+	if dir := os.Getenv("COTASK_WORKSPACES"); dir != "" {
+		return dir, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -282,4 +286,21 @@ func lastNonEmptyLine(s string) string {
 		}
 	}
 	return ""
+}
+
+// gitCommonDirs returns the directory of the repository that owns a git
+// worktree, when it is outside the worktree. A commit in a worktree writes
+// there, so a sandboxed agent needs it writable.
+func gitCommonDirs(ctx context.Context, dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	common, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || common == "" {
+		return nil
+	}
+	if rel, err := filepath.Rel(dir, common); err == nil && !strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	return []string{common}
 }

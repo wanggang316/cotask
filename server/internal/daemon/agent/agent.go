@@ -45,6 +45,10 @@ type ExecOptions struct {
 	// Env is the full environment of the agent process. Nil means the
 	// environment of the daemon.
 	Env []string
+	// WritableDirs are directories outside WorkDir that the agent must be
+	// able to write, for a backend that runs in a sandbox. For a git
+	// worktree it is the repository that owns the worktree.
+	WritableDirs []string
 }
 
 // Backend runs one agent turn. Execute returns a channel of streamed messages
@@ -55,12 +59,15 @@ type Backend interface {
 	Execute(ctx context.Context, prompt string, opts ExecOptions) (msgs <-chan Msg, done <-chan Result, err error)
 }
 
-// New returns the backend for a provider. claude has a native stream-json
-// parser; everything else falls back to a one-shot generic backend.
+// New returns the backend for a provider. claude and codex have parsers for
+// their event streams; everything else falls back to a one-shot generic
+// backend.
 func New(provider, execPath string) Backend {
 	switch provider {
 	case "claude":
 		return &claudeBackend{execPath: execPath}
+	case "codex":
+		return &codexBackend{execPath: execPath}
 	default:
 		return &genericBackend{provider: provider, execPath: execPath}
 	}

@@ -28,7 +28,10 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		"--permission-mode", "bypassPermissions",
 	}
 	if opts.Model != "" {
-		args = append(args, "-m", opts.Model)
+		args = append(args, "--model", opts.Model)
+	}
+	if opts.ThinkingLevel != "" {
+		args = append(args, "--effort", opts.ThinkingLevel)
 	}
 	if opts.PriorSessionID != "" {
 		args = append(args, "--resume", opts.PriorSessionID)
