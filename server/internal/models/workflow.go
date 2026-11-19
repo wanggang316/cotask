@@ -70,6 +70,10 @@ type RoomRun struct {
 	JobID     string    `json:"jobId"`
 	Attention *RoomAttn `json:"attention"`
 	StartedAt time.Time `json:"startedAt"`
+	// Waiting says why the job that the run waits for has not started, when
+	// it is still in the queue: the machine is offline, or the agent is at
+	// its limit. Empty when the job runs.
+	Waiting string `json:"waiting"`
 }
 
 // RoomAttn tells a person why the run waits and which actions apply.

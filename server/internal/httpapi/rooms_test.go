@@ -397,6 +397,17 @@ func TestStateRules(t *testing.T) {
 		t.Fatalf("after a project change: %+v", got)
 	}
 
+	// A state that an enabled workflow names keeps its name and stays.
+	if resp, data := c.do(http.MethodPatch, "/states/"+f.states["In Review"], map[string]any{"name": "Review"}); resp.StatusCode != http.StatusConflict || !strings.Contains(string(data), "implement") {
+		t.Fatalf("rename of a workflow state: %d %s", resp.StatusCode, data)
+	}
+	if resp, _ := c.do(http.MethodDelete, "/states/"+f.states["Merging"], nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("delete of a workflow state: %d", resp.StatusCode)
+	}
+	if resp, _ := c.do(http.MethodPatch, "/states/"+f.states["In Review"], map[string]any{"position": 3.5}); resp.StatusCode != 200 {
+		t.Fatalf("a move of a workflow state is fine: %d", resp.StatusCode)
+	}
+
 	// States: create, rename, refuse to delete one that is in use.
 	resp, data := c.do(http.MethodPost, "/projects/"+f.projectID+"/states", map[string]any{"name": "QA", "category": "in_progress"})
 	if resp.StatusCode != http.StatusCreated {

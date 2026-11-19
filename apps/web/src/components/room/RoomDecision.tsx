@@ -110,6 +110,24 @@ export function RoomDecision({
     );
   }
 
+  // An agent waits for a reply. The person can answer, or decide that the
+  // discussion is over and let the issue continue.
+  if (room.run?.waitKind === "input" && room.status === "needs_input") {
+    const index = states.findIndex((s) => s.id === task.stateId);
+    const next = index >= 0 ? states[index + 1] : undefined;
+    if (!next) return null;
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2">
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          Reply below, or continue when the issue is ready.
+        </span>
+        <Button size="sm" variant="primary" onClick={() => onMove(next)}>
+          Move to {next.name}
+        </Button>
+      </div>
+    );
+  }
+
   return null;
 }
 

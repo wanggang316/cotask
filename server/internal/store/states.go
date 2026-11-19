@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/workflow"
 )
 
 // Errors of the state rules.
@@ -191,6 +192,11 @@ func (s *Store) UpdateState(ctx context.Context, id string, name *string, catego
 	if err != nil {
 		return nil, err
 	}
+	if name != nil && !strings.EqualFold(strings.TrimSpace(*name), cur.Name) {
+		if err := stateFreeOfWorkflows(ctx, tx, cur.ProjectID, cur.Name); err != nil {
+			return nil, err
+		}
+	}
 	if name != nil {
 		trimmed := strings.TrimSpace(*name)
 		var n int
@@ -248,6 +254,9 @@ func (s *Store) DeleteState(ctx context.Context, id string) error {
 	if tasks > 0 || sameCategory <= 1 {
 		return ErrStateInUse
 	}
+	if err := stateFreeOfWorkflows(ctx, s.db, st.ProjectID, st.Name); err != nil {
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM project_states WHERE id = ?`, id)
 	return err
 }
@@ -296,4 +305,37 @@ func firstStateOf(ctx context.Context, q dbtx, projectID string, category models
 	}
 	st.category = category
 	return &st, err
+}
+
+// stateFreeOfWorkflows refuses a rename or a removal of a state that an
+// enabled workflow of the project names: as a trigger, or as the target of a
+// transition. A workflow finds its states by name, so the change would stop
+// it without a message.
+func stateFreeOfWorkflows(ctx context.Context, q dbtx, projectID, state string) error {
+	enabled, err := listProjectWorkflows(ctx, q, projectID)
+	if err != nil {
+		return err
+	}
+	for _, pw := range enabled {
+		w, err := getWorkflow(ctx, q, pw.WorkflowID)
+		if err != nil {
+			return err
+		}
+		def, err := workflow.ParseJSON(w.Definition)
+		if err != nil {
+			return err
+		}
+		names := append([]string{}, def.On.States...)
+		for _, step := range workflow.NewIndex(def).All() {
+			if step.Kind == workflow.KindTransition && step.State != "" {
+				names = append(names, step.State)
+			}
+		}
+		for _, name := range names {
+			if strings.EqualFold(name, state) {
+				return fmt.Errorf("%w: the workflow %s uses the state %q; disable the workflow or change it first", ErrConflict, w.Slug, state)
+			}
+		}
+	}
+	return nil
 }

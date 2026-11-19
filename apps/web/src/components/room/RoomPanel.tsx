@@ -78,6 +78,9 @@ export function RoomPanel({ taskId }: { taskId: string }) {
             {t?.identifier ?? "…"}
           </span>
           {r && <RoomStatus status={r.status} detail={r.detail} />}
+          {r && r.status === "working" && r.detail && (
+            <span className="truncate text-[11px] text-[var(--color-faint)]">{r.detail}</span>
+          )}
           <div className="ml-auto flex items-center gap-1">
             {t && states.data && states.data.length > 0 && (
               <StatePicker value={t.stateId} states={states.data} onChange={moveTo} align="right" />
@@ -106,6 +109,11 @@ export function RoomPanel({ taskId }: { taskId: string }) {
           {t?.title ?? ""}
         </h2>
         {r && r.roles.length > 0 && <Roles room={r} />}
+        {r?.run?.waiting && (
+          <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
+            {r.run.waiting}
+          </p>
+        )}
       </header>
 
       {turnJobId ? (

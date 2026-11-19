@@ -204,10 +204,25 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspace
 		}
 		return res, nil
 	}
-	if _, err := git(ctx, op.Root, "worktree", "add", "-b", op.Branch, dir, baseBranch); err != nil {
+	if _, err := git(ctx, op.Root, "worktree", "add", "--no-track", "-b", op.Branch, dir, startPoint(ctx, op.Root, baseBranch)); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// startPoint returns the commit a new task branch starts from. With a remote
+// it is the remote's base branch after a fetch, because the local base
+// branch is behind as soon as a pull request of an earlier task is merged.
+// Without a remote, or offline, it is the local base branch.
+func startPoint(ctx context.Context, root, base string) string {
+	if _, err := git(ctx, root, "remote", "get-url", "origin"); err != nil {
+		return base
+	}
+	_, _ = git(ctx, root, "fetch", "--quiet", "origin", base)
+	if _, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base); err != nil {
+		return base
+	}
+	return "origin/" + base
 }
 
 // cleanupWorkspace removes the working directory of a task. It keeps the

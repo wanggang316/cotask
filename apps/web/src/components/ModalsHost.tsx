@@ -21,7 +21,7 @@ export function ModalsHost() {
         open={taskModal.mode !== "closed"}
         onClose={closeTaskModal}
         task={taskModal.mode === "edit" ? taskModal.task : null}
-        defaultStatus={taskModal.mode === "create" ? taskModal.status ?? "todo" : "todo"}
+        defaultStatus={taskModal.mode === "create" ? taskModal.status : undefined}
         defaultProjectId={
           taskModal.mode === "create" ? taskModal.projectId ?? null : null
         }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/gump/cotask/server/internal/engine"
@@ -86,6 +87,9 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 				def = b.Def
 			}
 			room.Run = roomRun(run, def)
+			if et, ok := tx.(*engineTx); ok {
+				room.Run.Waiting = et.whyQueued(ctx, room.Run.JobID)
+			}
 		}
 
 		if task.ProjectID == nil {
@@ -155,4 +159,31 @@ func roomRun(run *engine.Run, def *workflow.Definition) *models.RoomRun {
 	}
 	out.Attention = attn
 	return out
+}
+
+// whyQueued explains a job that is still in the queue, so that a person does
+// not wait for a machine that is off. It returns "" for a job that runs.
+func (e *engineTx) whyQueued(ctx context.Context, jobID string) string {
+	if jobID == "" {
+		return ""
+	}
+	var status, kind, agent, machine string
+	var lastSeen sql.NullString
+	var limit, running int
+	err := e.tx.QueryRowContext(ctx,
+		`SELECT j.status, j.kind, a.name, r.name, r.last_seen_at, a.max_concurrent_tasks,
+		        (SELECT COUNT(*) FROM agent_tasks o WHERE o.agent_id = j.agent_id AND o.kind = 'turn'
+		            AND o.status IN ('dispatched', 'running'))
+		   FROM agent_tasks j JOIN agents a ON a.id = j.agent_id JOIN runtimes r ON r.id = j.runtime_id
+		  WHERE j.id = ?`, jobID).Scan(&status, &kind, &agent, &machine, &lastSeen, &limit, &running)
+	if err != nil || status != "queued" {
+		return ""
+	}
+	if runtimeStatusFor(parseTimePtr(lastSeen)) != "online" {
+		return "Waits for " + machine + ": the daemon on that machine is offline."
+	}
+	if kind == "turn" && running >= limit {
+		return fmt.Sprintf("Waits for %s: it already runs %d turn(s), its limit.", agent, running)
+	}
+	return ""
 }

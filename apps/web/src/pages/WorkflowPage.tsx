@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Plus, Workflow as WorkflowIcon } from "lucide-react";
-import type { Agent, ProjectState, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
+import type { Agent, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes } from "@/hooks/queries";
 import {
   useInstallTemplates,
@@ -9,34 +9,26 @@ import {
   useProjectStates,
   useProjectWorkflows,
   useRemoveProjectWorkflow,
+  useSaveDefinition,
   useSetProjectRepo,
   useSetProjectWorkflow,
   useWorkflows,
 } from "@/hooks/roomQueries";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
-import { StatusIcon } from "@/components/StatusIcon";
 import { StepList } from "@/components/workflow/StepList";
 import { ImportWorkflowModal } from "@/components/workflow/ImportWorkflowModal";
+import { DefinitionModal } from "@/components/workflow/DefinitionModal";
+import { SetupChecklist } from "@/components/workflow/SetupChecklist";
+import { StateLane } from "@/components/workflow/StateLane";
 import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
+import { triggersByState } from "@/lib/workflow";
 
 const sectionTitle =
   "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
 const selectCls =
   "h-7 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring";
-
-/** The workflow that triggers on each state of the project, by state name. */
-function triggersByState(enabled: ProjectWorkflow[], library: Workflow[]): Map<string, Workflow> {
-  const byId = new Map(library.map((w) => [w.id, w]));
-  const out = new Map<string, Workflow>();
-  for (const pw of enabled) {
-    const w = byId.get(pw.workflowId);
-    if (!w) continue;
-    for (const state of w.definition.on.states) out.set(state.toLowerCase(), w);
-  }
-  return out;
-}
 
 export function WorkflowPage() {
   const { projectId = "" } = useParams();
@@ -47,6 +39,9 @@ export function WorkflowPage() {
   const agents = useAgents();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [editing, setEditing] = useState<Workflow | null>(null);
+  const runtimes = useRuntimes();
+  const repos = useProjectRepos(projectId);
 
   const project = (projects.data ?? []).find((p) => p.id === projectId);
   const enabledList = enabled.data ?? [];
@@ -97,6 +92,37 @@ export function WorkflowPage() {
             </div>
           ) : (
             <>
+              <SetupChecklist
+                steps={[
+                  {
+                    label: "Connect a machine",
+                    hint: "Run `cotask daemon start` on the machine that has the agent CLIs and the code.",
+                    done: (runtimes.data ?? []).some((r) => r.status === "online"),
+                  },
+                  {
+                    label: "Enable a workflow",
+                    hint: "Use the standard workflow below, or enable one from the library.",
+                    done: enabledList.length > 0,
+                  },
+                  {
+                    label: "Give every role an agent",
+                    hint: "Select a workflow and choose an agent for each of its roles.",
+                    done:
+                      enabledList.length > 0 &&
+                      enabledList.every((pw) => {
+                        const w = libraryList.find((x) => x.id === pw.workflowId);
+                        return Object.keys(w?.definition.roles ?? {}).every((role) => pw.roleAgents[role]);
+                      }),
+                  },
+                  {
+                    label: "Set the repository path",
+                    hint: "Without it, agents work in an empty directory and not in a git worktree of your code.",
+                    done: (repos.data ?? []).length > 0,
+                    optional: true,
+                  },
+                ]}
+              />
+
               {enabledList.length === 0 && <StartCard projectId={projectId} agents={agents.data ?? []} />}
 
               <section className="flex flex-col gap-2">
@@ -107,6 +133,7 @@ export function WorkflowPage() {
                   </span>
                 </div>
                 <StateLane
+                  projectId={projectId}
                   states={states.data ?? []}
                   triggers={triggers}
                   selectedId={selected?.id ?? null}
@@ -125,6 +152,12 @@ export function WorkflowPage() {
                         {selected.definition.description || selected.name}
                       </span>
                       <span className="font-mono text-[11px] text-[var(--color-faint)]">v{selected.version}</span>
+                      <button
+                        onClick={() => setEditing(selected)}
+                        className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+                      >
+                        Edit definition
+                      </button>
                     </div>
                     <StepList definition={selected.definition} />
                   </div>
@@ -150,6 +183,7 @@ export function WorkflowPage() {
         </div>
       </div>
       <ImportWorkflowModal open={importOpen} onClose={() => setImportOpen(false)} />
+      <DefinitionModal workflow={editing} onClose={() => setEditing(null)} />
     </div>
   );
 }
@@ -208,62 +242,6 @@ function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }
   );
 }
 
-function StateLane({
-  states,
-  triggers,
-  selectedId,
-  onSelect,
-}: {
-  states: ProjectState[];
-  triggers: Map<string, Workflow>;
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-}) {
-  return (
-    <div className="overflow-x-auto pb-1">
-      <div className="flex gap-2">
-        {states.map((state) => {
-          const w = triggers.get(state.name.toLowerCase());
-          const terminal = state.category === "done" || state.category === "canceled";
-          return (
-            <div key={state.id} className="flex w-[132px] shrink-0 flex-col gap-2">
-              <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2.5 py-2 text-[12.5px]">
-                <StatusIcon status={state.category} size={13} />
-                <span className="truncate">{state.name}</span>
-              </div>
-              {w ? (
-                <button
-                  onClick={() => onSelect(w.id)}
-                  aria-pressed={w.id === selectedId}
-                  className={cn(
-                    "rounded-[var(--radius-md)] border px-2.5 py-2 text-left transition-colors focus-ring",
-                    w.id === selectedId
-                      ? "border-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]"
-                      : "border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-line-strong)]",
-                  )}
-                >
-                  <div className="truncate font-mono text-[12px] font-medium text-[var(--color-fg-strong)]">
-                    {w.slug}
-                  </div>
-                  <div className="text-[11px] text-[var(--color-faint)]">starts here</div>
-                </button>
-              ) : terminal ? (
-                <div className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] px-2.5 py-2 text-[11.5px] text-[var(--color-faint)]">
-                  End
-                </div>
-              ) : (
-                <div className="rounded-[var(--radius-md)] border border-dashed border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] px-2.5 py-2 text-[11.5px] font-medium text-[var(--color-warm)]">
-                  Waits for you
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 function BindingPanel({
   projectId,
   workflow,
@@ -282,6 +260,21 @@ function BindingPanel({
   const inputs = Object.entries(def.inputs ?? {});
   const prompts = Object.keys(def.prompts ?? {}).sort();
   const [openPrompt, setOpenPrompt] = useState<string | null>(null);
+  const [promptDraft, setPromptDraft] = useState("");
+  const saveDefinition = useSaveDefinition();
+
+  function togglePrompt(ref: string) {
+    saveDefinition.reset();
+    setPromptDraft(def.prompts?.[ref] ?? "");
+    setOpenPrompt(openPrompt === ref ? null : ref);
+  }
+
+  function savePrompt(ref: string) {
+    saveDefinition.mutate({
+      id: workflow.id,
+      definition: { ...def, prompts: { ...(def.prompts ?? {}), [ref]: promptDraft } },
+    });
+  }
   const roleAgents = binding?.roleAgents ?? {};
   const inputValues = binding?.inputs ?? {};
 
@@ -376,19 +369,41 @@ function BindingPanel({
             {prompts.map((ref) => (
               <div key={ref}>
                 <button
-                  onClick={() => setOpenPrompt(openPrompt === ref ? null : ref)}
+                  onClick={() => togglePrompt(ref)}
                   aria-expanded={openPrompt === ref}
                   className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[12px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
                 >
                   {ref.replace(/^prompts\//, "")}
                   <span className="font-sans text-[11.5px] text-[var(--color-accent)]">
-                    {openPrompt === ref ? "Hide" : "View"}
+                    {openPrompt === ref ? "Close" : "Edit"}
                   </span>
                 </button>
                 {openPrompt === ref && (
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap border-t border-[var(--color-hairline)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--color-muted)]">
-                    {def.prompts?.[ref]}
-                  </pre>
+                  <div className="flex flex-col gap-2 border-t border-[var(--color-hairline)] bg-[var(--color-bg)]/60 p-2">
+                    <textarea
+                      value={promptDraft}
+                      onChange={(e) => setPromptDraft(e.target.value)}
+                      rows={12}
+                      aria-label={`Prompt ${ref}`}
+                      spellCheck={false}
+                      className="w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={saveDefinition.isPending || promptDraft === (def.prompts?.[ref] ?? "")}
+                        onClick={() => savePrompt(ref)}
+                      >
+                        Save as version {workflow.version + 1}
+                      </Button>
+                      {saveDefinition.error && (
+                        <span className="text-[11.5px] text-[var(--color-danger-fg)]">
+                          {saveDefinition.error.message}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
             ))}

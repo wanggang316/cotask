@@ -640,6 +640,11 @@ export const roomSchema = z.object({
         })
         .nullable(),
       startedAt: z.string(),
+      /** Why the job the run waits for has not started; empty when it runs. */
+      waiting: z
+        .string()
+        .optional()
+        .transform((v) => v ?? ""),
     })
     .nullable(),
   roles: z

@@ -138,6 +138,18 @@ func TestAgentConcurrencyHoldsTurnsButNotWorkspaceJobs(t *testing.T) {
 	if a := f.agent(f.agentID); a.Status != "working" || a.RunningTasks != 1 || a.QueuedTasks != 1 {
 		t.Fatalf("agent while working: %+v", a)
 	}
+	// Each room says what happens: the first works, the second waits and says why.
+	_, data := c.do(http.MethodGet, "/tasks?search=First", nil)
+	if !strings.Contains(string(data), `"roomDetail":"implementer is working"`) {
+		t.Fatalf("detail of a working room: %s", data)
+	}
+	_, data = c.do(http.MethodGet, "/tasks?search=Second", nil)
+	var second2 []taskView
+	c.mustJSON(data, &second2)
+	_, data = c.do(http.MethodGet, "/tasks/"+second2[0].ID+"/room", nil)
+	if !strings.Contains(string(data), "its limit") {
+		t.Fatalf("a queued turn must say why it waits: %s", data)
+	}
 
 	c.do(http.MethodPatch, "/agents/"+f.agentID, map[string]any{"maxConcurrentTasks": 2})
 	second := f.mustClaim("turn")

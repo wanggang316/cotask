@@ -27,7 +27,8 @@ import {
   useUpdateTask,
   useUsers,
 } from "@/hooks/queries";
-import { useProjectStates } from "@/hooks/roomQueries";
+import { useProjectStates, useProjectWorkflows, useWorkflows } from "@/hooks/roomQueries";
+import { startsForNewTask, triggersByState } from "@/lib/workflow";
 import { fromDateInputValue, toDateInputValue } from "@/lib/format";
 
 interface TaskModalProps {
@@ -93,7 +94,7 @@ export function TaskModal({
   open,
   onClose,
   task,
-  defaultStatus = "todo",
+  defaultStatus,
   defaultProjectId = null,
   defaultStateId = null,
 }: TaskModalProps) {
@@ -106,16 +107,34 @@ export function TaskModal({
   const deleteTask = useDeleteTask();
 
   const [form, setForm] = useState<FormState>(
-    emptyState(defaultStatus, defaultProjectId, defaultStateId),
+    emptyState(defaultStatus ?? "todo", defaultProjectId, defaultStateId),
   );
+  // Whether the person, or the place the modal was opened from, chose the state.
+  const [stateChosen, setStateChosen] = useState(false);
   const states = useProjectStates(form.projectId);
+  const enabled = useProjectWorkflows(form.projectId ?? undefined);
+  const library = useWorkflows();
+  const triggers = triggersByState(enabled.data ?? [], library.data ?? []);
+
+  // A new issue of a project whose agents work by workflow starts in Backlog:
+  // nothing runs until the person discusses it or moves it. Without a
+  // workflow the default stays Todo.
+  const hasWorkflow = (enabled.data ?? []).length > 0;
+  useEffect(() => {
+    if (!open || isEdit || stateChosen) return;
+    const status = form.projectId && hasWorkflow ? "backlog" : "todo";
+    setForm((f) => (f.status === status && f.stateId === null ? f : { ...f, status, stateId: null }));
+  }, [open, isEdit, stateChosen, form.projectId, hasWorkflow]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setStateChosen(defaultStatus !== undefined || !!defaultStateId);
     setForm(
-      task ? fromTask(task) : emptyState(defaultStatus, defaultProjectId, defaultStateId),
+      task
+        ? fromTask(task)
+        : emptyState(defaultStatus ?? "todo", defaultProjectId, defaultStateId),
     );
   }, [open, task, defaultStatus, defaultProjectId, defaultStateId]);
 
@@ -251,12 +270,19 @@ export function TaskModal({
                 null
               }
               states={states.data}
-              onChange={(s) =>
-                setForm((f) => ({ ...f, stateId: s.id, status: s.category }))
-              }
+              onChange={(s) => {
+                setStateChosen(true);
+                setForm((f) => ({ ...f, stateId: s.id, status: s.category }));
+              }}
             />
           ) : (
-            <StatusPicker value={form.status} onChange={(s) => patch("status", s)} />
+            <StatusPicker
+              value={form.status}
+              onChange={(s) => {
+                setStateChosen(true);
+                patch("status", s);
+              }}
+            />
           )}
           <PriorityPicker
             value={form.priority}
@@ -286,6 +312,17 @@ export function TaskModal({
             }
           />
         </div>
+
+        {!isEdit && form.projectId && hasWorkflow && (
+          <TriggerHint
+            state={
+              (states.data ?? []).find((s) => s.id === form.stateId) ??
+              (states.data ?? []).find((s) => s.category === form.status) ??
+              null
+            }
+            triggers={triggers}
+          />
+        )}
 
         {selectedLabels.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
@@ -323,5 +360,38 @@ export function TaskModal({
         )}
       </div>
     </Modal>
+  );
+}
+
+/** Says what creating the issue in the chosen state starts, before it does. */
+function TriggerHint({
+  state,
+  triggers,
+}: {
+  state: { name: string } | null;
+  triggers: ReturnType<typeof triggersByState>;
+}) {
+  if (!state) return null;
+  const w = triggers.get(state.name.toLowerCase());
+  const starts = startsForNewTask(w);
+  return (
+    <p className="text-[12px] leading-relaxed text-[var(--color-faint)]">
+      {starts && w ? (
+        w.slug === "draft" ? (
+          <>
+            In {state.name} no agent starts by itself. Write in the room to discuss the issue with
+            the dispatcher, or move it to Todo to start the build.
+          </>
+        ) : (
+          <>
+            Creating the issue in {state.name} starts{" "}
+            <span className="font-mono text-[11.5px] text-[var(--color-muted)]">{w.slug}</span> at
+            once.
+          </>
+        )
+      ) : (
+        <>No workflow starts in {state.name}.</>
+      )}
+    </p>
   );
 }

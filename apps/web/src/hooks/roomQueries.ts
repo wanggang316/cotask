@@ -14,7 +14,9 @@ import type {
   RoomEvent,
   RoomResolveAction,
   TaskMessage,
+  TaskStatus,
   Workflow,
+  WorkflowDefinition,
 } from "@cotask/core";
 import { api } from "@/lib/api";
 import { getToken } from "@/lib/token";
@@ -189,5 +191,52 @@ export function useSetProjectRepo(projectId: string) {
     mutationFn: (input: { daemonId: string; root: string; baseBranch?: string }) =>
       api.projects.setRepo(projectId, input),
     onSuccess: (repos) => qc.setQueryData(roomKeys.projectRepos(projectId), repos),
+  });
+}
+
+// ── State and definition editing ────────────────────────────────────────────
+function invalidateStates(qc: ReturnType<typeof useQueryClient>, projectId: string) {
+  void qc.invalidateQueries({ queryKey: roomKeys.states(projectId) });
+  void qc.invalidateQueries({ queryKey: ["tasks"] });
+}
+
+export function useCreateState(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; category: TaskStatus; position?: number }) =>
+      api.projects.createState(projectId, input),
+    onSuccess: () => invalidateStates(qc, projectId),
+  });
+}
+
+export function useUpdateState(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      input,
+    }: {
+      id: string;
+      input: { name?: string; category?: TaskStatus; position?: number };
+    }) => api.states.update(id, input),
+    onSuccess: () => invalidateStates(qc, projectId),
+  });
+}
+
+export function useDeleteState(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.states.delete(id),
+    onSuccess: () => invalidateStates(qc, projectId),
+  });
+}
+
+/** Saves a changed definition as a new version of the workflow. */
+export function useSaveDefinition() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, definition }: { id: string; definition: WorkflowDefinition }) =>
+      api.workflows.update(id, { definition }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: roomKeys.workflows }),
   });
 }

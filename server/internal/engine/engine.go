@@ -404,6 +404,14 @@ func (o *op) roomStatus() (status, detail string) {
 				return StatusNeedsInput, "an agent waits for your reply"
 			case WaitUntil, WaitRetry:
 				return StatusIdle, ""
+			case WaitTurn:
+				return StatusWorking, c.Wait.Role + " is working"
+			case WaitBusy:
+				return StatusWorking, c.Wait.Role + " finishes its last turn"
+			case WaitWorkspace:
+				return StatusWorking, "preparing the workspace"
+			case WaitExec:
+				return StatusWorking, "running a command"
 			default:
 				return StatusWorking, ""
 			}
