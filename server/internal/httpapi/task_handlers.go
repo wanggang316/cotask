@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -62,6 +65,7 @@ type taskCreateRequest struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Status      string   `json:"status"`
+	StateID     *string  `json:"stateId"`
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId"`
 	AssigneeID  *string  `json:"assigneeId"`
@@ -98,6 +102,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      status,
+		StateID:     emptyToNil(req.StateID),
 		Priority:    priority,
 		ProjectID:   emptyToNil(req.ProjectID),
 		AssigneeID:  emptyToNil(req.AssigneeID),
@@ -106,10 +111,31 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		LabelIDs:    req.LabelIDs,
 	})
 	if err != nil {
+		writeTaskErr(w, err)
+		return
+	}
+	a.reconcile(r, t.ID)
+	a.writeTask(w, r, http.StatusCreated, t.ID)
+}
+
+// writeTaskErr maps store errors of a task write, the state rules included.
+func writeTaskErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrInvalidState) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeStoreErr(w, err)
+}
+
+// writeTask writes the task as it is after the engine ran, because a
+// workflow can have moved it.
+func (a *API) writeTask(w http.ResponseWriter, r *http.Request, status int, id string) {
+	t, err := a.store.GetTask(r.Context(), id)
+	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, t)
+	writeJSON(w, status, t)
 }
 
 func (a *API) handleGetTask(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +184,13 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fields["status"] = v
+		case "stateId":
+			var v string
+			if err := json.Unmarshal(msg, &v); err != nil || strings.TrimSpace(v) == "" {
+				writeErr(w, http.StatusBadRequest, "stateId must be a state id")
+				return
+			}
+			fields["state_id"] = v
 		case "priority":
 			var v int
 			if err := json.Unmarshal(msg, &v); err != nil || !models.Priority(v).Valid() {
@@ -190,12 +223,30 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	t, err := a.store.UpdateTask(r.Context(), chi.URLParam(r, "id"), fields, labelIDs)
+	id := chi.URLParam(r, "id")
+	before, err := a.store.GetTask(r.Context(), id)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t)
+	t, err := a.store.UpdateTask(r.Context(), id, fields, labelIDs)
+	if err != nil {
+		writeTaskErr(w, err)
+		return
+	}
+	// A move by a person is part of the room's history, and it can start or
+	// interrupt a workflow.
+	if t.State != before.State && t.ProjectID != nil {
+		ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
+			"from": before.State, "to": t.State, "by": "user",
+		}}
+		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
+			slog.Warn("reconcile", "task", id, "err", err)
+		}
+	} else {
+		a.reconcile(r, id)
+	}
+	a.writeTask(w, r, http.StatusOK, id)
 }
 
 func (a *API) handleDeleteTask(w http.ResponseWriter, r *http.Request) {

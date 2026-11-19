@@ -87,7 +87,11 @@ type Task struct {
 	Identifier  string     `json:"identifier"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
-	Status      TaskStatus `json:"status"`
+	Status      TaskStatus `json:"status"` // category of the state
+	StateID     *string    `json:"stateId"`
+	State       string     `json:"state"` // state name; empty without a project
+	RoomStatus  string     `json:"roomStatus"`
+	RoomDetail  string     `json:"roomDetail"`
 	Priority    Priority   `json:"priority"`
 	ProjectID   *string    `json:"projectId"`
 	AssigneeID  *string    `json:"assigneeId"`

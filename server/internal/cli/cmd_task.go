@@ -247,6 +247,7 @@ func newTaskViewCmd(st *appState) *cobra.Command {
 func newTaskUpdateCmd(st *appState) *cobra.Command {
 	var (
 		status, priority, title, project, assignee, due string
+		desc, descFile                                  string
 		labels                                          []string
 		clearProject, clearDue                          bool
 	)
@@ -285,6 +286,16 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 			if flags.Changed("assignee") {
 				fields["assigneeId"] = assignee
 			}
+			switch {
+			case flags.Changed("description-file"):
+				text, err := readTextArg(cmd, descFile)
+				if err != nil {
+					return err
+				}
+				fields["description"] = text
+			case flags.Changed("desc"):
+				fields["description"] = desc
+			}
 			if clearProject {
 				fields["projectId"] = nil
 			} else if flags.Changed("project") {
@@ -316,6 +327,8 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "new title")
+	cmd.Flags().StringVar(&desc, "desc", "", "new description")
+	cmd.Flags().StringVar(&descFile, "description-file", "", "read the new description from a file, or from stdin with -")
 	cmd.Flags().StringVar(&status, "status", "", "new status")
 	cmd.Flags().StringVar(&priority, "priority", "", "new priority")
 	cmd.Flags().StringVar(&project, "project", "", "new project key, name or id")

@@ -42,6 +42,9 @@ type ExecOptions struct {
 	Instructions   string
 	PriorSessionID string
 	WorkDir        string
+	// Env is the full environment of the agent process. Nil means the
+	// environment of the daemon.
+	Env []string
 }
 
 // Backend runs one agent turn. Execute returns a channel of streamed messages

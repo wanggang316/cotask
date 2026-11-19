@@ -123,6 +123,24 @@ type ClaimedTask struct {
 	CustomArgs     []string `json:"customArgs"`
 	PriorSessionID string   `json:"priorSessionId"`
 	WorkDir        string   `json:"workDir"`
+
+	// Kind is turn (default), exec or workspace. A job of a run carries the
+	// environment for its process; exec adds a script, workspace an operation.
+	Kind      string            `json:"kind"`
+	Env       map[string]string `json:"env,omitempty"`
+	Script    string            `json:"script,omitempty"`
+	Workspace *WorkspaceOp      `json:"workspace,omitempty"`
+}
+
+// WorkspaceOp asks the daemon to prepare or remove the working directory of
+// a task.
+type WorkspaceOp struct {
+	Op     string `json:"op"` // provision | cleanup
+	Root   string `json:"root,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
 
 // TaskMessageBatch is a flush of streamed timeline entries.

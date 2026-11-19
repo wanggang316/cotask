@@ -15,6 +15,7 @@ type TaskInput struct {
 	Title       string
 	Description string
 	Status      models.TaskStatus
+	StateID     *string // a state of the project; wins over Status
 	Priority    models.Priority
 	ProjectID   *string
 	AssigneeID  *string
@@ -51,6 +52,7 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 
 	var number int
 	var identifier string
+	var stateID any
 	if in.ProjectID != nil && *in.ProjectID != "" {
 		var key string
 		if err := tx.QueryRowContext(ctx, `SELECT key FROM projects WHERE id = ?`, *in.ProjectID).Scan(&key); err != nil {
@@ -64,6 +66,18 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 			return nil, err
 		}
 		identifier = fmt.Sprintf("%s-%d", key, number)
+
+		// A task of a project is always in one of the project's states.
+		var st *stateRef
+		if in.StateID != nil && *in.StateID != "" {
+			st, err = stateByID(ctx, tx, *in.ProjectID, *in.StateID)
+		} else {
+			st, err = firstStateOf(ctx, tx, *in.ProjectID, in.Status)
+		}
+		if err != nil {
+			return nil, err
+		}
+		stateID, in.Status = st.id, st.category
 	} else {
 		// Inbox tasks (no project) get a global TASK-N sequence.
 		if err := tx.QueryRowContext(ctx,
@@ -82,9 +96,9 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 		completedAt = now
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, number, identifier, title, description, status, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, number, identifier, in.Title, in.Description, string(in.Status), int(in.Priority),
+		`INSERT INTO tasks (id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, number, identifier, in.Title, in.Description, string(in.Status), stateID, int(in.Priority),
 		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt)
 	if err != nil {
@@ -100,7 +114,7 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 }
 
 func (s *Store) GetTask(ctx context.Context, id string) (*models.Task, error) {
-	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE id = ?`, id))
+	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE t.id = ?`, id))
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +126,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (*models.Task, error) {
 
 // GetTaskByIdentifier resolves a task by its human identifier (e.g. "ENG-12").
 func (s *Store) GetTaskByIdentifier(ctx context.Context, identifier string) (*models.Task, error) {
-	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE identifier = ? COLLATE NOCASE`, identifier))
+	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE t.identifier = ? COLLATE NOCASE`, identifier))
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +221,8 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]models.Task, err
 }
 
 // UpdateTask applies the provided column map. When status transitions into or
-// out of a terminal state, completed_at is maintained automatically.
+// out of a terminal state, completed_at is maintained automatically. The
+// state rules keep state_id and status in agreement, see applyStateRules.
 func (s *Store) UpdateTask(ctx context.Context, id string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -215,6 +230,9 @@ func (s *Store) UpdateTask(ctx context.Context, id string, fields map[string]any
 	}
 	defer tx.Rollback()
 
+	if err := applyStateRules(ctx, tx, id, fields); err != nil {
+		return nil, err
+	}
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
 		if st.Terminal() {
@@ -268,7 +286,86 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 
 // --- helpers ---
 
-const taskSelect = `SELECT id, number, identifier, title, description, status, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at FROM tasks t`
+const taskSelect = `SELECT t.id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
+       t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, '')
+  FROM tasks t
+  LEFT JOIN project_states ps ON ps.id = t.state_id
+  LEFT JOIN task_contexts tc ON tc.task_id = t.id`
+
+// applyStateRules completes an update so that a task of a project is always
+// in a state of that project and its status is the category of that state.
+//
+//   - state_id set: status follows the state.
+//   - project changed: the task moves to the state with the same name in the
+//     new project, else to the first state of its category.
+//   - status set, by a client that does not know states: the task moves to
+//     the first state of that category, unless its state already has it.
+func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any) error {
+	var curProject, curState sql.NullString
+	var curStatus, curStateName string
+	err := tx.QueryRowContext(ctx,
+		`SELECT t.project_id, t.state_id, t.status, COALESCE(ps.name, '')
+		   FROM tasks t LEFT JOIN project_states ps ON ps.id = t.state_id WHERE t.id = ?`, id).
+		Scan(&curProject, &curState, &curStatus, &curStateName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	project := curProject.String
+	projectChanged := false
+	if v, ok := fields["project_id"]; ok {
+		next, _ := v.(string)
+		projectChanged = next != project
+		project = next
+	}
+	status := models.TaskStatus(curStatus)
+	if v, ok := fields["status"]; ok {
+		status = models.TaskStatus(fmt.Sprint(v))
+	}
+
+	if project == "" {
+		delete(fields, "state_id")
+		if projectChanged {
+			fields["state_id"] = nil
+		}
+		return nil
+	}
+
+	var st *stateRef
+	switch stateID, hasState := fields["state_id"].(string); {
+	case hasState && stateID != "":
+		st, err = stateByID(ctx, tx, project, stateID)
+	case projectChanged:
+		if _, hasStatus := fields["status"]; !hasStatus && curStateName != "" {
+			st, err = stateByName(ctx, tx, project, curStateName)
+		}
+		if err == nil && st == nil {
+			st, err = firstStateOf(ctx, tx, project, status)
+		}
+	case fields["status"] != nil:
+		if curState.Valid {
+			cur, curErr := stateByID(ctx, tx, project, curState.String)
+			if curErr == nil && cur.category == status {
+				return nil
+			}
+		}
+		st, err = firstStateOf(ctx, tx, project, status)
+	case !curState.Valid:
+		// A task that lost its state, for example after its state was removed.
+		st, err = firstStateOf(ctx, tx, project, status)
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fields["state_id"] = st.id
+	fields["status"] = string(st.category)
+	return nil
+}
 
 func (s *Store) scanTask(row *sql.Row) (*models.Task, error) {
 	t, err := scanTaskCommon(row.Scan)
@@ -286,12 +383,21 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var t models.Task
 	var status string
 	var priority int
-	var projectID, assigneeID, dueDate, completedAt sql.NullString
+	var projectID, assigneeID, dueDate, completedAt, stateID sql.NullString
 	var estimate sql.NullInt64
 	var created, updated string
 	if err := scan(&t.ID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
-		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt); err != nil {
+		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
+		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail); err != nil {
 		return nil, err
+	}
+	t.StateID = strPtr(stateID)
+	// A task without a task context has an idle room, or a done one.
+	if t.RoomStatus == "" {
+		t.RoomStatus = "idle"
+	}
+	if status == string(models.StatusDone) {
+		t.RoomStatus, t.RoomDetail = "done", ""
 	}
 	t.Status = models.TaskStatus(status)
 	t.Priority = models.Priority(priority)

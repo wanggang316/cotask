@@ -13,6 +13,7 @@ import (
 
 	"github.com/gump/cotask/server/internal/auth"
 	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/lark"
 	"github.com/gump/cotask/server/internal/secretbox"
 	"github.com/gump/cotask/server/internal/store"
@@ -24,12 +25,17 @@ type API struct {
 	issuer  *auth.Issuer
 	cfg     config.Config
 	hub     *Hub
+	engine  *engine.Engine
 	lark    *lark.Client
 	larkKey *[32]byte // nil when COTASK_LARK_SECRET_KEY is unset/invalid
 }
 
 func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient()}
+	a.engine = engine.New(st)
+	a.engine.OnChange = func(taskID string) {
+		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})
+	}
 	if cfg.LarkSecretKey != "" {
 		if key, err := secretbox.ParseKey(cfg.LarkSecretKey); err == nil {
 			a.larkKey = key
@@ -55,6 +61,7 @@ func (a *API) Router() http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		// Long-lived SSE stream: no request timeout; auth via header or ?token=.
 		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
+		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
 
@@ -69,6 +76,9 @@ func (a *API) Router() http.Handler {
 			r.Post("/auth/login", a.handleLogin)
 			r.Get("/auth/status", a.handleAuthStatus)
 
+			// Delivery of a turn (the bearer is the turn token, not a JWT).
+			r.Post("/deliver", a.handleDeliver)
+
 			// Authenticated routes
 			r.Group(func(r chi.Router) {
 				r.Use(a.requireAuth)
@@ -82,6 +92,27 @@ func (a *API) Router() http.Handler {
 					r.Get("/{id}", a.handleGetProject)
 					r.Patch("/{id}", a.handleUpdateProject)
 					r.Delete("/{id}", a.handleDeleteProject)
+					r.Get("/{id}/states", a.handleListProjectStates)
+					r.Post("/{id}/states", a.handleCreateState)
+					r.Get("/{id}/workflows", a.handleListProjectWorkflows)
+					r.Post("/{id}/workflows/install-templates", a.handleInstallTemplates)
+					r.Post("/{id}/workflows/{wid}", a.handleSetProjectWorkflow)
+					r.Delete("/{id}/workflows/{wid}", a.handleRemoveProjectWorkflow)
+					r.Get("/{id}/repos", a.handleListProjectRepos)
+					r.Post("/{id}/repos", a.handleSetProjectRepo)
+				})
+
+				r.Get("/states", a.handleListStates)
+				r.Patch("/states/{id}", a.handleUpdateState)
+				r.Delete("/states/{id}", a.handleDeleteState)
+
+				r.Route("/workflows", func(r chi.Router) {
+					r.Get("/", a.handleListWorkflows)
+					r.Post("/", a.handleSaveWorkflow)
+					r.Post("/validate", a.handleValidateWorkflow)
+					r.Get("/{id}", a.handleGetWorkflow)
+					r.Post("/{id}", a.handleSaveWorkflow)
+					r.Delete("/{id}", a.handleDeleteWorkflow)
 				})
 
 				r.Route("/tasks", func(r chi.Router) {
@@ -93,6 +124,11 @@ func (a *API) Router() http.Handler {
 					// Agent-task timeline + control (chat side).
 					r.Get("/{id}/messages", a.handleTaskMessages)
 					r.Post("/{id}/cancel", a.handleCancelTask)
+					// Room of a task.
+					r.Get("/{id}/room", a.handleGetRoom)
+					r.Get("/{id}/room/events", a.handleListRoomEvents)
+					r.Post("/{id}/room/messages", a.handlePostRoomMessage)
+					r.Post("/{id}/room/resolve", a.handleResolveRoom)
 				})
 
 				r.Route("/labels", func(r chi.Router) {

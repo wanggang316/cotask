@@ -134,6 +134,7 @@ func (a *API) handleDaemonComplete(w http.ResponseWriter, r *http.Request) {
 		"messageId": res.MessageID,
 		"elapsedMs": res.ElapsedMs,
 	})
+	a.reconcile(r, res.RoomTaskID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -155,5 +156,6 @@ func (a *API) handleDaemonFail(w http.ResponseWriter, r *http.Request) {
 		"error":         req.Error,
 		"messageId":     res.MessageID,
 	})
+	a.reconcile(r, res.RoomTaskID)
 	w.WriteHeader(http.StatusNoContent)
 }

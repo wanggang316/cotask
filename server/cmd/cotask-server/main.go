@@ -49,6 +49,12 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// The engine reacts to requests. The sweep covers what no request
+	// triggers: timeouts and wait steps.
+	sweepCtx, stopSweep := context.WithCancel(context.Background())
+	defer stopSweep()
+	go api.RunSweeper(sweepCtx, 30*time.Second)
+
 	go func() {
 		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

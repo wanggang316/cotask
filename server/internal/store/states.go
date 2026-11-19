@@ -1,0 +1,299 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// Errors of the state rules.
+var (
+	ErrInvalidState = errors.New("the state does not belong to the project")
+	ErrStateInUse   = errors.New("the state has tasks or is the last state of its category")
+	ErrConflict     = errors.New("conflict")
+)
+
+// dbtx is the part of *sql.DB and *sql.Tx that queries need.
+type dbtx interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// StateSeed is a state to create in a project.
+type StateSeed struct {
+	Name     string
+	Category models.TaskStatus
+}
+
+// defaultStates are the states of a new project: one for each category.
+var defaultStates = []StateSeed{
+	{"Backlog", models.StatusBacklog},
+	{"Todo", models.StatusTodo},
+	{"In Progress", models.StatusInProgress},
+	{"Done", models.StatusDone},
+	{"Canceled", models.StatusCanceled},
+}
+
+// ensureStates adds the seeds that the project does not have yet, by name.
+// A new state goes after the last state of its category, so that the board
+// keeps the order backlog, todo, in progress, done, canceled.
+func ensureStates(ctx context.Context, q dbtx, projectID string, seeds []StateSeed) error {
+	for _, seed := range seeds {
+		var n int
+		if err := q.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM project_states WHERE project_id = ? AND name = ?`, projectID, seed.Name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		pos, err := positionAfterCategory(ctx, q, projectID, seed.Category)
+		if err != nil {
+			return err
+		}
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO project_states (id, project_id, name, category, position, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			newID(), projectID, seed.Name, string(seed.Category), pos, nowStr()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// categoryRank orders the categories on the board.
+func categoryRank(c models.TaskStatus) int {
+	for i, v := range models.ValidStatuses {
+		if v == c {
+			return i
+		}
+	}
+	return len(models.ValidStatuses)
+}
+
+// positionAfterCategory returns a position after the last state whose
+// category is not later than the given one, and before the next state.
+func positionAfterCategory(ctx context.Context, q dbtx, projectID string, category models.TaskStatus) (float64, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT category, position FROM project_states WHERE project_id = ? ORDER BY position`, projectID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	prev, next, found, hasNext := 0.0, 0.0, false, false
+	for rows.Next() {
+		var cat string
+		var pos float64
+		if err := rows.Scan(&cat, &pos); err != nil {
+			return 0, err
+		}
+		if categoryRank(models.TaskStatus(cat)) <= categoryRank(category) {
+			prev, found = pos, true
+		} else if !hasNext {
+			next, hasNext = pos, true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	switch {
+	case hasNext && found:
+		return (prev + next) / 2, nil
+	case hasNext:
+		return next - 1, nil
+	default:
+		return prev + 1, nil
+	}
+}
+
+const stateSelect = `SELECT id, project_id, name, category, position, created_at FROM project_states`
+
+func scanState(scan func(...any) error) (*models.ProjectState, error) {
+	var st models.ProjectState
+	var category, created string
+	if err := scan(&st.ID, &st.ProjectID, &st.Name, &category, &st.Position, &created); err != nil {
+		return nil, err
+	}
+	st.Category = models.TaskStatus(category)
+	st.CreatedAt = parseTime(created)
+	return &st, nil
+}
+
+// ListStates returns the states of a project in board order. An empty
+// projectID returns the states of every project.
+func (s *Store) ListStates(ctx context.Context, projectID string) ([]models.ProjectState, error) {
+	q := stateSelect
+	var args []any
+	if projectID != "" {
+		q += ` WHERE project_id = ?`
+		args = append(args, projectID)
+	}
+	q += ` ORDER BY project_id, position, created_at`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ProjectState{}
+	for rows.Next() {
+		st, err := scanState(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *st)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetState(ctx context.Context, id string) (*models.ProjectState, error) {
+	st, err := scanState(s.db.QueryRowContext(ctx, stateSelect+` WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return st, err
+}
+
+// CreateState adds a state to a project, after the states of its category.
+func (s *Store) CreateState(ctx context.Context, projectID, name string, category models.TaskStatus) (*models.ProjectState, error) {
+	name = strings.TrimSpace(name)
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM project_states WHERE project_id = ? AND name = ?`, projectID, name).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		return nil, fmt.Errorf("%w: the project already has a state named %q", ErrConflict, name)
+	}
+	if err := ensureStates(ctx, s.db, projectID, []StateSeed{{Name: name, Category: category}}); err != nil {
+		return nil, err
+	}
+	st, err := scanState(s.db.QueryRowContext(ctx,
+		stateSelect+` WHERE project_id = ? AND name = ?`, projectID, name).Scan)
+	return st, err
+}
+
+// UpdateState renames or moves a state, or changes its category. A change of
+// category also changes the status of the tasks in the state.
+func (s *Store) UpdateState(ctx context.Context, id string, name *string, category *models.TaskStatus, position *float64) (*models.ProjectState, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	cur, err := scanState(tx.QueryRowContext(ctx, stateSelect+` WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		var n int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM project_states WHERE project_id = ? AND name = ? AND id != ?`, cur.ProjectID, trimmed, id).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			return nil, fmt.Errorf("%w: the project already has a state named %q", ErrConflict, trimmed)
+		}
+		cur.Name = trimmed
+	}
+	if position != nil {
+		cur.Position = *position
+	}
+	if category != nil && *category != cur.Category {
+		cur.Category = *category
+		now := nowStr()
+		var completed any
+		if cur.Category.Terminal() {
+			completed = now
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE tasks SET status = ?, completed_at = ?, updated_at = ? WHERE state_id = ?`,
+			string(cur.Category), completed, now, id); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE project_states SET name = ?, category = ?, position = ? WHERE id = ?`,
+		cur.Name, string(cur.Category), cur.Position, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return cur, nil
+}
+
+// DeleteState removes a state that has no task. A project keeps at least one
+// state for each category, because a task status must always map to a state.
+func (s *Store) DeleteState(ctx context.Context, id string) error {
+	st, err := s.GetState(ctx, id)
+	if err != nil {
+		return err
+	}
+	var tasks, sameCategory int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE state_id = ?`, id).Scan(&tasks); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM project_states WHERE project_id = ? AND category = ?`, st.ProjectID, string(st.Category)).Scan(&sameCategory); err != nil {
+		return err
+	}
+	if tasks > 0 || sameCategory <= 1 {
+		return ErrStateInUse
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM project_states WHERE id = ?`, id)
+	return err
+}
+
+// stateRef is a state as the task rules need it.
+type stateRef struct {
+	id       string
+	name     string
+	category models.TaskStatus
+}
+
+func stateByID(ctx context.Context, q dbtx, projectID, stateID string) (*stateRef, error) {
+	var st stateRef
+	var category string
+	err := q.QueryRowContext(ctx,
+		`SELECT id, name, category FROM project_states WHERE id = ? AND project_id = ?`, stateID, projectID).
+		Scan(&st.id, &st.name, &category)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInvalidState
+	}
+	st.category = models.TaskStatus(category)
+	return &st, err
+}
+
+func stateByName(ctx context.Context, q dbtx, projectID, name string) (*stateRef, error) {
+	var st stateRef
+	var category string
+	err := q.QueryRowContext(ctx,
+		`SELECT id, name, category FROM project_states WHERE project_id = ? AND name = ?`, projectID, name).
+		Scan(&st.id, &st.name, &category)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	st.category = models.TaskStatus(category)
+	return &st, err
+}
+
+// firstStateOf returns the first state of a category in a project.
+func firstStateOf(ctx context.Context, q dbtx, projectID string, category models.TaskStatus) (*stateRef, error) {
+	var st stateRef
+	err := q.QueryRowContext(ctx,
+		`SELECT id, name FROM project_states WHERE project_id = ? AND category = ? ORDER BY position LIMIT 1`,
+		projectID, string(category)).Scan(&st.id, &st.name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: the project has no state of the category %s", ErrInvalidState, category)
+	}
+	st.category = category
+	return &st, err
+}

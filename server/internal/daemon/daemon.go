@@ -87,7 +87,7 @@ func Run(ctx context.Context, opts Options) error {
 		execByProvider[f.Provider] = f.ExecPath
 	}
 
-	d := &daemonRun{client: client, logger: logger, busy: map[string]bool{}}
+	d := &daemonRun{client: client, logger: logger, busy: map[string]bool{}, apiURL: opts.APIURL}
 
 	var runtimeIDs []string
 	var managed []managedRuntime
@@ -125,6 +125,7 @@ type managedRuntime struct {
 type daemonRun struct {
 	client *apiClient
 	logger *log.Logger
+	apiURL string
 
 	mu    sync.Mutex
 	busy  map[string]bool
@@ -205,7 +206,17 @@ func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
 // runTask executes a single claimed task end to end: start, stream timeline,
 // poll for cancellation, then complete or fail.
 func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.ClaimedTask) {
-	d.logger.Printf("task %s claimed for %s", t.ID, rt.provider)
+	d.logger.Printf("task %s (%s) claimed for %s", t.ID, firstNonEmptyStr(t.Kind, "turn"), rt.provider)
+
+	// A run step and a workspace operation need the machine, not the agent.
+	switch t.Kind {
+	case "exec":
+		d.runExec(ctx, t)
+		return
+	case "workspace":
+		d.runWorkspace(ctx, t)
+		return
+	}
 
 	workDir := strings.TrimSpace(t.WorkDir)
 	if workDir == "" {
@@ -231,6 +242,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		Instructions:   t.Instructions,
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
+		Env:            d.jobEnv(t.Env),
 	})
 	if err != nil {
 		d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v", err))
@@ -413,4 +425,13 @@ func makeWorkDir(taskID string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

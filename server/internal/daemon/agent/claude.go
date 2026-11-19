@@ -42,6 +42,9 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}
+	if opts.Env != nil {
+		cmd.Env = opts.Env
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 

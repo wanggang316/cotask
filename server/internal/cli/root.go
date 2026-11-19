@@ -53,6 +53,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newTaskCmd(st),
 		newLabelCmd(st),
 		newDaemonCmd(st),
+		newDeliverCmd(st),
 	)
 	return root
 }

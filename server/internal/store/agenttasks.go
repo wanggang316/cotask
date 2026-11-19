@@ -14,16 +14,16 @@ import (
 // execute it. Returns nil when nothing is queued.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
-	var taskID, agentID, prompt string
+	var taskID, agentID, prompt, kind, payload string
 	var prior, workDir sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
 		   WHERE id = (
 		     SELECT id FROM agent_tasks
 		      WHERE runtime_id = ? AND user_id = ? AND status = 'queued'
-		      ORDER BY created_at LIMIT 1)
-		 RETURNING id, agent_id, prompt, prior_session_id, work_dir`,
-		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir)
+		      ORDER BY created_at, id LIMIT 1)
+		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload`,
+		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -37,6 +37,18 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		Prompt:         prompt,
 		PriorSessionID: prior.String,
 		WorkDir:        workDir.String,
+		Kind:           kind,
+	}
+	if payload != "" {
+		var p struct {
+			Env       map[string]string   `json:"env"`
+			Script    string              `json:"script"`
+			Workspace *models.WorkspaceOp `json:"workspace"`
+		}
+		if err := json.Unmarshal([]byte(payload), &p); err != nil {
+			return nil, err
+		}
+		ct.Env, ct.Script, ct.Workspace = p.Env, p.Script, p.Workspace
 	}
 	var customArgs string
 	err = s.db.QueryRowContext(ctx,
@@ -85,20 +97,24 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	return nil
 }
 
-// SetTaskSession pins the agent runtime resume pointer onto the task's chat
-// session, so the next turn resumes the same conversation.
+// SetTaskSession records the agent session of a job. For a chat turn it also
+// pins the resume pointer onto the chat session, so the next turn resumes the
+// same conversation. The engine reads the session of a run's turn from the
+// job.
 func (s *Store) SetTaskSession(ctx context.Context, userID, taskID, sessionID, workDir string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE chat_sessions SET resume_session_id = ?, resume_work_dir = ?
-		   WHERE id = (SELECT chat_session_id FROM agent_tasks WHERE id = ? AND user_id = ?)`,
-		sessionID, workDir, taskID, userID)
+		`UPDATE agent_tasks SET session_id = ? WHERE id = ? AND user_id = ?`, sessionID, taskID, userID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE chat_sessions SET resume_session_id = ?, resume_work_dir = ?
+		   WHERE id = (SELECT chat_session_id FROM agent_tasks WHERE id = ? AND user_id = ?)`,
+		sessionID, workDir, taskID, userID)
+	return err
 }
 
 // AddTaskMessages persists a batch of streamed timeline entries (idempotent on
@@ -185,6 +201,8 @@ type TaskCompletion struct {
 	ChatSessionID string
 	MessageID     string
 	ElapsedMs     int64
+	// RoomTaskID is the task whose room the job belongs to, empty for chat.
+	RoomTaskID string
 }
 
 // CompleteTask finalizes a task: mark completed, write the assistant
@@ -231,12 +249,12 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	}
 	defer tx.Rollback()
 
-	var chatSessionID sql.NullString
-	var createdStr string
+	var chatSessionID, roomTaskID sql.NullString
+	var createdStr, curStatus string
 	var startedStr sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT chat_session_id, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-		taskID, userID).Scan(&chatSessionID, &createdStr, &startedStr)
+		`SELECT chat_session_id, room_task_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
+		taskID, userID).Scan(&chatSessionID, &roomTaskID, &curStatus, &createdStr, &startedStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -254,13 +272,20 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 		elapsed = 0
 	}
 
+	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String}
+	// A job that the engine already cancelled stays cancelled: the report of
+	// its process arrives late and must not look like a result.
+	if curStatus == "cancelled" {
+		return result, tx.Commit()
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE agent_tasks SET status = ?, output = ?, error = ?, failure_reason = ?, completed_at = ? WHERE id = ?`,
-		in.status, in.output, in.errMsg, in.failureReason, now, taskID); err != nil {
+		`UPDATE agent_tasks SET status = ?, output = ?, error = ?, failure_reason = ?, completed_at = ?,
+		        session_id = COALESCE(NULLIF(?, ''), session_id), work_dir = COALESCE(NULLIF(?, ''), work_dir)
+		  WHERE id = ?`,
+		in.status, in.output, in.errMsg, in.failureReason, now, in.sessionID, in.workDir, taskID); err != nil {
 		return nil, err
 	}
 
-	result := &TaskCompletion{ElapsedMs: elapsed}
 	if chatSessionID.Valid {
 		result.ChatSessionID = chatSessionID.String
 		if in.sessionID != "" {
@@ -342,4 +367,16 @@ func (s *Store) AddTaskUsage(ctx context.Context, userID, taskID string, usage [
 		}
 	}
 	return tx.Commit()
+}
+
+// JobRoomTask returns the task whose room a job belongs to, empty for a chat
+// turn.
+func (s *Store) JobRoomTask(ctx context.Context, userID, jobID string) (string, error) {
+	var taskID sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT room_task_id FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return taskID.String, err
 }
