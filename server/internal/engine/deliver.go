@@ -1,0 +1,258 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/gump/cotask/server/internal/workflow"
+)
+
+// Deliver accepts the result that a role submits during a turn. The token
+// identifies the turn. Only the delivery of the turn that a step waits for
+// counts; a late delivery of an older turn is rejected.
+func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (taskID string, err error) {
+	err = e.store.EngineTx(ctx, func(tx Tx) error {
+		ref, err := tx.JobByToken(ctx, token)
+		if err != nil {
+			return err
+		}
+		taskID = ref.TaskID
+		o, err := e.load(ctx, tx, ref.TaskID)
+		if err != nil {
+			return err
+		}
+		if o.run == nil || o.run.ID != ref.RunID {
+			return ErrNoActiveRun
+		}
+		c, step := o.waitingTurn(ref)
+		if c == nil || step.Expect == nil {
+			return ErrNotExpecting
+		}
+		if strings.TrimSpace(body) == "" {
+			return &IncompleteError{Problems: []string{"the body is empty"}}
+		}
+		problems := checkDelivery(step.Expect, verdict, body)
+		if len(problems) > 0 && step.Expect.Strict {
+			return &IncompleteError{Problems: problems}
+		}
+
+		o.tc.Deliveries[step.Expect.Delivery] = Delivery{
+			Body: body, Verdict: verdict, Role: ref.Role,
+			RunID: o.run.ID, StepID: step.ID, Token: token,
+			Incomplete: len(problems) > 0, Problems: problems, At: e.Now(),
+		}
+		if len(problems) == 0 {
+			o.run.State.Delivered = true
+		}
+		if err := o.event(EventDelivery, map[string]any{
+			"role": ref.Role, "name": step.Expect.Delivery, "verdict": verdict, "body": body,
+			"stepId": step.ID, "incomplete": len(problems) > 0, "problems": problems,
+		}); err != nil {
+			return err
+		}
+		// A complete delivery during attention lets the run continue.
+		if o.run.Status == RunAttention && len(problems) == 0 {
+			if a := o.run.State.Attention; a != nil && a.StepID == step.ID && a.Kind != AttentionStep {
+				o.run.Status, o.run.State.Attention = RunRunning, nil
+			}
+		}
+		if err := o.settle(); err != nil {
+			return err
+		}
+		return o.save()
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return taskID, err
+}
+
+// waitingTurn returns the cursor and step that wait for the turn of ref.
+func (o *op) waitingTurn(ref *JobRef) (*Cursor, *workflow.Step) {
+	for i := range o.run.State.Cursors {
+		c := &o.run.State.Cursors[i]
+		if c.StepID == ref.StepID && c.Wait != nil && c.Wait.Kind == WaitTurn && c.Wait.JobID == ref.JobID {
+			return c, o.ix.Step(c.StepID)
+		}
+	}
+	return nil, nil
+}
+
+// checkDelivery lists what a delivery misses against its contract.
+func checkDelivery(exp *workflow.Expect, verdict, body string) []string {
+	var problems []string
+	if len(exp.Verdicts) > 0 {
+		ok := false
+		for _, v := range exp.Verdicts {
+			if v == verdict {
+				ok = true
+			}
+		}
+		if !ok {
+			problems = append(problems, fmt.Sprintf("the verdict must be one of %s", strings.Join(exp.Verdicts, ", ")))
+		}
+	}
+	if exp.Format == "json" {
+		if !json.Valid([]byte(body)) {
+			problems = append(problems, "the body is not valid JSON")
+		}
+		return problems
+	}
+	lines := map[string]bool{}
+	for _, line := range strings.Split(body, "\n") {
+		lines[strings.TrimSpace(line)] = true
+	}
+	for _, section := range exp.Sections {
+		if !lines[strings.TrimSpace(section)] {
+			problems = append(problems, fmt.Sprintf("the section %q is missing", section))
+		}
+	}
+	return problems
+}
+
+// Resolve actions.
+const (
+	ResolveRetry  = "retry"
+	ResolveAccept = "accept"
+	ResolveSkip   = "skip"
+	ResolveCancel = "cancel"
+)
+
+// Resolve applies a person's decision to a run that needs attention, or to a
+// task that is parked after a failed or finished run.
+func (e *Engine) Resolve(ctx context.Context, taskID, action, verdict string) error {
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		o, err := e.load(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if err := o.resolve(action, verdict); err != nil {
+			return err
+		}
+		if err := o.settle(); err != nil {
+			return err
+		}
+		return o.save()
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return err
+}
+
+func (o *op) resolve(action, verdict string) error {
+	if o.run == nil {
+		// A parked task: retry starts the workflow again.
+		if action == ResolveRetry && o.tc != nil && o.tc.ParkedState != "" {
+			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+			return o.event(EventResolved, map[string]any{"action": action})
+		}
+		return ErrNoActiveRun
+	}
+
+	if action == ResolveCancel {
+		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+			return err
+		}
+		if err := o.cancelRun("cancelled by a person"); err != nil {
+			return err
+		}
+		if o.tc != nil {
+			o.tc.ParkedState, o.tc.ParkedReason = o.task.State, ParkedCancelled
+		}
+		return nil
+	}
+
+	a := o.run.State.Attention
+	if o.run.Status != RunAttention || a == nil {
+		return ErrInvalidAction
+	}
+	var c *Cursor
+	for i := range o.run.State.Cursors {
+		if o.run.State.Cursors[i].StepID == a.StepID {
+			c = &o.run.State.Cursors[i]
+		}
+	}
+	step := o.ix.Step(a.StepID)
+	if c == nil || step == nil {
+		return ErrInvalidAction
+	}
+
+	switch action {
+	case ResolveRetry:
+		// An attention step is a decision of the workflow; a retry would
+		// only raise it again.
+		if a.Kind == AttentionStep {
+			return ErrInvalidAction
+		}
+		if c.Wait != nil && c.Wait.JobID != "" {
+			if err := o.tx.CancelJob(o.ctx, c.Wait.JobID); err != nil {
+				return err
+			}
+		}
+		c.Wait = nil
+		if step.Kind == workflow.KindWhile {
+			delete(o.run.State.Loops, step.ID)
+		}
+	case ResolveAccept:
+		if a.Kind != AttentionIncomplete || step.Expect == nil {
+			return ErrInvalidAction
+		}
+		d := o.tc.Deliveries[step.Expect.Delivery]
+		if verdict != "" {
+			d.Verdict = verdict
+		}
+		if len(step.Expect.Verdicts) > 0 {
+			ok := false
+			for _, v := range step.Expect.Verdicts {
+				if v == d.Verdict {
+					ok = true
+				}
+			}
+			if !ok {
+				return fmt.Errorf("%w: choose a verdict from %s", ErrInvalidAction, strings.Join(step.Expect.Verdicts, ", "))
+			}
+		}
+		d.Incomplete, d.Problems = false, nil
+		o.tc.Deliveries[step.Expect.Delivery] = d
+		o.run.State.Delivered = true
+	case ResolveSkip:
+		if c.Wait != nil && c.Wait.JobID != "" {
+			if err := o.tx.CancelJob(o.ctx, c.Wait.JobID); err != nil {
+				return err
+			}
+		}
+		o.record(step, "skipped", nil)
+		o.run.Status, o.run.State.Attention = RunRunning, nil
+		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+			return err
+		}
+		return o.next(c, step)
+	default:
+		return ErrInvalidAction
+	}
+	o.run.Status, o.run.State.Attention = RunRunning, nil
+	return o.event(EventResolved, map[string]any{"action": action})
+}
+
+// PostMessage records a message that a person wrote in the room, then
+// reconciles, because a step can wait for it.
+func (e *Engine) PostMessage(ctx context.Context, taskID, text string) error {
+	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: map[string]any{"text": text, "by": "user"}})
+}
+
+// Emit appends an event to the room of a task and reconciles the task.
+func (e *Engine) Emit(ctx context.Context, taskID string, ev Event) error {
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		if err := tx.AppendEvent(ctx, taskID, ev); err != nil {
+			return err
+		}
+		return e.reconcile(ctx, tx, taskID)
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return err
+}
