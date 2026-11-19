@@ -176,10 +176,20 @@ func (e *engineTx) whyQueued(ctx context.Context, jobID string) string {
 		            AND o.status IN ('dispatched', 'running'))
 		   FROM agent_tasks j JOIN agents a ON a.id = j.agent_id JOIN runtimes r ON r.id = j.runtime_id
 		  WHERE j.id = ?`, jobID).Scan(&status, &kind, &agent, &machine, &lastSeen, &limit, &running)
-	if err != nil || status != "queued" {
+	if err != nil {
 		return ""
 	}
-	if runtimeStatusFor(parseTimePtr(lastSeen)) != "online" {
+	offline := runtimeStatusFor(parseTimePtr(lastSeen)) != "online"
+	if status == "dispatched" || status == "running" {
+		if offline {
+			return "The daemon on " + machine + " went offline while this ran. The job starts again when the daemon is back."
+		}
+		return ""
+	}
+	if status != "queued" {
+		return ""
+	}
+	if offline {
 		return "Waits for " + machine + ": the daemon on that machine is offline."
 	}
 	if kind == "turn" && running >= limit {

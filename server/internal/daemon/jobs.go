@@ -65,6 +65,7 @@ func (d *daemonRun) finishJob(taskID, workDir, output string, err error) {
 // result as one JSON object to the file named by $STEP_OUT; that object is the
 // output of the job. A non-zero exit fails the job with the last stderr line.
 func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
+	defer d.lockDir(t.WorkDir)()
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)
 	}

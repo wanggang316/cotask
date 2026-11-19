@@ -21,7 +21,10 @@ import (
 const (
 	heartbeatInterval = 15 * time.Second
 	claimInterval     = 3 * time.Second
-	statusInterval    = 5 * time.Second
+	// statusInterval is how often a running job asks if it was cancelled. It
+	// is short: a person who stops a turn and starts the next one expects
+	// the first process to be gone.
+	statusInterval = time.Second
 	// maxParallelJobs bounds the jobs of one daemon. The server decides how
 	// many turns each agent runs; this protects the machine.
 	maxParallelJobs = 8
@@ -133,6 +136,29 @@ type daemonRun struct {
 	mu      sync.Mutex
 	running int
 	tasks   sync.WaitGroup
+	dirs    map[string]*sync.Mutex
+}
+
+// lockDir makes the jobs of one working directory run one after the other.
+// The server already orders the turns of a task, but a cancelled job is over
+// for the server before its process is gone; the next job must not start in
+// the same directory until then.
+func (d *daemonRun) lockDir(dir string) (unlock func()) {
+	if dir == "" {
+		return func() {}
+	}
+	d.mu.Lock()
+	if d.dirs == nil {
+		d.dirs = map[string]*sync.Mutex{}
+	}
+	m := d.dirs[dir]
+	if m == nil {
+		m = &sync.Mutex{}
+		d.dirs[dir] = m
+	}
+	d.mu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 // acquire reserves a slot for one more job, if the daemon has one.
@@ -174,8 +200,17 @@ func (d *daemonRun) heartbeatLoop(ctx context.Context, runtimeIDs []string) {
 	}
 }
 
+// pollInterval is how often the daemon asks for jobs. COTASK_DAEMON_POLL
+// (a Go duration such as 200ms) shortens it for tests.
+func pollInterval() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("COTASK_DAEMON_POLL")); err == nil && d >= 50*time.Millisecond {
+		return d
+	}
+	return claimInterval
+}
+
 func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
-	t := time.NewTicker(claimInterval)
+	t := time.NewTicker(pollInterval())
 	defer t.Stop()
 	for {
 		select {
@@ -237,6 +272,8 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 			workDir = wd
 		}
 	}
+
+	defer d.lockDir(workDir)()
 
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)

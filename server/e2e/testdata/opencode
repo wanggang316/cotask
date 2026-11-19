@@ -1,0 +1,76 @@
+#!/bin/bash
+# A scripted agent for the end-to-end tests. The daemon runs it as
+# `opencode run <prompt>`. It acts on its role and on markers in the title of
+# the task, and it keeps its memory in files of the workspace, as a real agent
+# keeps it in a session.
+#
+#   [review-once]  the reviewer asks for one fix, then accepts
+#   [blocked]      the implementer is blocked until a person writes "Use CSV"
+#   [silent]       the implementer never delivers
+#   [incomplete]   the implementer delivers without a required section
+#   [slow]         the first turn of the implementer does not end by itself
+if [ "$1" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi
+prompt="$2"
+role="$COTASK_ROLE"
+title="$COTASK_TASK_TITLE"
+echo "scripted $role turn for $COTASK_TASK_IDENTIFIER"
+
+deliver() { cotask deliver --verdict "$1" -; }
+
+case "$role" in
+dispatcher)
+  if [[ "$prompt" == *"The person answered"* ]]; then
+    printf '## Goal\nExport the list.\n\n## Acceptance criteria\n- AC1: export.csv exists.\n' |
+      cotask task update "$COTASK_TASK_IDENTIFIER" --description-file - >/dev/null || exit 1
+    echo "The spec is saved. Move the task to Todo to start the build." | deliver spec
+  else
+    echo "All matching issues, or only the loaded page?" | deliver question
+  fi
+  ;;
+
+implementer)
+  [[ "$title" == *"[silent]"* ]] && exit 0
+  if [[ "$title" == *"[incomplete]"* ]]; then
+    printf '## Changes\nOnly this section.\n' | deliver done
+    exit 0
+  fi
+  if [[ "$title" == *"[blocked]"* && "$prompt" != *"Use CSV"* ]]; then
+    printf '## Changes\nNone.\n## Verification\nNot run.\n## Open questions\nCSV or JSON?\n' | deliver blocked
+    exit 0
+  fi
+  if [[ "$title" == *"[slow]"* && ! -f .slow-started ]]; then
+    touch .slow-started
+    sleep 600 &
+    wait
+    exit 1
+  fi
+  rm -f .slow-started
+  if [[ "$prompt" == *"reviewer found issues"* ]]; then
+    echo "fixed" > FIXED
+  else
+    echo "id,title" > export.csv
+  fi
+  # The base branch can already have the same file from an earlier task.
+  git add -A && git commit -q --allow-empty -m "feat: work on $COTASK_TASK_IDENTIFIER" ||
+    { echo "the commit failed" >&2; exit 1; }
+  printf '## Changes\nCommitted on %s.\n## Verification\nThe file is committed.\n## Open questions\nNone.\n' "$WORKSPACE_BRANCH" | deliver done
+  ;;
+
+reviewer)
+  if [[ "$title" == *"[review-once]"* && ! -f FIXED ]]; then
+    printf '## Findings\n1. The fix marker is missing.\n## Spec\nAC1 not met.\n' | deliver issues
+  else
+    printf '## Findings\nNone.\n## Spec\nAC1 met.\n' | deliver clean
+  fi
+  ;;
+
+merger)
+  git push -q origin "HEAD:$WORKSPACE_BASE" || { printf '## Merge\nThe push was refused.\n' | deliver returned; exit 0; }
+  printf '## Merge\nPushed %s to %s.\n' "$WORKSPACE_BRANCH" "$WORKSPACE_BASE" | deliver merged
+  ;;
+
+*)
+  echo "unknown role $role" >&2
+  exit 1
+  ;;
+esac
