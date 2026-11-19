@@ -19,7 +19,7 @@ A named position of a task in its project, such as `In Review`. Each project def
 _Avoid_: status, stage, column
 
 **State Category**:
-One of five fixed groups that each state belongs to: backlog, unstarted, started, completed, canceled. Clients draw icons and board columns from the category.
+One of five fixed groups that each state belongs to: backlog, todo, in_progress, done, canceled. The `status` field of a task carries it.
 _Avoid_: state type, status
 
 **Gate**:
