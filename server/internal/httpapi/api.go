@@ -52,7 +52,7 @@ func (a *API) Router() http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   a.cfg.CORSOrigins(),
-		AllowedMethods:   []string{"GET", "POST", "PATCH", "DELETE", "OPTIONS"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Last-Event-ID"},
 		AllowCredentials: false,
 		MaxAge:           300,
@@ -142,8 +142,19 @@ func (a *API) Router() http.Handler {
 				r.Patch("/settings", a.handleUpdateSettings)
 
 				// Agents / runtimes
-				r.Get("/agents", a.handleListAgents)
-				r.Get("/agents/{id}", a.handleGetAgent)
+				r.Route("/agents", func(r chi.Router) {
+					r.Get("/", a.handleListAgents)
+					r.Post("/", a.handleCreateAgent)
+					r.Get("/{id}", a.handleGetAgent)
+					r.Patch("/{id}", a.handleUpdateAgent)
+					r.Post("/{id}/archive", a.handleArchiveAgent)
+					r.Post("/{id}/restore", a.handleRestoreAgent)
+					r.Get("/{id}/env", a.handleGetAgentEnv)
+					r.Put("/{id}/env", a.handleSetAgentEnv)
+					r.Get("/{id}/jobs", a.handleListAgentJobs)
+					r.Post("/{id}/cancel-jobs", a.handleCancelAgentJobs)
+					r.Get("/{id}/usage", a.handleAgentUsage)
+				})
 				r.Get("/runtimes", a.handleListRuntimes)
 
 				// Chat

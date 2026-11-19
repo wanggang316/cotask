@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/gump/cotask/server/internal/models"
@@ -185,9 +186,9 @@ func (s *Store) SendChatMessage(ctx context.Context, userID, sessionID, content 
 
 	var runtimeID string
 	err = tx.QueryRowContext(ctx,
-		`SELECT runtime_id FROM agents WHERE id = ? AND user_id = ?`, agentID, userID).Scan(&runtimeID)
+		`SELECT runtime_id FROM agents WHERE id = ? AND user_id = ? AND archived_at IS NULL`, agentID, userID).Scan(&runtimeID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, fmt.Errorf("%w: the agent of this chat is archived", ErrConflict)
 	}
 	if err != nil {
 		return nil, err

@@ -229,6 +229,7 @@ type Agent struct {
 	ID       string
 	Name     string
 	DaemonID string
+	Archived bool
 }
 
 // Repo is the repository of a project on one daemon.

@@ -13,10 +13,22 @@ func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	runtimes, err := a.store.RegisterRuntimes(r.Context(), userIDFrom(r.Context()), req.DaemonID, req.DeviceName, req.Runtimes)
+	userID := userIDFrom(r.Context())
+	runtimes, err := a.store.RegisterRuntimes(r.Context(), userID, req.DaemonID, req.DeviceName, req.Runtimes)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// A daemon registers when it starts. The jobs it had claimed before are
+	// gone with its old process: fail them, so that their runs can retry and
+	// their agents are free again.
+	orphans, err := a.store.FailOrphanJobs(r.Context(), userID, req.DaemonID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, taskID := range orphans {
+		a.reconcile(r, taskID)
 	}
 	writeJSON(w, http.StatusOK, models.RegisterResponse{Runtimes: runtimes})
 }

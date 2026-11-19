@@ -274,7 +274,7 @@ func (e *engineTx) Enqueue(ctx context.Context, spec engine.JobSpec) (string, er
 	} else {
 		err = e.tx.QueryRowContext(ctx,
 			`SELECT a.id, a.runtime_id, a.user_id FROM agents a JOIN runtimes r ON r.id = a.runtime_id
-			  WHERE r.daemon_id = ? ORDER BY a.created_at, a.id LIMIT 1`, spec.DaemonID).
+			  WHERE r.daemon_id = ? ORDER BY a.archived_at IS NOT NULL, a.created_at, a.id LIMIT 1`, spec.DaemonID).
 			Scan(&agentID, &runtimeID, &userID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -315,8 +315,9 @@ func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, error) {
 	var a engine.Agent
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT a.id, a.name, r.daemon_id FROM agents a JOIN runtimes r ON r.id = a.runtime_id WHERE a.id = ?`, agentID).
-		Scan(&a.ID, &a.Name, &a.DaemonID)
+		`SELECT a.id, a.name, r.daemon_id, a.archived_at IS NOT NULL
+		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id WHERE a.id = ?`, agentID).
+		Scan(&a.ID, &a.Name, &a.DaemonID, &a.Archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}

@@ -182,18 +182,24 @@ func (s *Store) runtimesByIDs(ctx context.Context, userID string, ids []string) 
 	return out, rows.Err()
 }
 
-const agentSelect = `SELECT a.id, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at
+const agentSelect = `SELECT a.id, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at,
+	       a.archived_at, a.custom_env, r.name, r.daemon_id,
+	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status IN ('dispatched', 'running')),
+	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status = 'queued')
 	FROM agents a JOIN runtimes r ON r.id = a.runtime_id`
 
 func scanAgent(scan func(...any) error) (models.Agent, error) {
 	var ag models.Agent
 	var customArgs string
-	var created, updated string
-	var lastSeen sql.NullString
+	var created, updated, customEnv string
+	var lastSeen, archived sql.NullString
 	if err := scan(&ag.ID, &ag.RuntimeID, &ag.Name, &ag.Description, &ag.Instructions, &ag.Model,
-		&ag.ThinkingLevel, &customArgs, &ag.MaxConcurrentTasks, &created, &updated, &ag.Provider, &lastSeen); err != nil {
+		&ag.ThinkingLevel, &customArgs, &ag.MaxConcurrentTasks, &created, &updated, &ag.Provider, &lastSeen,
+		&archived, &customEnv, &ag.RuntimeName, &ag.DaemonID, &ag.RunningTasks, &ag.QueuedTasks); err != nil {
 		return models.Agent{}, err
 	}
+	ag.ArchivedAt = parseTimePtr(archived)
+	ag.EnvKeys = envKeys(customEnv)
 	ag.CustomArgs = []string{}
 	if customArgs != "" {
 		_ = json.Unmarshal([]byte(customArgs), &ag.CustomArgs)
@@ -204,13 +210,27 @@ func scanAgent(scan func(...any) error) (models.Agent, error) {
 	ag.CreatedAt = parseTime(created)
 	ag.UpdatedAt = parseTime(updated)
 	ag.RuntimeStatus = runtimeStatusFor(parseTimePtr(lastSeen))
+	switch {
+	case ag.ArchivedAt != nil:
+		ag.Status = "archived"
+	case ag.RuntimeStatus != "online":
+		ag.Status = "offline"
+	case ag.RunningTasks > 0:
+		ag.Status = "working"
+	default:
+		ag.Status = "idle"
+	}
 	return ag, nil
 }
 
 // ListAgents returns the user's agents joined with their runtime's provider and
-// presence.
-func (s *Store) ListAgents(ctx context.Context, userID string) ([]models.Agent, error) {
-	rows, err := s.db.QueryContext(ctx, agentSelect+` WHERE a.user_id = ? ORDER BY a.created_at`, userID)
+// presence. Archived agents are included only on request.
+func (s *Store) ListAgents(ctx context.Context, userID string, includeArchived bool) ([]models.Agent, error) {
+	q := agentSelect + ` WHERE a.user_id = ?`
+	if !includeArchived {
+		q += ` AND a.archived_at IS NULL`
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY a.created_at, a.id`, userID)
 	if err != nil {
 		return nil, err
 	}

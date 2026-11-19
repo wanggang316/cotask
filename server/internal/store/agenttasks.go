@@ -9,9 +9,13 @@ import (
 	"github.com/gump/cotask/server/internal/models"
 )
 
-// ClaimTask atomically dequeues the oldest queued task for a runtime, marking
-// it dispatched, then resolves the agent/runtime fields the daemon needs to
-// execute it. Returns nil when nothing is queued.
+// ClaimTask atomically dequeues the oldest queued job that a runtime can
+// start, marking it dispatched, then resolves the agent/runtime fields the
+// daemon needs to execute it. Returns nil when no job can start.
+//
+// The server decides how much runs at a time: a turn waits while its agent
+// already runs max_concurrent_tasks turns. A workspace or exec job needs the
+// machine, not the agent, so it never waits for a turn.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
 	var taskID, agentID, prompt, kind, payload string
@@ -19,9 +23,14 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 	err := s.db.QueryRowContext(ctx,
 		`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
 		   WHERE id = (
-		     SELECT id FROM agent_tasks
-		      WHERE runtime_id = ? AND user_id = ? AND status = 'queued'
-		      ORDER BY created_at, id LIMIT 1)
+		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
+		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
+		        AND (t.kind != 'turn' OR (
+		              SELECT COUNT(*) FROM agent_tasks r
+		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
+		                 AND r.status IN ('dispatched', 'running')
+		            ) < MAX(a.max_concurrent_tasks, 1))
+		      ORDER BY t.created_at, t.id LIMIT 1)
 		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload`,
 		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -50,14 +59,29 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		}
 		ct.Env, ct.Script, ct.Workspace = p.Env, p.Script, p.Workspace
 	}
-	var customArgs string
+	var customArgs, customEnv string
 	err = s.db.QueryRowContext(ctx,
-		`SELECT a.instructions, a.model, a.thinking_level, a.custom_args, r.provider
+		`SELECT a.instructions, a.model, a.thinking_level, a.custom_args, a.custom_env, r.provider
 		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
 		  WHERE a.id = ?`, agentID).
-		Scan(&ct.Instructions, &ct.Model, &ct.ThinkingLevel, &customArgs, &ct.Provider)
+		Scan(&ct.Instructions, &ct.Model, &ct.ThinkingLevel, &customArgs, &customEnv, &ct.Provider)
 	if err != nil {
 		return nil, err
+	}
+	// The agent's own variables go to its turns. A variable of the job wins.
+	if kind == "turn" || kind == "" {
+		agentEnv := map[string]string{}
+		_ = json.Unmarshal([]byte(customEnv), &agentEnv)
+		if len(agentEnv) > 0 {
+			merged := make(map[string]string, len(agentEnv)+len(ct.Env))
+			for k, v := range agentEnv {
+				merged[k] = v
+			}
+			for k, v := range ct.Env {
+				merged[k] = v
+			}
+			ct.Env = merged
+		}
 	}
 	ct.CustomArgs = []string{}
 	if customArgs != "" {

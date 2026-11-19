@@ -42,6 +42,9 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
+	if agent.Archived {
+		return attn(AttentionConfig, "the agent %s of the role %q is archived", agent.Name, step.Role), nil
+	}
 	switch {
 	case o.tc.DaemonID == "":
 		o.tc.DaemonID = agent.DaemonID
