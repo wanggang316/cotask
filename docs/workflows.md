@@ -6,8 +6,12 @@ Terms: [`glossary.md`](glossary.md). Decisions: [`adrs/`](adrs/).
 
 ## Set up a project
 
+The short way: start the daemon, then create a project. With an agent connected, the **New project** form has "Let agents work on this project" checked; choose the agent and enter the repository path, and the project is ready.
+
+For an existing project, or to change the setup:
+
 1. Start the daemon on the machine that has the agent CLIs and the code: `cotask daemon start`. It registers one runtime and one agent for each CLI it finds (`claude`, `codex`, `cursor-agent`, `opencode`).
-2. In the web app, open the project and select **Workflow**.
+2. In the web app, open the project and select **Workflow**. A checklist shows what is missing.
 3. Select **Use the standard workflow**. This adds the states `In Review`, `Reviewed` and `Merging`, and enables five workflows with each role bound to the agent you chose.
 4. In **Repository**, enter the path of the project's git repository on the daemon's machine, and the base branch. Without a repository, each task gets an empty directory instead of a git worktree.
 5. Change the agent of a role in **Roles**. A reviewer on a different agent CLI than the implementer gives a more independent review.
@@ -23,6 +27,8 @@ The daemon creates one agent for each agent CLI it finds. On the **Agents** page
 | Model, thinking level, CLI arguments | Passed to the CLI. Empty means the default of the CLI. |
 | Turns at a time | How many turns the agent runs at the same time, 1 to 16. More turns wait in the queue. |
 | Environment | Variables for the processes of the agent, such as a token for `gh`. Their values are shown only in this editor. Names that start with `COTASK_` are reserved. |
+
+Agents run with these defaults. Claude Code runs with its permission prompts off. Codex runs in its `workspace-write` sandbox with network access, and can also write to the repository that owns the task's worktree; put a `--sandbox` argument in the agent's CLI arguments to choose a different sandbox. Other CLIs run as `<cli> -p <prompt>`.
 
 The **Activity** tab shows the turns and the tokens of the last 30 days and the latest turns. Select a turn to open its room or chat. **Stop all** cancels every turn the agent runs or has queued.
 
@@ -45,7 +51,11 @@ You decide twice: when you move a task to Todo, and when you move it from Review
 
 ## The room
 
-Select a task of a project to open its room on the right. Select it again to close the room.
+Select a task of a project to open its room on the right. Select it again to close the room. From a terminal, `cotask room <task>` prints the same room, `cotask room say` writes in it, `cotask room resolve` decides for a run, and `cotask task move <task> <state>` moves the task.
+
+A new issue of a project that has a workflow starts in Backlog, where no agent starts by itself; the form says what the chosen state starts. The room offers the next step as a button: "Move to Todo" after the discussion, "Move to Merging" at the review gate.
+
+When a job has not started, the room says why: the daemon on the machine is offline, or the agent already runs as many turns as its limit allows.
 
 The timeline shows messages, deliveries, state changes and attention. A turn of an agent is one row; select it to see its tool calls and output.
 
@@ -76,6 +86,8 @@ When a run cannot continue, the room shows the reason and the actions that apply
 A message that you write in the room goes to the next agent turn, in a section "Messages from the person". An `input` step takes the next unread message as its result.
 
 ## Write a workflow
+
+On the Workflow page you can add, rename, move and remove states (a state that an enabled workflow names keeps its name), edit a prompt of a workflow, and edit a whole definition as JSON with **Edit definition**. Each change of a workflow is a new version.
 
 Select **New workflow** on the Workflow page and enter the definition as YAML. The server validates it and refuses an invalid definition with a list of issues. Each save that changes the definition makes a new version; a run keeps the version it started with.
 

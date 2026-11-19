@@ -54,6 +54,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newLabelCmd(st),
 		newDaemonCmd(st),
 		newDeliverCmd(st),
+		newRoomCmd(st),
 	)
 	return root
 }

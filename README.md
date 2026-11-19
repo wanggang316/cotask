@@ -104,6 +104,10 @@ export COTASK_API=http://localhost:8080/api
 ./bin/cotask task list --project ENG --status in_progress
 ./bin/cotask task create "Fix the build" --project ENG --priority high
 ./bin/cotask task done ENG-12
+./bin/cotask task move ENG-12 "In Review"     # a state of the task's project
+./bin/cotask room ENG-12                      # status and timeline of the room
+./bin/cotask room say ENG-12 "Use the same date format as the list."
+./bin/cotask room resolve ENG-12 retry        # retry | accept | skip | restart | cancel
 ```
 
 Config is stored at `~/.config/cotask/config.json`.
@@ -158,6 +162,7 @@ POST   /deliver                (bearer = the turn token of an agent turn)
 ## Design docs
 
 - [`docs/workflows.md`](docs/workflows.md) — how to set up a project, use a room and write a workflow.
+- [`docs/testing.md`](docs/testing.md) — the test levels, the scripted agent, and the runs with real agents.
 - [`docs/glossary.md`](docs/glossary.md) — the terms of the domain: task, state, room, workflow, run, job.
 - [`docs/adrs/`](docs/adrs/) — the decisions behind the room and the workflow engine.
 
@@ -165,6 +170,8 @@ POST   /deliver                (bearer = the turn token of an agent turn)
 
 ```bash
 cd server && go test ./...     # workflow, engine, and httpapi integration tests
+cd server && go test -tags e2e ./e2e/ -timeout 15m   # real binaries, git worktrees, a scripted agent
+pnpm --filter @cotask/web e2e  # the web app in Chromium against the same installation
 pnpm --filter @cotask/web typecheck && pnpm --filter @cotask/web build
 cd apps/ios && xcodebuild -scheme Cotask -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```

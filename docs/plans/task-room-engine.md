@@ -31,13 +31,12 @@ Phases 1 to 5 are done. Phase 6 is open.
 4. **API.** Project states, workflows, project bindings, room (events, message, resolve, stream). Task state changes call the engine. A sweep runs at an interval.
 5. **Web.** Board columns from project states, room status on cards, room panel, workflow page.
 6. **Later.**
-   - Graphical editor for the step tree. The page shows the tree today; a new workflow is written as YAML.
+   - Graphical editor for the step tree. The page shows the tree today; prompts are edited in place, a definition is edited as JSON, and a new workflow is written as YAML.
    - `parallel` step kind. The run state already holds a set of cursors.
-   - Editors for states (rename, order, delete) and for prompts in the app. The API exists.
    - Rename of the table `agent_tasks` to `jobs`.
    - More of the agent management of multica: skills, MCP servers, model discovery, runtime deletion. See ADR 0007 for what is done.
    - A live stream for the detail of a turn. The app reads it again every two seconds today.
-   - States and rooms in the iOS app and the CLI. They show and set the category today.
+   - States and rooms in the iOS app. It shows and sets the category today. The CLI has `task move` and `room`.
    - External trackers (Linear, GitHub) as sync adapters.
 
 ## Differences from agent-workflow

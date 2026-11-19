@@ -25,6 +25,7 @@ func newTaskCmd(st *appState) *cobra.Command {
 		newTaskUpdateCmd(st),
 		newTaskDoneCmd(st),
 		newTaskStartCmd(st),
+		newTaskMoveCmd(st),
 	)
 	return cmd
 }
