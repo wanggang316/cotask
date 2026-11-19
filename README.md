@@ -121,6 +121,11 @@ POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tas
 GET    /labels                 POST /labels      DELETE /labels/{id}
 ```
 
+## Design docs
+
+- [`docs/glossary.md`](docs/glossary.md) — the terms of the domain: task, state, room, workflow, run, job.
+- [`docs/adrs/`](docs/adrs/) — the decisions behind the room and the workflow engine.
+
 ## Tests
 
 ```bash
