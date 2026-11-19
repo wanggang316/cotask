@@ -181,6 +181,18 @@ func TestRoomRunsATaskFromTodoToDone(t *testing.T) {
 		t.Fatalf("a turn token must not open the API: %d", resp.StatusCode)
 	}
 
+	// The detail of a turn lists every entry, the first one included, also
+	// when an older daemon numbered it 0.
+	c.do(http.MethodPost, "/daemon/tasks/"+turn.ID+"/messages", map[string]any{
+		"messages": []map[string]any{{"seq": 0, "type": "text", "content": "Reading the task."}, {"seq": 1, "type": "text", "content": "Done."}},
+	})
+	_, data = c.do(http.MethodGet, "/tasks/"+turn.ID+"/messages", nil)
+	var timeline []struct{ Seq int }
+	c.mustJSON(data, &timeline)
+	if len(timeline) != 2 {
+		t.Fatalf("turn timeline: %s", data)
+	}
+
 	if code, body := f.deliver(turn, "done", testHandoff); code != 200 {
 		t.Fatalf("deliver: %d %s", code, body)
 	}

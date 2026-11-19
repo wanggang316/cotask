@@ -156,7 +156,8 @@ func (a *API) handleMarkChatRead(w http.ResponseWriter, r *http.Request) {
 // ── Task timeline (chat side) ───────────────────────────────────────────────
 
 func (a *API) handleTaskMessages(w http.ResponseWriter, r *http.Request) {
-	msgs, err := a.store.ListTaskMessages(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), 0)
+	// -1 and not 0: older daemons numbered the first entry 0.
+	msgs, err := a.store.ListTaskMessages(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), -1)
 	if err != nil {
 		writeStoreErr(w, err)
 		return

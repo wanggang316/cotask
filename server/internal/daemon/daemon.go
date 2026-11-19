@@ -255,7 +255,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	defer poll.Stop()
 
 	var pending []models.TaskMessageInput
-	seq := 0
+	// seq starts at 1: the server lists the entries after a given seq, and 0
+	// means "from the start".
+	seq := 1
 	sessionID := ""
 	cancelledByServer := false
 	var result agent.Result
