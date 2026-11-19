@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
+  agentEnvSchema,
+  agentJobSchema,
   agentSchema,
+  agentUsageSchema,
   authResponseSchema,
   authStatusSchema,
   chatMessageSchema,
@@ -23,6 +26,8 @@ import {
   workflowSchema,
   workflowValidationSchema,
   type Agent,
+  type AgentJob,
+  type AgentUsage,
   type AuthResponse,
   type AuthStatus,
   type ChatMessage,
@@ -171,6 +176,18 @@ export interface SaveWorkflowInput {
 export interface ProjectWorkflowInput {
   roleAgents?: Record<string, string>;
   inputs?: Record<string, unknown>;
+}
+
+/** The fields of an agent that a person sets. Absent fields stay unchanged. */
+export interface AgentInput {
+  name?: string;
+  description?: string;
+  instructions?: string;
+  runtimeId?: string;
+  model?: string;
+  thinkingLevel?: string;
+  customArgs?: string[];
+  maxConcurrentTasks?: number;
 }
 
 export interface CreateLabelInput {
@@ -438,10 +455,35 @@ export class ApiClient {
 
   // ---- agents / runtimes ----
   readonly agents = {
-    list: (): Promise<Agent[]> =>
-      this.request("GET", "/agents", z.array(agentSchema)),
+    /** Archived agents are included only on request. */
+    list: (includeArchived = false): Promise<Agent[]> =>
+      this.request(
+        "GET",
+        `/agents${includeArchived ? "?includeArchived=true" : ""}`,
+        z.array(agentSchema),
+      ),
     get: (id: string): Promise<Agent> =>
       this.request("GET", `/agents/${encodeURIComponent(id)}`, agentSchema),
+    create: (input: AgentInput & { name: string; runtimeId: string }): Promise<Agent> =>
+      this.request("POST", "/agents", agentSchema, input),
+    update: (id: string, input: AgentInput): Promise<Agent> =>
+      this.request("PATCH", `/agents/${encodeURIComponent(id)}`, agentSchema, input),
+    /** Stops the agent from taking work and cancels its jobs. */
+    archive: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/archive`, agentSchema),
+    restore: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/restore`, agentSchema),
+    /** The only call that returns the values of the environment variables. */
+    getEnv: (id: string): Promise<Record<string, string>> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/env`, agentEnvSchema).then((r) => r.env),
+    setEnv: (id: string, env: Record<string, string>): Promise<Agent> =>
+      this.request("PUT", `/agents/${encodeURIComponent(id)}/env`, agentSchema, { env }),
+    jobs: (id: string, limit = 50): Promise<AgentJob[]> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/jobs?limit=${limit}`, z.array(agentJobSchema)),
+    cancelJobs: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/cancel-jobs`, agentSchema),
+    usage: (id: string, days = 30): Promise<AgentUsage> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/usage?days=${days}`, agentUsageSchema),
   };
 
   readonly runtimes = {

@@ -12,6 +12,24 @@ Terms: [`glossary.md`](glossary.md). Decisions: [`adrs/`](adrs/).
 4. In **Repository**, enter the path of the project's git repository on the daemon's machine, and the base branch. Without a repository, each task gets an empty directory instead of a git worktree.
 5. Change the agent of a role in **Roles**. A reviewer on a different agent CLI than the implementer gives a more independent review.
 
+## Agents
+
+The daemon creates one agent for each agent CLI it finds. On the **Agents** page you can add more: one runtime can carry several agents, for example the same CLI as an implementer and as a reviewer with different instructions.
+
+| Setting | Meaning |
+|---|---|
+| Runtime | The agent CLI and the machine that run the agent. |
+| Instructions | Text that is added to the system prompt of every turn. |
+| Model, thinking level, CLI arguments | Passed to the CLI. Empty means the default of the CLI. |
+| Turns at a time | How many turns the agent runs at the same time, 1 to 16. More turns wait in the queue. |
+| Environment | Variables for the processes of the agent, such as a token for `gh`. Their values are shown only in this editor. Names that start with `COTASK_` are reserved. |
+
+The **Activity** tab shows the turns and the tokens of the last 30 days and the latest turns. Select a turn to open its room or chat. **Stop all** cancels every turn the agent runs or has queued.
+
+**Archive** retires an agent: it takes no new work and its turns are cancelled, but its history stays. A run that needs an archived agent asks for attention. You can restore an archived agent.
+
+If the daemon restarts, the turns it was running fail, and their runs start them again.
+
 ## The standard workflow
 
 | State | Workflow | What happens | What moves the task |

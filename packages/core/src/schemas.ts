@@ -193,6 +193,9 @@ export const runtimeSchema = z.object({
 });
 export type Runtime = z.infer<typeof runtimeSchema>;
 
+export const AGENT_STATUSES = ["archived", "offline", "working", "idle"] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+
 export const agentSchema = z.object({
   id: z.string(),
   runtimeId: z.string(),
@@ -225,10 +228,102 @@ export const agentSchema = z.object({
   maxConcurrentTasks: z.number(),
   provider: z.string(),
   runtimeStatus: runtimeStatusSchema,
+  runtimeName: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  daemonId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** Set for an agent that no longer takes work. */
+  archivedAt: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** The names of the agent's environment variables; never the values. */
+  envKeys: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  status: z
+    .enum(AGENT_STATUSES)
+    .optional()
+    .catch("idle")
+    .transform((v) => v ?? "idle"),
+  runningTasks: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  queuedTasks: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Agent = z.infer<typeof agentSchema>;
+
+/** One turn of an agent, for its activity list. */
+export const agentJobSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  status: z.string(),
+  role: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  taskId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  taskIdentifier: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  taskTitle: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  chatSessionId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  failureReason: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  createdAt: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+export type AgentJob = z.infer<typeof agentJobSchema>;
+
+export const agentUsageSchema = z.object({
+  days: z.number(),
+  turns: z.number(),
+  completed: z.number(),
+  failed: z.number(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+});
+export type AgentUsage = z.infer<typeof agentUsageSchema>;
+
+export const agentEnvSchema = z.object({
+  env: z
+    .record(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+});
 
 // ── Chat ────────────────────────────────────────────────────────────────────
 export const chatSessionSchema = z.object({

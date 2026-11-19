@@ -24,6 +24,7 @@ interface UIState {
   closeLabelModal: () => void;
   /** Opens the room of a task, or closes it when it is the open one. */
   toggleRoom: (taskId: string) => void;
+  openRoom: (taskId: string) => void;
   closeRoom: () => void;
 }
 
@@ -50,5 +51,6 @@ export const useUIStore = create<UIState>((set) => ({
   closeLabelModal: () => set({ labelModalOpen: false }),
   toggleRoom: (taskId) =>
     set((st) => ({ roomTaskId: st.roomTaskId === taskId ? null : taskId })),
+  openRoom: (taskId) => set({ roomTaskId: taskId }),
   closeRoom: () => set({ roomTaskId: null }),
 }));

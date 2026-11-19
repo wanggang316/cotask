@@ -34,7 +34,8 @@ Phases 1 to 5 are done. Phase 6 is open.
    - Graphical editor for the step tree. The page shows the tree today; a new workflow is written as YAML.
    - `parallel` step kind. The run state already holds a set of cursors.
    - Editors for states (rename, order, delete) and for prompts in the app. The API exists.
-   - Rename of the table `agent_tasks` to `jobs`, and a daemon that runs more than one job for a runtime: a workspace or exec job waits today while a turn of the same runtime runs.
+   - Rename of the table `agent_tasks` to `jobs`.
+   - More of the agent management of multica: skills, MCP servers, model discovery, runtime deletion. See ADR 0007 for what is done.
    - A live stream for the detail of a turn. The app reads it again every two seconds today.
    - States and rooms in the iOS app and the CLI. They show and set the category today.
    - External trackers (Linear, GitHub) as sync adapters.

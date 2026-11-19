@@ -136,6 +136,10 @@ GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=
 POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
 GET    /labels                 POST /labels      DELETE /labels/{id}
 
+GET    /agents?includeArchived=   POST /agents   GET /agents/{id}   PATCH /agents/{id}
+POST   /agents/{id}/archive    POST /agents/{id}/restore   POST /agents/{id}/cancel-jobs
+GET    /agents/{id}/env        PUT /agents/{id}/env   (the only place that returns env values)
+GET    /agents/{id}/jobs       GET /agents/{id}/usage?days=   GET /runtimes
 GET    /projects/{id}/states   POST /projects/{id}/states
 GET    /states                 PATCH /states/{id}   DELETE /states/{id}
 GET    /workflows              POST /workflows      POST /workflows/validate
