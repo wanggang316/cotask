@@ -16,6 +16,8 @@ export function ListView() {
   const users = useUsers();
   const openEditTask = useUIStore((s) => s.openEditTask);
   const openCreateTask = useUIStore((s) => s.openCreateTask);
+  const roomTaskId = useUIStore((s) => s.roomTaskId);
+  const toggleRoom = useUIStore((s) => s.toggleRoom);
 
   const projectMap = useMemo(
     () => new Map((projects.data ?? []).map((p) => [p.id, p])),
@@ -90,7 +92,8 @@ export function ListView() {
         index={index}
         project={t.projectId ? projectMap.get(t.projectId) : undefined}
         assignee={t.assigneeId ? userMap.get(t.assigneeId) : undefined}
-        onClick={() => openEditTask(t)}
+        selected={t.id === roomTaskId}
+        onClick={() => (t.projectId ? toggleRoom(t.id) : openEditTask(t))}
       />
     );
   }

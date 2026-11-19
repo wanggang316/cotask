@@ -6,6 +6,7 @@ import {
   type Label,
   type Priority,
   type Project,
+  type ProjectState,
   type TaskStatus,
   type User,
 } from "@cotask/core";
@@ -49,6 +50,51 @@ export function StatusPicker({
             <span className="flex items-center gap-2">
               <StatusIcon status={s.value} />
               {s.label}
+            </span>
+          </DropdownItem>
+        ))
+      }
+    </Dropdown>
+  );
+}
+
+/** Picks one of the states of a project. */
+export function StatePicker({
+  value,
+  states,
+  onChange,
+  align,
+}: {
+  value: string | null;
+  states: ProjectState[];
+  onChange: (s: ProjectState) => void;
+  align?: "left" | "right";
+}) {
+  const current = states.find((s) => s.id === value) ?? null;
+  return (
+    <Dropdown
+      align={align}
+      trigger={
+        <button type="button" className={triggerCls}>
+          <StatusIcon status={current?.category ?? "backlog"} />
+          <span>{current?.name ?? "State"}</span>
+          <ChevronDown size={13} className="text-[var(--color-faint)]" />
+        </button>
+      }
+    >
+      {(close) =>
+        states.map((s) => (
+          <DropdownItem
+            key={s.id}
+            selected={s.id === value}
+            onClick={() => {
+              onChange(s);
+              close();
+            }}
+          >
+            <span className="flex items-center gap-2">
+              <StatusIcon status={s.category} />
+              {s.name}
             </span>
           </DropdownItem>
         ))

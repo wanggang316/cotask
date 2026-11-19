@@ -1,0 +1,119 @@
+import { useState } from "react";
+import type { Room, RoomResolveAction, Task } from "@cotask/core";
+import { Button } from "@/components/ui/Button";
+import { useResolveRoom } from "@/hooks/roomQueries";
+
+const ACTION_LABEL: Record<string, string> = {
+  retry: "Try again",
+  accept: "Accept",
+  skip: "Skip step",
+  cancel: "Cancel run",
+};
+
+/**
+ * The decision that waits for the person, if there is one: a run that needs
+ * attention, a run that ended without moving the task, or a gate.
+ */
+export function RoomDecision({ room, task }: { room: Room; task: Task }) {
+  const resolve = useResolveRoom(room.taskId);
+  const attention = room.run?.attention ?? null;
+  const [verdict, setVerdict] = useState("");
+
+  function act(action: RoomResolveAction) {
+    resolve.mutate({ action, verdict: action === "accept" ? verdict : undefined });
+  }
+
+  if (attention) {
+    const needsVerdict = attention.verdicts.length > 0 && attention.actions.includes("accept");
+    return (
+      <Card title="Needs your decision" text={attention.reason} error={resolve.error}>
+        {needsVerdict && (
+          <label className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
+            Verdict
+            <select
+              value={verdict}
+              onChange={(e) => setVerdict(e.target.value)}
+              className="h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring"
+            >
+              <option value="">As delivered</option>
+              {attention.verdicts.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {attention.actions.map((action, i) => (
+            <Button
+              key={action}
+              size="sm"
+              variant={i === 0 && action !== "cancel" ? "primary" : action === "cancel" ? "ghost" : "secondary"}
+              disabled={resolve.isPending}
+              onClick={() => act(action as RoomResolveAction)}
+            >
+              {ACTION_LABEL[action] ?? action}
+            </Button>
+          ))}
+        </div>
+      </Card>
+    );
+  }
+
+  if (room.parked === "failed" || room.parked === "finished") {
+    return (
+      <Card
+        title={room.parked === "failed" ? "The last run failed" : "The workflow finished"}
+        text={room.detail || `The issue is still in ${task.state}.`}
+        error={resolve.error}
+      >
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="primary" disabled={resolve.isPending} onClick={() => act("retry")}>
+            Run again
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  if (room.status === "needs_input" && !room.run) {
+    return (
+      <Card
+        title={`Waits for you in ${task.state}`}
+        text="No workflow starts in this state. Move the issue with the state menu above when you have decided."
+        error={null}
+      />
+    );
+  }
+
+  return null;
+}
+
+function Card({
+  title,
+  text,
+  error,
+  children,
+}: {
+  title: string;
+  text: string;
+  error: Error | null;
+  children?: React.ReactNode;
+}) {
+  return (
+    <section
+      aria-label="Decision"
+      className="flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2.5"
+    >
+      <div>
+        <h3 className="text-[13px] font-semibold text-[var(--color-fg-strong)]">{title}</h3>
+        <p className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--color-muted)] [overflow-wrap:anywhere]">
+          {text}
+        </p>
+      </div>
+      {children}
+      {error && <p className="text-[12px] text-[var(--color-danger-fg)]">{error.message}</p>}
+    </section>
+  );
+}

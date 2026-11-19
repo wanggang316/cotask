@@ -70,6 +70,24 @@ export const projectSchema = z.object({
 });
 export type Project = z.infer<typeof projectSchema>;
 
+/**
+ * What a person must know about the room of a task. The server derives it
+ * from the task's run and jobs.
+ */
+export const ROOM_STATUSES = [
+  "idle",
+  "working",
+  "needs_input",
+  "error",
+  "done",
+] as const;
+export const roomStatusSchema = z
+  .enum(ROOM_STATUSES)
+  .optional()
+  .catch("idle")
+  .transform((v) => v ?? "idle");
+export type RoomStatus = (typeof ROOM_STATUSES)[number];
+
 export const taskSchema = z.object({
   id: z.string(),
   number: z.number(),
@@ -80,7 +98,24 @@ export const taskSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? ""),
+  /** The category of the task's state. */
   status: taskStatusSchema,
+  /** The state of the task in its project; null without a project. */
+  stateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** The name of the state; empty without a project. */
+  state: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  roomStatus: roomStatusSchema,
+  roomDetail: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   priority: prioritySchema,
   projectId: z.string().nullable(),
   assigneeId: z.string().nullable(),
@@ -275,3 +310,261 @@ export const larkBindingSchema = z.object({
   updatedAt: z.string(),
 });
 export type LarkBinding = z.infer<typeof larkBindingSchema>;
+
+// ── Project states ──────────────────────────────────────────────────────────
+export const projectStateSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  category: taskStatusSchema,
+  position: z.number(),
+  createdAt: z.string(),
+});
+export type ProjectState = z.infer<typeof projectStateSchema>;
+
+// ── Workflows ───────────────────────────────────────────────────────────────
+export const WORKFLOW_STEP_KINDS = [
+  "launch",
+  "message",
+  "run",
+  "wait",
+  "input",
+  "set",
+  "while",
+  "transition",
+  "attention",
+  "note",
+  "close",
+] as const;
+export type WorkflowStepKind = (typeof WORKFLOW_STEP_KINDS)[number];
+
+export interface WorkflowExpect {
+  delivery: string;
+  format?: string;
+  sections?: string[];
+  verdicts?: string[];
+  timeoutMinutes?: number;
+  onTimeout?: string;
+  strict?: boolean;
+}
+
+/** One node of a workflow's step tree. Only the fields of its kind are set. */
+export interface WorkflowStep {
+  id: string;
+  kind: WorkflowStepKind;
+  name?: string;
+  if?: string;
+  timeoutMinutes?: number;
+  continueOnError?: boolean;
+  role?: string;
+  prompt?: string;
+  promptRef?: string;
+  resumePrompt?: string;
+  resumePromptRef?: string;
+  expect?: WorkflowExpect;
+  run?: string;
+  workingDirectory?: string;
+  env?: Record<string, string>;
+  until?: string;
+  set?: Record<string, unknown>;
+  while?: string;
+  maxIterations?: number;
+  steps?: WorkflowStep[];
+  state?: string;
+  comment?: string;
+  text?: string;
+  close?: string;
+}
+
+export interface WorkflowInput {
+  type: string;
+  default?: unknown;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  options?: string[];
+  description?: string;
+}
+
+/** The content of one workflow version. */
+export interface WorkflowDefinition {
+  name: string;
+  description?: string;
+  on: { states: string[]; tracked?: boolean };
+  onInterrupt?: string;
+  inputs?: Record<string, WorkflowInput>;
+  roles?: Record<string, { maxAttempts?: number }>;
+  state?: Record<string, unknown>;
+  prompts?: Record<string, string>;
+  steps: WorkflowStep[];
+}
+
+const workflowDefinitionSchema = z.custom<WorkflowDefinition>(
+  (v) => typeof v === "object" && v !== null,
+);
+
+export const workflowSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  version: z.number(),
+  versionId: z.string(),
+  definition: workflowDefinitionSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Workflow = z.infer<typeof workflowSchema>;
+
+export const workflowIssueSchema = z.object({
+  code: z.string(),
+  stepId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  message: z.string(),
+});
+export type WorkflowIssue = z.infer<typeof workflowIssueSchema>;
+
+export const workflowValidationSchema = z.object({
+  valid: z.boolean(),
+  issues: z
+    .array(workflowIssueSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  definition: workflowDefinitionSchema.optional(),
+});
+export type WorkflowValidation = z.infer<typeof workflowValidationSchema>;
+
+export const projectWorkflowSchema = z.object({
+  projectId: z.string(),
+  workflowId: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  position: z.number(),
+  roleAgents: z
+    .record(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  inputs: z
+    .record(z.unknown())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+});
+export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
+
+export const projectRepoSchema = z.object({
+  projectId: z.string(),
+  daemonId: z.string(),
+  root: z.string(),
+  baseBranch: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+});
+export type ProjectRepo = z.infer<typeof projectRepoSchema>;
+
+// ── Rooms ───────────────────────────────────────────────────────────────────
+export const ROOM_EVENT_TYPES = [
+  "message",
+  "run_started",
+  "run_finished",
+  "turn_started",
+  "turn_finished",
+  "delivery",
+  "attention",
+  "resolved",
+  "state_changed",
+  "input_requested",
+  "exec",
+  "workspace",
+] as const;
+export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
+
+export const roomEventSchema = z.object({
+  taskId: z.string(),
+  seq: z.number(),
+  type: z.string(),
+  runId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  payload: z
+    .record(z.unknown())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  createdAt: z.string(),
+});
+export type RoomEvent = z.infer<typeof roomEventSchema>;
+
+export const ROOM_RESOLVE_ACTIONS = ["retry", "accept", "skip", "cancel"] as const;
+export type RoomResolveAction = (typeof ROOM_RESOLVE_ACTIONS)[number];
+
+const stringList = z
+  .array(z.string())
+  .nullable()
+  .optional()
+  .transform((v) => v ?? []);
+
+export const roomSchema = z.object({
+  taskId: z.string(),
+  status: roomStatusSchema,
+  detail: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** Why no new run starts: "", cancelled, failed or finished. */
+  parked: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  run: z
+    .object({
+      id: z.string(),
+      workflow: z.string(),
+      status: z.string(),
+      stepId: z.string(),
+      waitKind: z.string(),
+      role: z.string(),
+      jobId: z.string(),
+      attention: z
+        .object({
+          kind: z.string(),
+          reason: z.string(),
+          stepId: z.string(),
+          actions: stringList,
+          verdicts: stringList,
+        })
+        .nullable(),
+      startedAt: z.string(),
+    })
+    .nullable(),
+  roles: z
+    .array(
+      z.object({
+        role: z.string(),
+        agentId: z.string(),
+        agentName: z.string(),
+      }),
+    )
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  workspace: z
+    .object({
+      path: z.string(),
+      branch: z.string(),
+      base: z.string(),
+    })
+    .nullable(),
+  lastSeq: z.number(),
+});
+export type Room = z.infer<typeof roomSchema>;

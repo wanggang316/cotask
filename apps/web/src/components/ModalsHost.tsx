@@ -25,6 +25,9 @@ export function ModalsHost() {
         defaultProjectId={
           taskModal.mode === "create" ? taskModal.projectId ?? null : null
         }
+        defaultStateId={
+          taskModal.mode === "create" ? taskModal.stateId ?? null : null
+        }
       />
       <ProjectModal open={projectModalOpen} onClose={closeProjectModal} />
       <LabelModal open={labelModalOpen} onClose={closeLabelModal} />

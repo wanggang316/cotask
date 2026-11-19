@@ -68,7 +68,7 @@ function Collapsible({
   );
 }
 
-function TimelineItem({ msg }: { msg: TaskMessage }) {
+export function TimelineItem({ msg }: { msg: TaskMessage }) {
   switch (msg.type) {
     case "thinking":
       return (

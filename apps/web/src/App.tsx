@@ -6,6 +6,7 @@ import { IssuesPage } from "@/pages/IssuesPage";
 import { AgentsPage } from "@/pages/AgentsPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { WorkflowPage } from "@/pages/WorkflowPage";
 
 export function App() {
   const { user, loading } = useAuth();
@@ -30,6 +31,7 @@ export function App() {
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/chat/:sessionId" element={<ChatPage />} />
+        <Route path="/projects/:projectId/workflow" element={<WorkflowPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

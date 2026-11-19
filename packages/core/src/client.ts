@@ -8,13 +8,20 @@ import {
   labelSchema,
   larkBindingSchema,
   pendingTaskSchema,
+  projectRepoSchema,
   projectSchema,
+  projectStateSchema,
+  projectWorkflowSchema,
+  roomEventSchema,
+  roomSchema,
   runtimeSchema,
   sendChatMessageResponseSchema,
   settingsSchema,
   taskMessageSchema,
   taskSchema,
   userSchema,
+  workflowSchema,
+  workflowValidationSchema,
   type Agent,
   type AuthResponse,
   type AuthStatus,
@@ -25,6 +32,12 @@ import {
   type PendingTask,
   type Priority,
   type Project,
+  type ProjectRepo,
+  type ProjectState,
+  type ProjectWorkflow,
+  type Room,
+  type RoomEvent,
+  type RoomResolveAction,
   type Runtime,
   type SendChatMessageResponse,
   type Settings,
@@ -33,6 +46,9 @@ import {
   type TaskStatus,
   type Theme,
   type User,
+  type Workflow,
+  type WorkflowDefinition,
+  type WorkflowValidation,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -97,6 +113,8 @@ export interface CreateTaskInput {
   title: string;
   description?: string;
   status?: TaskStatus;
+  /** A state of the project. It wins over status. */
+  stateId?: string;
   priority?: Priority;
   projectId?: string | null;
   assigneeId?: string | null;
@@ -109,6 +127,8 @@ export interface UpdateTaskInput {
   title?: string;
   description?: string;
   status?: TaskStatus;
+  /** A state of the task's project. It wins over status. */
+  stateId?: string;
   priority?: Priority;
   /** null clears the project. */
   projectId?: string | null;
@@ -138,6 +158,19 @@ export interface TaskFilter {
   sortDir?: SortDir;
   limit?: number;
   offset?: number;
+}
+
+/** A workflow as YAML with its prompt files, or as the canonical definition. */
+export interface SaveWorkflowInput {
+  slug?: string;
+  yaml?: string;
+  prompts?: Record<string, string>;
+  definition?: WorkflowDefinition;
+}
+
+export interface ProjectWorkflowInput {
+  roleAgents?: Record<string, string>;
+  inputs?: Record<string, unknown>;
 }
 
 export interface CreateLabelInput {
@@ -267,6 +300,108 @@ export class ApiClient {
       this.request("PATCH", `/projects/${encodeURIComponent(id)}`, projectSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/projects/${encodeURIComponent(id)}`, null),
+
+    states: (id: string): Promise<ProjectState[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/states`, z.array(projectStateSchema)),
+    createState: (
+      id: string,
+      input: { name: string; category: TaskStatus; position?: number },
+    ): Promise<ProjectState> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/states`, projectStateSchema, input),
+
+    workflows: (id: string): Promise<ProjectWorkflow[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/workflows`, z.array(projectWorkflowSchema)),
+    /** Enables a workflow in the project, or updates its bindings. */
+    setWorkflow: (id: string, workflowId: string, input: ProjectWorkflowInput): Promise<ProjectWorkflow[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/workflows/${encodeURIComponent(workflowId)}`,
+        z.array(projectWorkflowSchema),
+        input,
+      ),
+    removeWorkflow: (id: string, workflowId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(id)}/workflows/${encodeURIComponent(workflowId)}`,
+        null,
+      ),
+    /** Adds the template workflows and their states to the project. */
+    installTemplates: (id: string, agentId?: string): Promise<ProjectWorkflow[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/workflows/install-templates`,
+        z.array(projectWorkflowSchema),
+        { agentId: agentId ?? "" },
+      ),
+
+    repos: (id: string): Promise<ProjectRepo[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema)),
+    /** An empty root removes the repository of that daemon. */
+    setRepo: (
+      id: string,
+      input: { daemonId: string; root: string; baseBranch?: string },
+    ): Promise<ProjectRepo[]> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema), input),
+  };
+
+  // ---- states ----
+  readonly states = {
+    /** Every state of every project, for views that show more than one. */
+    list: (): Promise<ProjectState[]> =>
+      this.request("GET", "/states", z.array(projectStateSchema)),
+    update: (
+      id: string,
+      input: { name?: string; category?: TaskStatus; position?: number },
+    ): Promise<ProjectState> =>
+      this.request("PATCH", `/states/${encodeURIComponent(id)}`, projectStateSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/states/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- workflows ----
+  readonly workflows = {
+    list: (): Promise<Workflow[]> =>
+      this.request("GET", "/workflows", z.array(workflowSchema)),
+    get: (idOrSlug: string): Promise<Workflow> =>
+      this.request("GET", `/workflows/${encodeURIComponent(idOrSlug)}`, workflowSchema),
+    validate: (input: SaveWorkflowInput): Promise<WorkflowValidation> =>
+      this.request("POST", "/workflows/validate", workflowValidationSchema, input),
+    /** Creates a workflow. The server refuses an invalid definition with 422. */
+    create: (input: SaveWorkflowInput & { slug: string }): Promise<Workflow> =>
+      this.request("POST", "/workflows", workflowSchema, input),
+    /** Adds a version to a workflow when the definition changed. */
+    update: (id: string, input: SaveWorkflowInput): Promise<Workflow> =>
+      this.request("POST", `/workflows/${encodeURIComponent(id)}`, workflowSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/workflows/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- rooms ----
+  readonly rooms = {
+    get: (taskId: string): Promise<Room> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/room`, roomSchema),
+    events: (taskId: string, after = 0): Promise<RoomEvent[]> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/room/events?after=${after}`,
+        z.array(roomEventSchema),
+      ),
+    postMessage: (taskId: string, text: string): Promise<void> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/messages`, null, { text }),
+    resolve: (taskId: string, action: RoomResolveAction, verdict?: string): Promise<void> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/resolve`, null, {
+        action,
+        verdict: verdict ?? "",
+      }),
+    /** Absolute SSE URL that reports changes of a room (consumed via EventSource). */
+    streamUrl: (taskId: string, token: string | null): string => {
+      const u = new URL(
+        `${this.baseUrl}/tasks/${encodeURIComponent(taskId)}/room/stream`,
+        globalThis.location?.origin ?? "http://localhost",
+      );
+      if (token) u.searchParams.set("token", token);
+      return u.toString();
+    },
   };
 
   // ---- tasks ----

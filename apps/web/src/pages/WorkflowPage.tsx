@@ -1,0 +1,522 @@
+import { useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Plus, Workflow as WorkflowIcon } from "lucide-react";
+import type { Agent, ProjectState, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
+import { useAgents, useProjects, useRuntimes } from "@/hooks/queries";
+import {
+  useInstallTemplates,
+  useProjectRepos,
+  useProjectStates,
+  useProjectWorkflows,
+  useRemoveProjectWorkflow,
+  useSetProjectRepo,
+  useSetProjectWorkflow,
+  useWorkflows,
+} from "@/hooks/roomQueries";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Field";
+import { StatusIcon } from "@/components/StatusIcon";
+import { StepList } from "@/components/workflow/StepList";
+import { ImportWorkflowModal } from "@/components/workflow/ImportWorkflowModal";
+import { roleColor } from "@/components/room/roles";
+import { cn } from "@/lib/cn";
+
+const sectionTitle =
+  "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
+const selectCls =
+  "h-7 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring";
+
+/** The workflow that triggers on each state of the project, by state name. */
+function triggersByState(enabled: ProjectWorkflow[], library: Workflow[]): Map<string, Workflow> {
+  const byId = new Map(library.map((w) => [w.id, w]));
+  const out = new Map<string, Workflow>();
+  for (const pw of enabled) {
+    const w = byId.get(pw.workflowId);
+    if (!w) continue;
+    for (const state of w.definition.on.states) out.set(state.toLowerCase(), w);
+  }
+  return out;
+}
+
+export function WorkflowPage() {
+  const { projectId = "" } = useParams();
+  const projects = useProjects();
+  const states = useProjectStates(projectId);
+  const library = useWorkflows();
+  const enabled = useProjectWorkflows(projectId);
+  const agents = useAgents();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+
+  const project = (projects.data ?? []).find((p) => p.id === projectId);
+  const enabledList = enabled.data ?? [];
+  const libraryList = library.data ?? [];
+  const triggers = useMemo(() => triggersByState(enabledList, libraryList), [enabledList, libraryList]);
+  const enabledIds = new Set(enabledList.map((pw) => pw.workflowId));
+  const selected =
+    libraryList.find((w) => w.id === selectedId) ??
+    libraryList.find((w) => enabledIds.has(w.id)) ??
+    null;
+  const binding = selected ? enabledList.find((pw) => pw.workflowId === selected.id) : undefined;
+  const loading = states.isLoading || library.isLoading || enabled.isLoading;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="relative z-30 flex items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {project && (
+            <span
+              className="h-3 w-3 rounded-[4px]"
+              style={{
+                backgroundColor: project.color || "#8b8178",
+                boxShadow: `0 0 8px ${(project.color || "#8b8178") + "66"}`,
+              }}
+            />
+          )}
+          <Link
+            to="/"
+            className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-muted)] transition-colors hover:text-[var(--color-fg)] focus-ring"
+          >
+            {project?.name ?? "Project"}
+          </Link>
+          <span className="text-[var(--color-faint)]">/</span>
+          <h1 className="text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">Workflow</h1>
+        </div>
+        <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
+          <Plus size={14} />
+          New workflow
+        </Button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-5xl flex-col gap-7 px-6 py-6">
+          {loading ? (
+            <div className="flex h-40 items-center justify-center gap-2 text-[13px] text-[var(--color-faint)]">
+              <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />
+              Loading the workflow…
+            </div>
+          ) : (
+            <>
+              {enabledList.length === 0 && <StartCard projectId={projectId} agents={agents.data ?? []} />}
+
+              <section className="flex flex-col gap-2">
+                <div className="flex items-baseline gap-3">
+                  <h2 className={sectionTitle}>States</h2>
+                  <span className="text-[12.5px] text-[var(--color-muted)]">
+                    A workflow starts when an issue enters its state. A state with no workflow waits for you.
+                  </span>
+                </div>
+                <StateLane
+                  states={states.data ?? []}
+                  triggers={triggers}
+                  selectedId={selected?.id ?? null}
+                  onSelect={setSelectedId}
+                />
+              </section>
+
+              {selected && (
+                <section className="flex flex-col gap-4 lg:flex-row lg:items-start">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      <h2 className="font-mono text-[13px] font-medium text-[var(--color-fg-strong)]">
+                        {selected.slug}
+                      </h2>
+                      <span className="text-[12.5px] text-[var(--color-muted)]">
+                        {selected.definition.description || selected.name}
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--color-faint)]">v{selected.version}</span>
+                    </div>
+                    <StepList definition={selected.definition} />
+                  </div>
+                  <BindingPanel
+                    key={selected.id}
+                    projectId={projectId}
+                    workflow={selected}
+                    binding={binding}
+                    agents={agents.data ?? []}
+                  />
+                </section>
+              )}
+
+              <Library
+                workflows={libraryList.filter((w) => !enabledIds.has(w.id))}
+                selectedId={selected?.id ?? null}
+                onSelect={setSelectedId}
+              />
+
+              <Repos projectId={projectId} />
+            </>
+          )}
+        </div>
+      </div>
+      <ImportWorkflowModal open={importOpen} onClose={() => setImportOpen(false)} />
+    </div>
+  );
+}
+
+function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }) {
+  const install = useInstallTemplates(projectId);
+  const [agentId, setAgentId] = useState("");
+  const chosen = agentId || agents[0]?.id || "";
+  return (
+    <div className="panel-raised rounded-[var(--radius-xl)] border border-[var(--color-border)] p-5">
+      <div className="flex items-start gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
+          <WorkflowIcon size={17} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">This project has no workflow</h3>
+          <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
+            The standard workflow adds the states In Review, Reviewed and Merging, and five workflows: draft,
+            implement, review-loop, merge and teardown. You approve twice: when you move an issue to Todo, and
+            when you move it from Reviewed to Merging.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <select
+              value={chosen}
+              onChange={(e) => setAgentId(e.target.value)}
+              aria-label="Agent for every role"
+              className={cn(selectCls, "max-w-[240px] flex-none")}
+            >
+              {agents.length === 0 && <option value="">No agent yet</option>}
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.provider})
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={install.isPending}
+              onClick={() => install.mutate(chosen || undefined)}
+            >
+              Use the standard workflow
+            </Button>
+          </div>
+          {agents.length === 0 && (
+            <p className="mt-2 text-[12px] text-[var(--color-faint)]">
+              No agent is connected. You can add the workflow now and bind the roles after you start the daemon.
+            </p>
+          )}
+          {install.error && (
+            <p className="mt-2 text-[12px] text-[var(--color-danger-fg)]">{install.error.message}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StateLane({
+  states,
+  triggers,
+  selectedId,
+  onSelect,
+}: {
+  states: ProjectState[];
+  triggers: Map<string, Workflow>;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto pb-1">
+      <div className="flex gap-2">
+        {states.map((state) => {
+          const w = triggers.get(state.name.toLowerCase());
+          const terminal = state.category === "done" || state.category === "canceled";
+          return (
+            <div key={state.id} className="flex w-[132px] shrink-0 flex-col gap-2">
+              <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2.5 py-2 text-[12.5px]">
+                <StatusIcon status={state.category} size={13} />
+                <span className="truncate">{state.name}</span>
+              </div>
+              {w ? (
+                <button
+                  onClick={() => onSelect(w.id)}
+                  aria-pressed={w.id === selectedId}
+                  className={cn(
+                    "rounded-[var(--radius-md)] border px-2.5 py-2 text-left transition-colors focus-ring",
+                    w.id === selectedId
+                      ? "border-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]"
+                      : "border-[var(--color-border)] bg-[var(--color-elevated)] hover:border-[var(--color-line-strong)]",
+                  )}
+                >
+                  <div className="truncate font-mono text-[12px] font-medium text-[var(--color-fg-strong)]">
+                    {w.slug}
+                  </div>
+                  <div className="text-[11px] text-[var(--color-faint)]">starts here</div>
+                </button>
+              ) : terminal ? (
+                <div className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] px-2.5 py-2 text-[11.5px] text-[var(--color-faint)]">
+                  End
+                </div>
+              ) : (
+                <div className="rounded-[var(--radius-md)] border border-dashed border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] px-2.5 py-2 text-[11.5px] font-medium text-[var(--color-warm)]">
+                  Waits for you
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function BindingPanel({
+  projectId,
+  workflow,
+  binding,
+  agents,
+}: {
+  projectId: string;
+  workflow: Workflow;
+  binding: ProjectWorkflow | undefined;
+  agents: Agent[];
+}) {
+  const setBinding = useSetProjectWorkflow(projectId);
+  const remove = useRemoveProjectWorkflow(projectId);
+  const def = workflow.definition;
+  const roles = Object.keys(def.roles ?? {}).sort();
+  const inputs = Object.entries(def.inputs ?? {});
+  const prompts = Object.keys(def.prompts ?? {}).sort();
+  const [openPrompt, setOpenPrompt] = useState<string | null>(null);
+  const roleAgents = binding?.roleAgents ?? {};
+  const inputValues = binding?.inputs ?? {};
+
+  function save(next: { roleAgents?: Record<string, string>; inputs?: Record<string, unknown> }) {
+    setBinding.mutate({
+      workflowId: workflow.id,
+      input: {
+        roleAgents: next.roleAgents ?? roleAgents,
+        inputs: next.inputs ?? inputValues,
+      },
+    });
+  }
+
+  const error = setBinding.error ?? remove.error;
+
+  return (
+    <div className="flex w-full shrink-0 flex-col gap-4 lg:w-[320px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className={sectionTitle}>{binding ? "Enabled in this project" : "Not enabled"}</span>
+        {binding ? (
+          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(workflow.id)}>
+            Disable
+          </Button>
+        ) : (
+          <Button variant="primary" size="sm" disabled={setBinding.isPending} onClick={() => save({})}>
+            Enable
+          </Button>
+        )}
+      </div>
+      {error && <p className="text-[12px] text-[var(--color-danger-fg)]">{error.message}</p>}
+
+      {roles.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className={sectionTitle}>Roles</h3>
+          <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+            {roles.map((role) => (
+              <label key={role} className="flex items-center gap-2 px-3 py-2 text-[12.5px]">
+                <span className="w-[92px] shrink-0 truncate font-medium" style={{ color: roleColor(role) }}>
+                  {role}
+                </span>
+                <select
+                  value={roleAgents[role] ?? ""}
+                  disabled={!binding || setBinding.isPending}
+                  onChange={(e) => save({ roleAgents: { ...roleAgents, [role]: e.target.value } })}
+                  className={selectCls}
+                >
+                  <option value="">No agent</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.provider})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {inputs.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className={sectionTitle}>Inputs</h3>
+          <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+            {inputs.map(([name, input]) => (
+              <label key={name} className="flex items-center justify-between gap-2 px-3 py-2 text-[12.5px]">
+                <span className="truncate font-mono text-[12px] text-[var(--color-muted)]">{name}</span>
+                <input
+                  type={input.type === "number" ? "number" : "text"}
+                  min={input.min}
+                  max={input.max}
+                  disabled={!binding || setBinding.isPending}
+                  defaultValue={String(inputValues[name] ?? input.default ?? "")}
+                  onBlur={(e) => {
+                    const raw = e.target.value;
+                    const value = input.type === "number" ? Number(raw) : raw;
+                    if (value !== (inputValues[name] ?? input.default)) {
+                      save({ inputs: { ...inputValues, [name]: value } });
+                    }
+                  }}
+                  className="h-7 w-24 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {prompts.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className={sectionTitle}>Prompts</h3>
+          <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+            {prompts.map((ref) => (
+              <div key={ref}>
+                <button
+                  onClick={() => setOpenPrompt(openPrompt === ref ? null : ref)}
+                  aria-expanded={openPrompt === ref}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[12px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
+                >
+                  {ref.replace(/^prompts\//, "")}
+                  <span className="font-sans text-[11.5px] text-[var(--color-accent)]">
+                    {openPrompt === ref ? "Hide" : "View"}
+                  </span>
+                </button>
+                {openPrompt === ref && (
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap border-t border-[var(--color-hairline)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--color-muted)]">
+                    {def.prompts?.[ref]}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Library({
+  workflows,
+  selectedId,
+  onSelect,
+}: {
+  workflows: Workflow[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  if (workflows.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-baseline gap-3">
+        <h2 className={sectionTitle}>Library</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">Workflows that this project does not enable.</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {workflows.map((w) => (
+          <button
+            key={w.id}
+            onClick={() => onSelect(w.id)}
+            aria-pressed={w.id === selectedId}
+            className={cn(
+              "rounded-[var(--radius-md)] border px-2.5 py-1.5 text-left transition-colors focus-ring",
+              w.id === selectedId
+                ? "border-[color-mix(in_srgb,var(--color-accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_14%,transparent)]"
+                : "border-[var(--color-border)] bg-[var(--color-panel)] hover:border-[var(--color-line-strong)]",
+            )}
+          >
+            <span className="font-mono text-[12px] text-[var(--color-fg)]">{w.slug}</span>
+            <span className="ml-2 text-[11.5px] text-[var(--color-faint)]">
+              on {w.definition.on.states.join(", ")}
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** One machine: the daemons report one runtime for each agent CLI. */
+function machines(runtimes: Runtime[]): { daemonId: string; name: string; online: boolean }[] {
+  const out = new Map<string, { daemonId: string; name: string; online: boolean }>();
+  for (const r of runtimes) {
+    const cur = out.get(r.daemonId);
+    out.set(r.daemonId, {
+      daemonId: r.daemonId,
+      name: r.name || r.daemonId,
+      online: (cur?.online ?? false) || r.status === "online",
+    });
+  }
+  return [...out.values()];
+}
+
+function Repos({ projectId }: { projectId: string }) {
+  const runtimes = useRuntimes();
+  const repos = useProjectRepos(projectId);
+  const setRepo = useSetProjectRepo(projectId);
+  const list = machines(runtimes.data ?? []);
+  const byDaemon = new Map((repos.data ?? []).map((r) => [r.daemonId, r]));
+
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-baseline gap-3">
+        <h2 className={sectionTitle}>Repository</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          Where the code of this project is on each machine. Each issue gets a git worktree of it.
+        </span>
+      </div>
+      {list.length === 0 ? (
+        <p className="text-[12.5px] text-[var(--color-faint)]">
+          No machine is connected. Start the daemon with{" "}
+          <span className="font-mono text-[12px] text-[var(--color-fg)]">cotask daemon start</span>.
+        </p>
+      ) : (
+        <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+          {list.map((m) => {
+            const repo = byDaemon.get(m.daemonId);
+            return (
+              <form
+                key={`${m.daemonId}:${repo?.root ?? ""}:${repo?.baseBranch ?? ""}`}
+                className="flex flex-wrap items-center gap-2 px-3 py-2.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const data = new FormData(e.currentTarget);
+                  setRepo.mutate({
+                    daemonId: m.daemonId,
+                    root: String(data.get("root") ?? ""),
+                    baseBranch: String(data.get("base") ?? ""),
+                  });
+                }}
+              >
+                <span className="w-[140px] shrink-0 truncate text-[12.5px] text-[var(--color-fg)]" title={m.daemonId}>
+                  {m.name}
+                </span>
+                <Input
+                  name="root"
+                  defaultValue={repo?.root ?? ""}
+                  placeholder="/path/to/the/repository"
+                  aria-label={`Repository path on ${m.name}`}
+                  className="min-w-[200px] flex-1 font-mono text-[12px]"
+                />
+                <Input
+                  name="base"
+                  defaultValue={repo?.baseBranch ?? ""}
+                  placeholder="base branch"
+                  aria-label={`Base branch on ${m.name}`}
+                  className="w-32 font-mono text-[12px]"
+                />
+                <Button type="submit" variant="secondary" size="sm" disabled={setRepo.isPending}>
+                  Save
+                </Button>
+              </form>
+            );
+          })}
+        </div>
+      )}
+      {setRepo.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{setRepo.error.message}</p>}
+    </section>
+  );
+}

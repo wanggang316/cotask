@@ -4,6 +4,7 @@ import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
 import { Avatar } from "./Avatar";
+import { RoomStatus } from "./RoomStatus";
 import { formatDueDate, isOverdue } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
@@ -12,12 +13,15 @@ export function TaskRow({
   project,
   assignee,
   onClick,
+  selected,
   index = 0,
 }: {
   task: Task;
   project?: Project;
   assignee?: User;
   onClick: () => void;
+  /** The room of this task is open. */
+  selected?: boolean;
   index?: number;
 }) {
   const overdue =
@@ -31,9 +35,17 @@ export function TaskRow({
     <button
       onClick={onClick}
       style={{ "--i": index } as React.CSSProperties}
-      className="group stagger-rise relative flex w-full items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring"
+      className={cn(
+        "group stagger-rise relative flex w-full items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring",
+        selected && "bg-[var(--color-elevated)]/55",
+      )}
     >
-      <span className="absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 origin-center scale-y-0 rounded-r-full bg-[var(--color-accent)] transition-transform duration-150 group-hover:scale-y-100" />
+      <span
+        className={cn(
+          "absolute left-0 top-1/2 h-5 w-[2.5px] -translate-y-1/2 origin-center scale-y-0 rounded-r-full bg-[var(--color-accent)] transition-transform duration-150 group-hover:scale-y-100",
+          selected && "scale-y-100",
+        )}
+      />
 
       <PriorityIcon priority={task.priority} size={15} />
       <StatusIcon status={task.status} size={14} />
@@ -50,6 +62,10 @@ export function TaskRow({
       >
         {task.title}
       </span>
+
+      {task.projectId && (
+        <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
+      )}
 
       <div className="flex shrink-0 items-center gap-1.5">
         {task.labels.slice(0, 3).map((l) => (

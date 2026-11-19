@@ -15,6 +15,7 @@ import {
   LabelsPicker,
   PriorityPicker,
   ProjectPicker,
+  StatePicker,
   StatusPicker,
 } from "./pickers";
 import { LabelChip } from "./LabelChip";
@@ -26,6 +27,7 @@ import {
   useUpdateTask,
   useUsers,
 } from "@/hooks/queries";
+import { useProjectStates } from "@/hooks/roomQueries";
 import { fromDateInputValue, toDateInputValue } from "@/lib/format";
 
 interface TaskModalProps {
@@ -36,12 +38,15 @@ interface TaskModalProps {
   /** Defaults for create mode. */
   defaultStatus?: TaskStatus;
   defaultProjectId?: string | null;
+  defaultStateId?: string | null;
 }
 
 interface FormState {
   title: string;
   description: string;
   status: TaskStatus;
+  /** The state in the project; null lets the server choose one for status. */
+  stateId: string | null;
   priority: Priority;
   projectId: string | null;
   assigneeId: string | null;
@@ -53,11 +58,13 @@ interface FormState {
 function emptyState(
   defaultStatus: TaskStatus,
   defaultProjectId: string | null,
+  defaultStateId: string | null,
 ): FormState {
   return {
     title: "",
     description: "",
     status: defaultStatus,
+    stateId: defaultStateId,
     priority: 0,
     projectId: defaultProjectId,
     assigneeId: null,
@@ -72,6 +79,7 @@ function fromTask(t: Task): FormState {
     title: t.title,
     description: t.description ?? "",
     status: t.status,
+    stateId: t.stateId,
     priority: t.priority,
     projectId: t.projectId,
     assigneeId: t.assigneeId,
@@ -87,6 +95,7 @@ export function TaskModal({
   task,
   defaultStatus = "todo",
   defaultProjectId = null,
+  defaultStateId = null,
 }: TaskModalProps) {
   const isEdit = !!task;
   const projects = useProjects();
@@ -97,15 +106,18 @@ export function TaskModal({
   const deleteTask = useDeleteTask();
 
   const [form, setForm] = useState<FormState>(
-    emptyState(defaultStatus, defaultProjectId),
+    emptyState(defaultStatus, defaultProjectId, defaultStateId),
   );
+  const states = useProjectStates(form.projectId);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setForm(task ? fromTask(task) : emptyState(defaultStatus, defaultProjectId));
-  }, [open, task, defaultStatus, defaultProjectId]);
+    setForm(
+      task ? fromTask(task) : emptyState(defaultStatus, defaultProjectId, defaultStateId),
+    );
+  }, [open, task, defaultStatus, defaultProjectId, defaultStateId]);
 
   function patch<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -130,6 +142,7 @@ export function TaskModal({
           title: form.title.trim(),
           description: form.description,
           status: form.status,
+          stateId: form.stateId ?? undefined,
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
@@ -143,6 +156,7 @@ export function TaskModal({
           title: form.title.trim(),
           description: form.description || undefined,
           status: form.status,
+          stateId: form.stateId ?? undefined,
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
@@ -229,7 +243,21 @@ export function TaskModal({
         />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <StatusPicker value={form.status} onChange={(s) => patch("status", s)} />
+          {form.projectId && states.data && states.data.length > 0 ? (
+            <StatePicker
+              value={
+                form.stateId ??
+                states.data.find((s) => s.category === form.status)?.id ??
+                null
+              }
+              states={states.data}
+              onChange={(s) =>
+                setForm((f) => ({ ...f, stateId: s.id, status: s.category }))
+              }
+            />
+          ) : (
+            <StatusPicker value={form.status} onChange={(s) => patch("status", s)} />
+          )}
           <PriorityPicker
             value={form.priority}
             onChange={(p) => patch("priority", p)}
@@ -237,7 +265,8 @@ export function TaskModal({
           <ProjectPicker
             value={form.projectId}
             projects={projects.data ?? []}
-            onChange={(id) => patch("projectId", id)}
+            // The states belong to the project, so a new project clears it.
+            onChange={(id) => setForm((f) => ({ ...f, projectId: id, stateId: null }))}
           />
           <AssigneePicker
             value={form.assigneeId}
