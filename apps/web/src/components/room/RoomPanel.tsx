@@ -70,7 +70,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   return (
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="flex h-full w-[560px] max-w-[62vw] shrink-0 animate-fade flex-col border-l border-[var(--color-line-strong)] bg-[var(--color-surface)] shadow-[-18px_0_40px_-24px_#000000cc]"
+      className="flex h-full w-[560px] max-w-[62vw] shrink-0 animate-fade flex-col border-l border-[var(--color-line-strong)] bg-[var(--color-surface)]"
     >
       <header className="flex flex-col gap-2.5 border-b border-[var(--color-border)] px-4 py-3">
         <div className="flex items-center gap-2">

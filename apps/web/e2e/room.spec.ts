@@ -3,6 +3,24 @@ import { createTask, openBoard, openRoom, room, waitForTask } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
+test("the side room has no shadow in board and list views", async ({ page }, testInfo) => {
+  const title = "Room without a shadow";
+  await createTask(title, "Backlog");
+  await openBoard(page);
+
+  for (const view of ["Board", "List"]) {
+    await page.getByTitle(`${view} view`).click();
+    await openRoom(page, title);
+    await expect(room(page)).toHaveCSS("box-shadow", "none");
+    await expect(room(page)).toHaveCSS("border-left-width", "1px");
+    await page.screenshot({
+      path: testInfo.outputPath(`${view.toLowerCase()}-room.png`),
+      animations: "disabled",
+    });
+    await room(page).getByRole("button", { name: "Close room" }).click();
+  }
+});
+
 test("an issue is discussed, built, reviewed and merged from its room", async ({ page }) => {
   await openBoard(page);
 
