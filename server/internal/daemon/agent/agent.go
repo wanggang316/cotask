@@ -7,6 +7,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -81,4 +83,30 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// errorLine finds the line of a process's error output that names the
+// problem: "Error: ...", "fatal: ...", "panic: ...".
+var errorLine = regexp.MustCompile(`(?i)^(error|fatal|panic)\b.*:`)
+
+// FailureReason returns one line that tells why a process failed. A stack
+// trace ends with lines that say nothing, so the line that names the error
+// comes first; without one, it is the last line of the error output, and
+// without output, the fallback.
+func FailureReason(stderr, fallback string) string {
+	last := ""
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if errorLine.MatchString(line) {
+			return line
+		}
+		last = line
+	}
+	if last == "" {
+		return fallback
+	}
+	return last
 }

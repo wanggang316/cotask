@@ -162,6 +162,19 @@ type workspaceResult struct {
 	Git    bool   `json:"git,omitempty"`
 }
 
+// expandHome replaces a leading "~" with the home directory. A person types
+// the repository path in the web app, where no shell expands it.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return filepath.Join(home, path[1:])
+}
+
 // provisionWorkspace creates the working directory of a task. With a
 // repository it is a git worktree on a branch of its own; without one it is
 // an empty directory. A directory that exists is used again, so that a task
@@ -175,6 +188,7 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspace
 	if name == "" {
 		return nil, fmt.Errorf("the workspace has no name")
 	}
+	op.Root = expandHome(op.Root)
 	if op.Root == "" {
 		dir := filepath.Join(base, "scratch", name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -241,7 +255,7 @@ func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 	if _, err := os.Stat(op.Path); os.IsNotExist(err) {
 		return nil
 	}
-	if op.Root != "" {
+	if op.Root = expandHome(op.Root); op.Root != "" {
 		if _, err := os.Stat(filepath.Join(op.Path, ".git")); err == nil {
 			_, err := git(ctx, op.Root, "worktree", "remove", op.Path)
 			return err

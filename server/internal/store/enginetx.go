@@ -335,6 +335,12 @@ func (e *engineTx) Repo(ctx context.Context, projectID, daemonID string) (*engin
 	return &r, err
 }
 
+func (e *engineTx) HasRepo(ctx context.Context, projectID string) (bool, error) {
+	var n int
+	err := e.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_repos WHERE project_id = ?`, projectID).Scan(&n)
+	return n > 0, err
+}
+
 func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error {
 	var projectID sql.NullString
 	if err := e.tx.QueryRowContext(ctx, `SELECT project_id FROM tasks WHERE id = ?`, taskID).Scan(&projectID); err != nil {

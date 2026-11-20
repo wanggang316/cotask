@@ -183,7 +183,7 @@ func (b *codexBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 			result.Status = "completed"
 		default:
 			result.Status = "failed"
-			result.Error = firstNonEmpty(result.Error, lastLines(stderr.String(), 3), errString(waitErr), "codex exited without a result")
+			result.Error = firstNonEmpty(result.Error, FailureReason(stderr.String(), errString(waitErr)), "codex exited without a result")
 		}
 		done <- result
 	}()
@@ -195,16 +195,4 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-// lastLines returns the last n non-empty lines of s.
-func lastLines(s string, n int) string {
-	var out []string
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	for i := len(lines) - 1; i >= 0 && len(out) < n; i-- {
-		if line := strings.TrimSpace(lines[i]); line != "" {
-			out = append([]string{line}, out...)
-		}
-	}
-	return strings.Join(out, "\n")
 }

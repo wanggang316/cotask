@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/gump/cotask/server/internal/daemon/agent"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -15,6 +18,7 @@ type discovered struct {
 	Provider string
 	ExecPath string
 	Version  string
+	Problem  string // why a CLI on PATH does not run
 }
 
 // agentBinaries maps a CLI binary name to its cotask provider id.
@@ -32,34 +36,42 @@ var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
 // discoverAgents probes PATH for the supported agent CLIs and resolves a
 // version for each one found.
-func discoverAgents() []discovered {
-	var out []discovered
+//
+// A CLI that is on PATH but does not run, for example after an update that
+// did not complete, is not usable: every turn would fail. Such a CLI comes
+// back in broken, with the problem, and the daemon does not register it.
+func discoverAgents() (found, broken []discovered) {
 	for _, a := range agentBinaries {
 		path, err := exec.LookPath(a.bin)
 		if err != nil {
 			continue
 		}
-		out = append(out, discovered{
-			Provider: a.provider,
-			ExecPath: path,
-			Version:  detectVersion(path),
-		})
+		d := discovered{Provider: a.provider, ExecPath: path}
+		if d.Version, err = detectVersion(path); err != nil {
+			d.Problem = err.Error()
+			broken = append(broken, d)
+			continue
+		}
+		found = append(found, d)
 	}
-	return out
+	return found, broken
 }
 
 // detectVersion runs `<cli> --version` and extracts the first semver token.
-func detectVersion(path string) string {
+func detectVersion(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return ""
+		return "", errors.New(agent.FailureReason(stderr.String(), err.Error()))
 	}
 	if m := semverRe.FindString(string(out)); m != "" {
-		return m
+		return m, nil
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
 }
 
 func (d discovered) register() models.RuntimeRegister {

@@ -432,3 +432,29 @@ func TestAgentOnAnotherMachineThanTheWorkspaceNeedsAttention(t *testing.T) {
 		t.Fatalf("reason: %s", a.Reason)
 	}
 }
+
+func TestFailedTurnsTellTheReason(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.reconcile()
+	h.workspace()
+	for i := 0; i < 3; i++ {
+		h.failJob(h.theJob(JobTurn), "stack line\nError: the CLI is not installed correctly")
+	}
+	a := h.wantAttention(AttentionTurns)
+	if !strings.Contains(a.Reason, "failed") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+}
+
+func TestRepositoryOnAnotherMachineNeedsAttention(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.repos["daemon-gone"] = &Repo{Root: "/src/app", Base: "main"}
+	h.reconcile()
+	a := h.wantAttention(AttentionConfig)
+	if !strings.Contains(a.Reason, "repository path") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+	if len(h.queued()) != 0 {
+		t.Fatal("no workspace job may be queued without the repository path")
+	}
+}

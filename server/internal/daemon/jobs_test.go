@@ -101,3 +101,29 @@ func TestWorkspaceWithoutARepositoryIsAnEmptyDirectory(t *testing.T) {
 		t.Fatalf("workspace: %+v %v", ws, err)
 	}
 }
+
+func TestExpandHome(t *testing.T) {
+	t.Setenv("HOME", "/home/dev")
+	for in, want := range map[string]string{
+		"~/src/app": "/home/dev/src/app",
+		"~":         "/home/dev",
+		"/src/app":  "/src/app",
+		"~other/x":  "~other/x",
+		"":          "",
+	} {
+		if got := expandHome(in); got != want {
+			t.Errorf("expandHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDetectVersionReportsACLIThatDoesNotRun(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex")
+	script := "#!/bin/sh\necho 'Error: Missing optional dependency' >&2\necho 'Node.js v22' >&2\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := detectVersion(bin); err == nil || !strings.Contains(err.Error(), "Missing optional dependency") {
+		t.Fatalf("detectVersion: %v", err)
+	}
+}

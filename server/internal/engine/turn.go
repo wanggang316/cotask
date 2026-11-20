@@ -86,6 +86,17 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	if repo != nil {
 		op.Root, op.Base = repo.Root, repo.Base
 		op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
+	} else {
+		// An empty directory is correct only for a project without a
+		// repository. A path that is set for a different machine means that
+		// the path of this machine is missing.
+		elsewhere, err := o.tx.HasRepo(o.ctx, o.task.ProjectID)
+		if err != nil {
+			return result{}, err
+		}
+		if elsewhere {
+			return attn(AttentionConfig, "the project has no repository path for the machine of the agent of the role %q; set it on the Workflow page", step.Role), nil
+		}
 	}
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
@@ -224,7 +235,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 				return result{}, err
 			}
 		}
-		if err := o.turnFinished(step, w, "timeout"); err != nil {
+		if err := o.turnFinished(step, w, "timeout", ""); err != nil {
 			return result{}, err
 		}
 		policy := ""
@@ -250,7 +261,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 	if job.Active() {
 		return wait(), nil
 	}
-	if err := o.turnFinished(step, w, job.Status); err != nil {
+	if err := o.turnFinished(step, w, job.Status, lastLine(job.Error)); err != nil {
 		return result{}, err
 	}
 
@@ -262,17 +273,19 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 		return attn(AttentionTurns, "the turn of %s was stopped", step.Role), nil
 	case w.Attempts < limit:
 		return o.startTurn(c, step, w.Attempts+1)
-	case step.Expect != nil:
+	case step.Expect != nil && job.Status != JobFailed:
 		return attn(AttentionTurns, "%s ended %d turn(s) without the delivery %q", step.Role, w.Attempts, step.Expect.Delivery), nil
 	default:
-		return attn(AttentionTurns, "the turn of %s failed %d time(s): %s", step.Role, w.Attempts, lastLine(job.Error)), nil
+		return attn(AttentionTurns, "the last of %d turn(s) of %s failed: %s", w.Attempts, step.Role, lastLine(job.Error)), nil
 	}
 }
 
-func (o *op) turnFinished(step *workflow.Step, w *Wait, status string) error {
-	return o.event(EventTurnFinished, map[string]any{
-		"role": step.Role, "jobId": w.JobID, "stepId": step.ID, "status": status,
-	})
+func (o *op) turnFinished(step *workflow.Step, w *Wait, status, reason string) error {
+	payload := map[string]any{"role": step.Role, "jobId": w.JobID, "stepId": step.ID, "status": status}
+	if status == JobFailed && reason != "" {
+		payload["reason"] = reason
+	}
+	return o.event(EventTurnFinished, payload)
 }
 
 // turnTimeout returns the turn limit of a step in minutes. The limit of the

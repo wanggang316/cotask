@@ -177,6 +177,7 @@ function TimelineEvent({
       return (
         <Line tone="danger" time={ev.createdAt}>
           The turn of {str(p.role)} ended: {status}
+          {str(p.reason) && ` — ${str(p.reason)}`}
         </Line>
       );
     }

@@ -63,7 +63,10 @@ func Run(ctx context.Context, opts Options) error {
 		_ = h.shutdown(sctx)
 	}()
 
-	found := discoverAgents()
+	found, broken := discoverAgents()
+	for _, f := range broken {
+		logger.Printf("skipped %s at %s: it does not run: %s", f.Provider, f.ExecPath, f.Problem)
+	}
 	if len(found) == 0 {
 		logger.Printf("no local agents found on PATH (looked for: claude, codex, cursor-agent, opencode); daemon will idle")
 	} else {

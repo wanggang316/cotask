@@ -162,7 +162,7 @@ scanLoop:
 		default:
 			result = Result{
 				Status:    "failed",
-				Error:     firstNonEmpty(strings.TrimSpace(stderr.String()), "claude exited without a result"),
+				Error:     FailureReason(stderr.String(), "claude exited without a result"),
 				SessionID: result.SessionID,
 			}
 		}

@@ -363,6 +363,8 @@ type Tx interface {
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
 	Repo(ctx context.Context, projectID, daemonID string) (*Repo, error)
+	// HasRepo tells if the project has a repository path on any machine.
+	HasRepo(ctx context.Context, projectID string) (bool, error)
 
 	SetTaskState(ctx context.Context, taskID, state string) error
 	AppendEvent(ctx context.Context, taskID string, ev Event) error

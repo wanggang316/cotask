@@ -191,6 +191,10 @@ func (s *fakeStore) Repo(_ context.Context, _, daemonID string) (*Repo, error) {
 	return s.repos[daemonID], nil
 }
 
+func (s *fakeStore) HasRepo(context.Context, string) (bool, error) {
+	return len(s.repos) > 0, nil
+}
+
 func (s *fakeStore) SetTaskState(_ context.Context, taskID, state string) error {
 	cat, ok := s.states[strings.ToLower(state)]
 	if !ok {
