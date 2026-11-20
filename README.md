@@ -72,6 +72,17 @@ mirror it.
 
 ## Running it
 
+For local development, one script starts the server, the web app and the
+agent daemon in the background, and one script stops them:
+
+```bash
+scripts/start.sh    # server on :8080, web on :5173; logs in .cotask/run/
+scripts/stop.sh
+```
+
+`API_PORT`, `WEB_PORT` and `COTASK_DB` change the ports and the database;
+`NO_DAEMON=1` skips the daemon. The steps below start each part by hand.
+
 ### 1. Backend
 
 ```bash
