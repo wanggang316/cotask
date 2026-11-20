@@ -15,7 +15,7 @@ stop() {
   pid=$(cat "$file")
   if kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o command= | grep -q "$2"; then
     kill "$pid"
-    for _ in $(seq 1 50); do
+    for _ in $(seq 1 150); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.1
     done

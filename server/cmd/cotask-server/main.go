@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -55,6 +56,10 @@ func main() {
 	defer stopSweep()
 	go api.RunSweeper(sweepCtx, 30*time.Second)
 
+	streams, endStreams := context.WithCancel(context.Background())
+	defer endStreams()
+	srv.BaseContext = func(net.Listener) context.Context { return streams }
+
 	go func() {
 		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -68,6 +73,9 @@ func main() {
 	<-stop
 
 	slog.Info("shutting down")
+	// Event streams stay open for hours. They end with the base context;
+	// without this, the shutdown waits for them until its time limit.
+	endStreams()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
