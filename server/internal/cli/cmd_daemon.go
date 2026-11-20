@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -89,6 +90,7 @@ func startDaemonDetached(cmd *cobra.Command, st *appState) error {
 		return fmt.Errorf("open log %s: %w", logPath, err)
 	}
 	defer logFile.Close()
+	logStart, _ := logFile.Seek(0, io.SeekEnd)
 
 	var args []string
 	if st.apiFlag != "" {
@@ -105,24 +107,46 @@ func startDaemonDetached(cmd *cobra.Command, st *appState) error {
 		return fmt.Errorf("start daemon: %w", err)
 	}
 	pid := child.Process.Pid
-	_ = child.Process.Release()
+	exited := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(exited)
+	}()
 
 	if err := os.WriteFile(filepath.Join(home, "daemon.pid"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: write pid file: %v\n", err)
 	}
 
+	// The health endpoint answers before the daemon registers with the
+	// server. The daemon is ready only when it reports its id.
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-exited:
+			cleanupPidFile()
+			return fmt.Errorf("the daemon stopped: %s", lastLogLine(logPath, logStart))
+		case <-time.After(300 * time.Millisecond):
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		info, err := daemon.QueryHealth(ctx)
 		cancel()
-		if err == nil {
+		if err == nil && info.DaemonID != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), "daemon started (pid %d, id %s)\n", info.PID, info.DaemonID)
 			return nil
 		}
 	}
 	return fmt.Errorf("daemon did not become healthy within 30s; see %s", logPath)
+}
+
+// lastLogLine returns the last line that the daemon wrote to its log after
+// the offset. It tells the user why the daemon stopped.
+func lastLogLine(path string, offset int64) string {
+	data, err := os.ReadFile(path)
+	if err != nil || int64(len(data)) <= offset {
+		return "see " + path
+	}
+	lines := strings.Split(strings.TrimSpace(string(data[offset:])), "\n")
+	return strings.TrimPrefix(lines[len(lines)-1], "error: ")
 }
 
 func newDaemonStatusCmd(_ *appState) *cobra.Command {
