@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,10 +55,7 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 	if err != nil {
 		return err
 	}
-	host, _ := os.Hostname()
-	if host == "" {
-		host = "unknown"
-	}
+	host := deviceName()
 	logger := log.New(os.Stdout, "", log.LstdFlags)
 	return daemon.Run(cmd.Context(), daemon.Options{
 		APIURL:     st.client.BaseURL,
@@ -67,6 +65,28 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 		CLIVersion: cmd.Root().Version,
 		Log:        logger,
 	})
+}
+
+// deviceName is the name of this machine in the list of runtimes.
+// COTASK_DEVICE_NAME sets it. On macOS the default is the computer name from
+// the system settings, because the host name there follows the network: a
+// reverse DNS answer can make it "bogon".
+func deviceName() string {
+	if name := strings.TrimSpace(os.Getenv("COTASK_DEVICE_NAME")); name != "" {
+		return name
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
+			if name := strings.TrimSpace(string(out)); name != "" {
+				return name
+			}
+		}
+	}
+	host, _ := os.Hostname()
+	if host = strings.TrimSuffix(host, ".local"); host == "" {
+		return "unknown"
+	}
+	return host
 }
 
 func startDaemonDetached(cmd *cobra.Command, st *appState) error {
