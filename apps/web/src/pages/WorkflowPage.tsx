@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { Plus, Workflow as WorkflowIcon } from "lucide-react";
 import type { Agent, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes } from "@/hooks/queries";
+import { agentLabel, defaultAgent } from "@/lib/agents";
 import {
   useInstallTemplates,
   useProjectRepos,
@@ -191,7 +192,7 @@ export function WorkflowPage() {
 function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }) {
   const install = useInstallTemplates(projectId);
   const [agentId, setAgentId] = useState("");
-  const chosen = agentId || agents[0]?.id || "";
+  const chosen = agentId || defaultAgent(agents)?.id || "";
   return (
     <div className="panel-raised rounded-[var(--radius-xl)] border border-[var(--color-border)] p-5">
       <div className="flex items-start gap-3">
@@ -215,7 +216,7 @@ function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }
               {agents.length === 0 && <option value="">No agent yet</option>}
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name} ({a.provider})
+                  {agentLabel(a)}
                 </option>
               ))}
             </select>
@@ -324,7 +325,7 @@ function BindingPanel({
                   <option value="">No agent</option>
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.provider})
+                      {agentLabel(a)}
                     </option>
                   ))}
                 </select>

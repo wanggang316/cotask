@@ -4,6 +4,7 @@ import { Button } from "./ui/Button";
 import { FieldLabel, Input, Textarea } from "./ui/Field";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAgents, useCreateProject } from "@/hooks/queries";
+import { agentLabel, defaultAgent } from "@/lib/agents";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
@@ -57,7 +58,7 @@ export function ProjectModal({
   const [agentId, setAgentId] = useState("");
   const [repoRoot, setRepoRoot] = useState("");
   const [working, setWorking] = useState(false);
-  const chosenAgent = agentList.find((a) => a.id === agentId) ?? agentList[0];
+  const chosenAgent = agentList.find((a) => a.id === agentId) ?? defaultAgent(agentList);
 
   useEffect(() => {
     if (!open) return;
@@ -210,8 +211,7 @@ export function ProjectModal({
                   >
                     {agentList.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name} ({a.provider}
-                        {a.runtimeName ? ` on ${a.runtimeName}` : ""})
+                        {agentLabel(a)}
                       </option>
                     ))}
                   </select>

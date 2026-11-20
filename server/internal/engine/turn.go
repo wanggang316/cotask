@@ -46,7 +46,9 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 		return attn(AttentionConfig, "the agent %s of the role %q is archived", agent.Name, step.Role), nil
 	}
 	switch {
-	case o.tc.DaemonID == "":
+	case o.tc.Workspace == nil:
+		// Only a workspace ties the task to a machine. Without one, the task
+		// follows the agent, for example after the role got another agent.
 		o.tc.DaemonID = agent.DaemonID
 	case o.tc.DaemonID != agent.DaemonID:
 		return attn(AttentionConfig, "the agent of the role %q is on a different machine than the workspace of this task", step.Role), nil

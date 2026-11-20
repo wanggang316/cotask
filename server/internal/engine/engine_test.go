@@ -412,3 +412,23 @@ func TestMergeReturnedGoesBackToTheImplementerWithANote(t *testing.T) {
 		t.Fatalf("implementer turn after a returned merge:\n%s", turn.Spec.Prompt)
 	}
 }
+
+func TestContextWithoutWorkspaceFollowsTheAgentToItsMachine(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	// An earlier attempt chose a machine but never prepared a workspace there.
+	h.s.contexts[taskID] = `{"daemonId":"daemon-gone","roles":{},"deliveries":{}}`
+	h.reconcile()
+	if job := h.theJob(JobWorkspace); job.Spec.DaemonID != "daemon-1" {
+		t.Fatalf("the workspace job must go to the machine of the agent, got %s", job.Spec.DaemonID)
+	}
+}
+
+func TestAgentOnAnotherMachineThanTheWorkspaceNeedsAttention(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.contexts[taskID] = `{"daemonId":"daemon-2","workspace":{"path":"/ws/ENG-42","git":true},"roles":{},"deliveries":{}}`
+	h.reconcile()
+	a := h.wantAttention(AttentionConfig)
+	if !strings.Contains(a.Reason, "different machine") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+}
