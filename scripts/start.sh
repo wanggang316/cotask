@@ -11,6 +11,11 @@
 #   WEB_PORT     port of the web app (default: 5173)
 #   COTASK_DB    database file (default: the default of the server)
 #   NO_DAEMON=1  do not start the agent daemon
+#   S3_ENV       file with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+#                AWS_DEFAULT_REGION and S3_BUCKET (default:
+#                ~/.config/aws/s3.env). When it exists, the files of tasks go
+#                to that bucket under S3_PREFIX (default: cotask-dev/).
+#                Without it, or with NO_S3=1, they go to the local disk.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,6 +46,16 @@ echo "building the server and the CLI"
 if [ -z "${COTASK_JWT_SECRET:-}" ]; then
   [ -f "$RUN/jwt-secret" ] || (umask 077 && openssl rand -hex 32 >"$RUN/jwt-secret")
   COTASK_JWT_SECRET=$(cat "$RUN/jwt-secret")
+fi
+
+# File storage of the server: S3 when the configuration file exists.
+S3_ENV=${S3_ENV:-$HOME/.config/aws/s3.env}
+if [ "${NO_S3:-}" != 1 ] && [ -f "$S3_ENV" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$S3_ENV"
+  set +a
+  export S3_PREFIX=${S3_PREFIX:-cotask-dev/}
 fi
 
 if running server; then
