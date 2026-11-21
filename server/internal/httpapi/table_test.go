@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,12 @@ import (
 // table, with the default agent as every handler and as the owner.
 func newTableFixture(t *testing.T) *roomFixture {
 	t.Helper()
-	f := newRoomFixture(t)
+	return newTableFixtureOn(t, newTestServer(t))
+}
+
+func newTableFixtureOn(t *testing.T, srv *httptest.Server) *roomFixture {
+	t.Helper()
+	f := newRoomFixtureOn(t, srv)
 	resp, data := f.c.do(http.MethodPost, "/projects/"+f.projectID+"/table/install", map[string]string{"agentId": f.agentID})
 	if resp.StatusCode != 200 {
 		t.Fatalf("install the table: %d %s", resp.StatusCode, data)

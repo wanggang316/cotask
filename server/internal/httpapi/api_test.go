@@ -18,12 +18,20 @@ import (
 
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newTestServerWith(t, config.Config{})
+}
+
+// newTestServerWith starts a server with the given configuration. The CORS
+// origin and the upload directory are set for the test.
+func newTestServerWith(t *testing.T, cfg config.Config) *httptest.Server {
+	t.Helper()
+	cfg.CORSOrigin, cfg.UploadDir = "*", t.TempDir()
 	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { database.Close() })
-	api := httpapi.New(store.New(database), auth.NewIssuer("test-secret"), config.Config{CORSOrigin: "*", UploadDir: t.TempDir()})
+	api := httpapi.New(store.New(database), auth.NewIssuer("test-secret"), cfg)
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
 	return srv

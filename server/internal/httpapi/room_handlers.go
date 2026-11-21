@@ -200,7 +200,8 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if _, err := a.engine.Deliver(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body); err != nil {
+	taskID, err := a.engine.Deliver(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body)
+	if err != nil {
 		if errors.Is(err, engine.ErrNotFound) {
 			writeErr(w, http.StatusUnauthorized, "the turn token is not valid")
 			return
@@ -208,5 +209,6 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeEngineErr(w, err)
 		return
 	}
+	a.linkPullRequests(r, taskID, req.Body)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 }

@@ -22,6 +22,31 @@ type ProjectState struct {
 	BackStateID *string `json:"backStateId"`
 }
 
+// PullRequest is a pull request that belongs to a task.
+type PullRequest struct {
+	ID        string `json:"id"`
+	TaskID    string `json:"taskId"`
+	Repo      string `json:"repo"`
+	Number    int    `json:"number"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	State     string `json:"state"` // open | closed | merged
+	Draft     bool   `json:"draft"`
+	HeadRef   string `json:"headRef"`
+	BaseRef   string `json:"baseRef"`
+	HeadSHA   string `json:"headSha"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	// Checks is the result of the checks of the head commit: "", pending,
+	// success or failure. FailedChecks names the checks that failed.
+	Checks       string   `json:"checks"`
+	FailedChecks []string `json:"failedChecks"`
+	// Live is true when a webhook keeps the state current.
+	Live      bool      `json:"live"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // Attachment is a file of a task.
 type Attachment struct {
 	ID          string    `json:"id"`

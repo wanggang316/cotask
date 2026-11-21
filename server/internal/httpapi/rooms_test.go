@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,11 @@ type roomFixture struct {
 
 func newRoomFixture(t *testing.T) *roomFixture {
 	t.Helper()
-	srv := newTestServer(t)
+	return newRoomFixtureOn(t, newTestServer(t))
+}
+
+func newRoomFixtureOn(t *testing.T, srv *httptest.Server) *roomFixture {
+	t.Helper()
 	c := &client{t: t, base: srv.URL + "/api"}
 	f := &roomFixture{t: t, c: c}
 

@@ -70,6 +70,8 @@ func (a *API) Router() http.Handler {
 		r.Get("/attachments/{id}/content", a.authAny(a.handleAttachmentContent))
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
+		// Public GitHub webhook; the signature of the shared secret authorizes it.
+		r.Post("/github/webhook", a.handleGitHubWebhook)
 
 		// Everything else gets a bounded request timeout.
 		r.Group(func(r chi.Router) {
@@ -110,6 +112,7 @@ func (a *API) Router() http.Handler {
 				})
 
 				r.Delete("/attachments/{id}", a.handleDeleteAttachment)
+				r.Delete("/pull-requests/{id}", a.handleDeletePullRequest)
 				r.Get("/skills", a.handleListSkills)
 				r.Post("/skills", a.handleCreateSkill)
 				r.Get("/skills/{id}", a.handleGetSkill)
@@ -139,6 +142,8 @@ func (a *API) Router() http.Handler {
 					r.Post("/{id}/cancel", a.handleCancelTask)
 					// Room of a task.
 					r.Get("/{id}/attachments", a.handleListAttachments)
+					r.Get("/{id}/pull-requests", a.handleListPullRequests)
+					r.Post("/{id}/pull-requests", a.handleLinkPullRequest)
 					r.Get("/{id}/room", a.handleGetRoom)
 					r.Get("/{id}/room/events", a.handleListRoomEvents)
 					r.Post("/{id}/room/messages", a.handlePostRoomMessage)

@@ -180,6 +180,13 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 			if created, _ := ev.Payload["created"].(bool); !created {
 				out = append(out, wake{text: fmt.Sprintf("The sub-task %s (%s) is now %s.", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))})
 			}
+		case EventPullRequest:
+			switch str(ev, "action") {
+			case "checks_failed":
+				out = append(out, wake{text: fmt.Sprintf("The checks of the pull request %s failed.", str(ev, "url")), key: "checks:" + str(ev, "url")})
+			case "closed":
+				out = append(out, wake{text: fmt.Sprintf("The pull request %s was closed without a merge.", str(ev, "url"))})
+			}
 		case EventRunFinished:
 			if str(ev, "status") == string(RunFailed) && o.run == nil {
 				out = append(out, wake{
@@ -439,6 +446,8 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventResolved:
 			fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
+		case EventPullRequest:
+			fmt.Fprintf(&b, "- Pull request %s: %s.\n", str(ev, "url"), strings.ReplaceAll(str(ev, "action"), "_", " "))
 		case EventAttachment:
 			fmt.Fprintf(&b, "- A file was added to the task: %s (`%s`).\n", str(ev, "name"), str(ev, "id"))
 		case EventSubtask:

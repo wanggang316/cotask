@@ -123,6 +123,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*models.Task, error) {
 	if err := s.attachLabels(ctx, []*models.Task{t}); err != nil {
 		return nil, err
 	}
+	if err := s.attachPullRequests(ctx, []*models.Task{t}); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -133,6 +136,9 @@ func (s *Store) GetTaskByIdentifier(ctx context.Context, identifier string) (*mo
 		return nil, err
 	}
 	if err := s.attachLabels(ctx, []*models.Task{t}); err != nil {
+		return nil, err
+	}
+	if err := s.attachPullRequests(ctx, []*models.Task{t}); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -214,6 +220,9 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]models.Task, err
 		ptrs = append(ptrs, t)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachPullRequests(ctx, ptrs); err != nil {
 		return nil, err
 	}
 	if err := s.attachLabels(ctx, ptrs); err != nil {

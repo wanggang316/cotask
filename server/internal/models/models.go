@@ -104,7 +104,9 @@ type Task struct {
 	DueDate     *string    `json:"dueDate"`
 	Position    float64    `json:"position"`
 	Labels      []Label    `json:"labels"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
-	CompletedAt *time.Time `json:"completedAt"`
+	// PullRequests are the pull requests of the task, newest first.
+	PullRequests []PullRequest `json:"pullRequests"`
+	CreatedAt    time.Time     `json:"createdAt"`
+	UpdatedAt    time.Time     `json:"updatedAt"`
+	CompletedAt  *time.Time    `json:"completedAt"`
 }
