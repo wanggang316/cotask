@@ -1,6 +1,9 @@
 #!/bin/bash
 # End-to-end run with real agents: a real server, a real daemon, the agent
 # CLIs on this machine, and a pull request in a sandbox repository on GitHub.
+# One task goes from a vague request in Backlog to Done: the owner makes the
+# request clear and starts the work, an agent builds it and opens a pull
+# request, an agent reviews it, the owner accepts it, an agent merges it.
 # It costs tokens and takes a few minutes. The scripted suites
 # (`go test -tags e2e ./e2e/` and `pnpm --filter @cotask/web e2e`) cover the
 # same flows without agents.
@@ -12,7 +15,8 @@
 # ports, and does not touch your cotask configuration.
 #
 # Environment:
-#   IMPLEMENTER  provider of the implementer and merger (default: claude)
+#   IMPLEMENTER  provider of the owner, the implementer and the merger
+#                (default: claude)
 #   REVIEWER     provider of the reviewer (default: codex, else IMPLEMENTER)
 #   KEEP=1       leave the server and the daemon running at the end
 set -euo pipefail
@@ -57,32 +61,42 @@ DAEMON=$(api GET /runtimes | jqp 'd[0]["daemonId"]')
 
 P=$(api POST /projects '{"name":"Sandbox","key":"SBX"}' | jqp 'd["id"]')
 api POST "/projects/$P/repos" "{\"daemonId\":\"$DAEMON\",\"root\":\"$REPO\"}" >/dev/null
-api POST "/projects/$P/workflows/install-templates" "{\"agentId\":\"$IMPL\"}" >/dev/null
-RL=$(api GET "/projects/$P/workflows" | jqp '[w["workflowId"] for w in d if w["slug"]=="review-loop"][0]')
-api POST "/projects/$P/workflows/$RL" "{\"roleAgents\":{\"reviewer\":\"$REV\",\"implementer\":\"$IMPL\"},\"inputs\":{}}" >/dev/null
+api POST "/projects/$P/table/install" "{\"agentId\":\"$IMPL\"}" >/dev/null
 state() { api GET "/projects/$P/states" | jqp "[s['id'] for s in d if s['name']=='$1'][0]"; }
+# The review goes to a second agent, so that the builder does not review itself.
+api PATCH "/states/$(state 'In Review')" "{\"agentId\":\"$REV\"}" >/dev/null
 
 STAMP=$(date +%H%M%S)
-T=$(api POST /tasks "{\"title\":\"Add a note for run $STAMP\",\"projectId\":\"$P\",\"stateId\":\"$(state Todo)\",\"description\":\"Goal: record this end-to-end run.\\n\\nAcceptance criteria:\\n- AC1: The file E2E_RUNS.md exists and has a new line that contains the text run-$STAMP.\\n- AC2: No other file changes.\"}" | jqp 'd["id"]')
+T=$(api POST /tasks "{\"title\":\"Record run $STAMP\",\"projectId\":\"$P\"}" | jqp 'd["id"]')
+say() { api POST "/tasks/$T/room/messages" "{\"text\":\"$1\"}" >/dev/null; }
 
-# wait <regex> <seconds>: print each change of the task until one matches.
+# wait_for <regex> <seconds>: print each change of the task until one matches.
+# When the owner asks a question in Backlog, the script answers it.
 wait_for() {
-  local last="" start; start=$(date +%s)
+  local last="" start answers=0; start=$(date +%s)
   while :; do
     local s; s=$(api GET "/tasks/$T" | jqp 'd["state"]+" / "+d["roomStatus"]+(" ("+d["roomDetail"]+")" if d["roomDetail"] else "")')
     [ "$s" != "$last" ] && { echo "[$(( $(date +%s) - start ))s] $s"; last=$s; }
     echo "$s" | grep -Eq "$1" && return 0
+    if echo "$s" | grep -Eq "^Backlog / needs_input" && [ "$answers" -lt 3 ]; then
+      answers=$((answers + 1))
+      echo "    the person answers the owner"
+      say "Yes, exactly that and nothing more. Write the spec and start the work now."
+      last=""
+    fi
     [ $(( $(date +%s) - start )) -ge "$2" ] && { echo "time limit; see $R/daemon.log" >&2; return 1; }
     sleep 5
   done
 }
 
-echo "build and review:"
-wait_for "^Reviewed / needs_input" 900
-echo "the person approves; merge:"
-api PATCH "/tasks/$T" "{\"stateId\":\"$(state Merging)\"}" >/dev/null
-wait_for "^Done / done" 600
+echo "the person writes a request; the owner makes it clear and starts the work:"
+say "Please record this end-to-end run: the file E2E_RUNS.md gets one new line that contains the text run-$STAMP. No other file changes. That is the full requirement; write the spec and start the work."
+wait_for "^Done / done" 1800
 
 echo "timeline:"
-api GET "/tasks/$T/room/events" | jqp '"\n".join("  %d %s %s" % (e["seq"], e["type"], e["payload"].get("verdict") or e["payload"].get("to") or e["payload"].get("role") or "") for e in d)'
+api GET "/tasks/$T/room/events" | jqp '"\n".join("  %d %s %s" % (e["seq"], e["type"], " ".join(str(x) for x in [e["payload"].get("role") or e["payload"].get("by") or "", e["payload"].get("verdict") or e["payload"].get("status") or "", e["payload"].get("to") or e["payload"].get("action") or "", (e["payload"].get("url") or "")] if x)) for e in d)'
+echo "pull requests:"
+api GET "/tasks/$T" | jqp '"\n".join("  %s#%d %s" % (p["repo"], p["number"], p["url"]) for p in d["pullRequests"]) or "  none"'
+echo "description that the owner wrote:"
+api GET "/tasks/$T" | jqp 'd["description"]' | sed 's/^/  /'
 echo "PASS"
