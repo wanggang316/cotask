@@ -100,6 +100,36 @@ _Avoid_: ledger entry, run record
 The git worktree and branch that belong to one task context. It is on the machine of one daemon.
 _Avoid_: sandbox, checkout
 
+### State table and owner
+
+**State Table**:
+The configuration of a project: one line for each state, with a handler, a skill, a next state and a back state. The engine compiles it into workflows.
+_Avoid_: pipeline, process
+
+**Handler**:
+The party that works on a task while it is in a state: nobody, an agent, or the owner.
+_Avoid_: assignee, role
+
+**Skill**:
+Instructions in Markdown that a handler or the owner follows. Stored in cotask and edited there.
+_Avoid_: prompt, template
+
+**Next State / Back State**:
+Where a task goes when its handler delivers the verdict `done` / `changes`.
+
+**Owner**:
+The agent that is responsible for a task. It connects the person and the handlers: it clarifies, answers, accepts, and takes over when a run asks for attention.
+_Avoid_: dispatcher, manager, lead
+
+**Wake**:
+An event that starts a turn of the owner: a message of a person, entry into an owner state, an attention, a finished sub-task, a pull request event.
+
+**Sub-task**:
+A task with a parent task.
+
+**Attachment**:
+A file that belongs to a task.
+
 ### Agents
 
 **Agent**:
