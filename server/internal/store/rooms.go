@@ -242,7 +242,7 @@ func (e *engineTx) whyQueued(ctx context.Context, jobID string) string {
 	err := e.tx.QueryRowContext(ctx,
 		`SELECT j.status, j.kind, a.name, r.name, r.last_seen_at, a.max_concurrent_tasks,
 		        (SELECT COUNT(*) FROM agent_tasks o WHERE o.agent_id = j.agent_id AND o.kind = 'turn'
-		            AND o.status IN ('dispatched', 'running'))
+		            AND COALESCE(o.role, '') != 'owner' AND o.status IN ('dispatched', 'running'))
 		   FROM agent_tasks j JOIN agents a ON a.id = j.agent_id JOIN runtimes r ON r.id = j.runtime_id
 		  WHERE j.id = ?`, jobID).Scan(&status, &kind, &agent, &machine, &lastSeen, &limit, &running)
 	if err != nil {

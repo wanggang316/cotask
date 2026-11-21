@@ -15,7 +15,9 @@ import (
 //
 // The server decides how much runs at a time: a turn waits while its agent
 // already runs max_concurrent_tasks turns. A workspace or exec job needs the
-// machine, not the agent, so it never waits for a turn.
+// machine, not the agent, so it never waits for a turn. A turn of the owner
+// of a task does not wait and does not count: the owner must answer a person
+// while a handler works, also when one agent is both.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
 	var taskID, agentID, prompt, kind, payload string
@@ -25,9 +27,10 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		   WHERE id = (
 		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
 		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
-		        AND (t.kind != 'turn' OR (
+		        AND (t.kind != 'turn' OR COALESCE(t.role, '') = 'owner' OR (
 		              SELECT COUNT(*) FROM agent_tasks r
 		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
+		                 AND COALESCE(r.role, '') != 'owner'
 		                 AND r.status IN ('dispatched', 'running')
 		            ) < MAX(a.max_concurrent_tasks, 1))
 		      ORDER BY t.created_at, t.id LIMIT 1)

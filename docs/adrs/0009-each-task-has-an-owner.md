@@ -20,7 +20,7 @@ The person is asked only after the owner. The room status becomes "needs input" 
 
 The owner can approve a merge by default, with a rule in its skill: the review is clean, the checks pass, and the change can be undone. A change with a data migration, an external release or a security effect goes to the person. A project can forbid the owner to move a task out of an acceptance state; the server then refuses that move.
 
-The owner works in its own directory, not in the workspace of the task, so that it can answer while a handler works. It can read the workspace.
+The owner works in its own directory, not in the workspace of the task, so that it can answer while a handler works. It can read the workspace. A turn of the owner does not count against the turn limit of its agent and does not wait for it, because one agent is often the owner and a handler.
 
 Entry into a state of the category `backlog` does not wake the owner. The first message of a person does. A task that nobody discusses costs no turn.
 

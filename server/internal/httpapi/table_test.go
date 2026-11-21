@@ -357,3 +357,30 @@ func TestSkillsAndStateLineRules(t *testing.T) {
 		t.Fatalf("delete a skill that no state uses: %d", resp.StatusCode)
 	}
 }
+
+func TestOwnerAnswersWhileAHandlerOfTheSameAgentWorks(t *testing.T) {
+	f := newTableFixture(t)
+	c := f.c
+	_, data := c.do(http.MethodPost, "/tasks", map[string]any{"title": "Export", "projectId": f.projectID, "stateId": f.states["Todo"]})
+	var task taskView
+	c.mustJSON(data, &task)
+	f.complete(f.mustClaim("workspace"), `{"path":"/tmp/ws/ENG-1"}`, "")
+	build := f.mustClaim("turn") // the handler runs; the agent has a limit of one turn
+
+	c.do(http.MethodPost, "/tasks/"+task.ID+"/room/messages", map[string]string{"text": "Use a semicolon as the separator."})
+	owner := f.mustClaim("turn")
+	if owner.Env["COTASK_ROLE"] != "owner" || !strings.Contains(owner.Prompt, "semicolon") {
+		t.Fatalf("the owner must run beside the handler: %+v", owner)
+	}
+	f.deliver(owner, "handled", "I told the implementer.")
+	f.complete(owner, "", "sess-owner")
+
+	// A second handler turn still waits for the limit of the agent.
+	_, data = c.do(http.MethodPost, "/tasks", map[string]any{"title": "Second", "projectId": f.projectID, "stateId": f.states["Todo"]})
+	f.complete(f.mustClaim("workspace"), `{"path":"/tmp/ws/ENG-2"}`, "")
+	if j := f.claim(); j != nil {
+		t.Fatalf("the agent has a limit of one handler turn, got %+v", j)
+	}
+	f.deliver(build, "done", "## Changes\nDone.\n")
+	f.complete(build, "", "sess")
+}
