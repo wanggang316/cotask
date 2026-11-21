@@ -70,7 +70,13 @@ var gitIdentity = []string{
 // newWorld builds the binaries, starts the server and the daemon, and sets up
 // a project with the standard workflow, one agent for every role, and a git
 // repository with a remote.
-func newWorld(t *testing.T) *world {
+func newWorld(t *testing.T) *world { return newWorldWith(t, false) }
+
+// newTableWorld is newWorld with the standard state table in place of the
+// workflows of the library: the agent is every handler and the owner.
+func newTableWorld(t *testing.T) *world { return newWorldWith(t, true) }
+
+func newWorldWith(t *testing.T, table bool) *world {
 	t.Helper()
 	dir := t.TempDir()
 	w := &world{t: t, dir: dir, bin: filepath.Join(dir, "bin"), states: map[string]string{}}
@@ -149,7 +155,13 @@ func newWorld(t *testing.T) *world {
 	w.call("POST", "/projects", map[string]string{"name": "Engineering", "key": "ENG"}, &project)
 	w.projectID = project.ID
 	w.call("POST", "/projects/"+w.projectID+"/repos", map[string]string{"daemonId": agents[0].DaemonID, "root": w.repo, "baseBranch": "main"}, nil)
-	w.call("POST", "/projects/"+w.projectID+"/workflows/install-templates", map[string]string{"agentId": w.agentID}, nil)
+	install := "/workflows/install-templates"
+	if table {
+		install = "/table/install"
+	}
+	if code := w.call("POST", "/projects/"+w.projectID+install, map[string]string{"agentId": w.agentID}, nil); code != 200 {
+		t.Fatalf("install %s: %d", install, code)
+	}
 	var states []struct{ ID, Name string }
 	w.call("GET", "/projects/"+w.projectID+"/states", nil, &states)
 	for _, s := range states {

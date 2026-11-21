@@ -1,34 +1,30 @@
 #!/bin/bash
 # A scripted agent for the end-to-end tests. The daemon runs it as
-# `opencode run <prompt>`. It acts on its role and on markers in the title of
-# the task, and it keeps its memory in files of the workspace, as a real agent
-# keeps it in a session.
+# `opencode run <prompt>`. It acts on its role, on the skill in its prompt,
+# and on markers in the title of the task. It keeps its memory in files of
+# its working directory, as a real agent keeps it in a session.
 #
-#   [review-once]  the reviewer asks for one fix, then accepts
-#   [blocked]      the implementer is blocked until a person writes "Use CSV"
-#   [silent]       the implementer never delivers
-#   [incomplete]   the implementer delivers without a required section
-#   [slow]         the first turn of the implementer does not end by itself
+# It plays the handlers and the owner of the state table, and the roles of
+# the workflow library (dispatcher, implementer, reviewer, merger).
+#
+#   [review-once]    the reviewer asks for one fix, then accepts
+#   [blocked]        the implementer is blocked until the room says "Use CSV"
+#   [owner-answers]  the owner answers a blocked implementer by itself
+#   [silent]         the implementer never delivers
+#   [incomplete]     the implementer delivers without a required section
+#   [slow]           the first turn of the implementer does not end by itself
+#   [split]          the owner creates a sub-task for the work
 if [ "$1" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi
 prompt="$2"
 role="$COTASK_ROLE"
 title="$COTASK_TASK_TITLE"
-echo "scripted $role turn for $COTASK_TASK_IDENTIFIER"
+id="$COTASK_TASK_IDENTIFIER"
+echo "scripted $role turn for $id"
 
 deliver() { cotask deliver --verdict "$1" -; }
 
-case "$role" in
-dispatcher)
-  if [[ "$prompt" == *"The person answered"* ]]; then
-    printf '## Goal\nExport the list.\n\n## Acceptance criteria\n- AC1: export.csv exists.\n' |
-      cotask task update "$COTASK_TASK_IDENTIFIER" --description-file - >/dev/null || exit 1
-    echo "The spec is saved. Move the task to Todo to start the build." | deliver spec
-  else
-    echo "All matching issues, or only the loaded page?" | deliver question
-  fi
-  ;;
-
-implementer)
+# implement <verdict for a blocked turn>: the work of an implementer.
+implement() {
   [[ "$title" == *"[silent]"* ]] && exit 0
   if [[ "$title" == *"[incomplete]"* ]]; then
     printf '## Changes\nOnly this section.\n' | deliver done
@@ -45,29 +41,107 @@ implementer)
     exit 1
   fi
   rm -f .slow-started
-  if [[ "$prompt" == *"reviewer found issues"* ]]; then
+  # A review that found problems came back with the task.
+  if [[ "$prompt" == *"reviewer found issues"* || "$prompt" == *'verdict `changes`'* ]]; then
     echo "fixed" > FIXED
   else
     echo "id,title" > export.csv
   fi
   # The base branch can already have the same file from an earlier task.
-  git add -A && git commit -q --allow-empty -m "feat: work on $COTASK_TASK_IDENTIFIER" ||
+  git add -A && git commit -q --allow-empty -m "feat: work on $id" ||
     { echo "the commit failed" >&2; exit 1; }
   printf '## Changes\nCommitted on %s.\n## Verification\nThe file is committed.\n## Open questions\nNone.\n' "$WORKSPACE_BRANCH" | deliver done
+}
+
+# review <clean verdict> <verdict for findings>
+review() {
+  if [[ "$title" == *"[review-once]"* && ! -f FIXED ]]; then
+    printf '## Findings\n1. The fix marker is missing.\n## Spec\nAC1 not met.\n' | deliver "$2"
+  else
+    printf '## Findings\nNone.\n## Spec\nAC1 met.\n' | deliver "$1"
+  fi
+}
+
+# land <merged verdict> <verdict for a refused push>
+land() {
+  git push -q origin "HEAD:$WORKSPACE_BASE" || { printf '## Merge\nThe push was refused.\n' | deliver "$2"; exit 0; }
+  printf '## Merge\nPushed %s to %s.\n' "$WORKSPACE_BRANCH" "$WORKSPACE_BASE" | deliver "$1"
+}
+
+# own: one turn of the owner of the task. It acts on why it was woken.
+own() {
+  local why="${prompt#*## Why you are woken}"
+  why="${why%%## *}"
+  if [[ "$why" == *'entered the state "Reviewed"'* ]]; then
+    # The server refuses the move in a project that keeps it for the person.
+    if cotask task move "$id" Merging >/dev/null 2>&1; then
+      echo "Approved: the review is clean and the evidence covers AC1." | deliver handled
+    else
+      echo "The work is ready. Please approve the merge." | deliver escalate
+    fi
+  elif [[ "$why" == *"needs help"* ]]; then
+    if [[ "$title" == *"[owner-answers]"* ]]; then
+      cotask room say "$id" "Use CSV." >/dev/null || exit 1
+      cotask room resolve "$id" restart >/dev/null || exit 1
+      echo "The implementer asked for the format. I answered CSV and started the work again." | deliver handled
+    else
+      echo "I cannot decide this for you: read the last result in the room." | deliver escalate
+    fi
+  elif [[ "$why" == *"The sub-task"*"is now Done"* ]]; then
+    cotask task move "$id" Done >/dev/null || exit 1
+    echo "The sub-task is done, so this task is done." | deliver handled
+  elif [[ "$why" == *"The person wrote"* ]]; then
+    if [[ "$title" == *"[split]"* ]]; then
+      cotask task create "Part of $id" --parent "$id" --state Todo --desc "AC1: export.csv exists." >/dev/null || exit 1
+      echo "I made one sub-task for the work and started it." | deliver handled
+    elif [ ! -f .asked ]; then
+      touch .asked
+      echo "All matching issues, or only the loaded page?" | deliver waiting
+    else
+      printf '## Goal\nExport the list.\n\n## Acceptance criteria\n- AC1: export.csv exists.\n' |
+        cotask task update "$id" --description-file - >/dev/null || exit 1
+      if [[ "$prompt" == *"Start the work"* ]]; then
+        cotask task move "$id" Todo >/dev/null || exit 1
+        echo "The spec is saved and the work started." | deliver handled
+      else
+        echo "The spec is saved. Move the task to Todo to start the build." | deliver handled
+      fi
+    fi
+  else
+    echo "Noted." | deliver handled
+  fi
+}
+
+case "$role" in
+owner) own ;;
+
+agent_*)
+  # A handler of the state table: the skill of the state says what to do.
+  skill=$(sed -n 's/^## Your instructions (\(.*\))$/\1/p' <<<"$prompt" | head -1)
+  case "$skill" in
+  Implement) implement ;;
+  Review) review done changes ;;
+  Land) land done changes ;;
+  *)
+    echo "unknown skill $skill" >&2
+    exit 1
+    ;;
+  esac
   ;;
 
-reviewer)
-  if [[ "$title" == *"[review-once]"* && ! -f FIXED ]]; then
-    printf '## Findings\n1. The fix marker is missing.\n## Spec\nAC1 not met.\n' | deliver issues
+dispatcher)
+  if [[ "$prompt" == *"The person answered"* ]]; then
+    printf '## Goal\nExport the list.\n\n## Acceptance criteria\n- AC1: export.csv exists.\n' |
+      cotask task update "$id" --description-file - >/dev/null || exit 1
+    echo "The spec is saved. Move the task to Todo to start the build." | deliver spec
   else
-    printf '## Findings\nNone.\n## Spec\nAC1 met.\n' | deliver clean
+    echo "All matching issues, or only the loaded page?" | deliver question
   fi
   ;;
 
-merger)
-  git push -q origin "HEAD:$WORKSPACE_BASE" || { printf '## Merge\nThe push was refused.\n' | deliver returned; exit 0; }
-  printf '## Merge\nPushed %s to %s.\n' "$WORKSPACE_BRANCH" "$WORKSPACE_BASE" | deliver merged
-  ;;
+implementer) implement ;;
+reviewer) review clean issues ;;
+merger) land merged returned ;;
 
 *)
   echo "unknown role $role" >&2
