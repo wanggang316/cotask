@@ -15,6 +15,9 @@ func TestTableTaskGoesFromTodoToTheGateOfThePerson(t *testing.T) {
 	h.wantState("In Progress")
 	h.workspace()
 
+	if detail := h.s.status[taskID][1]; detail != "coder is working" {
+		t.Fatalf("the room names the agent that works, got %q", detail)
+	}
 	build := h.workJob()
 	if build.Spec.AgentID != "coder" {
 		t.Fatalf("the build goes to the agent of the line, got %s", build.Spec.AgentID)
