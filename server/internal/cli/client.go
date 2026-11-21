@@ -274,6 +274,8 @@ type TaskInput struct {
 	Status      string   `json:"status,omitempty"`
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId,omitempty"`
+	ParentID    *string  `json:"parentId,omitempty"`
+	StateID     *string  `json:"stateId,omitempty"`
 	AssigneeID  *string  `json:"assigneeId,omitempty"`
 	Estimate    *int     `json:"estimate,omitempty"`
 	DueDate     *string  `json:"dueDate,omitempty"`

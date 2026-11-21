@@ -478,7 +478,7 @@ func firstLine(s string) string {
 
 // makeWorkDir creates a per-task scratch directory under ~/cotask_workspaces.
 func makeWorkDir(taskID string) (string, error) {
-	home, err := os.UserHomeDir()
+	base, err := workspaceBase()
 	if err != nil {
 		return "", err
 	}
@@ -486,7 +486,7 @@ func makeWorkDir(taskID string) (string, error) {
 	if len(short) > 8 {
 		short = short[len(short)-8:]
 	}
-	dir := filepath.Join(home, "cotask_workspaces", short)
+	dir := filepath.Join(base, short)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

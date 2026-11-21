@@ -33,6 +33,7 @@ type client struct {
 	t     *testing.T
 	base  string
 	token string
+	turn  string // the token of a turn, as the CLI sends it for an agent
 }
 
 func (c *client) do(method, path string, body any) (*http.Response, []byte) {
@@ -49,6 +50,9 @@ func (c *client) do(method, path string, body any) (*http.Response, []byte) {
 	req.Header.Set("Content-Type", "application/json")
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.turn != "" {
+		req.Header.Set("X-Cotask-Turn-Token", c.turn)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

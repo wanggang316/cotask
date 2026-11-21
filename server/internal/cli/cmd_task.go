@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -148,6 +149,9 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 		status   string
 		priority string
 		desc     string
+		descFile string
+		parent   string
+		state    string
 		due      string
 		labels   []string
 		estimate int
@@ -194,6 +198,43 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 			if estimate > 0 {
 				in.Estimate = &estimate
 			}
+			if descFile != "" {
+				text, err := readTextArg(cmd, descFile)
+				if err != nil {
+					return err
+				}
+				in.Description = text
+			}
+			if parent != "" {
+				p, err := resolveTask(ctx, st.client, parent)
+				if err != nil {
+					return fmt.Errorf("parent: %w", err)
+				}
+				in.ParentID = &p.ID
+				if in.ProjectID == nil {
+					in.ProjectID = p.ProjectID
+				}
+			}
+			if state != "" {
+				if in.ProjectID == nil {
+					return fmt.Errorf("--state needs a project: pass --project or --parent")
+				}
+				var states []models.ProjectState
+				if err := st.client.do(ctx, http.MethodGet, "/projects/"+*in.ProjectID+"/states", nil, &states); err != nil {
+					return err
+				}
+				var names []string
+				for _, s := range states {
+					names = append(names, s.Name)
+					if strings.EqualFold(s.Name, state) {
+						id := s.ID
+						in.StateID = &id
+					}
+				}
+				if in.StateID == nil {
+					return fmt.Errorf("the project has no state %q; its states are: %s", state, strings.Join(names, ", "))
+				}
+			}
 
 			t, err := st.client.CreateTask(ctx, in)
 			if err != nil {
@@ -207,6 +248,9 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "initial status (default backlog)")
 	cmd.Flags().StringVar(&priority, "priority", "", "priority: none|low|medium|high|urgent or 0-4")
 	cmd.Flags().StringVar(&desc, "desc", "", "description")
+	cmd.Flags().StringVar(&descFile, "description-file", "", "read the description from a file, or from stdin with -")
+	cmd.Flags().StringVar(&parent, "parent", "", "the task that this task is a sub-task of (identifier or id)")
+	cmd.Flags().StringVar(&state, "state", "", "initial state of the project, by name (a state with a handler starts work)")
 	cmd.Flags().StringVar(&due, "due", "", "due date (e.g. 2026-07-01)")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "label id (repeatable)")
 	cmd.Flags().IntVar(&estimate, "estimate", 0, "estimate points")

@@ -186,8 +186,11 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 		b.WriteString("\n\n## New messages in the room\n")
 		for _, m := range msgs {
 			who := "The person"
-			if m.By == OwnerRole {
+			switch m.By {
+			case OwnerRole:
 				who = "The owner of the task"
+			case "agent":
+				who = "An agent"
 			}
 			b.WriteString("\n" + who + ":\n" + strings.TrimSpace(m.Text) + "\n")
 			o.tc.ReadSeq = m.Seq

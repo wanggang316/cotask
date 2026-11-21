@@ -160,7 +160,11 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 	for _, ev := range events {
 		switch ev.Type {
 		case EventMessage:
-			if str(ev, "by") != OwnerRole {
+			switch str(ev, "by") {
+			case OwnerRole:
+			case "agent":
+				out = append(out, wake{text: "A handler wrote in the room."})
+			default:
 				out = append(out, wake{text: "The person wrote in the room."})
 			}
 		case EventStateChanged:
@@ -171,7 +175,11 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 				entered = true
 			}
 		case EventSubtask:
-			out = append(out, wake{text: fmt.Sprintf("The sub-task %s (%s) is now %s.", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))})
+			// The creation of a sub-task is in the room for the person. Only
+			// its end is news for the owner.
+			if created, _ := ev.Payload["created"].(bool); !created {
+				out = append(out, wake{text: fmt.Sprintf("The sub-task %s (%s) is now %s.", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))})
+			}
 		case EventRunFinished:
 			if str(ev, "status") == string(RunFailed) && o.run == nil {
 				out = append(out, wake{
@@ -197,12 +205,18 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 			}
 		}
 	}
-	// A problem that comes back after a takeover goes to the person.
+	// A problem that comes back after a takeover goes to the person. Equal
+	// reasons count once.
 	kept := out[:0]
+	seen := map[string]bool{}
 	for _, w := range out {
 		if w.key != "" && os != nil && os.Handled[w.key] > 0 && !retry {
 			continue
 		}
+		if seen[w.text] {
+			continue
+		}
+		seen[w.text] = true
 		kept = append(kept, w)
 	}
 	return kept
@@ -394,8 +408,11 @@ func (o *op) digest(events []RoomEvent) string {
 		switch ev.Type {
 		case EventMessage:
 			who := "The person"
-			if str(ev, "by") == OwnerRole {
+			switch str(ev, "by") {
+			case OwnerRole:
 				who = "You"
+			case "agent":
+				who = "A handler"
 			}
 			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
 		case EventDelivery:
@@ -417,7 +434,11 @@ func (o *op) digest(events []RoomEvent) string {
 		case EventResolved:
 			fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
 		case EventSubtask:
-			fmt.Fprintf(&b, "- The sub-task %s (%s) is now %s.\n", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))
+			if created, _ := ev.Payload["created"].(bool); created {
+				fmt.Fprintf(&b, "- The sub-task %s (%s) was created.\n", str(ev, "identifier"), str(ev, "title"))
+			} else {
+				fmt.Fprintf(&b, "- The sub-task %s (%s) is now %s.\n", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))
+			}
 		}
 	}
 	return b.String()
