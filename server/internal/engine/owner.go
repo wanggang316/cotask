@@ -362,6 +362,12 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		b.WriteString("(empty)\n")
 	}
 
+	files, err := o.filesSection()
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(files)
+
 	b.WriteString("\n## Why you are woken\n\n")
 	for _, w := range wakes {
 		b.WriteString("- " + w.text + "\n")
@@ -433,6 +439,8 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventResolved:
 			fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
+		case EventAttachment:
+			fmt.Fprintf(&b, "- A file was added to the task: %s (`%s`).\n", str(ev, "name"), str(ev, "id"))
 		case EventSubtask:
 			if created, _ := ev.Payload["created"].(bool); created {
 				fmt.Fprintf(&b, "- The sub-task %s (%s) was created.\n", str(ev, "identifier"), str(ev, "title"))

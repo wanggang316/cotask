@@ -17,6 +17,18 @@ type Config struct {
 	CORSOrigin    string // allowed web origin(s), comma-separated; "*" for any
 	AppURL        string // public base URL of the deployment, e.g. https://cotask.gumpw.com
 	LarkSecretKey string // base64 32-byte NaCl secretbox key encrypting Lark app secrets
+
+	// Files of tasks go to S3 when S3Bucket is set, else to UploadDir.
+	UploadDir    string // directory of the local file storage
+	S3Bucket     string
+	S3Prefix     string // key prefix in the bucket
+	S3Region     string
+	S3Endpoint   string // only for an S3-compatible service
+	S3AccessKey  string
+	S3SecretKey  string
+	S3Session    string
+	S3PathStyle  bool
+	GitHubSecret string // shared secret of the GitHub webhook
 }
 
 func Load() Config {
@@ -27,6 +39,20 @@ func Load() Config {
 		CORSOrigin:    getenv("COTASK_CORS_ORIGIN", "http://localhost:5173"),
 		AppURL:        strings.TrimRight(os.Getenv("COTASK_APP_URL"), "/"),
 		LarkSecretKey: os.Getenv("COTASK_LARK_SECRET_KEY"),
+
+		UploadDir:    os.Getenv("COTASK_UPLOAD_DIR"),
+		S3Bucket:     os.Getenv("S3_BUCKET"),
+		S3Prefix:     getenv("S3_PREFIX", "cotask/"),
+		S3Region:     getenv("AWS_REGION", getenv("AWS_DEFAULT_REGION", "us-east-1")),
+		S3Endpoint:   getenv("AWS_ENDPOINT_URL_S3", os.Getenv("AWS_ENDPOINT_URL")),
+		S3AccessKey:  os.Getenv("AWS_ACCESS_KEY_ID"),
+		S3SecretKey:  os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		S3Session:    os.Getenv("AWS_SESSION_TOKEN"),
+		S3PathStyle:  os.Getenv("S3_USE_PATH_STYLE") == "true",
+		GitHubSecret: os.Getenv("COTASK_GITHUB_WEBHOOK_SECRET"),
+	}
+	if c.UploadDir == "" {
+		c.UploadDir = filepath.Join(filepath.Dir(c.DBPath), "uploads")
 	}
 	if c.JWTSecret == "" {
 		// Ephemeral secret for dev: tokens won't survive a restart, which is

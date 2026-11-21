@@ -294,6 +294,14 @@ type Settings struct {
 	OwnerSince time.Time
 }
 
+// File is a file of a task.
+type File struct {
+	ID          string
+	Name        string
+	ContentType string
+	Size        int64
+}
+
 // RoomEvent is a stored event of a room, as the owner reads it.
 type RoomEvent struct {
 	Seq     int64
@@ -404,7 +412,8 @@ const (
 	EventInputAsked   = "input_requested"
 	EventExec         = "exec"
 	EventWorkspace    = "workspace"
-	EventSubtask      = "subtask" // a sub-task reached a terminal state
+	EventSubtask      = "subtask"    // a sub-task reached a terminal state
+	EventAttachment   = "attachment" // a file was added to the task
 )
 
 // Message is a text that a person wrote in the room.
@@ -443,6 +452,8 @@ type Tx interface {
 	// Table returns the state table of a project in board order.
 	Table(ctx context.Context, projectID string) ([]workflow.Row, error)
 	Settings(ctx context.Context, projectID string) (*Settings, error)
+	// Files returns the files of a task, oldest first.
+	Files(ctx context.Context, taskID string) ([]File, error)
 	// EventsAfter returns the room events of a task after seq, in order.
 	EventsAfter(ctx context.Context, taskID string, seq int64) ([]RoomEvent, error)
 

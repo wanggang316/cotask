@@ -65,7 +65,7 @@ func main() {
 	srv.BaseContext = func(net.Listener) context.Context { return streams }
 
 	go func() {
-		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath)
+		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath, "files", api.StorageName())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server error", "err", err)
 			os.Exit(1)

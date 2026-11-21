@@ -23,7 +23,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { database.Close() })
-	api := httpapi.New(store.New(database), auth.NewIssuer("test-secret"), config.Config{CORSOrigin: "*"})
+	api := httpapi.New(store.New(database), auth.NewIssuer("test-secret"), config.Config{CORSOrigin: "*", UploadDir: t.TempDir()})
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
 	return srv

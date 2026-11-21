@@ -16,6 +16,7 @@ import (
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/lark"
 	"github.com/gump/cotask/server/internal/secretbox"
+	"github.com/gump/cotask/server/internal/storage"
 	"github.com/gump/cotask/server/internal/store"
 )
 
@@ -28,10 +29,11 @@ type API struct {
 	engine  *engine.Engine
 	lark    *lark.Client
 	larkKey *[32]byte // nil when COTASK_LARK_SECRET_KEY is unset/invalid
+	files   storage.Storage
 }
 
 func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
-	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient()}
+	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient(), files: newStorage(cfg)}
 	a.engine = engine.New(st)
 	a.engine.OnChange = func(taskID string) {
 		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})
@@ -62,6 +64,10 @@ func (a *API) Router() http.Handler {
 		// Long-lived SSE stream: no request timeout; auth via header or ?token=.
 		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
 		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
+		// Files: an upload can take longer than the request timeout, and a
+		// browser reads the content without an Authorization header.
+		r.Post("/tasks/{id}/attachments", a.authAny(a.handleUploadAttachment))
+		r.Get("/attachments/{id}/content", a.authAny(a.handleAttachmentContent))
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
 
@@ -103,6 +109,7 @@ func (a *API) Router() http.Handler {
 					r.Post("/{id}/repos", a.handleSetProjectRepo)
 				})
 
+				r.Delete("/attachments/{id}", a.handleDeleteAttachment)
 				r.Get("/skills", a.handleListSkills)
 				r.Post("/skills", a.handleCreateSkill)
 				r.Get("/skills/{id}", a.handleGetSkill)
@@ -131,6 +138,7 @@ func (a *API) Router() http.Handler {
 					r.Get("/{id}/messages", a.handleTaskMessages)
 					r.Post("/{id}/cancel", a.handleCancelTask)
 					// Room of a task.
+					r.Get("/{id}/attachments", a.handleListAttachments)
 					r.Get("/{id}/room", a.handleGetRoom)
 					r.Get("/{id}/room/events", a.handleListRoomEvents)
 					r.Post("/{id}/room/messages", a.handlePostRoomMessage)

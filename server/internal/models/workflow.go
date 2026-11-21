@@ -22,6 +22,19 @@ type ProjectState struct {
 	BackStateID *string `json:"backStateId"`
 }
 
+// Attachment is a file of a task.
+type Attachment struct {
+	ID          string    `json:"id"`
+	TaskID      string    `json:"taskId"`
+	Name        string    `json:"name"`
+	ContentType string    `json:"contentType"`
+	Size        int64     `json:"size"`
+	CreatedBy   string    `json:"createdBy"` // user | owner | agent
+	CreatedAt   time.Time `json:"createdAt"`
+	// StorageKey is where the content is. It never leaves the server.
+	StorageKey string `json:"-"`
+}
+
 // Skill is a text of instructions that a handler or the owner follows.
 type Skill struct {
 	ID          string    `json:"id"`

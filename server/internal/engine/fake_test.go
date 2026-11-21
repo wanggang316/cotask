@@ -32,6 +32,7 @@ type fakeStore struct {
 	table    []workflow.Row // the state table; set by newTableHarness
 	skills   map[string]*Skill
 	settings Settings
+	files    []File
 }
 
 type fakeJob struct {
@@ -100,6 +101,8 @@ func (s *fakeStore) Settings(context.Context, string) (*Settings, error) {
 	set := s.settings
 	return &set, nil
 }
+
+func (s *fakeStore) Files(context.Context, string) ([]File, error) { return s.files, nil }
 
 func (s *fakeStore) EventsAfter(_ context.Context, taskID string, seq int64) ([]RoomEvent, error) {
 	var out []RoomEvent

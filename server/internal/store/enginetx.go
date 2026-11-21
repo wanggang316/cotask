@@ -416,6 +416,24 @@ func (e *engineTx) Settings(ctx context.Context, projectID string) (*engine.Sett
 	return &set, nil
 }
 
+func (e *engineTx) Files(ctx context.Context, taskID string) ([]engine.File, error) {
+	rows, err := e.tx.QueryContext(ctx,
+		`SELECT id, name, content_type, size FROM attachments WHERE task_id = ? ORDER BY created_at, id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []engine.File
+	for rows.Next() {
+		var f engine.File
+		if err := rows.Scan(&f.ID, &f.Name, &f.ContentType, &f.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 func (e *engineTx) EventsAfter(ctx context.Context, taskID string, seq int64) ([]engine.RoomEvent, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT seq, type, payload, created_at FROM room_events WHERE task_id = ? AND seq > ? ORDER BY seq`, taskID, seq)

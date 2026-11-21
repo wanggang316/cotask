@@ -391,6 +391,11 @@ func (o *op) skillPrompt(step *workflow.Step, resume bool) (prompt, problem stri
 	} else {
 		b.WriteString("The task has no description. The title is the requirement.\n")
 	}
+	files, err := o.filesSection()
+	if err != nil {
+		return "", "", err
+	}
+	b.WriteString(files)
 	fmt.Fprintf(&b, "\n## Your instructions (%s)\n\n%s\n", skill.Name, strings.TrimSpace(skill.Content))
 	if d, ok := o.tc.Deliveries[workflow.ResultDelivery]; ok && strings.TrimSpace(d.Body) != "" {
 		fmt.Fprintf(&b, "\n## Last result\n\nFrom %s, with the verdict `%s`:\n\n%s\n", o.roleName(d.Role), d.Verdict, strings.TrimSpace(d.Body))
@@ -420,4 +425,19 @@ func (o *op) roleName(role string) string {
 		return agent.Name
 	}
 	return "an agent"
+}
+
+// filesSection lists the files of the task for a prompt, or returns "".
+func (o *op) filesSection() (string, error) {
+	files, err := o.tx.Files(o.ctx, o.task.ID)
+	if err != nil || len(files) == 0 {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("\n## Files of the task\n\n")
+	for _, f := range files {
+		fmt.Fprintf(&b, "- `%s` %s (%s, %d bytes)\n", f.ID, f.Name, f.ContentType, f.Size)
+	}
+	b.WriteString("\nDownload one with `cotask files get <id>`. Add one with `cotask attach <file>`.\n")
+	return b.String(), nil
 }
