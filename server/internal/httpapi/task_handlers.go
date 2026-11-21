@@ -12,6 +12,7 @@ import (
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
+	"github.com/gump/cotask/server/internal/workflow"
 )
 
 func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,9 @@ func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		f.NoProject = true
 	} else if pid := q.Get("projectId"); pid != "" {
 		f.ProjectID = &pid
+	}
+	if parent := q.Get("parentId"); parent != "" {
+		f.ParentID = &parent
 	}
 	if aid := q.Get("assigneeId"); aid != "" {
 		f.AssigneeID = &aid
@@ -68,6 +72,7 @@ type taskCreateRequest struct {
 	StateID     *string  `json:"stateId"`
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId"`
+	ParentID    *string  `json:"parentId"`
 	AssigneeID  *string  `json:"assigneeId"`
 	Estimate    *int     `json:"estimate"`
 	DueDate     *string  `json:"dueDate"`
@@ -98,6 +103,22 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A sub-task names its parent by id or by identifier.
+	parentID := emptyToNil(req.ParentID)
+	if parentID != nil {
+		parent, err := a.store.GetTask(r.Context(), *parentID)
+		if errors.Is(err, store.ErrNotFound) {
+			parent, err = a.store.GetTaskByIdentifier(r.Context(), *parentID)
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "the parent task does not exist")
+			return
+		}
+		parentID = &parent.ID
+		if req.ProjectID == nil || *req.ProjectID == "" {
+			req.ProjectID = parent.ProjectID
+		}
+	}
 	t, err := a.store.CreateTask(r.Context(), store.TaskInput{
 		Title:       req.Title,
 		Description: req.Description,
@@ -105,6 +126,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		StateID:     emptyToNil(req.StateID),
 		Priority:    priority,
 		ProjectID:   emptyToNil(req.ProjectID),
+		ParentID:    parentID,
 		AssigneeID:  emptyToNil(req.AssigneeID),
 		Estimate:    req.Estimate,
 		DueDate:     emptyToNil(req.DueDate),
@@ -113,6 +135,12 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeTaskErr(w, err)
 		return
+	}
+	if by := a.actor(r); by != "user" && parentID != nil {
+		// The room of the parent shows the sub-task that an agent created.
+		_ = a.store.AppendRoomEvent(r.Context(), *parentID, engine.Event{Type: engine.EventSubtask, Payload: map[string]any{
+			"identifier": t.Identifier, "title": t.Title, "state": t.State, "created": true, "by": by,
+		}})
 	}
 	a.reconcile(r, t.ID)
 	a.writeTask(w, r, http.StatusCreated, t.ID)
@@ -229,6 +257,13 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
+	by := a.actor(r)
+	if by == engine.OwnerRole {
+		if msg := a.ownerMoveRefused(r, before, fields); msg != "" {
+			writeErr(w, http.StatusForbidden, msg)
+			return
+		}
+	}
 	t, err := a.store.UpdateTask(r.Context(), id, fields, labelIDs)
 	if err != nil {
 		writeTaskErr(w, err)
@@ -238,10 +273,13 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	// interrupt a workflow.
 	if t.State != before.State && t.ProjectID != nil {
 		ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
-			"from": before.State, "to": t.State, "by": "user",
+			"from": before.State, "to": t.State, "by": by,
 		}}
 		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
 			slog.Warn("reconcile", "task", id, "err", err)
+		}
+		if parent, err := a.store.NoteParent(r.Context(), id); err == nil && parent != "" {
+			a.reconcile(r, parent)
 		}
 	} else {
 		a.reconcile(r, id)
@@ -301,4 +339,24 @@ func nullableInt(msg json.RawMessage) any {
 		return nil
 	}
 	return v
+}
+
+// ownerMoveRefused returns a message when the owner of a task tries to move
+// it out of a state that it handles, in a project that keeps that decision
+// for the person.
+func (a *API) ownerMoveRefused(r *http.Request, before *models.Task, fields map[string]any) string {
+	_, moves := fields["state_id"]
+	_, status := fields["status"]
+	if (!moves && !status) || before.ProjectID == nil || before.StateID == nil {
+		return ""
+	}
+	p, err := a.store.GetProject(r.Context(), *before.ProjectID)
+	if err != nil || p.OwnerMayMerge {
+		return ""
+	}
+	st, err := a.store.GetState(r.Context(), *before.StateID)
+	if err != nil || st.Handler != workflow.HandlerOwner {
+		return ""
+	}
+	return "in this project only a person moves a task out of " + st.Name + "; reply with the status escalate"
 }

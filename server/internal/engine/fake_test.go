@@ -29,6 +29,9 @@ type fakeStore struct {
 	agents   map[string]*Agent
 	repos    map[string]*Repo // daemon id -> repo
 	seq      int
+	table    []workflow.Row // the state table; set by newTableHarness
+	skills   map[string]*Skill
+	settings Settings
 }
 
 type fakeJob struct {
@@ -48,6 +51,7 @@ func newFakeStore(t *testing.T) *fakeStore {
 		events:   map[string][]Event{},
 		agents:   map[string]*Agent{},
 		repos:    map[string]*Repo{},
+		skills:   map[string]*Skill{},
 	}
 	for _, st := range workflow.TemplateStates {
 		s.states[strings.ToLower(st.Name)] = st.Category
@@ -66,11 +70,60 @@ func (s *fakeStore) Task(_ context.Context, id string) (*Task, error) {
 	return &cp, nil
 }
 
+// generated compiles the state table, as the store does.
+func (s *fakeStore) generated() []Binding {
+	var out []Binding
+	for _, u := range workflow.Compile(s.table) {
+		out = append(out, Binding{WorkflowID: u.ID, VersionID: u.ID, Slug: u.Def.Name, Def: u.Def, RoleAgents: u.RoleAgents})
+	}
+	return out
+}
+
 func (s *fakeStore) Bindings(_ context.Context, projectID string) ([]Binding, error) {
+	if workflow.HasHandlers(s.table) {
+		return s.generated(), nil
+	}
 	return s.bindings, nil
 }
 
+func (s *fakeStore) Skill(_ context.Context, id string) (*Skill, error) {
+	sk, ok := s.skills[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return sk, nil
+}
+
+func (s *fakeStore) Table(context.Context, string) ([]workflow.Row, error) { return s.table, nil }
+
+func (s *fakeStore) Settings(context.Context, string) (*Settings, error) {
+	set := s.settings
+	return &set, nil
+}
+
+func (s *fakeStore) EventsAfter(_ context.Context, taskID string, seq int64) ([]RoomEvent, error) {
+	var out []RoomEvent
+	for i, ev := range s.events[taskID] {
+		if int64(i+1) > seq {
+			payload := ev.Payload
+			if payload == nil {
+				payload = map[string]any{}
+			}
+			out = append(out, RoomEvent{Seq: int64(i + 1), Type: ev.Type, Payload: payload, At: time.Now()})
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) Binding(_ context.Context, versionID, _ string) (*Binding, error) {
+	if strings.HasPrefix(versionID, workflow.GeneratedPrefix) {
+		for _, b := range s.generated() {
+			if b.VersionID == versionID {
+				return &b, nil
+			}
+		}
+		return &Binding{WorkflowID: versionID, VersionID: versionID, Def: &workflow.Definition{Name: "removed"}}, nil
+	}
 	for i := range s.bindings {
 		if s.bindings[i].VersionID == versionID {
 			return &s.bindings[i], nil
@@ -228,7 +281,8 @@ func (s *fakeStore) MessagesAfter(_ context.Context, taskID string, seq int64) (
 	for i, ev := range s.events[taskID] {
 		if ev.Type == EventMessage && int64(i+1) > seq {
 			text, _ := ev.Payload["text"].(string)
-			out = append(out, Message{Seq: int64(i + 1), Text: text})
+			by, _ := ev.Payload["by"].(string)
+			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by})
 		}
 	}
 	return out, nil
@@ -400,6 +454,101 @@ func (h *harness) deliver(j *fakeJob, verdict, body string) {
 	}
 	j.Status, j.SessionID = JobCompleted, "session-"+j.Spec.Role
 	h.reconcile()
+}
+
+// standardRows is the standard state table with one agent for the build and
+// the merge, and one for the review.
+func standardRows() []workflow.Row {
+	return []workflow.Row{
+		{StateID: "s-backlog", State: "Backlog", Category: "backlog", Handler: workflow.HandlerOwner, SkillID: "clarify", Next: "Todo"},
+		{StateID: "s-todo", State: "Todo", Category: "todo", Handler: workflow.HandlerAgent, AgentID: "coder", SkillID: "implement", Next: "In Review"},
+		{StateID: "s-progress", State: "In Progress", Category: "in_progress", Handler: workflow.HandlerAgent, AgentID: "coder", SkillID: "implement", Next: "In Review"},
+		{StateID: "s-review", State: "In Review", Category: "in_progress", Handler: workflow.HandlerAgent, AgentID: "critic", SkillID: "review", Next: "Reviewed", Back: "In Progress"},
+		{StateID: "s-reviewed", State: "Reviewed", Category: "in_progress", Handler: workflow.HandlerOwner, SkillID: "accept", Next: "Merging", Back: "In Progress"},
+		{StateID: "s-merging", State: "Merging", Category: "in_progress", Handler: workflow.HandlerAgent, AgentID: "coder", SkillID: "land", Next: "Done", Back: "In Progress"},
+		{StateID: "s-done", State: "Done", Category: "done"},
+		{StateID: "s-canceled", State: "Canceled", Category: "canceled"},
+	}
+}
+
+// newTableHarness creates one task in the given state, in a project with the
+// standard state table. owner is the owner agent of the project, or "".
+func newTableHarness(t *testing.T, state, owner string) *harness {
+	t.Helper()
+	h := newHarness(t, state)
+	h.s.table = standardRows()
+	for _, id := range []string{"coder", "critic", "boss"} {
+		h.s.agents[id] = &Agent{ID: id, Name: id, DaemonID: "daemon-1"}
+	}
+	for _, id := range []string{"clarify", "implement", "review", "accept", "land", "owner"} {
+		h.s.skills[id] = &Skill{ID: id, Name: id, Content: "Follow the " + id + " skill."}
+	}
+	h.s.settings = Settings{OwnerAgentID: owner, OwnerMayMerge: true}
+	return h
+}
+
+// say records a message of the person and reconciles.
+func (h *harness) say(text string) {
+	h.t.Helper()
+	if err := h.e.PostMessage(h.ctx, taskID, text); err != nil {
+		h.t.Fatalf("say: %v", err)
+	}
+}
+
+// ownerJob returns the queued turn of the owner.
+func (h *harness) ownerJob() *fakeJob {
+	h.t.Helper()
+	var found *fakeJob
+	for _, j := range h.queued() {
+		if j.Spec.Role == OwnerRole {
+			if found != nil {
+				h.t.Fatal("more than one owner turn is queued")
+			}
+			found = j
+		}
+	}
+	if found == nil {
+		h.t.Fatalf("no owner turn is queued (events %v)", h.eventTypes())
+	}
+	return found
+}
+
+// noOwnerJob fails when a turn of the owner is queued.
+func (h *harness) noOwnerJob() {
+	h.t.Helper()
+	for _, j := range h.queued() {
+		if j.Spec.Role == OwnerRole {
+			h.t.Fatalf("an owner turn is queued, and none was expected:\n%s", j.Spec.Prompt)
+		}
+	}
+}
+
+// workJob returns the queued turn of a handler.
+func (h *harness) workJob() *fakeJob {
+	h.t.Helper()
+	var found *fakeJob
+	for _, j := range h.queued() {
+		if j.Kind == JobTurn && j.Spec.Role != OwnerRole {
+			found = j
+		}
+	}
+	if found == nil {
+		h.t.Fatalf("no handler turn is queued (events %v)", h.eventTypes())
+	}
+	return found
+}
+
+// move is a move of the task by a person, as the HTTP layer does it.
+func (h *harness) move(state string) {
+	h.t.Helper()
+	from := h.task().State
+	if err := h.s.SetTaskState(h.ctx, taskID, state); err != nil {
+		h.t.Fatal(err)
+	}
+	ev := Event{Type: EventStateChanged, Payload: map[string]any{"from": from, "to": state, "by": "user"}}
+	if err := h.e.Emit(h.ctx, taskID, ev); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *harness) eventTypes() []string {

@@ -158,18 +158,62 @@ type Attention struct {
 // Context is the long-lived state of one task: its workspace, the agent
 // session of each role and its accepted deliveries. It lives across runs.
 type Context struct {
-	TaskID       string                `json:"-"`
-	DaemonID     string                `json:"daemonId,omitempty"`
-	Workspace    *Workspace            `json:"workspace,omitempty"`
-	Roles        map[string]*RoleState `json:"roles"`
-	Deliveries   map[string]Delivery   `json:"deliveries"`
-	Note         string                `json:"note,omitempty"`
-	ReadSeq      int64                 `json:"readSeq,omitempty"` // last room message given to a step
-	ParkedState  string                `json:"parkedState,omitempty"`
-	ParkedReason string                `json:"parkedReason,omitempty"`
-	Status       string                `json:"-"` // room status, stored in its own column
-	StatusDetail string                `json:"-"`
+	TaskID     string                `json:"-"`
+	DaemonID   string                `json:"daemonId,omitempty"`
+	Workspace  *Workspace            `json:"workspace,omitempty"`
+	Roles      map[string]*RoleState `json:"roles"`
+	Deliveries map[string]Delivery   `json:"deliveries"`
+	Note       string                `json:"note,omitempty"`
+	ReadSeq    int64                 `json:"readSeq,omitempty"` // last room message given to a step
+	// Owner is the session of the task's owner and what it has seen.
+	Owner *OwnerState `json:"owner,omitempty"`
+	// Backs counts how many times the task went back from each state.
+	Backs        map[string]int `json:"backs,omitempty"`
+	ParkedState  string         `json:"parkedState,omitempty"`
+	ParkedReason string         `json:"parkedReason,omitempty"`
+	Status       string         `json:"-"` // room status, stored in its own column
+	StatusDetail string         `json:"-"`
 }
+
+// OwnerState is the owner's part of a task context. The owner is not a step
+// of a run: events of the room wake it for one turn.
+type OwnerState struct {
+	AgentID   string `json:"agentId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon
+	JobID     string `json:"jobId,omitempty"`   // the running turn
+	Token     string `json:"token,omitempty"`
+	Replied   bool   `json:"replied,omitempty"` // the running turn delivered its reply
+	// ReadSeq is the last room event that an owner turn received. PrevSeq is
+	// the value before the running turn, to give the events again to a
+	// second attempt.
+	ReadSeq  int64 `json:"readSeq,omitempty"`
+	PrevSeq  int64 `json:"prevSeq,omitempty"`
+	Attempts int   `json:"attempts,omitempty"` // attempts of the running turn
+	Turns    int   `json:"turns,omitempty"`    // all turns on this task
+	// Handled counts the takeovers for each problem. A problem that comes
+	// back goes to the person.
+	Handled map[string]int `json:"handled,omitempty"`
+	// Ask is set while the owner waits for the person.
+	Ask *OwnerAsk `json:"ask,omitempty"`
+}
+
+// OwnerAsk is what the owner needs from the person.
+type OwnerAsk struct {
+	Status string `json:"status"` // waiting | escalate
+	Text   string `json:"text"`
+	State  string `json:"state"` // the task state when the owner asked
+}
+
+// Owner reply statuses.
+const (
+	OwnerHandled  = "handled"
+	OwnerWaiting  = "waiting"
+	OwnerEscalate = "escalate"
+)
+
+// OwnerRole is the role name of the owner's jobs and messages.
+const OwnerRole = "owner"
 
 // Workspace is the working directory of a task context on one daemon.
 type Workspace struct {
@@ -212,6 +256,7 @@ type Task struct {
 	ProjectID   string
 	ProjectKey  string
 	ProjectName string
+	ParentID    string
 }
 
 // Binding is one workflow that a project enables, at its current version.
@@ -230,6 +275,31 @@ type Agent struct {
 	Name     string
 	DaemonID string
 	Archived bool
+}
+
+// Skill is a text of instructions for a handler or the owner.
+type Skill struct {
+	ID      string
+	Name    string
+	Content string
+}
+
+// Settings are the owner settings of a project.
+type Settings struct {
+	OwnerAgentID string
+	// OwnerMayMerge lets the owner move a task out of a state it handles.
+	OwnerMayMerge bool
+	// OwnerSince is when the project got its owner. The owner does not see
+	// older room events of a task that it never worked on.
+	OwnerSince time.Time
+}
+
+// RoomEvent is a stored event of a room, as the owner reads it.
+type RoomEvent struct {
+	Seq     int64
+	Type    string
+	Payload map[string]any
+	At      time.Time
 }
 
 // Repo is the repository of a project on one daemon.
@@ -334,12 +404,14 @@ const (
 	EventInputAsked   = "input_requested"
 	EventExec         = "exec"
 	EventWorkspace    = "workspace"
+	EventSubtask      = "subtask" // a sub-task reached a terminal state
 )
 
 // Message is a text that a person wrote in the room.
 type Message struct {
 	Seq  int64
 	Text string
+	By   string // user | owner
 }
 
 // Tx is the port of the engine. An implementation runs every call of one
@@ -365,6 +437,14 @@ type Tx interface {
 	Repo(ctx context.Context, projectID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
+
+	// Skill finds a skill by id or slug.
+	Skill(ctx context.Context, idOrSlug string) (*Skill, error)
+	// Table returns the state table of a project in board order.
+	Table(ctx context.Context, projectID string) ([]workflow.Row, error)
+	Settings(ctx context.Context, projectID string) (*Settings, error)
+	// EventsAfter returns the room events of a task after seq, in order.
+	EventsAfter(ctx context.Context, taskID string, seq int64) ([]RoomEvent, error)
 
 	SetTaskState(ctx context.Context, taskID, state string) error
 	AppendEvent(ctx context.Context, taskID string, ev Event) error

@@ -111,14 +111,18 @@ func positionAfterCategory(ctx context.Context, q dbtx, projectID string, catego
 	}
 }
 
-const stateSelect = `SELECT id, project_id, name, category, position, created_at FROM project_states`
+const stateSelect = `SELECT id, project_id, name, category, position, created_at, handler, agent_id, skill_id, next_state_id, back_state_id FROM project_states`
 
 func scanState(scan func(...any) error) (*models.ProjectState, error) {
 	var st models.ProjectState
 	var category, created string
-	if err := scan(&st.ID, &st.ProjectID, &st.Name, &category, &st.Position, &created); err != nil {
+	var agent, skill, next, back sql.NullString
+	if err := scan(&st.ID, &st.ProjectID, &st.Name, &category, &st.Position, &created,
+		&st.Handler, &agent, &skill, &next, &back); err != nil {
 		return nil, err
 	}
+	st.AgentID, st.SkillID = strPtr(agent), strPtr(skill)
+	st.NextStateID, st.BackStateID = strPtr(next), strPtr(back)
 	st.Category = models.TaskStatus(category)
 	st.CreatedAt = parseTime(created)
 	return &st, nil
@@ -255,6 +259,15 @@ func (s *Store) DeleteState(ctx context.Context, id string) error {
 		return ErrStateInUse
 	}
 	if err := stateFreeOfWorkflows(ctx, s.db, st.ProjectID, st.Name); err != nil {
+		return err
+	}
+	// Other lines that go to this state lose that target.
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE project_states SET next_state_id = NULL WHERE next_state_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE project_states SET back_state_id = NULL WHERE back_state_id = ?`, id); err != nil {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM project_states WHERE id = ?`, id)

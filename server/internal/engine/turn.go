@@ -142,16 +142,31 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	def := o.binding.Def
 	rs := o.role(step.Role)
 
-	// A launch continues an existing session with the resume prompt.
-	text := def.PromptText(step.Prompt, step.PromptRef)
-	if step.Kind == workflow.KindLaunch && (rs.SessionID != "" || attempt > 1) {
-		if resume := def.PromptText(step.ResumePrompt, step.ResumePromptRef); resume != "" {
-			text = resume
+	var prompt string
+	if step.Skill != "" {
+		// A step of the state table: the engine writes the prompt around
+		// the skill of the state.
+		text, problem, err := o.skillPrompt(step, rs.SessionID != "" || attempt > 1)
+		if err != nil {
+			return result{}, err
 		}
-	}
-	prompt, err := workflow.RenderString(text, o.env(c))
-	if err != nil {
-		return fail("%v", err), nil
+		if problem != "" {
+			return attn(AttentionConfig, "%s", problem), nil
+		}
+		prompt = text
+	} else {
+		// A launch continues an existing session with the resume prompt.
+		text := def.PromptText(step.Prompt, step.PromptRef)
+		if step.Kind == workflow.KindLaunch && (rs.SessionID != "" || attempt > 1) {
+			if resume := def.PromptText(step.ResumePrompt, step.ResumePromptRef); resume != "" {
+				text = resume
+			}
+		}
+		rendered, err := workflow.RenderString(text, o.env(c))
+		if err != nil {
+			return fail("%v", err), nil
+		}
+		prompt = rendered
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(prompt))
@@ -168,9 +183,13 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 		return result{}, err
 	}
 	if len(msgs) > 0 {
-		b.WriteString("\n\n## Messages from the person\n")
+		b.WriteString("\n\n## New messages in the room\n")
 		for _, m := range msgs {
-			b.WriteString("\n" + strings.TrimSpace(m.Text) + "\n")
+			who := "The person"
+			if m.By == OwnerRole {
+				who = "The owner of the task"
+			}
+			b.WriteString("\n" + who + ":\n" + strings.TrimSpace(m.Text) + "\n")
 			o.tc.ReadSeq = m.Seq
 		}
 	}
@@ -327,6 +346,11 @@ func completionSection(exp *workflow.Expect) string {
 	}
 	if len(exp.Verdicts) > 0 {
 		b.WriteString("\nChoose one verdict: " + strings.Join(exp.Verdicts, ", ") + ".")
+		for _, v := range exp.Verdicts {
+			if help := exp.Help[v]; help != "" {
+				fmt.Fprintf(&b, "\n- `%s`: %s.", v, help)
+			}
+		}
 	}
 	b.WriteString("\nThe command prints an error if the delivery is not accepted. Repair it and run the command again.")
 	return b.String()
@@ -338,4 +362,59 @@ func newToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+// skillPrompt writes the prompt of a step of the state table: the task, the
+// skill of the state, the last result (the handoff from the handler before),
+// and the workspace. problem is set when the configuration is not usable.
+func (o *op) skillPrompt(step *workflow.Step, resume bool) (prompt, problem string, err error) {
+	skill, err := o.tx.Skill(o.ctx, step.Skill)
+	if errors.Is(err, ErrNotFound) {
+		return "", fmt.Sprintf("the skill of the state %s no longer exists", o.task.State), nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	var b strings.Builder
+	if resume {
+		fmt.Fprintf(&b, "Task **%s** is in the state %q again and it is your turn.\n", o.task.Identifier, o.task.State)
+	} else {
+		fmt.Fprintf(&b, "You work on task **%s**: %s. The task is in the state %q of the project %s.\n",
+			o.task.Identifier, o.task.Title, o.task.State, o.task.ProjectName)
+	}
+	b.WriteString("\n## Task\n\n")
+	if desc := strings.TrimSpace(o.task.Description); desc != "" {
+		b.WriteString(desc + "\n")
+	} else {
+		b.WriteString("The task has no description. The title is the requirement.\n")
+	}
+	fmt.Fprintf(&b, "\n## Your instructions (%s)\n\n%s\n", skill.Name, strings.TrimSpace(skill.Content))
+	if d, ok := o.tc.Deliveries[workflow.ResultDelivery]; ok && strings.TrimSpace(d.Body) != "" {
+		fmt.Fprintf(&b, "\n## Last result\n\nFrom %s, with the verdict `%s`:\n\n%s\n", o.roleName(d.Role), d.Verdict, strings.TrimSpace(d.Body))
+	}
+	if ws := o.tc.Workspace; ws != nil {
+		b.WriteString("\n## Workspace\n\n")
+		if ws.Git {
+			fmt.Fprintf(&b, "The working directory is a git worktree of the repository. Branch: `%s`. Base branch: `%s`.\n", ws.Branch, ws.Base)
+		} else {
+			b.WriteString("The working directory is an empty directory, not a git repository.\n")
+		}
+	}
+	return b.String(), "", nil
+}
+
+// roleName returns a name for a role that a person understands: the name of
+// the agent for a role of the state table.
+func (o *op) roleName(role string) string {
+	if role == OwnerRole {
+		return "the owner"
+	}
+	id, ok := strings.CutPrefix(role, workflow.RolePrefix)
+	if !ok {
+		return role
+	}
+	if agent, err := o.tx.Agent(o.ctx, id); err == nil {
+		return agent.Name
+	}
+	return "an agent"
 }

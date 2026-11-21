@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
@@ -62,7 +63,9 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		if err != nil {
 			return err
 		}
+		var ownerState *engine.OwnerState
 		if tc != nil {
+			ownerState = tc.Owner
 			room.Parked = tc.ParkedReason
 			if ws := tc.Workspace; ws != nil {
 				room.Workspace = &struct {
@@ -95,6 +98,57 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		if task.ProjectID == nil {
 			return nil
 		}
+		set, err := tx.Settings(ctx, *task.ProjectID)
+		if err != nil {
+			return err
+		}
+		if set.OwnerAgentID != "" {
+			room.Owner = &models.RoomOwner{AgentID: set.OwnerAgentID}
+			if a, err := tx.Agent(ctx, set.OwnerAgentID); err == nil {
+				room.Owner.AgentName = a.Name
+			}
+			if ownerState != nil {
+				room.Owner.Working, room.Owner.JobID = ownerState.JobID != "", ownerState.JobID
+				if ask := ownerState.Ask; ask != nil && !room.Owner.Working {
+					room.Owner.Ask = &models.RoomOwnerAsk{Status: ask.Status, Text: ask.Text}
+				}
+			}
+			room.Roles = append(room.Roles, models.RoomRole{
+				Role: engine.OwnerRole, AgentID: set.OwnerAgentID, AgentName: room.Owner.AgentName, Label: "Owner",
+			})
+		}
+		table, err := tx.Table(ctx, *task.ProjectID)
+		if err != nil {
+			return err
+		}
+		if workflow.HasHandlers(table) {
+			// One entry for each agent, labelled with the skills it follows.
+			index := map[string]int{}
+			for _, row := range table {
+				if row.Handler != workflow.HandlerAgent || row.AgentID == "" {
+					continue
+				}
+				label := ""
+				if sk, err := tx.Skill(ctx, row.SkillID); err == nil {
+					label = sk.Name
+				}
+				role := workflow.RoleOf(row.AgentID)
+				i, ok := index[role]
+				if !ok {
+					rr := models.RoomRole{Role: role, AgentID: row.AgentID, Label: label}
+					if a, err := tx.Agent(ctx, row.AgentID); err == nil {
+						rr.AgentName = a.Name
+					}
+					index[role] = len(room.Roles)
+					room.Roles = append(room.Roles, rr)
+					continue
+				}
+				if label != "" && !containsLabel(room.Roles[i].Label, label) {
+					room.Roles[i].Label += ", " + label
+				}
+			}
+			return nil
+		}
 		bindings, err := tx.Bindings(ctx, *task.ProjectID)
 		if err != nil {
 			return err
@@ -115,10 +169,25 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 				room.Roles = append(room.Roles, rr)
 			}
 		}
-		sort.Slice(room.Roles, func(i, j int) bool { return room.Roles[i].Role < room.Roles[j].Role })
+		sort.SliceStable(room.Roles, func(i, j int) bool {
+			if (room.Roles[i].Role == engine.OwnerRole) != (room.Roles[j].Role == engine.OwnerRole) {
+				return room.Roles[i].Role == engine.OwnerRole
+			}
+			return room.Roles[i].Role < room.Roles[j].Role
+		})
 		return nil
 	})
 	return room, err
+}
+
+// containsLabel reports whether a list of labels, joined by ", ", has label.
+func containsLabel(list, label string) bool {
+	for _, l := range strings.Split(list, ", ") {
+		if l == label {
+			return true
+		}
+	}
+	return false
 }
 
 func strOrEmpty(p *string) string {

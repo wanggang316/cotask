@@ -272,7 +272,7 @@ func TestMessageDuringATurnReachesTheNextTurn(t *testing.T) {
 	}
 	h.complete(first, "")
 	second := h.theJob(JobTurn)
-	if !strings.Contains(second.Spec.Prompt, "## Messages from the person") || !strings.Contains(second.Spec.Prompt, "same date format") {
+	if !strings.Contains(second.Spec.Prompt, "## New messages in the room") || !strings.Contains(second.Spec.Prompt, "same date format") {
 		t.Fatalf("the message is not in the next turn:\n%s", second.Spec.Prompt)
 	}
 }

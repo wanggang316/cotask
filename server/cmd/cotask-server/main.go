@@ -41,6 +41,10 @@ func main() {
 	defer database.Close()
 
 	st := store.New(database)
+	if err := st.EnsureBuiltinSkills(context.Background()); err != nil {
+		slog.Error("add the built-in skills", "err", err)
+		os.Exit(1)
+	}
 	issuer := auth.NewIssuer(cfg.JWTSecret)
 	api := httpapi.New(st, issuer, cfg)
 

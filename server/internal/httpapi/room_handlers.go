@@ -63,6 +63,21 @@ func writeEngineErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// actor names who makes a request: "user" for a person, "owner" for the
+// owner of a task during its turn, "agent" for a handler during its turn.
+// The CLI sends the token of the turn when an agent runs it.
+func (a *API) actor(r *http.Request) string {
+	role, _, ok := a.store.TurnActor(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+	switch {
+	case !ok:
+		return "user"
+	case role == engine.OwnerRole:
+		return engine.OwnerRole
+	default:
+		return "agent"
+	}
+}
+
 func (a *API) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	room, err := a.store.GetRoom(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
@@ -92,7 +107,7 @@ func (a *API) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := a.engine.PostMessage(r.Context(), chi.URLParam(r, "id"), strings.TrimSpace(req.Text)); err != nil {
+	if err := a.engine.PostMessageBy(r.Context(), chi.URLParam(r, "id"), a.actor(r), strings.TrimSpace(req.Text)); err != nil {
 		writeEngineErr(w, err)
 		return
 	}

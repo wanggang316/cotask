@@ -14,6 +14,24 @@ type ProjectState struct {
 	Category  TaskStatus `json:"category"`
 	Position  float64    `json:"position"`
 	CreatedAt time.Time  `json:"createdAt"`
+	// The line of the state in the state table.
+	Handler     string  `json:"handler"` // "" | agent | owner
+	AgentID     *string `json:"agentId"`
+	SkillID     *string `json:"skillId"`
+	NextStateID *string `json:"nextStateId"`
+	BackStateID *string `json:"backStateId"`
+}
+
+// Skill is a text of instructions that a handler or the owner follows.
+type Skill struct {
+	ID          string    `json:"id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Content     string    `json:"content"`
+	Builtin     bool      `json:"builtin"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 // Workflow is a library entry at its current version.
@@ -90,6 +108,25 @@ type RoomRole struct {
 	Role      string `json:"role"`
 	AgentID   string `json:"agentId"`
 	AgentName string `json:"agentName"`
+	// Label is what the role does, for a role of the state table: the names
+	// of the skills of its states, or "Owner".
+	Label string `json:"label"`
+}
+
+// RoomOwner is the owner of the task of a room.
+type RoomOwner struct {
+	AgentID   string `json:"agentId"`
+	AgentName string `json:"agentName"`
+	Working   bool   `json:"working"`
+	JobID     string `json:"jobId"`
+	// Ask is set while the owner waits for the person.
+	Ask *RoomOwnerAsk `json:"ask"`
+}
+
+// RoomOwnerAsk is what the owner needs from the person.
+type RoomOwnerAsk struct {
+	Status string `json:"status"` // waiting | escalate
+	Text   string `json:"text"`
 }
 
 // Room is the state of one task's room without its timeline.
@@ -100,6 +137,7 @@ type Room struct {
 	Parked    string     `json:"parked"` // "", cancelled, failed, finished
 	Run       *RoomRun   `json:"run"`
 	Roles     []RoomRole `json:"roles"`
+	Owner     *RoomOwner `json:"owner"`
 	Workspace *struct {
 		Path   string `json:"path"`
 		Branch string `json:"branch"`

@@ -260,6 +260,16 @@ func (o *op) stepTransition(c *Cursor, step *workflow.Step) (result, error) {
 	}
 	if state != "" && !strings.EqualFold(state, o.task.State) {
 		from := o.task.State
+		if step.Back {
+			// Two handlers can send a task to each other without end.
+			if o.tc.Backs == nil {
+				o.tc.Backs = map[string]int{}
+			}
+			if o.tc.Backs[from] >= workflow.MaxBackMoves {
+				return attn(AttentionLoop, "the task went back from %s %d time(s); the last result says why", from, o.tc.Backs[from]), nil
+			}
+			o.tc.Backs[from]++
+		}
 		if err := o.tx.SetTaskState(o.ctx, o.task.ID, state); err != nil {
 			if errors.Is(err, ErrUnknownState) {
 				return fail("the project has no state %q", state), nil
@@ -330,6 +340,9 @@ func (o *op) stepWhile(c *Cursor, step *workflow.Step) result {
 
 func (o *op) stepClose(step *workflow.Step) (result, error) {
 	if err := o.stopJobs(); err != nil {
+		return result{}, err
+	}
+	if err := o.stopOwner(); err != nil {
 		return result{}, err
 	}
 	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {
@@ -586,7 +599,9 @@ func (o *op) jobEnv(role string) map[string]string {
 		"COTASK_TASK_TITLE":      o.task.Title,
 		"COTASK_TASK_STATE":      o.task.State,
 		"COTASK_PROJECT":         o.task.ProjectKey,
-		"COTASK_RUN":             o.run.ID,
+	}
+	if o.run != nil {
+		env["COTASK_RUN"] = o.run.ID
 	}
 	if role != "" {
 		env["COTASK_ROLE"] = role

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/models"
@@ -79,6 +80,9 @@ type projectUpdateRequest struct {
 	Color       *string `json:"color"`
 	Icon        *string `json:"icon"`
 	Status      *string `json:"status"`
+	// OwnerAgentID is the agent that owns the tasks; "" removes the owner.
+	OwnerAgentID  *string `json:"ownerAgentId"`
+	OwnerMayMerge *bool   `json:"ownerMayMerge"`
 }
 
 func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +115,21 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fields["status"] = string(st)
+	}
+	if req.OwnerAgentID != nil {
+		if *req.OwnerAgentID == "" {
+			fields["owner_agent_id"], fields["owner_since"] = nil, nil
+		} else {
+			if _, err := a.store.GetAgent(r.Context(), userIDFrom(r.Context()), *req.OwnerAgentID); err != nil {
+				writeErr(w, http.StatusBadRequest, "the owner agent does not exist")
+				return
+			}
+			fields["owner_agent_id"] = *req.OwnerAgentID
+			fields["owner_since"] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if req.OwnerMayMerge != nil {
+		fields["owner_may_merge"] = *req.OwnerMayMerge
 	}
 	p, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "id"), fields)
 	if err != nil {

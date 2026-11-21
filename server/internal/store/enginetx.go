@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/workflow"
@@ -35,15 +36,15 @@ type engineTx struct {
 
 func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error) {
 	var t engine.Task
-	var projectID, key, name sql.NullString
+	var projectID, key, name, parent sql.NullString
 	err := e.tx.QueryRowContext(ctx,
 		`SELECT t.id, t.identifier, t.title, t.description, COALESCE(ps.name, ''), t.status, t.priority,
-		        t.project_id, p.key, p.name
+		        t.project_id, p.key, p.name, t.parent_id
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
-		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name)
+		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -51,6 +52,7 @@ func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error
 		return nil, err
 	}
 	t.ProjectID, t.ProjectKey, t.ProjectName = projectID.String, key.String, name.String
+	t.ParentID = parent.String
 
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT l.name FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = ? ORDER BY l.name`, taskID)
@@ -89,7 +91,27 @@ func scanBinding(scan func(...any) error) (*engine.Binding, error) {
 	return &b, nil
 }
 
+// generated returns the bindings that the state table of a project gives.
+// ok is false for a project whose table has no handler: such a project uses
+// the workflows of the library.
+func (e *engineTx) generated(ctx context.Context, projectID string) (out []engine.Binding, ok bool, err error) {
+	table, err := tableRows(ctx, e.tx, projectID)
+	if err != nil || !workflow.HasHandlers(table) {
+		return nil, false, err
+	}
+	for _, u := range workflow.Compile(table) {
+		out = append(out, engine.Binding{
+			WorkflowID: u.ID, VersionID: u.ID, Slug: u.Def.Name, Def: u.Def,
+			RoleAgents: u.RoleAgents, Inputs: map[string]any{},
+		})
+	}
+	return out, true, nil
+}
+
 func (e *engineTx) Bindings(ctx context.Context, projectID string) ([]engine.Binding, error) {
+	if out, ok, err := e.generated(ctx, projectID); err != nil || ok {
+		return out, err
+	}
 	rows, err := e.tx.QueryContext(ctx, bindingSelect+`
 		  JOIN project_workflows pw ON pw.workflow_id = w.id AND pw.project_id = ?
 		 WHERE v.id = w.current_version_id
@@ -113,6 +135,25 @@ func (e *engineTx) Bindings(ctx context.Context, projectID string) ([]engine.Bin
 // version can be older than the current one, and the project can have
 // disabled the workflow since the run started.
 func (e *engineTx) Binding(ctx context.Context, versionID, projectID string) (*engine.Binding, error) {
+	if strings.HasPrefix(versionID, workflow.GeneratedPrefix) {
+		// The table is compiled when it is read: a run follows the line of
+		// its state as it is now.
+		out, _, err := e.generated(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if out[i].VersionID == versionID {
+				return &out[i], nil
+			}
+		}
+		// The line lost its handler. The run finds no step and ends.
+		return &engine.Binding{
+			WorkflowID: versionID, VersionID: versionID, Slug: "removed",
+			Def:        &workflow.Definition{Name: "removed"},
+			RoleAgents: map[string]string{}, Inputs: map[string]any{},
+		}, nil
+	}
 	b, err := scanBinding(e.tx.QueryRowContext(ctx, bindingSelect+`
 		  LEFT JOIN project_workflows pw ON pw.workflow_id = w.id AND pw.project_id = ?
 		 WHERE v.id = ?`, projectID, versionID).Scan)
@@ -341,6 +382,62 @@ func (e *engineTx) HasRepo(ctx context.Context, projectID string) (bool, error) 
 	return n > 0, err
 }
 
+func (e *engineTx) Skill(ctx context.Context, idOrSlug string) (*engine.Skill, error) {
+	sk, err := getSkill(ctx, e.tx, idOrSlug)
+	if errors.Is(err, ErrNotFound) {
+		return nil, engine.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &engine.Skill{ID: sk.ID, Name: sk.Name, Content: sk.Content}, nil
+}
+
+func (e *engineTx) Table(ctx context.Context, projectID string) ([]workflow.Row, error) {
+	return tableRows(ctx, e.tx, projectID)
+}
+
+func (e *engineTx) Settings(ctx context.Context, projectID string) (*engine.Settings, error) {
+	var set engine.Settings
+	var owner, since sql.NullString
+	err := e.tx.QueryRowContext(ctx,
+		`SELECT owner_agent_id, owner_may_merge, owner_since FROM projects WHERE id = ?`, projectID).
+		Scan(&owner, &set.OwnerMayMerge, &since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &set, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	set.OwnerAgentID = owner.String
+	if since.Valid {
+		set.OwnerSince = parseTime(since.String)
+	}
+	return &set, nil
+}
+
+func (e *engineTx) EventsAfter(ctx context.Context, taskID string, seq int64) ([]engine.RoomEvent, error) {
+	rows, err := e.tx.QueryContext(ctx,
+		`SELECT seq, type, payload, created_at FROM room_events WHERE task_id = ? AND seq > ? ORDER BY seq`, taskID, seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []engine.RoomEvent
+	for rows.Next() {
+		var ev engine.RoomEvent
+		var payload, created string
+		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created); err != nil {
+			return nil, err
+		}
+		ev.Payload = map[string]any{}
+		_ = json.Unmarshal([]byte(payload), &ev.Payload)
+		ev.At = parseTime(created)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
 func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error {
 	var projectID sql.NullString
 	if err := e.tx.QueryRowContext(ctx, `SELECT project_id FROM tasks WHERE id = ?`, taskID).Scan(&projectID); err != nil {
@@ -364,6 +461,11 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 	_, err = e.tx.ExecContext(ctx,
 		`UPDATE tasks SET state_id = ?, status = ?, completed_at = ?, updated_at = ? WHERE id = ?`,
 		st.id, string(st.category), completed, now, taskID)
+	if err != nil {
+		return err
+	}
+	// The sweep gives the owner of the parent its turn.
+	_, err = noteParent(ctx, e.tx, taskID)
 	return err
 }
 
@@ -417,9 +519,10 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 		}
 		var p struct {
 			Text string `json:"text"`
+			By   string `json:"by"`
 		}
 		_ = json.Unmarshal([]byte(payload), &p)
-		m.Text = p.Text
+		m.Text, m.By = p.Text, p.By
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -433,7 +536,8 @@ func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 		`SELECT task_id FROM runs WHERE status IN ('running', 'attention')
 		 UNION
 		 SELECT t.id FROM tasks t
-		  WHERE t.project_id IN (SELECT project_id FROM project_workflows)
+		  WHERE (t.project_id IN (SELECT project_id FROM project_workflows)
+		         OR t.project_id IN (SELECT project_id FROM project_states WHERE handler != ''))
 		    AND (t.status NOT IN ('done', 'canceled')
 		         OR EXISTS (SELECT 1 FROM task_contexts c WHERE c.task_id = t.id))`)
 	if err != nil {

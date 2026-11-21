@@ -97,6 +97,8 @@ type Expect struct {
 	TimeoutMinutes int      `json:"timeoutMinutes,omitempty"`
 	OnTimeout      string   `json:"onTimeout,omitempty"` // attention | skip | cancel
 	Strict         bool     `json:"strict,omitempty"`
+	// Help tells the agent what each verdict means, by verdict.
+	Help map[string]string `json:"help,omitempty"`
 }
 
 // Step is one node of the step tree. Only the fields of its kind are set.
@@ -115,6 +117,9 @@ type Step struct {
 	ResumePrompt    string  `json:"resumePrompt,omitempty"`
 	ResumePromptRef string  `json:"resumePromptRef,omitempty"`
 	Expect          *Expect `json:"expect,omitempty"`
+	// Skill is the id of the skill that the role follows. The engine then
+	// builds the prompt; the step has no prompt of its own.
+	Skill string `json:"skill,omitempty"`
 
 	// run
 	Run              string            `json:"run,omitempty"`
@@ -135,6 +140,9 @@ type Step struct {
 	// transition
 	State   string `json:"state,omitempty"`
 	Comment string `json:"comment,omitempty"`
+	// Back marks a transition that sends the task back. The engine limits
+	// how many times a task goes back from one state.
+	Back bool `json:"back,omitempty"`
 
 	// attention, note, input (the question shown to the person)
 	Text string `json:"text,omitempty"`

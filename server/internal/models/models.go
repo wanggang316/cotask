@@ -69,9 +69,13 @@ type Project struct {
 	Icon        string        `json:"icon"`
 	Status      ProjectStatus `json:"status"`
 	TaskCounter int           `json:"taskCounter"`
-	Position    float64       `json:"position"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	// OwnerAgentID is the agent that owns the tasks of the project.
+	OwnerAgentID *string `json:"ownerAgentId"`
+	// OwnerMayMerge lets the owner move a task out of a state it handles.
+	OwnerMayMerge bool      `json:"ownerMayMerge"`
+	Position      float64   `json:"position"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 type Label struct {
@@ -94,6 +98,7 @@ type Task struct {
 	RoomDetail  string     `json:"roomDetail"`
 	Priority    Priority   `json:"priority"`
 	ProjectID   *string    `json:"projectId"`
+	ParentID    *string    `json:"parentId"`
 	AssigneeID  *string    `json:"assigneeId"`
 	Estimate    *int       `json:"estimate"`
 	DueDate     *string    `json:"dueDate"`

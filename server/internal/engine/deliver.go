@@ -23,6 +23,12 @@ func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (task
 		if err != nil {
 			return err
 		}
+		if ref.Role == OwnerRole {
+			if err := o.ownerReply(ref, verdict, body); err != nil {
+				return err
+			}
+			return o.finishOp()
+		}
 		if o.run == nil || o.run.ID != ref.RunID {
 			return ErrNoActiveRun
 		}
@@ -58,10 +64,7 @@ func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (task
 				o.run.Status, o.run.State.Attention = RunRunning, nil
 			}
 		}
-		if err := o.settle(); err != nil {
-			return err
-		}
-		return o.save()
+		return o.finishOp()
 	})
 	if err == nil {
 		e.changed(taskID)
@@ -135,10 +138,7 @@ func (e *Engine) Resolve(ctx context.Context, taskID, action, verdict string) er
 		if err := o.resolve(action, verdict); err != nil {
 			return err
 		}
-		if err := o.settle(); err != nil {
-			return err
-		}
-		return o.save()
+		return o.finishOp()
 	})
 	if err == nil {
 		e.changed(taskID)
@@ -147,6 +147,10 @@ func (e *Engine) Resolve(ctx context.Context, taskID, action, verdict string) er
 }
 
 func (o *op) resolve(action, verdict string) error {
+	// A decision on the run answers what the owner asked.
+	if o.tc != nil && o.tc.Owner != nil {
+		o.tc.Owner.Ask = nil
+	}
 	if o.run == nil {
 		// A parked task: retry starts the workflow again.
 		if action == ResolveRetry && o.tc != nil && o.tc.ParkedState != "" {
@@ -212,6 +216,9 @@ func (o *op) resolve(action, verdict string) error {
 		if step.Kind == workflow.KindWhile {
 			delete(o.run.State.Loops, step.ID)
 		}
+		if a.Kind == AttentionLoop && o.tc != nil {
+			o.tc.Backs = nil
+		}
 	case ResolveAccept:
 		if a.Kind != AttentionIncomplete || step.Expect == nil {
 			return ErrInvalidAction
@@ -256,7 +263,12 @@ func (o *op) resolve(action, verdict string) error {
 // PostMessage records a message that a person wrote in the room, then
 // reconciles, because a step can wait for it.
 func (e *Engine) PostMessage(ctx context.Context, taskID, text string) error {
-	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: map[string]any{"text": text, "by": "user"}})
+	return e.PostMessageBy(ctx, taskID, "user", text)
+}
+
+// PostMessageBy records a message of a person ("user") or of the owner.
+func (e *Engine) PostMessageBy(ctx context.Context, taskID, by, text string) error {
+	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: map[string]any{"text": text, "by": by}})
 }
 
 // Emit appends an event to the room of a task and reconciles the task.

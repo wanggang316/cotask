@@ -145,7 +145,15 @@ func (e *Engine) reconcile(ctx context.Context, tx Tx, taskID string) error {
 	if err != nil {
 		return err
 	}
+	return o.finishOp()
+}
+
+// finishOp moves the run, gives the owner its turn, and saves.
+func (o *op) finishOp() error {
 	if err := o.settle(); err != nil {
+		return err
+	}
+	if err := o.owner(); err != nil {
 		return err
 	}
 	return o.save()
@@ -328,6 +336,14 @@ func (o *op) stopJobs() error {
 	return nil
 }
 
+// stopOwner cancels the running turn of the owner.
+func (o *op) stopOwner() error {
+	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID == "" {
+		return nil
+	}
+	return o.tx.CancelJob(o.ctx, o.tc.Owner.JobID)
+}
+
 // finish ends the active run with a terminal status.
 func (o *op) finish(status RunStatus, detail string) error {
 	now := o.e.Now()
@@ -383,8 +399,16 @@ func (o *op) roomStatus() (status, detail string) {
 	case "canceled":
 		return StatusIdle, ""
 	}
+	os := o.tc.Owner
+	ownerBusy := os != nil && os.JobID != ""
+	if os != nil && os.Ask != nil && !ownerBusy {
+		return StatusNeedsInput, firstLine(os.Ask.Text)
+	}
 	if o.run != nil {
 		if o.run.Status == RunAttention {
+			if ownerBusy {
+				return StatusWorking, "the owner takes over"
+			}
 			if a := o.run.State.Attention; a != nil {
 				return StatusNeedsInput, a.Reason
 			}
@@ -417,6 +441,9 @@ func (o *op) roomStatus() (status, detail string) {
 			}
 		}
 		return StatusWorking, ""
+	}
+	if ownerBusy {
+		return StatusWorking, "the owner is working"
 	}
 	switch o.tc.ParkedReason {
 	case ParkedFailed:

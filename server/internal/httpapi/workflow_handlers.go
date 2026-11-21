@@ -18,7 +18,7 @@ func writeRuleErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
-	case errors.Is(err, store.ErrInvalidState):
+	case errors.Is(err, store.ErrInvalidState), errors.Is(err, store.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrStateInUse):
 		writeErr(w, http.StatusConflict, err.Error())
@@ -51,6 +51,21 @@ type stateRequest struct {
 	Name     *string  `json:"name"`
 	Category *string  `json:"category"`
 	Position *float64 `json:"position"`
+	// The line of the state in the state table. "" clears a field.
+	Handler     *string `json:"handler"`
+	AgentID     *string `json:"agentId"`
+	SkillID     *string `json:"skillId"`
+	NextStateID *string `json:"nextStateId"`
+	BackStateID *string `json:"backStateId"`
+}
+
+// line returns the state table fields of the request, and if it has any.
+func (req stateRequest) line() (store.StateLine, bool) {
+	l := store.StateLine{
+		Handler: req.Handler, AgentID: req.AgentID, SkillID: req.SkillID,
+		NextStateID: req.NextStateID, BackStateID: req.BackStateID,
+	}
+	return l, req.Handler != nil || req.AgentID != nil || req.SkillID != nil || req.NextStateID != nil || req.BackStateID != nil
 }
 
 func (req stateRequest) category() (*models.TaskStatus, bool) {
@@ -106,6 +121,14 @@ func (a *API) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRuleErr(w, err)
 		return
+	}
+	if line, ok := req.line(); ok {
+		if st, err = a.store.SetStateLine(r.Context(), st.ID, line); err != nil {
+			writeRuleErr(w, err)
+			return
+		}
+		// Tasks that rest in the state now have a handler.
+		a.sweepSoon(r)
 	}
 	writeJSON(w, http.StatusOK, st)
 }
@@ -331,4 +354,96 @@ func (a *API) handleSetProjectRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.handleListProjectRepos(w, r)
+}
+
+// --- state table ---
+
+// handleInstallTable gives a project the standard state table: the owner
+// makes the request clear, an agent builds, an agent reviews, the owner
+// accepts, an agent merges.
+func (a *API) handleInstallTable(w http.ResponseWriter, r *http.Request) {
+	var req installTemplatesRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if err := a.store.InstallStandardTable(r.Context(), projectID, req.AgentID); err != nil {
+		writeRuleErr(w, err)
+		return
+	}
+	a.sweepSoon(r)
+	a.handleListProjectStates(w, r)
+}
+
+// --- skills ---
+
+func (a *API) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	list, err := a.store.ListSkills(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+type skillRequest struct {
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Content     *string `json:"content"`
+}
+
+func (a *API) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
+	var req skillRequest
+	if err := decode(r, &req); err != nil || req.Name == nil {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	sk, err := a.store.CreateSkill(r.Context(), *req.Name, str(req.Description), str(req.Content))
+	if err != nil {
+		writeRuleErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, sk)
+}
+
+func (a *API) handleGetSkill(w http.ResponseWriter, r *http.Request) {
+	sk, err := a.store.GetSkill(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sk)
+}
+
+func (a *API) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
+	var req skillRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sk, err := a.store.UpdateSkill(r.Context(), chi.URLParam(r, "id"), req.Name, req.Description, req.Content)
+	if err != nil {
+		writeRuleErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sk)
+}
+
+func (a *API) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.DeleteSkill(r.Context(), chi.URLParam(r, "id")); err != nil {
+		writeRuleErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
