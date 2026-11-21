@@ -5,7 +5,7 @@ cotask has four levels of tests. The first three need no agent and no network, a
 | Level | Command | What it uses | Time |
 |---|---|---|---|
 | Unit and integration | `cd server && go test ./...` | The engine with an in-memory port; the HTTP API with SQLite, a test acts as the daemon | seconds |
-| End to end, server | `cd server && go test -tags e2e ./e2e/ -timeout 15m` | The real server and daemon binaries, git worktrees with a bare remote, `cotask deliver`, a scripted agent CLI | about 20 s |
+| End to end, server | `cd server && go test -tags e2e ./e2e/ -timeout 15m` | The real server and daemon binaries, git worktrees with a bare remote, `cotask deliver`, a scripted agent CLI | about 50 s |
 | End to end, web | `pnpm --filter @cotask/web e2e` | The same installation, the Vite dev server, Chromium through Playwright | about 20 s |
 | Real agents | `scripts/e2e-real.sh <sandbox repository>` | The agent CLIs on your machine and pull requests in a sandbox repository on GitHub | minutes, costs tokens |
 
@@ -28,7 +28,7 @@ Both end-to-end suites use this script, so a flow behaves the same in the server
 
 ## What the end-to-end suites cover
 
-Server (`server/e2e/flows_test.go`), one subtest for each flow:
+Server, workflow library (`server/e2e/flows_test.go`), one subtest for each flow:
 
 - Todo to Done with the two decisions of the person; the commit is on the task's branch, reaches the remote only after the approval, and the worktree is removed at the end.
 - A new task branch starts from the remote base branch after an earlier merge.
@@ -43,6 +43,18 @@ Server (`server/e2e/flows_test.go`), one subtest for each flow:
 - An archived agent takes no work until it is restored.
 - A task that is canceled during a turn stops the agent; a worktree with changes stays.
 - A turn token cannot be replaced by a user token, and opens nothing else.
+
+Server, state table and owner (`server/e2e/table_flows_test.go`):
+
+- Todo to Done with no decision of a person: the owner approves the merge, and the timeline names who moved the task.
+- A review with findings sends the task back; the second review passes.
+- The owner makes a backlog request clear: it asks, gets the answer, writes the spec into the task and starts the work.
+- The owner answers a blocked implementer and starts the work again.
+- The owner hands a problem that it cannot solve to the person, who answers and starts the state again.
+- An implementer that never delivers goes to the owner after three turns, then to the person.
+- A project keeps the approval of a merge for the person: the owner asks, the person moves the task.
+- The owner splits a task; the end of the sub-task ends the parent.
+- The person stops a running turn and tries it again.
 
 Web (`apps/web/e2e/*.spec.ts`):
 

@@ -1,5 +1,7 @@
 # Rooms and workflows
 
+> Most projects do not need this document. A project configures one line for each state and has an owner agent: see [`process.md`](process.md). This document describes the step tree format of the workflow library, which the engine also uses internally. A project uses the library only while no state of it has a handler.
+
 Each task of a project has a room. A workflow engine in the server drives the room from the state of the task: when a task enters a state, the workflow that triggers on that state starts, and coding agents work on the task. The room shows what they did and where a person must decide.
 
 Terms: [`glossary.md`](glossary.md). Decisions: [`adrs/`](adrs/).

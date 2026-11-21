@@ -4,10 +4,13 @@ A Linear-style task manager — **Web + iOS + CLI** on one Go + SQLite backend.
 Tasks with rich status/priority/labels, projects, list & board (kanban) views
 with filtering, and single-user JWT auth.
 
-Each task of a project has a **room**. A workflow engine in the server starts
-coding agents (claude, codex, ...) when a task enters a state, and the room
-shows what they did and where a person must decide. See
-[`docs/workflows.md`](docs/workflows.md).
+Each task of a project has a **room**: the one place where a person and
+coding agents (claude, codex, ...) work on it. A project says, with one line
+for each state, which agent works on a task in that state and which skill it
+follows. An **owner** agent stands between the person and those agents: it
+makes a request clear, answers questions, accepts the work, and takes over
+when something fails. The room shows what happened, the files and the pull
+requests of the task. See [`docs/process.md`](docs/process.md).
 
 > Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
 > architecture. Theme: Linear-primary (dark, compact, purple accent) with
@@ -62,9 +65,14 @@ mirror it.
 - **Project**: `key` (e.g. `ENG`), name, color, status (active/archived),
   per-project task counter that drives task identifiers.
 - **State**: each project owns an ordered list of states; each state has one
-  of the five status values as its category.
-- **Workflow**: a versioned step tree that triggers on states; a project
-  enables workflows and binds each role to an agent.
+  of the five status values as its category, and one line of the state
+  table: handler (nobody, an agent, the owner), skill, next state, back state.
+- **Skill**: instructions in Markdown that a handler or the owner follows.
+- **Owner**: the agent of a project that is responsible for its tasks.
+- **Attachment**: a file of a task, on the local disk or in S3.
+- **Pull request**: a pull request of a task, kept current by a webhook.
+- **Workflow**: a versioned step tree that triggers on states, for a project
+  that needs more than the state table.
 - **Room**: the timeline of one task — messages, deliveries, state changes —
   and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.
@@ -163,16 +171,23 @@ GET    /projects/{id}/workflows
 POST   /projects/{id}/workflows/{wid}                (enable, bind roles, set inputs)
 DELETE /projects/{id}/workflows/{wid}
 POST   /projects/{id}/workflows/install-templates
+POST   /projects/{id}/table/install                  (the standard state table)
+GET    /skills                 POST /skills   GET /skills/{id}   PATCH /skills/{id}   DELETE /skills/{id}
 GET    /projects/{id}/repos    POST /projects/{id}/repos
 GET    /tasks/{id}/room        GET /tasks/{id}/room/events?after=
 POST   /tasks/{id}/room/messages   POST /tasks/{id}/room/resolve
 GET    /tasks/{id}/room/stream (SSE)
+GET    /tasks/{id}/attachments POST /tasks/{id}/attachments (multipart, field "file")
+GET    /attachments/{id}/content?token=   DELETE /attachments/{id}
+GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull-requests/{id}
+POST   /github/webhook         (signed with COTASK_GITHUB_WEBHOOK_SECRET)
 POST   /deliver                (bearer = the turn token of an agent turn)
 ```
 
 ## Design docs
 
-- [`docs/workflows.md`](docs/workflows.md) — how to set up a project, use a room and write a workflow.
+- [`docs/process.md`](docs/process.md) — how a project works: the state table, the owner, skills, files and pull requests.
+- [`docs/workflows.md`](docs/workflows.md) — the step tree format of the workflow library, for a project that needs more than the state table.
 - [`docs/testing.md`](docs/testing.md) — the test levels, the scripted agent, and the runs with real agents.
 - [`docs/glossary.md`](docs/glossary.md) — the terms of the domain: task, state, room, workflow, run, job.
 - [`docs/adrs/`](docs/adrs/) — the decisions behind the room and the workflow engine.

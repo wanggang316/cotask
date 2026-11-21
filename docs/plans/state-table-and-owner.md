@@ -10,11 +10,12 @@ A person configures one line for each state. An owner agent stands between the p
 
 | Phase | Content | Status |
 |---|---|---|
-| 1 | State table: columns on `project_states`, skills, compile to step trees, verdict routing, back limit, standard table | open |
-| 2 | Owner: wakes, owner turns, takeover of attention, owner states, sub-tasks, actor of a change | open |
-| 3 | Web: state table page, skills page, owner settings, room | open |
-| 4 | Attachments: storage interface, local disk and S3, upload and download, `cotask attach` | open |
-| 5 | Pull requests: link, webhook, display, task done on merge | open |
+| 1 | State table: columns on `project_states`, skills, compile to step trees, verdict routing, back limit, standard table | done |
+| 2 | Owner: wakes, owner turns, takeover of attention, owner states, sub-tasks, actor of a change | done |
+| 3 | Web: state table page, skills page, owner settings, room | done |
+| 4 | Attachments: storage interface, local disk and S3, upload and download, `cotask attach` | done |
+| 5 | Pull requests: link, webhook, display, task done on merge | done |
+| 6 | Production: its own bucket, the webhook of the repository, a run with real agents | open |
 
 ## Design notes
 
