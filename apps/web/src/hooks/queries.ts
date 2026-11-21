@@ -112,6 +112,24 @@ export function useUpdateProject() {
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: UpdateProjectInput }) =>
       api.projects.update(id, input),
+    // Show the change at once, so that a selection or a checkbox does not
+    // go back to its old value while the request runs.
+    onMutate: async ({ id, input }) => {
+      await qc.cancelQueries({ queryKey: queryKeys.projects });
+      const previous = qc.getQueryData<Project[]>(queryKeys.projects);
+      const { ownerAgentId, ...rest } = input;
+      qc.setQueryData<Project[]>(queryKeys.projects, (list) =>
+        list?.map((p) =>
+          p.id === id
+            ? { ...p, ...rest, ...(ownerAgentId === undefined ? {} : { ownerAgentId: ownerAgentId || null }) }
+            : p,
+        ),
+      );
+      return { previous };
+    },
+    onError: (_e, _input, ctx) => {
+      if (ctx?.previous) qc.setQueryData(queryKeys.projects, ctx.previous);
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.projects });
       invalidateTasks(qc);

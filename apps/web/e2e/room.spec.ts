@@ -1,7 +1,16 @@
 import { expect, test } from "@playwright/test";
-import { createTask, openBoard, openRoom, room, waitForTask } from "./helpers";
-
-test.describe.configure({ mode: "serial" });
+import {
+  PIXEL_PNG,
+  createProject,
+  createTask,
+  openBoard,
+  openRoom,
+  room,
+  say,
+  waitForTask,
+  type Task,
+} from "./helpers";
+import { call, githubEvent, readWorld } from "./world";
 
 test("the side room has no shadow in board and list views", async ({ page }, testInfo) => {
   const title = "Room without a shadow";
@@ -21,82 +30,292 @@ test("the side room has no shadow in board and list views", async ({ page }, tes
   }
 });
 
-test("an issue is discussed, built, reviewed and merged from its room", async ({ page }) => {
+test("an issue in Todo reaches Done with no decision of the person", async ({ page }) => {
+  const title = "Export the board as CSV";
+  const task = await createTask(title, "Todo");
+  await waitForTask(task.id, "Done", "done");
+
   await openBoard(page);
-
-  // A new issue of a project with a workflow starts in Backlog, and the form
-  // says that no agent starts by itself.
-  await page.getByRole("button", { name: "New issue" }).click();
-  await page.getByPlaceholder("Issue title").fill("Export the list as CSV");
-  await expect(page.getByText(/In Backlog no agent starts by itself/)).toBeVisible();
-  await page.getByRole("button", { name: "Create issue" }).click();
-
-  const card = page.getByText("Export the list as CSV", { exact: true }).first();
-  await expect(card).toBeVisible();
-  await openRoom(page, "Export the list as CSV");
+  await openRoom(page, title);
   const panel = room(page);
+  const agent = readWorld().agentName;
 
-  // The discussion with the dispatcher.
-  await panel.getByLabel("Message the room").fill("I need the filtered list as a CSV file.");
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByText("All matching issues, or only the loaded page?")).toBeVisible();
-  await expect(panel.getByText("An agent waits for your reply.")).toBeVisible();
+  // The owner and the handler, each with what it does.
+  await expect(panel.getByTitle(`Owner: ${agent}`)).toBeVisible();
+  await expect(panel.getByTitle(`Implement, Review, Land: ${agent}`)).toBeVisible();
 
-  await panel.getByLabel("Message the room").fill("All matching issues.");
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByText(/The spec is saved/)).toBeVisible();
+  // The deliveries of the handler have the name of its work, not a role key.
+  await expect(panel.getByText(/agent_/)).toHaveCount(0);
+  await expect(panel.getByRole("article").filter({ hasText: "Pushed" })).toContainText("Implement, Review, Land");
 
-  // One button ends the discussion and starts the build.
-  await panel.getByRole("button", { name: "Move to Todo" }).click();
-  await expect(panel.getByText("Waits for you in Reviewed")).toBeVisible({ timeout: 40_000 });
-  await expect(panel.getByText("clean", { exact: true })).toBeVisible();
-
-  // The second decision of the person: approve the merge.
-  await panel.getByRole("button", { name: "Move to Merging" }).click();
-  await expect(panel.getByText("merged", { exact: true })).toBeVisible({ timeout: 40_000 });
+  // The owner accepted the work by itself, and the timeline says who moved the issue.
+  await expect(panel.getByText(/Approved: the review is clean/)).toBeVisible();
+  await expect(panel.getByText(/The owner moved the issue from Reviewed/)).toBeVisible();
   await expect(panel.getByText("Done", { exact: true }).first()).toBeVisible();
+  // Nothing waits for the person.
+  await expect(panel.getByRole("region", { name: "Decision" })).toHaveCount(0);
 
   // The same click that opened the room closes it.
-  await page.getByText("Export the list as CSV", { exact: true }).first().click();
+  await page.getByText(title, { exact: true }).first().click();
   await expect(room(page)).toHaveCount(0);
 });
 
-test("a blocked agent continues after the person answers and runs the workflow again", async ({ page }) => {
-  const task = await createTask("Choose the format [blocked]", "Todo");
+test("a review sends the issue back once, and the timeline says so", async ({ page }) => {
+  const title = "Export with a fix [review-once]";
+  const task = await createTask(title, "Todo");
+  await waitForTask(task.id, "Done", "done");
+
+  await openBoard(page);
+  await openRoom(page, title);
+  await expect(room(page).getByText("sent back", { exact: true })).toBeVisible();
+  await expect(room(page).getByText(/from In Review/).first()).toBeVisible();
+});
+
+test("the person makes the request clear with the owner, and the owner starts the work", async ({ page }) => {
+  await openBoard(page);
+
+  // A new issue starts in Backlog, and the form says what happens there.
+  await page.getByRole("button", { name: "New issue" }).click();
+  await page.getByPlaceholder("Issue title").fill("Export the list as CSV");
+  await expect(page.getByText("The owner answers when you write in the room.")).toBeVisible();
+  await page.getByRole("button", { name: "Create issue" }).click();
+
+  await openRoom(page, "Export the list as CSV");
+  const panel = room(page);
+  await expect(panel.getByText("The owner reads your message.")).toBeVisible();
+  // Nothing runs and nothing waits before the person writes.
+  await expect(panel.getByRole("region", { name: "Decision" })).toHaveCount(0);
+
+  await say(page, "I need the filtered list as a CSV file.");
+  const decision = panel.getByRole("region", { name: "Decision" });
+  await expect(decision.getByText("The owner asks you")).toBeVisible();
+  await expect(decision.getByText("All matching issues, or only the loaded page?")).toBeVisible();
+  await expect(decision.getByRole("button", { name: "Move to Todo" })).toBeVisible();
+  // The question is a message of the owner in the timeline too.
+  await expect(panel.getByText("asks you", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Needs input").first()).toBeVisible();
+
+  await say(page, "All matching issues. Start the work.");
+  await expect(panel.getByText("The spec is saved and the work started.")).toBeVisible();
+  await expect(decision).toHaveCount(0);
+  await expect(panel.getByText(/The owner moved the issue from Backlog/)).toBeVisible();
+  await expect(panel.getByText(/Approved: the review is clean/)).toBeVisible({ timeout: 45_000 });
+  await expect(panel.getByText("Pushed", { exact: false }).first()).toBeVisible({ timeout: 45_000 });
+});
+
+test("the owner escalates a blocked agent; the person answers and starts the run again", async ({ page }) => {
+  const title = "Choose the format [blocked]";
+  const task = await createTask(title, "Todo");
   await waitForTask(task.id, "In Progress", "needs_input");
 
   await openBoard(page);
-  await openRoom(page, "Choose the format [blocked]");
+  await openRoom(page, title);
   const panel = room(page);
-  await expect(panel.getByText("Needs your decision")).toBeVisible();
-  await expect(panel.getByText("CSV or JSON?")).toBeVisible();
+  await expect(panel.getByText("The owner needs your decision")).toBeVisible();
+  await expect(panel.getByText(/I cannot decide this for you/).first()).toBeVisible();
+  await expect(panel.getByText("needs you", { exact: true })).toBeVisible();
+  await expect(panel.getByText("CSV or JSON?").first()).toBeVisible();
 
-  await panel.getByLabel("Message the room").fill("Use CSV.");
-  await panel.getByRole("button", { name: "Send" }).click();
+  await say(page, "Use CSV.");
   await expect(panel.getByText("Use CSV.", { exact: true })).toBeVisible();
   await panel.getByRole("button", { name: "Run again" }).click();
-  await expect(panel.getByText("Waits for you in Reviewed")).toBeVisible({ timeout: 40_000 });
+  await waitForTask(task.id, "Done", "done");
+  await expect(panel.getByRole("region", { name: "Decision" })).toHaveCount(0);
+});
+
+test("the owner answers a blocked agent by itself", async ({ page }) => {
+  const title = "Choose the format alone [blocked] [owner-answers]";
+  const task = await createTask(title, "Todo");
+  await waitForTask(task.id, "Done", "done");
+
+  await openBoard(page);
+  await openRoom(page, title);
+  await expect(room(page).getByText(/I answered CSV and started the work again/)).toBeVisible();
+});
+
+test("a project keeps the merge for the person: the owner asks, the person moves the issue", async ({ page }) => {
+  const project = await createProject("Gatekeeping", "GATE");
+  await call("PATCH", `/projects/${project.id}`, { ownerMayMerge: false });
+  const title = "Export behind a gate";
+  const task = await createTask(title, "Todo", project);
+  await waitForTask(task.id, "Reviewed", "needs_input");
+
+  await openBoard(page, "Gatekeeping");
+  await openRoom(page, title);
+  const panel = room(page);
+  const decision = panel.getByRole("region", { name: "Decision" });
+  await expect(decision.getByText("The owner needs your decision")).toBeVisible();
+  await expect(decision.getByText("The work is ready. Please approve the merge.")).toBeVisible();
+  await expect(decision.getByRole("button", { name: "Send back to In Progress" })).toBeVisible();
+
+  await decision.getByRole("button", { name: "Move to Merging" }).click();
+  await expect(panel.getByText(/You moved the issue from Reviewed/)).toBeVisible();
+  await waitForTask(task.id, "Done", "done");
+  await expect(decision).toHaveCount(0);
+});
+
+test("the owner splits an issue; the room lists the sub-task and links back to the parent", async ({ page }) => {
+  const title = "Export in parts [split]";
+  const parent = await createTask(title, "Backlog");
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+
+  await say(page, "Split this work.");
+  await expect(panel.getByText("I made one sub-task for the work and started it.")).toBeVisible();
+  const sub = panel.getByRole("button", { name: new RegExp(`Part of ${parent.identifier}`) });
+  await expect(sub).toBeVisible();
+  await expect(panel.getByText(/Sub-task [A-Z]+-\d+ created/)).toBeVisible();
+
+  await waitForTask(parent.id, "Done", "done");
+  await expect(panel.getByText(/Sub-task [A-Z]+-\d+ is Done/)).toBeVisible();
+  await expect(sub).toContainText("Done");
+
+  // The sub-task has its own room, with a link to the parent.
+  await sub.click();
+  await expect(page.getByRole("complementary", { name: /Room of/ }).getByRole("heading", { level: 2 })).toHaveText(
+    `Part of ${parent.identifier}`,
+  );
+  await room(page).getByRole("button", { name: `Sub-task of ${parent.identifier}` }).click();
+  await expect(room(page).getByRole("heading", { level: 2 })).toHaveText(title);
 });
 
 test("the person stops a running turn from its detail and tries it again", async ({ page }) => {
-  const task = await createTask("Takes long [slow]", "Todo");
+  const title = "Takes long [slow]";
+  const task = await createTask(title, "Todo");
+  await waitForTask(task.id, "In Progress", "working");
   await openBoard(page);
-  await openRoom(page, "Takes long [slow]");
+  await openRoom(page, title);
   const panel = room(page);
 
   // A turn is one row; its detail has the output and the stop control.
-  await panel.getByRole("button", { name: /implementer/ }).first().click();
+  await panel.getByRole("button", { name: /Implement, Review, Land/ }).first().click();
   await panel.getByRole("button", { name: "Stop turn" }).click();
   await panel.getByRole("button", { name: "Room", exact: true }).click();
 
-  await expect(panel.getByText("Needs your decision")).toBeVisible();
-  await expect(panel.getByText("the turn of implementer was stopped").first()).toBeVisible();
+  // The owner cannot decide, so the person gets the decision.
+  await expect(panel.getByText("Needs your decision", { exact: true })).toBeVisible();
   await panel.getByRole("button", { name: "Try again" }).click();
-  await waitForTask(task.id, "Reviewed", "needs_input");
-  await expect(panel.getByText("Waits for you in Reviewed")).toBeVisible();
+  await waitForTask(task.id, "Done", "done");
+});
+
+test("a file is added in the composer, shown in the timeline and in Files, and deleted", async ({ page }) => {
+  const title = "Issue with a screenshot";
+  const task = await createTask(title, "Backlog");
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+
+  await panel.getByLabel("Files to attach").setInputFiles({
+    name: "pixel.png",
+    mimeType: "image/png",
+    buffer: PIXEL_PNG,
+  });
+  await expect(panel.getByText("You added a file")).toBeVisible();
+  const image = panel.getByRole("img", { name: "pixel.png" });
+  await expect(image).toBeVisible();
+  // The image is loaded from the server, not only named.
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+  const files = panel.getByRole("region", { name: "Files" });
+  await expect(files.getByRole("link", { name: /pixel\.png/ })).toHaveAttribute("target", "_blank");
+  await expect(files).toContainText("B");
+
+  // A second file that is not an image is a row with a download link.
+  await panel.getByLabel("Files to attach").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("AC1: export.csv exists.\n"),
+  });
+  await expect(panel.getByRole("list").getByRole("link", { name: /notes\.txt/ }).last()).toHaveAttribute(
+    "download",
+    "notes.txt",
+  );
+
+  // Delete needs a second click, in the page.
+  await files.getByRole("button", { name: "Delete pixel.png" }).click();
+  await expect(files.getByText("Delete pixel.png?")).toBeVisible();
+  await files.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(files.getByRole("link", { name: /pixel\.png/ })).toHaveCount(0);
+  await expect(image).toHaveCount(0);
+  await expect(panel.getByText("pixel.png (deleted)")).toBeVisible();
+  const left = await call<{ name: string }[]>("GET", `/tasks/${task.id}/attachments`);
+  expect(left.map((f) => f.name)).toEqual(["notes.txt"]);
+});
+
+test("a pull request is linked by its URL and shown on the card; a webhook makes it live", async ({ page }) => {
+  const title = "Issue with a pull request";
+  const task = await createTask(title, "Backlog");
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+  const prs = panel.getByRole("region", { name: "Pull requests" });
+
+  // A text that is not the URL of a pull request is refused, and the room says why.
+  await prs.getByRole("button", { name: "Link a pull request" }).click();
+  await prs.getByLabel("URL of the pull request").fill("https://example.com/nothing");
+  await prs.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(prs.getByText(/give the URL of a pull request/)).toBeVisible();
+
+  const url = "https://github.com/acme/app/pull/12";
+  await prs.getByLabel("URL of the pull request").fill(url);
+  await prs.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(prs.getByText("acme/app#12")).toBeVisible();
+  await expect(prs.getByRole("link", { name: "Pull request #12" })).toHaveAttribute("href", url);
+  await expect(panel.getByText(/Pull request #12 linked/)).toBeVisible();
+
+  // The chip on the card: only the link is known, so it has no state.
+  const card = page.locator("div").filter({ hasText: title }).last().locator("xpath=ancestor-or-self::div[contains(@class,'cursor-grab')]");
+  const chip = card.getByRole("link", { name: "#12" });
+  await expect(chip).toHaveAttribute("href", url);
+  await expect(chip).toHaveAttribute("target", "_blank");
+  await expect(chip).toHaveAttribute("title", "Pull request #12");
+  // A click on the chip follows the link and does not close the room.
+  await chip.evaluate((el: HTMLAnchorElement) => {
+    el.addEventListener("click", (e) => e.preventDefault(), { once: true });
+    el.click();
+  });
+  await expect(panel).toBeVisible();
+
+  // GitHub reports the pull request and a failed check.
+  const pullRequest = {
+    number: 12,
+    html_url: url,
+    title: "Export the list as CSV",
+    state: "open",
+    additions: 48,
+    deletions: 6,
+    head: { ref: "feat/export", sha: "abc123" },
+    base: { ref: "main" },
+  };
+  await githubEvent("pull_request", {
+    action: "synchronize",
+    repository: { full_name: "acme/app" },
+    pull_request: pullRequest,
+  });
+  await githubEvent("check_run", {
+    repository: { full_name: "acme/app" },
+    check_run: { name: "test", head_sha: "abc123", status: "completed", conclusion: "failure" },
+  });
+  await expect(prs.getByRole("link", { name: "Export the list as CSV" })).toBeVisible();
+  await expect(prs.getByText("+48")).toBeVisible();
+  await expect(prs.getByLabel("Checks failed: test")).toBeVisible();
+  await expect(panel.getByText(/Checks failed on #12: test/)).toBeVisible();
+  await expect(chip).toHaveAttribute("title", "Pull request #12, open, checks failed: test");
+
+  // The list row has the chip too.
+  await page.getByTitle("List view").click();
+  await expect(
+    page.getByRole("button", { name: new RegExp(title) }).getByRole("link", { name: "#12" }),
+  ).toHaveAttribute("href", url);
+
+  await prs.getByRole("button", { name: "Unlink pull request #12" }).click();
+  await expect(prs.getByText("acme/app#12")).toHaveCount(0);
+  await expect.poll(async () => (await call<Task & { pullRequests: unknown[] }>("GET", `/tasks/${task.id}`)).pullRequests.length).toBe(0);
 });
 
 test("the board shows the status of each room and a column for each state", async ({ page }) => {
+  const waiting = await createTask("Waits for an answer [blocked]", "Todo");
+  await waitForTask(waiting.id, "In Progress", "needs_input");
   await openBoard(page);
   for (const column of ["Backlog", "Todo", "In Progress", "In Review", "Reviewed", "Merging", "Done", "Canceled"]) {
     await expect(page.getByRole("heading", { name: column, exact: true }).or(page.getByText(column, { exact: true }).first())).toBeVisible();
@@ -106,5 +325,6 @@ test("the board shows the status of each room and a column for each state", asyn
 
   // The list groups by the states of the project too.
   await page.getByTitle("List view").click();
-  await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("In Progress", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Waits for an answer [blocked]", { exact: true })).toBeVisible();
 });

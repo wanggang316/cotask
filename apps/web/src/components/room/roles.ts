@@ -4,6 +4,7 @@
  */
 const KNOWN: Record<string, string> = {
   dispatcher: "#7c78e6",
+  owner: "#7c78e6",
   implementer: "#d97757",
   reviewer: "#5fa873",
   merger: "#6c8fe0",
@@ -16,4 +17,20 @@ export function roleColor(role: string): string {
   let h = 0;
   for (let i = 0; i < role.length; i++) h = (h * 31 + role.charCodeAt(i)) >>> 0;
   return PALETTE[h % PALETTE.length];
+}
+
+/** The key of the owner in the roles of a room. */
+export const OWNER_ROLE = "owner";
+
+export interface RoleInfo {
+  /** What the role does: its label in a state table project, or its key. */
+  name: string;
+  agentName: string;
+}
+
+/** The display name and the agent of each role of a room, by role key. */
+export function roleInfo(
+  roles: { role: string; agentName: string; label: string }[],
+): Map<string, RoleInfo> {
+  return new Map(roles.map((r) => [r.role, { name: r.label || r.role, agentName: r.agentName }]));
 }

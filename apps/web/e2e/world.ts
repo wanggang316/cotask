@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +14,7 @@ export const API_URL = `http://127.0.0.1:${API_PORT}/api`;
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const STATE_FILE = join(here, ".world.json");
 export const STORAGE_FILE = join(here, ".storage.json");
+const WEBHOOK_SECRET = "web-e2e-webhook";
 
 /** What the setup tells the tests about the installation it started. */
 export interface World {
@@ -20,6 +22,9 @@ export interface World {
   token: string;
   projectId: string;
   agentId: string;
+  agentName: string;
+  daemonId: string;
+  repo: string;
   states: Record<string, string>;
   pids: number[];
 }
@@ -101,6 +106,8 @@ export async function startWorld(): Promise<World> {
     COTASK_DB: join(dir, "cotask.db"),
     COTASK_JWT_SECRET: "web-e2e",
     COTASK_CORS_ORIGIN: WEB_URL,
+    COTASK_UPLOAD_DIR: join(dir, "uploads"),
+    COTASK_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
   });
   await until("the server answers", async () => (await fetch(API_URL + "/health")).ok);
 
@@ -122,7 +129,7 @@ export async function startWorld(): Promise<World> {
     ...identity,
   });
 
-  let agents: { id: string; daemonId: string }[] = [];
+  let agents: { id: string; name: string; daemonId: string }[] = [];
   await until("the daemon registers its agent", async () => {
     agents = await api(auth.token, "GET", "/agents");
     return agents.length === 1;
@@ -134,14 +141,22 @@ export async function startWorld(): Promise<World> {
     root: repo,
     baseBranch: "main",
   });
-  await api(auth.token, "POST", `/projects/${project.id}/workflows/install-templates`, { agentId: agents[0].id });
-  const states = await api<{ id: string; name: string }[]>(auth.token, "GET", `/projects/${project.id}/states`);
+  // The standard state table: the agent handles every agent line and is the owner.
+  const states = await api<{ id: string; name: string }[]>(
+    auth.token,
+    "POST",
+    `/projects/${project.id}/table/install`,
+    { agentId: agents[0].id },
+  );
 
   const world: World = {
     dir,
     token: auth.token,
     projectId: project.id,
     agentId: agents[0].id,
+    agentName: agents[0].name,
+    daemonId: agents[0].daemonId,
+    repo,
     states: Object.fromEntries(states.map((s) => [s.name, s.id])),
     pids: spawned.map((c) => c.pid ?? 0).filter(Boolean),
   };
@@ -172,4 +187,16 @@ export function stopWorld(): void {
       // already gone
     }
   }
+}
+
+/** Sends an event to the webhook of the server as GitHub signs it. */
+export async function githubEvent(event: string, payload: unknown): Promise<void> {
+  const body = JSON.stringify(payload);
+  const signature = "sha256=" + createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex");
+  const res = await fetch(API_URL + "/github/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-GitHub-Event": event, "X-Hub-Signature-256": signature },
+    body,
+  });
+  if (!res.ok) throw new Error(`webhook ${event}: ${res.status} ${await res.text()}`);
 }

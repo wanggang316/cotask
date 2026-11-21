@@ -1,40 +1,81 @@
 import { expect, type Page } from "@playwright/test";
 import { call, readWorld } from "./world";
 
-interface Task {
+export interface Task {
   id: string;
   identifier: string;
+  title: string;
   state: string;
   roomStatus: string;
 }
 
-/** Creates an issue through the API, for a test that is about a later step. */
-export async function createTask(title: string, state: string): Promise<Task> {
+export interface Project {
+  id: string;
+  name: string;
+  states: Record<string, string>;
+}
+
+/** The project that the setup made, with the standard state table. */
+export function engineering(): Project {
   const world = readWorld();
+  return { id: world.projectId, name: "Engineering", states: world.states };
+}
+
+/**
+ * Creates a project with the standard state table and the repository, for a
+ * test that changes the settings of its project.
+ */
+export async function createProject(name: string, key: string): Promise<Project> {
+  const world = readWorld();
+  const project = await call<{ id: string }>("POST", "/projects", { name, key });
+  await call("POST", `/projects/${project.id}/repos`, {
+    daemonId: world.daemonId,
+    root: world.repo,
+    baseBranch: "main",
+  });
+  const states = await call<{ id: string; name: string }[]>("POST", `/projects/${project.id}/table/install`, {
+    agentId: world.agentId,
+  });
+  return { id: project.id, name, states: Object.fromEntries(states.map((s) => [s.name, s.id])) };
+}
+
+/** Creates an issue through the API, for a test that is about a later step. */
+export async function createTask(title: string, state: string, project = engineering()): Promise<Task> {
   return call<Task>("POST", "/tasks", {
     title,
     description: "AC1: export.csv exists.",
-    projectId: world.projectId,
-    stateId: world.states[state],
+    projectId: project.id,
+    stateId: project.states[state],
   });
 }
 
 /** Waits until the server reports the issue in a state and room status. */
 export async function waitForTask(id: string, state: string, roomStatus: string): Promise<void> {
   await expect
-    .poll(async () => {
-      const t = await call<Task>("GET", `/tasks/${id}`);
-      return `${t.state} / ${t.roomStatus}`;
-    }, { timeout: 40_000 })
+    .poll(
+      async () => {
+        const t = await call<Task>("GET", `/tasks/${id}`);
+        return `${t.state} / ${t.roomStatus}`;
+      },
+      { timeout: 45_000 },
+    )
     .toBe(`${state} / ${roomStatus}`);
 }
 
-/** Opens the board of the Engineering project. */
-export async function openBoard(page: Page): Promise<void> {
+/** Opens the board of a project. */
+export async function openBoard(page: Page, project = "Engineering"): Promise<void> {
   await page.goto("/");
-  await page.getByRole("button", { name: /Engineering/ }).first().click();
+  await page.getByRole("button", { name: new RegExp(project) }).first().click();
   await page.getByTitle("Board view").click();
   await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
+}
+
+/** Opens the Workflow page of a project. */
+export async function openWorkflow(page: Page, project: string): Promise<void> {
+  await page.goto("/");
+  await page.getByRole("button", { name: new RegExp(project) }).first().click();
+  await page.getByRole("link", { name: "Workflow" }).click();
+  await expect(page.getByRole("heading", { name: "States" })).toBeVisible();
 }
 
 /** Opens the room of an issue from the board, by its title. */
@@ -47,3 +88,15 @@ export async function openRoom(page: Page, title: string): Promise<void> {
 export function room(page: Page) {
   return page.getByRole("complementary", { name: /Room of/ });
 }
+
+/** Writes a message in the composer of the room and sends it. */
+export async function say(page: Page, text: string): Promise<void> {
+  await room(page).getByLabel("Message the room").fill(text);
+  await room(page).getByRole("button", { name: "Send" }).click();
+}
+
+/** A PNG image of one pixel. */
+export const PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);

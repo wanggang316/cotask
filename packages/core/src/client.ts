@@ -4,6 +4,7 @@ import {
   agentJobSchema,
   agentSchema,
   agentUsageSchema,
+  attachmentSchema,
   authResponseSchema,
   authStatusSchema,
   chatMessageSchema,
@@ -11,6 +12,7 @@ import {
   labelSchema,
   larkBindingSchema,
   pendingTaskSchema,
+  pullRequestSchema,
   projectRepoSchema,
   projectSchema,
   projectStateSchema,
@@ -20,6 +22,7 @@ import {
   runtimeSchema,
   sendChatMessageResponseSchema,
   settingsSchema,
+  skillSchema,
   taskMessageSchema,
   taskSchema,
   userSchema,
@@ -28,6 +31,7 @@ import {
   type Agent,
   type AgentJob,
   type AgentUsage,
+  type Attachment,
   type AuthResponse,
   type AuthStatus,
   type ChatMessage,
@@ -40,12 +44,14 @@ import {
   type ProjectRepo,
   type ProjectState,
   type ProjectWorkflow,
+  type PullRequest,
   type Room,
   type RoomEvent,
   type RoomResolveAction,
   type Runtime,
   type SendChatMessageResponse,
   type Settings,
+  type Skill,
   type Task,
   type TaskMessage,
   type TaskStatus,
@@ -112,6 +118,9 @@ export interface UpdateProjectInput {
   color?: string;
   icon?: string;
   status?: "active" | "archived";
+  /** An empty string removes the owner. */
+  ownerAgentId?: string;
+  ownerMayMerge?: boolean;
 }
 
 export interface CreateTaskInput {
@@ -122,6 +131,8 @@ export interface CreateTaskInput {
   stateId?: string;
   priority?: Priority;
   projectId?: string | null;
+  /** The parent task; the new task is a sub-task of it. */
+  parentId?: string | null;
   assigneeId?: string | null;
   estimate?: number | null;
   dueDate?: string | null;
@@ -156,6 +167,8 @@ export interface TaskFilter {
   projectId?: string;
   noProject?: boolean;
   assigneeId?: string;
+  /** Only the sub-tasks of this task. */
+  parentId?: string;
   /** Label IDs (ANY match). */
   label?: string[];
   search?: string;
@@ -163,6 +176,27 @@ export interface TaskFilter {
   sortDir?: SortDir;
   limit?: number;
   offset?: number;
+}
+
+/**
+ * The fields of a state that a person sets. Absent fields stay unchanged; an
+ * empty string clears a field of the state table line.
+ */
+export interface UpdateStateInput {
+  name?: string;
+  category?: TaskStatus;
+  position?: number;
+  handler?: string;
+  agentId?: string;
+  skillId?: string;
+  nextStateId?: string;
+  backStateId?: string;
+}
+
+export interface SkillInput {
+  name?: string;
+  description?: string;
+  content?: string;
 }
 
 /** A workflow as YAML with its prompt files, or as the canonical definition. */
@@ -235,7 +269,10 @@ export class ApiClient {
     if (token) headers["Authorization"] = `Bearer ${token}`;
 
     let payload: BodyInit | undefined;
-    if (body !== undefined) {
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      // The browser sets the content type with the boundary of the form.
+      payload = body;
+    } else if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       payload = JSON.stringify(body);
     }
@@ -351,6 +388,15 @@ export class ApiClient {
         { agentId: agentId ?? "" },
       ),
 
+    /** Installs the standard state table and makes the agent the owner. */
+    installTable: (id: string, agentId: string): Promise<ProjectState[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/table/install`,
+        z.array(projectStateSchema),
+        { agentId },
+      ),
+
     repos: (id: string): Promise<ProjectRepo[]> =>
       this.request("GET", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema)),
     /** An empty root removes the repository of that daemon. */
@@ -366,13 +412,24 @@ export class ApiClient {
     /** Every state of every project, for views that show more than one. */
     list: (): Promise<ProjectState[]> =>
       this.request("GET", "/states", z.array(projectStateSchema)),
-    update: (
-      id: string,
-      input: { name?: string; category?: TaskStatus; position?: number },
-    ): Promise<ProjectState> =>
+    update: (id: string, input: UpdateStateInput): Promise<ProjectState> =>
       this.request("PATCH", `/states/${encodeURIComponent(id)}`, projectStateSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/states/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- skills ----
+  readonly skills = {
+    list: (): Promise<Skill[]> =>
+      this.request("GET", "/skills", z.array(skillSchema)),
+    get: (id: string): Promise<Skill> =>
+      this.request("GET", `/skills/${encodeURIComponent(id)}`, skillSchema),
+    create: (input: SkillInput & { name: string }): Promise<Skill> =>
+      this.request("POST", "/skills", skillSchema, input),
+    update: (id: string, input: SkillInput): Promise<Skill> =>
+      this.request("PATCH", `/skills/${encodeURIComponent(id)}`, skillSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/skills/${encodeURIComponent(id)}`, null),
   };
 
   // ---- workflows ----
@@ -433,6 +490,40 @@ export class ApiClient {
       this.request("PATCH", `/tasks/${encodeURIComponent(id)}`, taskSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/tasks/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- files of a task ----
+  readonly attachments = {
+    list: (taskId: string): Promise<Attachment[]> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/attachments`, z.array(attachmentSchema)),
+    upload: (taskId: string, file: Blob, name?: string): Promise<Attachment> => {
+      const form = new FormData();
+      const fileName = name ?? (file instanceof File ? file.name : "file");
+      form.append("file", file, fileName);
+      return this.request("POST", `/tasks/${encodeURIComponent(taskId)}/attachments`, attachmentSchema, form);
+    },
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/attachments/${encodeURIComponent(id)}`, null),
+    /** Absolute URL of the content of a file, for an image, a video or a download. */
+    contentUrl: (id: string, token: string | null): string => {
+      const u = new URL(
+        `${this.baseUrl}/attachments/${encodeURIComponent(id)}/content`,
+        globalThis.location?.origin ?? "http://localhost",
+      );
+      if (token) u.searchParams.set("token", token);
+      return u.toString();
+    },
+  };
+
+  // ---- pull requests of a task ----
+  readonly pullRequests = {
+    list: (taskId: string): Promise<PullRequest[]> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/pull-requests`, z.array(pullRequestSchema)),
+    /** Links a pull request to the task by its URL. */
+    link: (taskId: string, url: string): Promise<PullRequest> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/pull-requests`, pullRequestSchema, { url }),
+    unlink: (id: string): Promise<void> =>
+      this.request("DELETE", `/pull-requests/${encodeURIComponent(id)}`, null),
   };
 
   // ---- labels ----
@@ -554,6 +645,7 @@ export function buildTaskQuery(filter: TaskFilter): string {
   if (filter.projectId) params.set("projectId", filter.projectId);
   if (filter.noProject) params.set("noProject", "true");
   if (filter.assigneeId) params.set("assigneeId", filter.assigneeId);
+  if (filter.parentId) params.set("parentId", filter.parentId);
   if (filter.label?.length) params.set("label", filter.label.join(","));
   if (filter.search) params.set("search", filter.search);
   if (filter.sortBy) params.set("sortBy", filter.sortBy);

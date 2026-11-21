@@ -186,7 +186,7 @@ export function StateLane({
   );
 }
 
-function AddState({ projectId, onDone }: { projectId: string; onDone: () => void }) {
+export function AddState({ projectId, onDone }: { projectId: string; onDone: () => void }) {
   const create = useCreateState(projectId);
   const [name, setName] = useState("");
   const [category, setCategory] = useState<TaskStatus>("in_progress");

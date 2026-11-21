@@ -50,7 +50,7 @@ export function ProjectModal({
   const [description, setDescription] = useState("");
   const [color, setColor] = useState(SWATCHES[0]);
   const [error, setError] = useState<string | null>(null);
-  // Agents: one decision here sets up the whole workflow of the project.
+  // Agents: one decision here sets up the state table of the project.
   const qc = useQueryClient();
   const agents = useAgents();
   const agentList = agents.data ?? [];
@@ -95,7 +95,7 @@ export function ProjectModal({
       // The project exists from here on. A failure of the agent setup is
       // reported, and the Workflow page of the project can repeat it.
       if (useAgentsHere && chosenAgent) {
-        await api.projects.installTemplates(project.id, chosenAgent.id);
+        await api.projects.installTable(project.id, chosenAgent.id);
         if (repoRoot.trim()) {
           await api.projects.setRepo(project.id, {
             daemonId: chosenAgent.daemonId,
@@ -105,6 +105,8 @@ export function ProjectModal({
         void qc.invalidateQueries({ queryKey: ["project-workflows", project.id] });
         void qc.invalidateQueries({ queryKey: ["project-states", project.id] });
         void qc.invalidateQueries({ queryKey: ["workflows"] });
+        // The install also sets the owner of the project.
+        void qc.invalidateQueries({ queryKey: ["projects"] });
       }
       onClose();
     } catch (e) {
@@ -195,15 +197,16 @@ export function ProjectModal({
               <span>
                 Let agents work on this project
                 <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--color-faint)]">
-                  Adds the standard workflow: discuss in Backlog, build in Todo, review, then merge
-                  after you approve. You can change it on the Workflow page.
+                  Adds the standard process: the owner makes the request clear in Backlog, then an
+                  agent builds, an agent reviews, the owner accepts, and an agent merges. You can
+                  change it on the Workflow page.
                 </span>
               </span>
             </label>
             {useAgentsHere && (
               <div className="mt-3 space-y-2.5">
                 <div>
-                  <FieldLabel>Agent for every role</FieldLabel>
+                  <FieldLabel>Agent for the owner and every state</FieldLabel>
                   <select
                     value={chosenAgent?.id ?? ""}
                     onChange={(e) => setAgentId(e.target.value)}

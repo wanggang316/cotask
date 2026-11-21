@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Plus, Workflow as WorkflowIcon } from "lucide-react";
-import type { Agent, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
-import { useAgents, useProjects, useRuntimes } from "@/hooks/queries";
+import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucide-react";
+import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
+import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
 import { agentLabel, defaultAgent } from "@/lib/agents";
 import {
-  useInstallTemplates,
+  useInstallTable,
   useProjectRepos,
   useProjectStates,
   useProjectWorkflows,
@@ -13,6 +13,7 @@ import {
   useSaveDefinition,
   useSetProjectRepo,
   useSetProjectWorkflow,
+  useSkills,
   useWorkflows,
 } from "@/hooks/roomQueries";
 import { Button } from "@/components/ui/Button";
@@ -22,9 +23,10 @@ import { ImportWorkflowModal } from "@/components/workflow/ImportWorkflowModal";
 import { DefinitionModal } from "@/components/workflow/DefinitionModal";
 import { SetupChecklist } from "@/components/workflow/SetupChecklist";
 import { StateLane } from "@/components/workflow/StateLane";
+import { StateTable } from "@/components/workflow/StateTable";
 import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
-import { triggersByState } from "@/lib/workflow";
+import { hasHandlers, triggersByState } from "@/lib/workflow";
 
 const sectionTitle =
   "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
@@ -38,6 +40,8 @@ export function WorkflowPage() {
   const library = useWorkflows();
   const enabled = useProjectWorkflows(projectId);
   const agents = useAgents();
+  const skills = useSkills();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<Workflow | null>(null);
@@ -55,6 +59,10 @@ export function WorkflowPage() {
     null;
   const binding = selected ? enabledList.find((pw) => pw.workflowId === selected.id) : undefined;
   const loading = states.isLoading || library.isLoading || enabled.isLoading;
+  const stateList = states.data ?? [];
+  const usesTable = hasHandlers(stateList);
+  // A project that still runs on library workflows works without the table.
+  const usesLibrary = enabledList.length > 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -78,10 +86,6 @@ export function WorkflowPage() {
           <span className="text-[var(--color-faint)]">/</span>
           <h1 className="text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">Workflow</h1>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
-          <Plus size={14} />
-          New workflow
-        </Button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -101,19 +105,15 @@ export function WorkflowPage() {
                     done: (runtimes.data ?? []).some((r) => r.status === "online"),
                   },
                   {
-                    label: "Enable a workflow",
-                    hint: "Use the standard workflow below, or enable one from the library.",
-                    done: enabledList.length > 0,
+                    label: "Give a state a handler",
+                    hint: "Use the standard process below, or choose a handler for a state in the table.",
+                    done: usesTable || usesLibrary,
                   },
                   {
-                    label: "Give every role an agent",
-                    hint: "Select a workflow and choose an agent for each of its roles.",
-                    done:
-                      enabledList.length > 0 &&
-                      enabledList.every((pw) => {
-                        const w = libraryList.find((x) => x.id === pw.workflowId);
-                        return Object.keys(w?.definition.roles ?? {}).every((role) => pw.roleAgents[role]);
-                      }),
+                    label: "Choose an owner",
+                    hint: "The owner answers you in the room and takes over when an agent is blocked.",
+                    done: !!project?.ownerAgentId,
+                    optional: usesLibrary && !usesTable,
                   },
                   {
                     label: "Set the repository path",
@@ -124,61 +124,116 @@ export function WorkflowPage() {
                 ]}
               />
 
-              {enabledList.length === 0 && <StartCard projectId={projectId} agents={agents.data ?? []} />}
+              {!usesTable && (
+                <StartCard projectId={projectId} agents={agents.data ?? []} replacesLibrary={usesLibrary} />
+              )}
+
+              {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
 
               <section className="flex flex-col gap-2">
-                <div className="flex items-baseline gap-3">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <h2 className={sectionTitle}>States</h2>
                   <span className="text-[12.5px] text-[var(--color-muted)]">
-                    A workflow starts when an issue enters its state. A state with no workflow waits for you.
+                    Who works on an issue in each state. A state with no handler waits for you.
                   </span>
+                  <Link
+                    to="/skills"
+                    className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+                  >
+                    Edit skills
+                  </Link>
                 </div>
-                <StateLane
+                <StateTable
                   projectId={projectId}
-                  states={states.data ?? []}
-                  triggers={triggers}
-                  selectedId={selected?.id ?? null}
-                  onSelect={setSelectedId}
+                  states={stateList}
+                  agents={agents.data ?? []}
+                  skills={skills.data ?? []}
                 />
               </section>
 
-              {selected && (
-                <section className="flex flex-col gap-4 lg:flex-row lg:items-start">
-                  <div className="flex min-w-0 flex-1 flex-col gap-2">
-                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      <h2 className="font-mono text-[13px] font-medium text-[var(--color-fg-strong)]">
-                        {selected.slug}
-                      </h2>
-                      <span className="text-[12.5px] text-[var(--color-muted)]">
-                        {selected.definition.description || selected.name}
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--color-faint)]">v{selected.version}</span>
-                      <button
-                        onClick={() => setEditing(selected)}
-                        className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-                      >
-                        Edit definition
-                      </button>
-                    </div>
-                    <StepList definition={selected.definition} />
-                  </div>
-                  <BindingPanel
-                    key={selected.id}
-                    projectId={projectId}
-                    workflow={selected}
-                    binding={binding}
-                    agents={agents.data ?? []}
-                  />
+              <Repos projectId={projectId} />
+
+              {usesLibrary && (
+                <section className="flex flex-col gap-4">
+                  <button
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    aria-expanded={advancedOpen}
+                    className={cn(
+                      sectionTitle,
+                      "flex items-center gap-1 self-start transition-colors hover:text-[var(--color-muted)] focus-ring",
+                    )}
+                  >
+                    {advancedOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    Advanced: workflow library
+                  </button>
+                  {advancedOpen && (
+                    <>
+                      <div className="flex flex-col gap-2">
+                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                          <span className="text-[12.5px] text-[var(--color-muted)]">
+                            A workflow starts when an issue enters its state. A state with no workflow waits
+                            for you.
+                          </span>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="ml-auto"
+                            onClick={() => setImportOpen(true)}
+                          >
+                            <Plus size={14} />
+                            New workflow
+                          </Button>
+                        </div>
+                        <StateLane
+                          projectId={projectId}
+                          states={stateList}
+                          triggers={triggers}
+                          selectedId={selected?.id ?? null}
+                          onSelect={setSelectedId}
+                        />
+                      </div>
+
+                      {selected && (
+                        <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+                          <div className="flex min-w-0 flex-1 flex-col gap-2">
+                            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <h2 className="font-mono text-[13px] font-medium text-[var(--color-fg-strong)]">
+                                {selected.slug}
+                              </h2>
+                              <span className="text-[12.5px] text-[var(--color-muted)]">
+                                {selected.definition.description || selected.name}
+                              </span>
+                              <span className="font-mono text-[11px] text-[var(--color-faint)]">
+                                v{selected.version}
+                              </span>
+                              <button
+                                onClick={() => setEditing(selected)}
+                                className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+                              >
+                                Edit definition
+                              </button>
+                            </div>
+                            <StepList definition={selected.definition} />
+                          </div>
+                          <BindingPanel
+                            key={selected.id}
+                            projectId={projectId}
+                            workflow={selected}
+                            binding={binding}
+                            agents={agents.data ?? []}
+                          />
+                        </div>
+                      )}
+
+                      <Library
+                        workflows={libraryList.filter((w) => !enabledIds.has(w.id))}
+                        selectedId={selected?.id ?? null}
+                        onSelect={setSelectedId}
+                      />
+                    </>
+                  )}
                 </section>
               )}
-
-              <Library
-                workflows={libraryList.filter((w) => !enabledIds.has(w.id))}
-                selectedId={selected?.id ?? null}
-                onSelect={setSelectedId}
-              />
-
-              <Repos projectId={projectId} />
             </>
           )}
         </div>
@@ -189,8 +244,16 @@ export function WorkflowPage() {
   );
 }
 
-function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }) {
-  const install = useInstallTemplates(projectId);
+function StartCard({
+  projectId,
+  agents,
+  replacesLibrary,
+}: {
+  projectId: string;
+  agents: Agent[];
+  replacesLibrary: boolean;
+}) {
+  const install = useInstallTable(projectId);
   const [agentId, setAgentId] = useState("");
   const chosen = agentId || defaultAgent(agents)?.id || "";
   return (
@@ -200,17 +263,19 @@ function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }
           <WorkflowIcon size={17} />
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">This project has no workflow</h3>
+          <h3 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">
+            No state of this project has a handler
+          </h3>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
-            The standard workflow adds the states In Review, Reviewed and Merging, and five workflows: draft,
-            implement, review-loop, merge and teardown. You approve twice: when you move an issue to Todo, and
-            when you move it from Reviewed to Merging.
+            In the standard process, the owner makes the request clear with you in Backlog. Then an agent
+            builds, an agent reviews, the owner accepts, and an agent merges.
+            {replacesLibrary && " It replaces the workflows that this project uses now."}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <select
               value={chosen}
               onChange={(e) => setAgentId(e.target.value)}
-              aria-label="Agent for every role"
+              aria-label="Agent for the standard process"
               className={cn(selectCls, "max-w-[240px] flex-none")}
             >
               {agents.length === 0 && <option value="">No agent yet</option>}
@@ -223,15 +288,21 @@ function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }
             <Button
               variant="primary"
               size="sm"
-              disabled={install.isPending}
-              onClick={() => install.mutate(chosen || undefined)}
+              disabled={install.isPending || !chosen}
+              onClick={() => install.mutate(chosen)}
             >
-              Use the standard workflow
+              Use the standard process
             </Button>
           </div>
           {agents.length === 0 && (
             <p className="mt-2 text-[12px] text-[var(--color-faint)]">
-              No agent is connected. You can add the workflow now and bind the roles after you start the daemon.
+              The standard process needs an agent.{" "}
+              <Link
+                to="/agents"
+                className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+              >
+                Add an agent
+              </Link>
             </p>
           )}
           {install.error && (
@@ -240,6 +311,58 @@ function StartCard({ projectId, agents }: { projectId: string; agents: Agent[] }
         </div>
       </div>
     </div>
+  );
+}
+
+/** The owner of the project's tasks, and whether it can accept by itself. */
+function OwnerSettings({ project, agents }: { project: Project; agents: Agent[] }) {
+  const update = useUpdateProject();
+  const ownerId = project.ownerAgentId ?? "";
+  const known = !ownerId || agents.some((a) => a.id === ownerId);
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>Owner</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          The agent that answers you in the room and takes over when a handler is blocked.
+        </span>
+      </div>
+      <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+        <div className="px-3 py-2.5">
+          <select
+            value={ownerId}
+            disabled={update.isPending}
+            onChange={(e) => update.mutate({ id: project.id, input: { ownerAgentId: e.target.value } })}
+            aria-label="Owner"
+            className={cn(selectCls, "w-full max-w-[320px] flex-none")}
+          >
+            <option value="">No owner</option>
+            {!known && <option value={ownerId}>An agent that is not available</option>}
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {agentLabel(a)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <label className="flex items-start gap-2.5 px-3 py-2.5 text-[12.5px] text-[var(--color-fg)]">
+          <input
+            type="checkbox"
+            checked={project.ownerMayMerge}
+            disabled={update.isPending}
+            onChange={(e) => update.mutate({ id: project.id, input: { ownerMayMerge: e.target.checked } })}
+            className="mt-0.5 accent-[var(--color-accent)]"
+          />
+          <span>
+            The owner can approve and move a task by itself
+            <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--color-faint)]">
+              Without this, a task in a state that the owner handles waits for you to move it.
+            </span>
+          </span>
+        </label>
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
   );
 }
 

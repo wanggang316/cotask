@@ -64,6 +64,17 @@ export const projectSchema = z.object({
     .transform((v) => v ?? ""),
   status: projectStatusSchema,
   taskCounter: z.number(),
+  /** The agent that owns the tasks of the project. */
+  ownerAgentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** Whether the owner can move a task out of a state that it handles. */
+  ownerMayMerge: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -87,6 +98,84 @@ export const roomStatusSchema = z
   .catch("idle")
   .transform((v) => v ?? "idle");
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
+
+// ── Pull requests and files of a task ───────────────────────────────────────
+export const PULL_REQUEST_STATES = ["open", "closed", "merged"] as const;
+export type PullRequestState = (typeof PULL_REQUEST_STATES)[number];
+
+export const pullRequestSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  url: z.string(),
+  title: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  state: z.enum(PULL_REQUEST_STATES).catch("open"),
+  draft: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  headRef: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  baseRef: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  headSha: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  additions: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  deletions: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  /** The result of the checks of the head commit: "", pending, success or failure. */
+  checks: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  failedChecks: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  /** False when only the link is known: the state is not current. */
+  live: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PullRequest = z.infer<typeof pullRequestSchema>;
+
+/** A file that belongs to a task. */
+export const attachmentSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  name: z.string(),
+  contentType: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  size: z.number(),
+  /** Who added the file: user, owner or agent. */
+  createdBy: z
+    .string()
+    .optional()
+    .transform((v) => v ?? "user"),
+  createdAt: z.string(),
+});
+export type Attachment = z.infer<typeof attachmentSchema>;
 
 export const taskSchema = z.object({
   id: z.string(),
@@ -118,12 +207,24 @@ export const taskSchema = z.object({
     .transform((v) => v ?? ""),
   priority: prioritySchema,
   projectId: z.string().nullable(),
+  /** The parent task of a sub-task. */
+  parentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   assigneeId: z.string().nullable(),
   estimate: z.number().nullable(),
   dueDate: z.string().nullable(),
   position: z.number(),
   labels: z
     .array(labelSchema)
+    .optional()
+    .transform((v) => v ?? []),
+  /** The pull requests of the task, the newest first. */
+  pullRequests: z
+    .array(pullRequestSchema)
+    .nullable()
     .optional()
     .transform((v) => v ?? []),
   createdAt: z.string(),
@@ -414,8 +515,65 @@ export const projectStateSchema = z.object({
   category: taskStatusSchema,
   position: z.number(),
   createdAt: z.string(),
+  /** The line of the state in the state table. Empty: a person decides. */
+  handler: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  agentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  skillId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  nextStateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  backStateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
 });
 export type ProjectState = z.infer<typeof projectStateSchema>;
+
+export const STATE_HANDLERS = ["", "agent", "owner"] as const;
+export type StateHandler = (typeof STATE_HANDLERS)[number];
+
+// ── Skills ──────────────────────────────────────────────────────────────────
+/** Instructions in Markdown that a handler or the owner follows. */
+export const skillSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  content: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  builtin: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Skill = z.infer<typeof skillSchema>;
+
+/** The slug of the skill that says how the owner works in general. */
+export const OWNER_SKILL_SLUG = "owner";
 
 // ── Workflows ───────────────────────────────────────────────────────────────
 export const WORKFLOW_STEP_KINDS = [
@@ -579,6 +737,9 @@ export const ROOM_EVENT_TYPES = [
   "input_requested",
   "exec",
   "workspace",
+  "subtask",
+  "attachment",
+  "pull_request",
 ] as const;
 export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
 
@@ -653,11 +814,39 @@ export const roomSchema = z.object({
         role: z.string(),
         agentId: z.string(),
         agentName: z.string(),
+        /** What the role does, for a role of the state table. */
+        label: z
+          .string()
+          .optional()
+          .transform((v) => v ?? ""),
       }),
     )
     .nullable()
     .optional()
     .transform((v) => v ?? []),
+  /** The owner of the task; null when the project has no owner. */
+  owner: z
+    .object({
+      agentId: z.string(),
+      agentName: z.string(),
+      working: z.boolean(),
+      jobId: z
+        .string()
+        .optional()
+        .transform((v) => v ?? ""),
+      /** Set while the owner waits for the person. */
+      ask: z
+        .object({
+          status: z.string(),
+          text: z.string(),
+        })
+        .nullable()
+        .optional()
+        .transform((v) => v ?? null),
+    })
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   workspace: z
     .object({
       path: z.string(),

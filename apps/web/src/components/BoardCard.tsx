@@ -6,6 +6,7 @@ import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
 import { Avatar } from "./Avatar";
 import { RoomStatus } from "./RoomStatus";
+import { PullRequestChip } from "./PullRequestChip";
 import { cn } from "@/lib/cn";
 
 interface BoardCardProps {
@@ -83,6 +84,7 @@ export function BoardCard({
         {task.projectId && (
           <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
         )}
+        {task.pullRequests[0] && <PullRequestChip pr={task.pullRequests[0]} />}
         <PriorityIcon priority={task.priority} size={14} className="ml-auto" />
       </div>
       <div

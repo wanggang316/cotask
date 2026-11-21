@@ -5,6 +5,7 @@ import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
 import { Avatar } from "./Avatar";
 import { RoomStatus } from "./RoomStatus";
+import { PullRequestChip } from "./PullRequestChip";
 import { formatDueDate, isOverdue } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
@@ -32,11 +33,20 @@ export function TaskRow({
   const dimmed = task.status === "done" || task.status === "canceled";
 
   return (
-    <button
+    // Not a button element: the row holds a link to the pull request.
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
       style={{ "--i": index } as React.CSSProperties}
       className={cn(
-        "group stagger-rise relative flex w-full items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring",
+        "group stagger-rise relative flex w-full cursor-pointer items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring",
         selected && "bg-[var(--color-elevated)]/55",
       )}
     >
@@ -62,6 +72,8 @@ export function TaskRow({
       >
         {task.title}
       </span>
+
+      {task.pullRequests[0] && <PullRequestChip pr={task.pullRequests[0]} />}
 
       {task.projectId && (
         <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
@@ -102,6 +114,6 @@ export function TaskRow({
           <span className="h-[19px] w-[19px] rounded-full border border-dashed border-[var(--color-border)]" />
         )}
       </span>
-    </button>
+    </div>
   );
 }

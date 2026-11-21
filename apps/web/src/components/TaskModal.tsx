@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import type {
   CreateTaskInput,
   Priority,
+  ProjectState,
   Task,
   TaskStatus,
   UpdateTaskInput,
@@ -20,6 +21,7 @@ import {
 } from "./pickers";
 import { LabelChip } from "./LabelChip";
 import {
+  useAgents,
   useCreateTask,
   useDeleteTask,
   useLabels,
@@ -27,8 +29,18 @@ import {
   useUpdateTask,
   useUsers,
 } from "@/hooks/queries";
-import { useProjectStates, useProjectWorkflows, useWorkflows } from "@/hooks/roomQueries";
-import { startsForNewTask, triggersByState } from "@/lib/workflow";
+import {
+  useProjectStates,
+  useProjectWorkflows,
+  useSkills,
+  useWorkflows,
+} from "@/hooks/roomQueries";
+import {
+  hasHandlers,
+  startsForNewTask,
+  stateLineHint,
+  triggersByState,
+} from "@/lib/workflow";
 import { fromDateInputValue, toDateInputValue } from "@/lib/format";
 
 interface TaskModalProps {
@@ -115,11 +127,15 @@ export function TaskModal({
   const enabled = useProjectWorkflows(form.projectId ?? undefined);
   const library = useWorkflows();
   const triggers = triggersByState(enabled.data ?? [], library.data ?? []);
+  const agents = useAgents();
+  const skills = useSkills();
+  // A project with a handler in its state table does not use the library.
+  const usesTable = hasHandlers(states.data ?? []);
 
-  // A new issue of a project whose agents work by workflow starts in Backlog:
-  // nothing runs until the person discusses it or moves it. Without a
-  // workflow the default stays Todo.
-  const hasWorkflow = (enabled.data ?? []).length > 0;
+  // A new issue of a project whose agents work on it starts in Backlog:
+  // nothing runs until the person discusses it or moves it. Without agents
+  // the default stays Todo.
+  const hasWorkflow = usesTable || (enabled.data ?? []).length > 0;
   useEffect(() => {
     if (!open || isEdit || stateChosen) return;
     const status = form.projectId && hasWorkflow ? "backlog" : "todo";
@@ -321,6 +337,9 @@ export function TaskModal({
               null
             }
             triggers={triggers}
+            lineHint={
+              usesTable ? (s) => stateLineHint(s, agents.data ?? [], skills.data ?? []) : undefined
+            }
           />
         )}
 
@@ -367,11 +386,19 @@ export function TaskModal({
 function TriggerHint({
   state,
   triggers,
+  lineHint,
 }: {
-  state: { name: string } | null;
+  state: ProjectState | null;
   triggers: ReturnType<typeof triggersByState>;
+  /** Set for a project that uses the state table; it replaces the triggers. */
+  lineHint?: (state: ProjectState) => string | null;
 }) {
   if (!state) return null;
+  if (lineHint) {
+    const hint = lineHint(state);
+    if (!hint) return null;
+    return <p className="text-[12px] leading-relaxed text-[var(--color-faint)]">{hint}.</p>;
+  }
   const w = triggers.get(state.name.toLowerCase());
   const starts = startsForNewTask(w);
   return (

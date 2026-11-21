@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ProjectState, Room, RoomResolveAction, Task } from "@cotask/core";
 import { Button } from "@/components/ui/Button";
 import { useResolveRoom } from "@/hooks/roomQueries";
+import { hasHandlers } from "@/lib/workflow";
 
 const ACTION_LABEL: Record<string, string> = {
   retry: "Try again",
@@ -12,8 +13,9 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 /**
- * The decision that waits for the person, if there is one: a run that needs
- * attention, a run that ended without moving the task, or a gate.
+ * The decision that waits for the person, if there is one: a question of the
+ * owner, a run that needs attention, a run that ended without moving the
+ * task, or a gate.
  */
 export function RoomDecision({
   room,
@@ -34,43 +36,71 @@ export function RoomDecision({
     resolve.mutate({ action, verdict: action === "accept" ? verdict : undefined });
   }
 
+  // In a project with a state table, the line of the state says where the
+  // issue goes next and where it goes back.
+  const line = hasHandlers(states) ? states.find((s) => s.id === task.stateId) : undefined;
+  const lineMoves = line && (
+    <MoveButtons
+      next={states.find((s) => s.id === line.nextStateId)}
+      back={states.find((s) => s.id === line.backStateId)}
+      onMove={onMove}
+    />
+  );
+
+  const ask = room.owner?.ask ?? null;
+  const ownerCard = ask && (
+    <Card
+      title={ask.status === "escalate" ? "The owner needs your decision" : "The owner asks you"}
+      text={ask.text}
+      error={null}
+    >
+      <p className="text-[12px] text-[var(--color-faint)]">Reply in the box below.</p>
+      {lineMoves}
+    </Card>
+  );
+
   if (attention) {
     const needsVerdict = attention.verdicts.length > 0 && attention.actions.includes("accept");
     return (
-      <Card title="Needs your decision" text={attention.reason} error={resolve.error}>
-        {needsVerdict && (
-          <label className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
-            Verdict
-            <select
-              value={verdict}
-              onChange={(e) => setVerdict(e.target.value)}
-              className="h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring"
-            >
-              <option value="">As delivered</option>
-              {attention.verdicts.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {attention.actions.map((action, i) => (
-            <Button
-              key={action}
-              size="sm"
-              variant={i === 0 && action !== "cancel" ? "primary" : action === "cancel" ? "ghost" : "secondary"}
-              disabled={resolve.isPending}
-              onClick={() => act(action as RoomResolveAction)}
-            >
-              {ACTION_LABEL[action] ?? action}
-            </Button>
-          ))}
-        </div>
-      </Card>
+      <>
+        {ownerCard}
+        <Card title="Needs your decision" text={attention.reason} error={resolve.error}>
+          {needsVerdict && (
+            <label className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
+              Verdict
+              <select
+                value={verdict}
+                onChange={(e) => setVerdict(e.target.value)}
+                className="h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring"
+              >
+                <option value="">As delivered</option>
+                {attention.verdicts.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {attention.actions.map((action, i) => (
+              <Button
+                key={action}
+                size="sm"
+                variant={i === 0 && action !== "cancel" ? "primary" : action === "cancel" ? "ghost" : "secondary"}
+                disabled={resolve.isPending}
+                onClick={() => act(action as RoomResolveAction)}
+              >
+                {ACTION_LABEL[action] ?? action}
+              </Button>
+            ))}
+          </div>
+        </Card>
+      </>
     );
   }
+
+  if (ownerCard) return ownerCard;
 
   if (room.parked === "failed" || room.parked === "finished") {
     return (
@@ -88,7 +118,35 @@ export function RoomDecision({
     );
   }
 
-  if (room.status === "needs_input" && !room.run) {
+  // A state with no handler in a state table: a gate for a person.
+  if (
+    line &&
+    line.handler === "" &&
+    !room.run &&
+    (room.status === "needs_input" || line.category === "in_progress")
+  ) {
+    return (
+      <Card
+        title={`Waits for you in ${task.state}`}
+        text="Nobody handles this state. The issue continues when you move it."
+        error={null}
+      >
+        {lineMoves}
+      </Card>
+    );
+  }
+
+  // The room of a state table project needs the person for another reason,
+  // for example a turn of the owner that failed.
+  if (line && room.status === "needs_input" && !room.run) {
+    return (
+      <Card title="Needs your decision" text={room.detail} error={null}>
+        {lineMoves}
+      </Card>
+    );
+  }
+
+  if (!line && room.status === "needs_input" && !room.run) {
     // A gate. The usual decision is to let the issue continue to the state
     // that follows; any other state is in the state menu of the header.
     const index = states.findIndex((s) => s.id === task.stateId);
@@ -129,6 +187,33 @@ export function RoomDecision({
   }
 
   return null;
+}
+
+/** The moves that the line of a state offers: to its next and its back state. */
+function MoveButtons({
+  next,
+  back,
+  onMove,
+}: {
+  next: ProjectState | undefined;
+  back: ProjectState | undefined;
+  onMove: (state: ProjectState) => void;
+}) {
+  if (!next && !back) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {next && (
+        <Button size="sm" variant="primary" onClick={() => onMove(next)}>
+          Move to {next.name}
+        </Button>
+      )}
+      {back && (
+        <Button size="sm" variant="secondary" onClick={() => onMove(back)}>
+          Send back to {back.name}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function Card({

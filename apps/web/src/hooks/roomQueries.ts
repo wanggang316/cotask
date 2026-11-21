@@ -6,6 +6,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
+  Attachment,
   ProjectRepo,
   ProjectState,
   ProjectWorkflow,
@@ -13,8 +14,11 @@ import type {
   Room,
   RoomEvent,
   RoomResolveAction,
+  Skill,
+  SkillInput,
   TaskMessage,
   TaskStatus,
+  UpdateStateInput,
   Workflow,
   WorkflowDefinition,
 } from "@cotask/core";
@@ -29,6 +33,8 @@ export const roomKeys = {
   workflows: ["workflows"] as const,
   projectWorkflows: (projectId: string) => ["project-workflows", projectId] as const,
   projectRepos: (projectId: string) => ["project-repos", projectId] as const,
+  skills: ["skills"] as const,
+  attachments: (taskId: string) => ["attachments", taskId] as const,
 };
 
 // ── States ──────────────────────────────────────────────────────────────────
@@ -73,6 +79,7 @@ export function useRoomStream(taskId: string | null): void {
     const onChanged = () => {
       void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
+      void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
     es.addEventListener("changed", onChanged);
@@ -86,7 +93,53 @@ export function useRoomStream(taskId: string | null): void {
 function invalidateRoom(qc: ReturnType<typeof useQueryClient>, taskId: string) {
   void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
   void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
+  void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
+  void qc.invalidateQueries({ queryKey: ["task", taskId] });
   void qc.invalidateQueries({ queryKey: ["tasks"] });
+}
+
+// ── Files and pull requests of a task ───────────────────────────────────────
+export function useAttachments(taskId: string | null): UseQueryResult<Attachment[]> {
+  return useQuery({
+    queryKey: roomKeys.attachments(taskId ?? "none"),
+    queryFn: () => api.attachments.list(taskId as string),
+    enabled: !!taskId,
+  });
+}
+
+/** Uploads files one after another. It stops at the first file that fails. */
+export function useUploadAttachments(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (files: File[]) => {
+      for (const file of files) await api.attachments.upload(taskId, file);
+    },
+    onSettled: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useDeleteAttachment(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.attachments.delete(id),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useLinkPullRequest(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (url: string) => api.pullRequests.link(taskId, url),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useUnlinkPullRequest(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.pullRequests.unlink(id),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
 }
 
 export function usePostRoomMessage(taskId: string) {
@@ -177,6 +230,20 @@ export function useInstallTemplates(projectId: string) {
   });
 }
 
+/** Installs the standard state table with one agent for every line. */
+export function useInstallTable(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (agentId: string) => api.projects.installTable(projectId, agentId),
+    onSuccess: (states) => {
+      qc.setQueryData(roomKeys.states(projectId), states);
+      invalidateProjectWorkflows(qc, projectId);
+      // The install also sets the owner of the project.
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+}
+
 export function useProjectRepos(projectId: string | undefined): UseQueryResult<ProjectRepo[]> {
   return useQuery({
     queryKey: roomKeys.projectRepos(projectId ?? "none"),
@@ -212,14 +279,42 @@ export function useCreateState(projectId: string) {
 export function useUpdateState(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      id,
-      input,
-    }: {
-      id: string;
-      input: { name?: string; category?: TaskStatus; position?: number };
-    }) => api.states.update(id, input),
-    onSuccess: () => invalidateStates(qc, projectId),
+    mutationFn: ({ id, input }: { id: string; input: UpdateStateInput }) =>
+      api.states.update(id, input),
+    // Show the changed line at once, so that a selection does not go back
+    // to its old value while the request runs. The position is not applied
+    // here: the list is read again for the order.
+    onMutate: async ({ id, input }) => {
+      await qc.cancelQueries({ queryKey: roomKeys.states(projectId) });
+      const previous = qc.getQueryData<ProjectState[]>(roomKeys.states(projectId));
+      const { position: _position, agentId, skillId, nextStateId, backStateId, ...rest } = input;
+      const cleared = (v: string | undefined, key: string) => (v === undefined ? {} : { [key]: v || null });
+      qc.setQueryData<ProjectState[]>(roomKeys.states(projectId), (list) =>
+        list?.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                ...rest,
+                ...cleared(agentId, "agentId"),
+                ...cleared(skillId, "skillId"),
+                ...cleared(nextStateId, "nextStateId"),
+                ...cleared(backStateId, "backStateId"),
+              }
+            : s,
+        ),
+      );
+      return { previous };
+    },
+    onError: (_e, _input, ctx) => {
+      if (ctx?.previous) qc.setQueryData(roomKeys.states(projectId), ctx.previous);
+    },
+    onSuccess: (state) => {
+      // Show the saved line at once; the list is read again for the order.
+      qc.setQueryData<ProjectState[]>(roomKeys.states(projectId), (list) =>
+        list?.map((s) => (s.id === state.id ? state : s)),
+      );
+      invalidateStates(qc, projectId);
+    },
   });
 }
 
@@ -238,5 +333,40 @@ export function useSaveDefinition() {
     mutationFn: ({ id, definition }: { id: string; definition: WorkflowDefinition }) =>
       api.workflows.update(id, { definition }),
     onSuccess: () => qc.invalidateQueries({ queryKey: roomKeys.workflows }),
+  });
+}
+
+// ── Skills ──────────────────────────────────────────────────────────────────
+export function useSkills(): UseQueryResult<Skill[]> {
+  return useQuery({
+    queryKey: roomKeys.skills,
+    queryFn: () => api.skills.list(),
+  });
+}
+
+export function useCreateSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SkillInput & { name: string }) => api.skills.create(input),
+    // Not awaited: the modal closes when the server answers, not after the list is read again.
+    onSuccess: () => void qc.invalidateQueries({ queryKey: roomKeys.skills }),
+  });
+}
+
+export function useUpdateSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: SkillInput }) => api.skills.update(id, input),
+    // Not awaited: the modal closes when the server answers, not after the list is read again.
+    onSuccess: () => void qc.invalidateQueries({ queryKey: roomKeys.skills }),
+  });
+}
+
+export function useDeleteSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.skills.delete(id),
+    // Not awaited: the modal closes when the server answers, not after the list is read again.
+    onSuccess: () => void qc.invalidateQueries({ queryKey: roomKeys.skills }),
   });
 }

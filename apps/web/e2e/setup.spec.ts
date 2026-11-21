@@ -1,49 +1,147 @@
 import { expect, test } from "@playwright/test";
+import { createProject, openWorkflow } from "./helpers";
+import { call, readWorld } from "./world";
 
-test.describe.configure({ mode: "serial" });
-
-test("a new project gets its workflow, agents and repository in one step", async ({ page }) => {
+test("a new project gets its state table, owner and repository in one step", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /Engineering/ }).first()).toBeVisible();
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Engineering").fill("Operations");
   await expect(page.getByLabel(/Let agents work on this project/)).toBeChecked();
+  await page.getByPlaceholder(/path\/to\/the\/repository/).fill(readWorld().repo);
   await page.getByRole("button", { name: "Create project" }).click();
+  // The modal closes when the state table and the repository are set.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  await page.getByRole("button", { name: /Operations/ }).first().click();
-  await page.getByRole("link", { name: "Workflow" }).click();
-  // Every necessary step is done, so the checklist is not shown.
+  await openWorkflow(page, "Operations");
+  // Every necessary step is done, so the checklist and the start card are not shown.
   await expect(page.getByText("Before agents can work on this project")).toHaveCount(0);
-  for (const slug of ["draft", "implement", "review-loop", "merge", "teardown"]) {
-    await expect(page.getByRole("button", { name: new RegExp(`^${slug}\\b`) }).first()).toBeVisible();
-  }
-  await expect(page.getByText("Waits for you", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use the standard process" })).toHaveCount(0);
+
+  await expect(page.getByLabel("Owner", { exact: true })).toHaveValue(readWorld().agentId);
+  await expect(page.getByLabel("Handler of Backlog")).toHaveValue("owner");
+  await expect(page.getByLabel("Skill of Backlog").locator("option:checked")).toHaveText("Clarify");
+  await expect(page.getByLabel("Handler of Todo")).toHaveValue(`agent:${readWorld().agentId}`);
+  await expect(page.getByLabel("Skill of Todo").locator("option:checked")).toHaveText("Implement");
+  await expect(page.getByLabel("Next state of In Review").locator("option:checked")).toHaveText("Reviewed");
+  await expect(page.getByLabel("Back state of In Review").locator("option:checked")).toHaveText("In Progress");
+  await expect(page.getByLabel(`Repository path on`)).toHaveValue(readWorld().repo);
+  // The library of workflows is not a part of the page of a state table project.
+  await expect(page.getByText("Advanced: workflow library")).toHaveCount(0);
 });
 
-test("states are added and protected, and a prompt change makes a new version", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: /Operations/ }).first().click();
-  await page.getByRole("link", { name: "Workflow" }).click();
+test("a line of the state table, the owner and the states are changed on the Workflow page", async ({ page }) => {
+  const project = await createProject("Table Lab", "TAB");
+  const agent = `agent:${readWorld().agentId}`;
+  await openWorkflow(page, "Table Lab");
 
-  // Add a state.
+  // Nobody: the line loses its skill, and the state waits for a person.
+  await page.getByLabel("Handler of In Review").selectOption("");
+  await expect(page.getByLabel("Skill of In Review")).toBeDisabled();
+  await expect
+    .poll(async () => (await states(project.id)).find((s) => s.name === "In Review")?.handler)
+    .toBe("");
+
+  // A handler without a skill is not sent; the skill completes the line.
+  await page.getByLabel("Handler of In Review").selectOption(agent);
+  await expect(page.getByLabel("Skill of In Review").locator("option:checked")).toHaveText("Choose a skill");
+  await page.getByLabel("Skill of In Review").selectOption({ label: "Review" });
+  await expect
+    .poll(async () => (await states(project.id)).find((s) => s.name === "In Review")?.handler)
+    .toBe("agent");
+
+  // The owner takes a state, and keeps the skill.
+  await page.getByLabel("Handler of In Review").selectOption("owner");
+  await expect
+    .poll(async () => (await states(project.id)).find((s) => s.name === "In Review")?.handler)
+    .toBe("owner");
+
+  // Next and back.
+  await page.getByLabel("Next state of In Review").selectOption({ label: "Merging" });
+  await page.getByLabel("Back state of In Review").selectOption("");
+  await expect
+    .poll(async () => {
+      const list = await states(project.id);
+      const line = list.find((s) => s.name === "In Review");
+      return [list.find((s) => s.id === line?.nextStateId)?.name, line?.backStateId];
+    })
+    .toEqual(["Merging", null]);
+  await page.reload();
+  await expect(page.getByLabel("Handler of In Review")).toHaveValue("owner");
+  await expect(page.getByLabel("Next state of In Review").locator("option:checked")).toHaveText("Merging");
+  await expect(page.getByLabel("Back state of In Review")).toHaveValue("");
+
+  // Owner settings.
+  const mayMerge = page.getByLabel(/The owner can approve and move a task by itself/);
+  await expect(mayMerge).toBeChecked();
+  // The change is applied a moment after the click, so `uncheck` is too strict here.
+  await mayMerge.click();
+  await expect(mayMerge).not.toBeChecked();
+  await expect.poll(async () => (await projectOf(project.id)).ownerMayMerge).toBe(false);
+  await page.getByLabel("Owner", { exact: true }).selectOption("");
+  await expect(page.getByText("Choose an owner")).toBeVisible();
+  await expect.poll(async () => (await projectOf(project.id)).ownerAgentId).toBeNull();
+  await page.getByLabel("Owner", { exact: true }).selectOption(readWorld().agentId);
+  await expect(page.getByText("Choose an owner")).toHaveCount(0);
+
+  // States: add, rename, remove.
   await page.getByRole("button", { name: "Add state" }).click();
   await page.getByLabel("Name of the new state").fill("QA");
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(page.getByText("QA", { exact: true })).toBeVisible();
-
-  // A state that a workflow names cannot lose its name.
-  await page.getByRole("button", { name: "Edit the state In Review" }).click();
+  await expect(page.getByLabel("Handler of QA")).toHaveValue("");
+  await page.getByRole("button", { name: "Edit the state QA" }).click();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByLabel("New name of QA").fill("QA check");
+  await page.getByLabel("New name of QA").press("Enter");
+  await expect(page.getByLabel("Handler of QA check")).toBeVisible();
+  await page.getByRole("button", { name: "Edit the state QA check" }).click();
   await page.getByRole("button", { name: "Remove" }).click();
-  await expect(page.getByText(/uses the state/)).toBeVisible();
+  await expect(page.getByLabel("Handler of QA check")).toHaveCount(0);
+});
 
-  // Edit a prompt of the implement workflow.
-  await page.getByRole("button", { name: /^implement\b/ }).first().click();
-  await expect(page.getByText("v1", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /resume\.md/ }).click();
-  const prompt = page.getByLabel("Prompt prompts/resume.md");
-  await prompt.fill((await prompt.inputValue()) + "\nKeep the handoff short.");
-  await page.getByRole("button", { name: "Save as version 2" }).click();
-  await expect(page.getByText("v2", { exact: true })).toBeVisible();
+test("a skill is created, edited and deleted; a built-in skill is not deleted", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Skills", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Implement.*built-in/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "New skill" }).click();
+  await page.getByPlaceholder("Implement").fill("Security review");
+  await page.getByPlaceholder("What an agent does with this skill").fill("Looks for unsafe input handling");
+  await page.getByLabel("Instructions").fill("# Security review\n\nRead the diff. Report each unsafe input.");
+  await page.getByRole("button", { name: "Create skill" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const row = page.getByRole("button", { name: /Security review/ });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText("built-in");
+
+  // The same name again is refused, and the page says why.
+  await page.getByRole("button", { name: "New skill" }).click();
+  await page.getByPlaceholder("Implement").fill("Security review");
+  await page.getByRole("button", { name: "Create skill" }).click();
+  await expect(page.getByRole("dialog").getByText(/exist/i)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await row.click();
+  await expect(page.getByLabel("Instructions")).toHaveValue(/Report each unsafe input/);
+  await page.getByPlaceholder("What an agent does with this skill").fill("Finds unsafe input handling");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("Finds unsafe input handling")).toBeVisible();
+
+  // A state can use the new skill.
+  await openWorkflow(page, "Engineering");
+  await expect(page.getByLabel("Skill of Todo").getByRole("option", { name: "Security review" })).toHaveCount(1);
+  // The skill of the owner is not a skill for a state.
+  await expect(page.getByLabel("Skill of Todo").getByRole("option", { name: "Owner" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Edit skills" }).click();
+
+  await page.getByRole("button", { name: /Security review/ }).click();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("button", { name: /Security review/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: /Implement.*built-in/ }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Save changes" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Delete" })).toHaveCount(0);
 });
 
 test("agents are created, limited, given variables and archived", async ({ page }) => {
@@ -75,3 +173,19 @@ test("agents are created, limited, given variables and archived", async ({ page 
   await page.getByRole("button", { name: "Archive" }).click();
   await expect(page.getByRole("button", { name: /Show archived agents \(1\)/ })).toBeVisible();
 });
+
+interface StateLine {
+  id: string;
+  name: string;
+  handler: string;
+  nextStateId: string | null;
+  backStateId: string | null;
+}
+
+function states(projectId: string): Promise<StateLine[]> {
+  return call<StateLine[]>("GET", `/projects/${projectId}/states`);
+}
+
+function projectOf(projectId: string): Promise<{ ownerAgentId: string | null; ownerMayMerge: boolean }> {
+  return call("GET", `/projects/${projectId}`);
+}
