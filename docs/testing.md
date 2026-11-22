@@ -72,9 +72,10 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A file is added in the composer, shows in the timeline and in Files, and is deleted.
 - A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
 - The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
+- On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
 - The board has a column for each state and shows the status of each room.
 
-`COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages.
+`COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 
 ## Real agents
 

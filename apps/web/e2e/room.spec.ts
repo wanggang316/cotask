@@ -358,3 +358,50 @@ test("the Settings page shows the accounts where the GitHub App is installed", a
   await expect(page.getByRole("link", { name: "Install the GitHub App" })).toBeVisible();
   await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the navigation is a drawer, the room takes the screen, and no page is wider than the screen", async ({ page }) => {
+    const title = "Issue on a phone";
+    await createTask(title, "Backlog");
+    await page.goto("/");
+
+    // The navigation is behind a button, and closes when a project is chosen.
+    const nav = page.getByRole("complementary", { name: "Navigation" });
+    await expect(nav).toBeHidden();
+    await page.getByRole("button", { name: "Open the navigation" }).click();
+    await expect(nav).toBeVisible();
+    await nav.getByRole("button", { name: /Engineering/ }).click();
+    await expect(nav).toBeHidden();
+
+    const fits = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await fits();
+
+    // The room covers the board; its close button returns to the board.
+    await page.getByTitle("List view").click();
+    await page.getByText(title, { exact: true }).click();
+    const panel = room(page);
+    await expect(panel).toBeVisible();
+    const box = await panel.boundingBox();
+    expect(box?.width).toBe(390);
+    await panel.getByPlaceholder("Write to the room…").fill("From the phone.");
+    await panel.getByRole("button", { name: "Send" }).click();
+    await expect(panel.getByText("From the phone.")).toBeVisible();
+    await panel.getByRole("button", { name: "Close room" }).click();
+    await expect(panel).toBeHidden();
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+
+    // The state table shows each state as a small form.
+    await page.getByRole("link", { name: "Workflow" }).click();
+    await expect(page.getByLabel("Handler of Backlog")).toBeVisible();
+    await fits();
+
+    for (const path of ["/skills", "/agents", "/settings?tab=integrations", "/chat"]) {
+      await page.goto(path);
+      await expect(page.getByRole("button", { name: "Open the navigation" })).toBeVisible();
+      await fits();
+    }
+  });
+});

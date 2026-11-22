@@ -63,8 +63,15 @@ export async function waitForTask(id: string, state: string, roomStatus: string)
 }
 
 /** Opens the board of a project. */
+/** Shows the navigation. On a small screen it is a drawer behind a button. */
+export async function showNav(page: Page): Promise<void> {
+  const menu = page.getByRole("button", { name: "Open the navigation" });
+  if (await menu.isVisible()) await menu.click();
+}
+
 export async function openBoard(page: Page, project = "Engineering"): Promise<void> {
   await page.goto("/");
+  await showNav(page);
   await page.getByRole("button", { name: new RegExp(project) }).first().click();
   await page.getByTitle("Board view").click();
   await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
@@ -73,6 +80,7 @@ export async function openBoard(page: Page, project = "Engineering"): Promise<vo
 /** Opens the Workflow page of a project. */
 export async function openWorkflow(page: Page, project: string): Promise<void> {
   await page.goto("/");
+  await showNav(page);
   await page.getByRole("button", { name: new RegExp(project) }).first().click();
   await page.getByRole("link", { name: "Workflow" }).click();
   await expect(page.getByRole("heading", { name: "States" })).toBeVisible();
@@ -80,6 +88,9 @@ export async function openWorkflow(page: Page, project: string): Promise<void> {
 
 /** Opens the room of an issue from the board, by its title. */
 export async function openRoom(page: Page, title: string): Promise<void> {
+  // On a small screen an open room covers the board.
+  const close = page.getByRole("button", { name: "Close room" });
+  if ((page.viewportSize()?.width ?? 1440) < 768 && (await close.isVisible())) await close.click();
   await page.getByText(title, { exact: true }).first().click();
   await expect(page.getByRole("complementary", { name: /Room of/ })).toBeVisible();
 }
