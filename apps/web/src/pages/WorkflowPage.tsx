@@ -89,7 +89,7 @@ export function WorkflowPage() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-5xl flex-col gap-7 px-6 py-6">
+        <div className="mx-auto flex max-w-5xl flex-col gap-7 px-4 py-5 sm:px-6 sm:py-6">
           {loading ? (
             <div className="flex h-40 items-center justify-center gap-2 text-[13px] text-[var(--color-faint)]">
               <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />

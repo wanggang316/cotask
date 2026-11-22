@@ -32,7 +32,7 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 pt-[10vh]">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-2 pt-3 sm:p-4 sm:pt-[10vh]">
       <div
         className="fixed inset-0 animate-fade bg-black/55 backdrop-blur-[3px]"
         onClick={onClose}
@@ -60,7 +60,7 @@ export function Modal({
             </button>
           </div>
         )}
-        <div className="px-5 py-4">{children}</div>
+        <div className="px-4 py-4 sm:px-5">{children}</div>
         {footer && (
           <div className="flex items-center justify-end gap-2 border-t border-[var(--color-hairline)] px-5 py-3.5">
             {footer}

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { createTask, openBoard, openRoom, openWorkflow, room, say, waitForTask } from "./helpers";
+import { createTask, openBoard, openRoom, openWorkflow, room, say, showNav, waitForTask } from "./helpers";
 import { githubEvent } from "./world";
 
 /**
@@ -13,7 +13,9 @@ import { githubEvent } from "./world";
 const dir = process.env.COTASK_SHOTS ?? "";
 
 test.skip(!dir, "set COTASK_SHOTS to a directory to make the screenshots");
-test.use({ viewport: { width: 1440, height: 900 } });
+// COTASK_SHOTS_VIEWPORT=390x844 makes them at the size of a phone.
+const [width, height] = (process.env.COTASK_SHOTS_VIEWPORT ?? "1440x900").split("x").map(Number);
+test.use({ viewport: { width, height } });
 
 async function shot(page: Page, name: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
@@ -47,6 +49,8 @@ test("screenshots of the pages", async ({ page }) => {
   await expect(page.getByLabel("Handler of Backlog")).toHaveValue("owner");
   await shot(page, "workflow-page.png");
 
+  await showNav(page);
+  await shot(page, "navigation.png");
   await page.getByRole("link", { name: "Skills", exact: true }).click();
   await expect(page.getByRole("button", { name: /Implement.*built-in/ })).toBeVisible();
   await shot(page, "skills-page.png");
@@ -63,6 +67,15 @@ test("screenshots of the pages", async ({ page }) => {
   await createTask("Fix the header on small screens", "Backlog");
   await waitForTask(done.id, "Done", "done");
   await openBoard(page);
+  await shot(page, "board.png");
+  await page.getByTitle("List view").click();
+  await expect(page.getByText("Export the filtered list", { exact: true })).toBeVisible();
+  await shot(page, "list.png");
+  await page.getByRole("button", { name: /^New( issue)?$/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await shot(page, "task-modal.png");
+  await page.keyboard.press("Escape");
+  await page.getByTitle("Board view").click();
   await openRoom(page, "Export the report as CSV [review-once]");
   await expect(room(page).getByText(/Approved: the review is clean/)).toBeVisible();
   await shot(page, "board-with-room.png");
@@ -112,6 +125,7 @@ test("screenshots of the pages", async ({ page }) => {
   await panel.getByRole("button", { name: "Close room" }).click();
 
   // The project modal.
+  await showNav(page);
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Engineering").fill("Mobile app");
   await expect(page.getByLabel(/Let agents work on this project/)).toBeChecked();
@@ -135,4 +149,7 @@ test("screenshots of the pages", async ({ page }) => {
   await page.goto("/settings?tab=integrations");
   await expect(page.getByText("All repositories")).toBeVisible();
   await shot(page, "settings-github.png");
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+  await shot(page, "agents-page.png");
 });

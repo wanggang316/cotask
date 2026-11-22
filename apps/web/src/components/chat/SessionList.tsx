@@ -27,7 +27,13 @@ export function SessionList({ activeId }: { activeId: string | undefined }) {
   }
 
   return (
-    <div className="flex h-full w-64 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
+    <div
+      className={cn(
+        "h-full w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:flex md:w-64",
+        // On a small screen an open chat takes the place of the list.
+        activeId ? "hidden" : "flex",
+      )}
+    >
       <div className="flex items-center justify-between px-3 py-3">
         <span className="text-[13px] font-semibold text-[var(--color-fg-strong)]">
           Conversations

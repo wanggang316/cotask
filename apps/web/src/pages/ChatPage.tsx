@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Bot, MessageSquare } from "lucide-react";
+import { Bot, ChevronLeft, MessageSquare } from "lucide-react";
 import { useAgents, useSettings } from "@/hooks/queries";
 import {
   chatKeys,
@@ -60,6 +60,13 @@ function Conversation({ sessionId }: { sessionId: string }) {
     <div className="flex h-full min-w-0 flex-1 flex-col">
       {/* Header */}
       <div className="flex items-center gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
+        <Link
+          to="/chat"
+          className="-ml-2 rounded-[var(--radius-md)] p-1.5 text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring md:hidden"
+          aria-label="All chats"
+        >
+          <ChevronLeft size={18} />
+        </Link>
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
           <Bot size={15} />
         </div>
@@ -128,7 +135,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
 function EmptyState() {
   const openNewSession = useChatStore((s) => s.openNewSession);
   return (
-    <div className="flex h-full flex-1 flex-col items-center justify-center gap-3 text-center">
+    <div className="hidden h-full flex-1 flex-col items-center justify-center gap-3 text-center md:flex">
       <div className="flex h-14 w-14 items-center justify-center rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-panel)] text-[var(--color-faint)] shadow-[var(--shadow-md)]">
         <MessageSquare size={24} />
       </div>
