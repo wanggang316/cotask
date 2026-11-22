@@ -288,11 +288,20 @@ export const runtimeSchema = z.object({
   provider: z.string(),
   version: z.string(),
   status: runtimeStatusSchema,
+  /** The machine has a token from a connect command, which a person can revoke. */
+  connected: z.boolean().default(false),
   lastSeenAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Runtime = z.infer<typeof runtimeSchema>;
+
+/** The code of a connect command: it works one time, until `expiresAt`. */
+export const connectCodeSchema = z.object({
+  code: z.string(),
+  expiresAt: z.string(),
+});
+export type ConnectCode = z.infer<typeof connectCodeSchema>;
 
 export const AGENT_STATUSES = ["archived", "offline", "working", "idle"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];

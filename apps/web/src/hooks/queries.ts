@@ -310,6 +310,22 @@ export function useRuntimes(): UseQueryResult<Runtime[]> {
   });
 }
 
+/** Makes the code for the connect command of one machine. */
+export function useConnectCode() {
+  return useMutation({ mutationFn: () => api.machines.connectCode() });
+}
+
+export function useDisconnectMachine() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (daemonId: string) => api.machines.disconnect(daemonId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.runtimes });
+      qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
 // ── Lark / Feishu ───────────────────────────────────────────────────────────
 export function useLarkBindings(): UseQueryResult<LarkBinding[]> {
   return useQuery({

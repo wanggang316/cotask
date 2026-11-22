@@ -1,14 +1,19 @@
 import { useState } from "react";
 import { Bot, Cpu, KeyRound, Layers, Plug, Plus, Server, Terminal } from "lucide-react";
 import type { Agent, Runtime } from "@cotask/core";
-import { useAllAgents, useRuntimes } from "@/hooks/queries";
+import {
+  useAllAgents,
+  useConnectCode,
+  useDisconnectMachine,
+  useRuntimes,
+} from "@/hooks/queries";
+import { serverAddress } from "@/lib/api";
 import { AgentModal } from "@/components/agents/AgentModal";
 import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
-const DAEMON_CMD = "cotask daemon start";
 
 function StatusDot({ online }: { online: boolean }) {
   return (
@@ -28,7 +33,28 @@ function StatusDot({ online }: { online: boolean }) {
   );
 }
 
+/**
+ * The connect command of one machine. The server makes its token when the
+ * person asks for the command: the token works one time, for a short time.
+ */
 function ConnectCard() {
+  const connectCode = useConnectCode();
+  const [copied, setCopied] = useState(false);
+  const command = connectCode.data
+    ? `cotask connect ${serverAddress()} --token ${connectCode.data.code}`
+    : null;
+
+  async function create() {
+    setCopied(false);
+    try {
+      const { code } = await connectCode.mutateAsync();
+      await navigator.clipboard.writeText(`cotask connect ${serverAddress()} --token ${code}`);
+      setCopied(true);
+    } catch {
+      /* The command stays on the page with its Copy button. */
+    }
+  }
+
   return (
     <div className="panel-raised rounded-[var(--radius-xl)] border border-[var(--color-border)] p-5">
       <div className="flex items-start gap-3">
@@ -37,26 +63,44 @@ function ConnectCard() {
         </div>
         <div className="min-w-0 flex-1">
           <h3 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">
-            Connect a local agent
+            Connect a machine
           </h3>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
-            Run the cotask daemon on a machine with a coding CLI installed. It
-            registers a runtime, auto-detects{" "}
+            Run the connect command on a machine with a coding CLI installed. It
+            connects the machine to this server, starts the agent daemon, and
+            exposes{" "}
             <span className="font-mono text-[12px] text-[var(--color-fg)]">claude</span> and{" "}
             <span className="font-mono text-[12px] text-[var(--color-fg)]">codex</span> on your
-            PATH, and exposes them here as agents you can chat with.
+            PATH here as agents. No password is necessary.
           </p>
-          <div className="mt-3 flex items-center gap-2">
-            <code className="flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[12.5px] text-[var(--color-fg)]">
-              <span className="select-none text-[var(--color-faint)]">$ </span>
-              {DAEMON_CMD}
-            </code>
-            <CopyButton value={DAEMON_CMD} />
-          </div>
+          {command ? (
+            <div className="mt-3 flex items-center gap-2">
+              <code
+                data-testid="connect-command"
+                className="min-w-0 flex-1 break-all rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[12.5px] text-[var(--color-fg)]"
+              >
+                <span className="select-none text-[var(--color-faint)]">$ </span>
+                {command}
+              </code>
+              <CopyButton value={command} />
+            </div>
+          ) : (
+            <div className="mt-3">
+              <Button variant="secondary" size="sm" onClick={create} disabled={connectCode.isPending}>
+                <Terminal size={14} /> Copy the connect command
+              </Button>
+            </div>
+          )}
+          {connectCode.isError && (
+            <p className="mt-2 text-[12px] text-[var(--color-danger)]">
+              The server did not make a connect command. Try again.
+            </p>
+          )}
           <p className="mt-2.5 flex items-center gap-1.5 text-[12px] text-[var(--color-faint)]">
             <Terminal size={12} />
-            Keep it running; the runtime drops to offline a few seconds after the
-            daemon stops.
+            {command
+              ? `${copied ? "Copied. " : ""}The command works one time, in the next 15 minutes.`
+              : "Each machine gets a credential of its own. You can disconnect a machine in the list of runtimes."}
           </p>
         </div>
       </div>
@@ -66,6 +110,8 @@ function ConnectCard() {
 
 function RuntimeRow({ runtime }: { runtime: Runtime }) {
   const online = runtime.status === "online";
+  const disconnect = useDisconnectMachine();
+  const [confirming, setConfirming] = useState(false);
   return (
     <div className="flex items-center gap-3 px-4 py-3">
       <StatusDot online={online} />
@@ -93,6 +139,23 @@ function RuntimeRow({ runtime }: { runtime: Runtime }) {
       >
         {online ? "online" : `last seen ${formatRelative(runtime.lastSeenAt)}`}
       </span>
+      {runtime.connected && (
+        <button
+          type="button"
+          disabled={disconnect.isPending}
+          onClick={() => (confirming ? disconnect.mutate(runtime.daemonId) : setConfirming(true))}
+          onBlur={() => setConfirming(false)}
+          title="Revoke the credential of this machine. Its daemon stops working until you connect the machine again."
+          className={cn(
+            "shrink-0 rounded-[var(--radius-md)] border border-[var(--color-border)] px-2 py-1 text-[12px] transition-colors focus-ring",
+            confirming
+              ? "border-[var(--color-danger)] text-[var(--color-danger)]"
+              : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
+          )}
+        >
+          {confirming ? "Disconnect this machine?" : "Disconnect"}
+        </button>
+      )}
     </div>
   );
 }
@@ -288,7 +351,7 @@ export function AgentsPage() {
                   No agents connected yet
                 </div>
                 <p className="max-w-sm text-[13px] leading-relaxed text-[var(--color-faint)]">
-                  Start a daemon on your machine to bring a coding agent online.
+                  Connect a machine to bring a coding agent online.
                 </p>
               </div>
             )}
