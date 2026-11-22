@@ -1,0 +1,132 @@
+# The process of a project: state table, owner, skills, files, pull requests
+
+Terms: [`glossary.md`](glossary.md). Decisions: ADR 0008 to 0011 in [`adrs/`](adrs/).
+
+A task is the one place where a person and agents work together. Each task has a room. A project says, with one line for each state, who works on a task in that state. An owner agent stands between the person and the agents that do the work.
+
+## Set up a project
+
+1. Start a daemon on the machine that has the repository: `cotask login`, then `cotask daemon start`. The daemon registers the agent CLIs that run on the machine.
+2. Create the project in the web app. Keep "Let agents work on this project" on, choose an agent and type the path of the repository. This gives the project the standard state table, makes the agent the owner, and stores the repository path for the machine of the agent.
+
+For an existing project, open its Workflow page and use "Use the standard process".
+
+## The state table
+
+Each state has one line.
+
+| Field | Meaning |
+|---|---|
+| Handler | Who works on a task in this state: nobody (a person decides), an agent, or the owner |
+| Skill | The instructions that the handler follows |
+| Next | Where the task goes when the handler delivers `done` |
+| Back | Where the task goes when the handler delivers `changes` |
+
+The standard table:
+
+| State | Handler | Skill | Next | Back |
+|---|---|---|---|---|
+| Backlog | Owner | Clarify | Todo | |
+| Todo | Agent | Implement | In Review | |
+| In Progress | Agent | Implement | In Review | |
+| In Review | Agent | Review | Reviewed | In Progress |
+| Reviewed | Owner | Accept | Merging | In Progress |
+| Merging | Agent | Land | Done | In Progress |
+| Done, Canceled | (end) | | | |
+
+Rules:
+
+- A handler ends its turn with a verdict. `done` moves the task to the next state. `changes` moves it to the back state, with the result of the handler as the feedback. `blocked` stops the run and wakes the owner.
+- A loop is a back state. A task can go back from one state three times. Then the run stops and the owner decides.
+- A todo state and the working state after it are one unit when they have the same handler and the same skill: the task moves to the working state when the handler starts.
+- An agent keeps one session for each task. When the task comes back to it, it continues that session.
+- All handlers deliver under one name, `result`. The prompt of a handler contains the last result, which is the handoff from the handler before it.
+- A state without a handler is a gate: the task waits there for a person.
+- A done or canceled state removes the workspace of the task. A worktree with changes that are not committed stays.
+
+## The owner
+
+The owner is an agent of the project. It is responsible for each task from the first idea to the merged work. It is not a step of the process: events wake it for one turn, and it has one session for the life of the task.
+
+| Event | What the owner does |
+|---|---|
+| A person writes in the room | Answers, updates the description of the task, creates a sub-task, or tells the handler |
+| The task enters a state that the owner handles | Follows the skill of that state (Clarify in Backlog, Accept in Reviewed) |
+| A run needs help: a blocked handler, a turn limit, a task that goes back too many times, a failed run | Takes over: answers, retries, changes the spec, moves the task, or splits it |
+| The checks of a pull request fail, or a pull request is closed without a merge | Decides what to do |
+| A sub-task reaches an end state | Checks if the parent can continue |
+
+The owner acts with the same commands as a person: `cotask task update`, `cotask task move`, `cotask task create --parent`, `cotask room say`, `cotask room resolve`. It ends each turn with a reply and a status:
+
+| Status | Meaning | Room status |
+|---|---|---|
+| `handled` | The owner did what the event needed | as the run says |
+| `waiting` | The owner asked the person a question | needs input, with the question |
+| `escalate` | The person must decide or act | needs input, with the request |
+
+The person is asked only after the owner. A problem goes directly to the person when the owner handled the same problem once and it came back, when the owner cannot run, or when the owner used its 40 turns on the task.
+
+Entry into a backlog state does not wake the owner. The first message of the person does. A task that nobody discusses costs no turn.
+
+By default the owner can approve a merge: it moves the task out of Reviewed when the evidence covers each acceptance criterion, the review is clean, the checks pass and the change can be undone. Turn off "The owner can approve and move a task by itself" on the Workflow page to keep that move for the person. The server then refuses the move of the owner.
+
+The owner works in its own directory. It can read the workspace of the task and it does not change it.
+
+## Skills
+
+A skill is a text of instructions in Markdown. cotask ships six: Implement, Review, Land, Clarify, Accept and Owner. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
+
+The engine writes the prompt around the skill: the task, the files of the task, the skill, the last result, the workspace, the new messages of the room, and how to deliver with the meaning of each verdict. A skill says only how to do the work.
+
+## Files
+
+A task and its room accept files: images, video and other types, 100 MB each. A person adds them in the room (button, paste, or drag and drop). An agent adds them with `cotask attach <file>` and reads them with `cotask files` and `cotask files get <id>`.
+
+The server stores the content on the local disk, or in S3 when a bucket is set:
+
+| Variable | Meaning |
+|---|---|
+| `S3_BUCKET` | The bucket. Empty: the local disk is used |
+| `S3_PREFIX` | Key prefix in the bucket (default `cotask/`) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials |
+| `AWS_REGION` or `AWS_DEFAULT_REGION` | Region (default `us-east-1`) |
+| `AWS_ENDPOINT_URL` | Only for an S3-compatible service |
+| `S3_USE_PATH_STYLE` | `true` for a service that needs path-style addresses |
+| `COTASK_UPLOAD_DIR` | Directory of the local storage (default: `uploads` beside the database) |
+
+With S3, a download is a redirect to a presigned link that is valid for 30 minutes. `scripts/start.sh` reads `~/.config/aws/s3.env` when it exists and uses the prefix `cotask-dev/`.
+
+## Pull requests
+
+A task shows its pull requests on its card and in its room.
+
+- A pull request belongs to a task when its head branch is the branch of the workspace (`cotask/<identifier>`), or when its branch, title or body names the identifier of the task. A handler also names the URL of its pull request in its result, which links it. A person can link one by its URL in the room.
+- The GitHub App of the server keeps the state current: open, merged or closed, the checks, and the size of the change. A pull request of a repository where the App is not installed has the link only.
+- A merged pull request moves its task to the first done state, unless an agent still works on the task or the task has another open pull request.
+- Failed checks and a pull request that is closed without a merge wake the owner.
+
+### Connect GitHub
+
+Open Settings, Integrations, and select "Install the GitHub App". GitHub asks for the account and the repositories. Do this one time for each account; a repository that you add to the installation later needs no more configuration. The page lists the accounts and the repositories that are connected.
+
+The operator of the server registers the App one time (GitHub, Settings, Developer settings, GitHub Apps):
+
+| Field | Value |
+|---|---|
+| Webhook URL | `https://<your server>/api/github/webhook` |
+| Webhook secret | a random text; the server gets the same text in `COTASK_GITHUB_WEBHOOK_SECRET` |
+| Setup URL | `https://<your server>/api/github/setup`, with "Redirect on update" |
+| Repository permissions | Pull requests: read. Checks: read. Commit statuses: read. Metadata: read. |
+| Events | Pull request, Check run, Status |
+
+The server gets the name of the App (the last part of `https://github.com/apps/<name>`) in `COTASK_GITHUB_APP_SLUG`. A server without the secret refuses the events.
+
+A webhook on one repository, with the same URL, secret and events, also works. Use it for a repository where you cannot install the App.
+
+## Sub-tasks
+
+A task can have a parent. The owner creates sub-tasks when work is too large for one implementer, or when something important shows up that the task did not plan for. The room of a task lists its sub-tasks. When a sub-task reaches an end state, the owner of the parent wakes.
+
+## The workflow library
+
+The engine runs each line of the state table as a small step tree. The step tree format, with loops, conditions, shell steps and expressions, is still there for a project that needs more than the table: see [`workflows.md`](workflows.md). A project uses the library only while no state of it has a handler.

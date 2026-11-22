@@ -1,0 +1,114 @@
+# Testing
+
+cotask has four levels of tests. The first three need no agent and no network, and run in CI (`.github/workflows/test.yml`).
+
+| Level | Command | What it uses | Time |
+|---|---|---|---|
+| Unit and integration | `cd server && go test ./...` | The engine with an in-memory port; the HTTP API with SQLite, a test acts as the daemon | seconds |
+| End to end, server | `cd server && go test -tags e2e ./e2e/ -timeout 15m` | The real server and daemon binaries, git worktrees with a bare remote, `cotask deliver`, a scripted agent CLI | about 50 s |
+| End to end, web | `pnpm --filter @cotask/web e2e` | The same installation, the Vite dev server, Chromium through Playwright | about 50 s |
+| Real agents | `scripts/e2e-real.sh <sandbox repository>` | The agent CLIs on your machine and pull requests in a sandbox repository on GitHub | minutes, costs tokens |
+
+Before the first web run, install the browser once: `pnpm --filter @cotask/web exec playwright install chromium`.
+
+## The scripted agent
+
+`server/e2e/testdata/opencode` is a shell script with the name of an agent CLI. The daemon finds it on its `PATH` and runs it as `opencode run <prompt>`. It acts on its role (`COTASK_ROLE`) and on markers in the title of the task, and it keeps its memory in files of the workspace:
+
+| Marker in the title | Behavior |
+|---|---|
+| none | The implementer commits and delivers `done`; the reviewer delivers `clean`; the merger pushes to the base branch and delivers `merged` |
+| `[review-once]` | The reviewer asks for one fix, then accepts |
+| `[blocked]` | The implementer delivers `blocked` until a person writes "Use CSV" |
+| `[silent]` | The implementer never delivers |
+| `[incomplete]` | The implementer delivers without a required section |
+| `[slow]` | The first turn of the implementer does not end by itself |
+
+Both end-to-end suites use this script, so a flow behaves the same in the server suite and in the browser.
+
+## What the end-to-end suites cover
+
+Server, workflow library (`server/e2e/flows_test.go`), one subtest for each flow:
+
+- Todo to Done with the two decisions of the person; the commit is on the task's branch, reaches the remote only after the approval, and the worktree is removed at the end.
+- A new task branch starts from the remote base branch after an earlier merge.
+- Review findings go back to the implementer, and the review runs again.
+- A backlog task is discussed with the dispatcher, which saves the spec into the task; the move to Todo starts the build.
+- A blocked agent gets the answer of the person and continues after "Run again".
+- An agent that never delivers gets three turns, then the run asks for a person.
+- An incomplete delivery waits for "Accept".
+- The person stops a running turn and tries it again.
+- A turn that the daemon lost in a restart runs again.
+- An agent runs as many turns at a time as its limit allows; "Stop all" frees it.
+- An archived agent takes no work until it is restored.
+- A task that is canceled during a turn stops the agent; a worktree with changes stays.
+- A turn token cannot be replaced by a user token, and opens nothing else.
+
+Server, state table and owner (`server/e2e/table_flows_test.go`):
+
+- Todo to Done with no decision of a person: the owner approves the merge, and the timeline names who moved the task.
+- A review with findings sends the task back; the second review passes.
+- The owner makes a backlog request clear: it asks, gets the answer, writes the spec into the task and starts the work.
+- The owner answers a blocked implementer and starts the work again.
+- The owner hands a problem that it cannot solve to the person, who answers and starts the state again.
+- An implementer that never delivers goes to the owner after three turns, then to the person.
+- A project keeps the approval of a merge for the person: the owner asks, the person moves the task.
+- The owner splits a task; the end of the sub-task ends the parent.
+- The person stops a running turn and tries it again.
+
+Web (`apps/web/e2e/*.spec.ts`), through Chromium:
+
+- A new project gets its state table, owner and repository in one step.
+- The Workflow page changes a line of the state table, the owner settings and the states.
+- A skill is created, edited and deleted; a built-in skill is not deleted.
+- Agents are created, limited, given variables and archived; the value of a variable never shows outside its editor.
+- A Todo issue reaches Done with no decision; the room shows the owner, the handlers with their skills, the approval of the owner and who moved the issue.
+- A review sends the issue back once.
+- The owner asks in Backlog, the person answers in the composer and starts the work.
+- A blocked implementer: the owner escalates, the person answers and starts the state again; with the other marker the owner answers by itself.
+- A project that keeps the approval for the person shows "Move to Merging".
+- The room lists the sub-tasks that the owner created.
+- A running turn is stopped and tried again.
+- A file is added in the composer, shows in the timeline and in Files, and is deleted.
+- A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
+- The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
+- The board has a column for each state and shows the status of each room.
+
+`COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages.
+
+## Real agents
+
+`scripts/e2e-real.sh` runs one task from a request in Backlog to Done with real agents and a real pull request: the owner makes the request clear, an agent builds, a second agent reviews, the owner accepts, an agent merges. It keeps its files in a temporary directory and uses its own ports (`COTASK_HOME`, `COTASK_WORKSPACES`, `COTASK_DAEMON_ADDR`), so it does not touch your cotask configuration or a daemon that already runs.
+
+`scripts/e2e-real.sh` was run on 2026-11-21 with Claude Code 2.1.329 as owner, implementer and merger, and Codex CLI 0.171.0 as reviewer, against the private repository `wanggang316/cotask-e2e-sandbox`. From one sentence of the person in Backlog to Done it took 202 seconds and no decision of a person:
+
+| Time | What happened |
+|---|---|
+| 0 s | The person wrote the request in the room |
+| 16 s | The owner wrote a spec with three acceptance criteria into the task and moved it to Todo |
+| 21 s | The implementer worked in the worktree and opened pull request 6 |
+| 57 s | The reviewer reviewed the change; the pull request was linked to the task from the result |
+| 145 s | The owner accepted the work and moved the task to Merging |
+| 165 s | The merger merged the pull request |
+| 202 s | Done |
+
+The flows below were run by hand on 2026-11-20 with the workflow library (Claude Code 2.1.327 as implementer, dispatcher and merger, Codex CLI 0.170.0 as reviewer). Each one ended as expected:
+
+| Flow | Result |
+|---|---|
+| Todo to Done | Pull request 1 opened by the implementer, reviewed clean, merged after the approval |
+| Draft in Backlog | The dispatcher asked one question, then saved a spec with five acceptance criteria into the task |
+| Merge of a branch that conflicts | The merger returned the task; the implementer resolved the conflict in its session; the review ran again; pull request 2 merged |
+| Review with a finding | The reviewer asked for one fix; the implementer fixed it in its session; the second review was clean after one round |
+| Stop a running turn | The agent process and its children ended; "Try again" continued the work |
+| Daemon restart during a turn | The lost turn failed and ran again as a second attempt; the task reached the gate |
+| Two merges at the same time | One merged; the other was returned, fixed, reviewed again and merged |
+
+## Environment variables for tests
+
+| Variable | Meaning |
+|---|---|
+| `COTASK_HOME` | Directory of the daemon's id, pid and log (default `~/.cotask`) |
+| `COTASK_WORKSPACES` | Directory of the working directories of tasks (default `~/cotask_workspaces`) |
+| `COTASK_DAEMON_ADDR` | Address of the daemon's health and control server (default `127.0.0.1:19514`) |
+| `COTASK_DAEMON_POLL` | How often the daemon asks for jobs, as a Go duration (default `3s`) |

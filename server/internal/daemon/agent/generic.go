@@ -29,6 +29,10 @@ func (b *genericBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}
+	if opts.Env != nil {
+		cmd.Env = opts.Env
+	}
+	Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -58,7 +62,7 @@ func (b *genericBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 			done <- Result{
 				Status: "failed",
 				Output: text,
-				Error:  firstNonEmpty(strings.TrimSpace(stderr.String()), werr.Error()),
+				Error:  FailureReason(stderr.String(), werr.Error()),
 			}
 			return
 		}

@@ -8,6 +8,7 @@ import {
   Sun,
   Moon,
   Bot,
+  BookOpen,
   MessageSquare,
   Settings,
 } from "lucide-react";
@@ -161,6 +162,7 @@ export function Sidebar() {
           </div>
           <nav className="mt-0.5 space-y-0.5">
             <RouteNavItem to="/agents" icon={<Bot size={15} />} label="Agents" />
+            <RouteNavItem to="/skills" icon={<BookOpen size={15} />} label="Skills" />
             <RouteNavItem
               to="/chat"
               icon={<MessageSquare size={15} />}

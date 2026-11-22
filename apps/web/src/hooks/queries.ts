@@ -6,6 +6,9 @@ import {
 } from "@tanstack/react-query";
 import type {
   Agent,
+  AgentInput,
+  AgentJob,
+  AgentUsage,
   CreateLabelInput,
   CreateLarkBindingInput,
   CreateProjectInput,
@@ -109,6 +112,24 @@ export function useUpdateProject() {
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: UpdateProjectInput }) =>
       api.projects.update(id, input),
+    // Show the change at once, so that a selection or a checkbox does not
+    // go back to its old value while the request runs.
+    onMutate: async ({ id, input }) => {
+      await qc.cancelQueries({ queryKey: queryKeys.projects });
+      const previous = qc.getQueryData<Project[]>(queryKeys.projects);
+      const { ownerAgentId, ...rest } = input;
+      qc.setQueryData<Project[]>(queryKeys.projects, (list) =>
+        list?.map((p) =>
+          p.id === id
+            ? { ...p, ...rest, ...(ownerAgentId === undefined ? {} : { ownerAgentId: ownerAgentId || null }) }
+            : p,
+        ),
+      );
+      return { previous };
+    },
+    onError: (_e, _input, ctx) => {
+      if (ctx?.previous) qc.setQueryData(queryKeys.projects, ctx.previous);
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.projects });
       invalidateTasks(qc);
@@ -177,10 +198,106 @@ export function useUpdateSettings() {
 }
 
 // ── Agents / runtimes ───────────────────────────────────────────────────────
+/** The agents that can take work. */
 export function useAgents(): UseQueryResult<Agent[]> {
   return useQuery({
     queryKey: queryKeys.agents,
     queryFn: () => api.agents.list(),
+  });
+}
+
+/** Every agent, the archived ones included, with a status that stays fresh. */
+export function useAllAgents(): UseQueryResult<Agent[]> {
+  return useQuery({
+    queryKey: [...queryKeys.agents, "all"] as const,
+    queryFn: () => api.agents.list(true),
+    refetchInterval: 10_000,
+  });
+}
+
+function invalidateAgents(qc: ReturnType<typeof useQueryClient>) {
+  void qc.invalidateQueries({ queryKey: queryKeys.agents });
+}
+
+export function useCreateAgent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AgentInput & { name: string; runtimeId: string }) =>
+      api.agents.create(input),
+    onSuccess: () => invalidateAgents(qc),
+  });
+}
+
+export function useUpdateAgent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: AgentInput }) =>
+      api.agents.update(id, input),
+    onSuccess: () => invalidateAgents(qc),
+  });
+}
+
+/** Archive or restore an agent. An archive also cancels its jobs. */
+export function useSetAgentArchived() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      archived ? api.agents.archive(id) : api.agents.restore(id),
+    onSuccess: () => {
+      invalidateAgents(qc);
+      invalidateTasks(qc);
+    },
+  });
+}
+
+export function useAgentEnv(id: string | null): UseQueryResult<Record<string, string>> {
+  return useQuery({
+    queryKey: ["agent-env", id ?? "none"] as const,
+    queryFn: () => api.agents.getEnv(id as string),
+    enabled: !!id,
+    // Secrets: do not keep them after the editor closes.
+    gcTime: 0,
+    staleTime: 0,
+  });
+}
+
+export function useSetAgentEnv(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (env: Record<string, string>) => api.agents.setEnv(id, env),
+    onSuccess: () => {
+      invalidateAgents(qc);
+      void qc.invalidateQueries({ queryKey: ["agent-env", id] });
+    },
+  });
+}
+
+export function useAgentJobs(id: string | null): UseQueryResult<AgentJob[]> {
+  return useQuery({
+    queryKey: ["agent-jobs", id ?? "none"] as const,
+    queryFn: () => api.agents.jobs(id as string),
+    enabled: !!id,
+    refetchInterval: 5_000,
+  });
+}
+
+export function useAgentUsage(id: string | null): UseQueryResult<AgentUsage> {
+  return useQuery({
+    queryKey: ["agent-usage", id ?? "none"] as const,
+    queryFn: () => api.agents.usage(id as string),
+    enabled: !!id,
+  });
+}
+
+export function useCancelAgentJobs(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.agents.cancelJobs(id),
+    onSuccess: () => {
+      invalidateAgents(qc);
+      invalidateTasks(qc);
+      void qc.invalidateQueries({ queryKey: ["agent-jobs", id] });
+    },
   });
 }
 

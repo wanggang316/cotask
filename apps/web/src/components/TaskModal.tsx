@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import type {
   CreateTaskInput,
   Priority,
+  ProjectState,
   Task,
   TaskStatus,
   UpdateTaskInput,
@@ -15,10 +16,12 @@ import {
   LabelsPicker,
   PriorityPicker,
   ProjectPicker,
+  StatePicker,
   StatusPicker,
 } from "./pickers";
 import { LabelChip } from "./LabelChip";
 import {
+  useAgents,
   useCreateTask,
   useDeleteTask,
   useLabels,
@@ -26,6 +29,18 @@ import {
   useUpdateTask,
   useUsers,
 } from "@/hooks/queries";
+import {
+  useProjectStates,
+  useProjectWorkflows,
+  useSkills,
+  useWorkflows,
+} from "@/hooks/roomQueries";
+import {
+  hasHandlers,
+  startsForNewTask,
+  stateLineHint,
+  triggersByState,
+} from "@/lib/workflow";
 import { fromDateInputValue, toDateInputValue } from "@/lib/format";
 
 interface TaskModalProps {
@@ -36,12 +51,15 @@ interface TaskModalProps {
   /** Defaults for create mode. */
   defaultStatus?: TaskStatus;
   defaultProjectId?: string | null;
+  defaultStateId?: string | null;
 }
 
 interface FormState {
   title: string;
   description: string;
   status: TaskStatus;
+  /** The state in the project; null lets the server choose one for status. */
+  stateId: string | null;
   priority: Priority;
   projectId: string | null;
   assigneeId: string | null;
@@ -53,11 +71,13 @@ interface FormState {
 function emptyState(
   defaultStatus: TaskStatus,
   defaultProjectId: string | null,
+  defaultStateId: string | null,
 ): FormState {
   return {
     title: "",
     description: "",
     status: defaultStatus,
+    stateId: defaultStateId,
     priority: 0,
     projectId: defaultProjectId,
     assigneeId: null,
@@ -72,6 +92,7 @@ function fromTask(t: Task): FormState {
     title: t.title,
     description: t.description ?? "",
     status: t.status,
+    stateId: t.stateId,
     priority: t.priority,
     projectId: t.projectId,
     assigneeId: t.assigneeId,
@@ -85,8 +106,9 @@ export function TaskModal({
   open,
   onClose,
   task,
-  defaultStatus = "todo",
+  defaultStatus,
   defaultProjectId = null,
+  defaultStateId = null,
 }: TaskModalProps) {
   const isEdit = !!task;
   const projects = useProjects();
@@ -97,15 +119,40 @@ export function TaskModal({
   const deleteTask = useDeleteTask();
 
   const [form, setForm] = useState<FormState>(
-    emptyState(defaultStatus, defaultProjectId),
+    emptyState(defaultStatus ?? "todo", defaultProjectId, defaultStateId),
   );
+  // Whether the person, or the place the modal was opened from, chose the state.
+  const [stateChosen, setStateChosen] = useState(false);
+  const states = useProjectStates(form.projectId);
+  const enabled = useProjectWorkflows(form.projectId ?? undefined);
+  const library = useWorkflows();
+  const triggers = triggersByState(enabled.data ?? [], library.data ?? []);
+  const agents = useAgents();
+  const skills = useSkills();
+  // A project with a handler in its state table does not use the library.
+  const usesTable = hasHandlers(states.data ?? []);
+
+  // A new issue of a project whose agents work on it starts in Backlog:
+  // nothing runs until the person discusses it or moves it. Without agents
+  // the default stays Todo.
+  const hasWorkflow = usesTable || (enabled.data ?? []).length > 0;
+  useEffect(() => {
+    if (!open || isEdit || stateChosen) return;
+    const status = form.projectId && hasWorkflow ? "backlog" : "todo";
+    setForm((f) => (f.status === status && f.stateId === null ? f : { ...f, status, stateId: null }));
+  }, [open, isEdit, stateChosen, form.projectId, hasWorkflow]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setForm(task ? fromTask(task) : emptyState(defaultStatus, defaultProjectId));
-  }, [open, task, defaultStatus, defaultProjectId]);
+    setStateChosen(defaultStatus !== undefined || !!defaultStateId);
+    setForm(
+      task
+        ? fromTask(task)
+        : emptyState(defaultStatus ?? "todo", defaultProjectId, defaultStateId),
+    );
+  }, [open, task, defaultStatus, defaultProjectId, defaultStateId]);
 
   function patch<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -130,6 +177,7 @@ export function TaskModal({
           title: form.title.trim(),
           description: form.description,
           status: form.status,
+          stateId: form.stateId ?? undefined,
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
@@ -143,6 +191,7 @@ export function TaskModal({
           title: form.title.trim(),
           description: form.description || undefined,
           status: form.status,
+          stateId: form.stateId ?? undefined,
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
@@ -229,7 +278,28 @@ export function TaskModal({
         />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <StatusPicker value={form.status} onChange={(s) => patch("status", s)} />
+          {form.projectId && states.data && states.data.length > 0 ? (
+            <StatePicker
+              value={
+                form.stateId ??
+                states.data.find((s) => s.category === form.status)?.id ??
+                null
+              }
+              states={states.data}
+              onChange={(s) => {
+                setStateChosen(true);
+                setForm((f) => ({ ...f, stateId: s.id, status: s.category }));
+              }}
+            />
+          ) : (
+            <StatusPicker
+              value={form.status}
+              onChange={(s) => {
+                setStateChosen(true);
+                patch("status", s);
+              }}
+            />
+          )}
           <PriorityPicker
             value={form.priority}
             onChange={(p) => patch("priority", p)}
@@ -237,7 +307,8 @@ export function TaskModal({
           <ProjectPicker
             value={form.projectId}
             projects={projects.data ?? []}
-            onChange={(id) => patch("projectId", id)}
+            // The states belong to the project, so a new project clears it.
+            onChange={(id) => setForm((f) => ({ ...f, projectId: id, stateId: null }))}
           />
           <AssigneePicker
             value={form.assigneeId}
@@ -257,6 +328,20 @@ export function TaskModal({
             }
           />
         </div>
+
+        {!isEdit && form.projectId && hasWorkflow && (
+          <TriggerHint
+            state={
+              (states.data ?? []).find((s) => s.id === form.stateId) ??
+              (states.data ?? []).find((s) => s.category === form.status) ??
+              null
+            }
+            triggers={triggers}
+            lineHint={
+              usesTable ? (s) => stateLineHint(s, agents.data ?? [], skills.data ?? []) : undefined
+            }
+          />
+        )}
 
         {selectedLabels.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
@@ -294,5 +379,46 @@ export function TaskModal({
         )}
       </div>
     </Modal>
+  );
+}
+
+/** Says what creating the issue in the chosen state starts, before it does. */
+function TriggerHint({
+  state,
+  triggers,
+  lineHint,
+}: {
+  state: ProjectState | null;
+  triggers: ReturnType<typeof triggersByState>;
+  /** Set for a project that uses the state table; it replaces the triggers. */
+  lineHint?: (state: ProjectState) => string | null;
+}) {
+  if (!state) return null;
+  if (lineHint) {
+    const hint = lineHint(state);
+    if (!hint) return null;
+    return <p className="text-[12px] leading-relaxed text-[var(--color-faint)]">{hint}.</p>;
+  }
+  const w = triggers.get(state.name.toLowerCase());
+  const starts = startsForNewTask(w);
+  return (
+    <p className="text-[12px] leading-relaxed text-[var(--color-faint)]">
+      {starts && w ? (
+        w.slug === "draft" ? (
+          <>
+            In {state.name} no agent starts by itself. Write in the room to discuss the issue with
+            the dispatcher, or move it to Todo to start the build.
+          </>
+        ) : (
+          <>
+            Creating the issue in {state.name} starts{" "}
+            <span className="font-mono text-[11.5px] text-[var(--color-muted)]">{w.slug}</span> at
+            once.
+          </>
+        )
+      ) : (
+        <>No workflow starts in {state.name}.</>
+      )}
+    </p>
   );
 }

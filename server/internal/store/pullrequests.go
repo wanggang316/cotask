@@ -1,0 +1,334 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+const prSelect = `SELECT id, task_id, repo, number, url, title, state, draft, head_ref, base_ref, head_sha, additions, deletions, live, created_at, updated_at FROM pull_requests`
+
+func scanPR(scan func(...any) error) (*models.PullRequest, error) {
+	var pr models.PullRequest
+	var created, updated string
+	if err := scan(&pr.ID, &pr.TaskID, &pr.Repo, &pr.Number, &pr.URL, &pr.Title, &pr.State, &pr.Draft,
+		&pr.HeadRef, &pr.BaseRef, &pr.HeadSHA, &pr.Additions, &pr.Deletions, &pr.Live, &created, &updated); err != nil {
+		return nil, err
+	}
+	pr.CreatedAt, pr.UpdatedAt = parseTime(created), parseTime(updated)
+	pr.FailedChecks = []string{}
+	return &pr, nil
+}
+
+// PullRequestInput is what a webhook event or a link says about a pull
+// request. An empty field of an update keeps the stored value.
+type PullRequestInput struct {
+	Repo      string
+	Number    int
+	URL       string
+	Title     string
+	State     string
+	Draft     *bool
+	HeadRef   string
+	BaseRef   string
+	HeadSHA   string
+	Additions *int
+	Deletions *int
+	Live      bool
+}
+
+// UpsertPullRequest stores a pull request. taskID links a new pull request;
+// a stored one keeps its task. created is true for a new row, and before is
+// the state the pull request had.
+func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer tx.Rollback()
+	cur, err := scanPR(tx.QueryRowContext(ctx, prSelect+` WHERE repo = ? COLLATE NOCASE AND number = ?`, in.Repo, in.Number).Scan)
+	now := nowStr()
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if taskID == "" {
+			return nil, "", false, ErrNotFound
+		}
+		state := in.State
+		if state == "" {
+			state = "open"
+		}
+		id := newID()
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO pull_requests (id, task_id, repo, number, url, title, state, draft, head_ref, base_ref, head_sha, additions, deletions, live, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, taskID, in.Repo, in.Number, in.URL, in.Title, state, in.Draft != nil && *in.Draft,
+			in.HeadRef, in.BaseRef, in.HeadSHA, intOr(in.Additions, 0), intOr(in.Deletions, 0), in.Live, now, now); err != nil {
+			return nil, "", false, err
+		}
+		created = true
+		cur = &models.PullRequest{ID: id}
+	case err != nil:
+		return nil, "", false, err
+	default:
+		before = cur.State
+		keep := func(dst *string, src string) {
+			if src != "" {
+				*dst = src
+			}
+		}
+		keep(&cur.URL, in.URL)
+		keep(&cur.Title, in.Title)
+		keep(&cur.State, in.State)
+		keep(&cur.HeadRef, in.HeadRef)
+		keep(&cur.BaseRef, in.BaseRef)
+		keep(&cur.HeadSHA, in.HeadSHA)
+		if in.Draft != nil {
+			cur.Draft = *in.Draft
+		}
+		cur.Additions, cur.Deletions = intOr(in.Additions, cur.Additions), intOr(in.Deletions, cur.Deletions)
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE pull_requests SET url = ?, title = ?, state = ?, draft = ?, head_ref = ?, base_ref = ?, head_sha = ?,
+			        additions = ?, deletions = ?, live = live OR ?, updated_at = ? WHERE id = ?`,
+			cur.URL, cur.Title, cur.State, cur.Draft, cur.HeadRef, cur.BaseRef, cur.HeadSHA,
+			cur.Additions, cur.Deletions, in.Live, now, cur.ID); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, "", false, err
+	}
+	pr, err = s.GetPullRequest(ctx, cur.ID)
+	return pr, before, created, err
+}
+
+func intOr(p *int, fallback int) int {
+	if p == nil {
+		return fallback
+	}
+	return *p
+}
+
+func (s *Store) GetPullRequest(ctx context.Context, id string) (*models.PullRequest, error) {
+	pr, err := scanPR(s.db.QueryRowContext(ctx, prSelect+` WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pr, s.attachChecks(ctx, []*models.PullRequest{pr})
+}
+
+// ListPullRequests returns the pull requests of a task, newest first.
+func (s *Store) ListPullRequests(ctx context.Context, taskID string) ([]models.PullRequest, error) {
+	byTask, err := s.pullRequestsOf(ctx, []string{taskID})
+	if err != nil {
+		return nil, err
+	}
+	if list := byTask[taskID]; list != nil {
+		return list, nil
+	}
+	return []models.PullRequest{}, nil
+}
+
+// pullRequestsOf returns the pull requests of the tasks, by task id.
+func (s *Store) pullRequestsOf(ctx context.Context, taskIDs []string) (map[string][]models.PullRequest, error) {
+	out := map[string][]models.PullRequest{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(taskIDs)), ",")
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, prSelect+` WHERE task_id IN (`+ph+`) ORDER BY created_at DESC, id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var all []*models.PullRequest
+	for rows.Next() {
+		pr, err := scanPR(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, pr)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachChecks(ctx, all); err != nil {
+		return nil, err
+	}
+	for _, pr := range all {
+		out[pr.TaskID] = append(out[pr.TaskID], *pr)
+	}
+	return out, nil
+}
+
+// attachChecks sets the result of the checks of the head commit of each
+// pull request: failure when a check failed, pending when one still runs,
+// success when all passed, "" when there is no check.
+func (s *Store) attachChecks(ctx context.Context, prs []*models.PullRequest) error {
+	for _, pr := range prs {
+		if pr.HeadSHA == "" {
+			continue
+		}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT name, status FROM pull_request_checks WHERE pull_request_id = ? AND sha = ? ORDER BY name`, pr.ID, pr.HeadSHA)
+		if err != nil {
+			return err
+		}
+		pending, total := false, 0
+		for rows.Next() {
+			var name, status string
+			if err := rows.Scan(&name, &status); err != nil {
+				rows.Close()
+				return err
+			}
+			total++
+			switch status {
+			case "failure":
+				pr.FailedChecks = append(pr.FailedChecks, name)
+			case "pending":
+				pending = true
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		switch {
+		case len(pr.FailedChecks) > 0:
+			pr.Checks = "failure"
+		case pending:
+			pr.Checks = "pending"
+		case total > 0:
+			pr.Checks = "success"
+		}
+	}
+	return nil
+}
+
+// SetCheck records the status of one check of a commit, for every pull
+// request whose head is that commit. It returns those pull requests with
+// the result of their checks before and after.
+func (s *Store) SetCheck(ctx context.Context, repo, sha, name, status string) (changed []CheckChange, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM pull_requests WHERE repo = ? COLLATE NOCASE AND head_sha = ?`, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		old, err := s.GetPullRequest(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT INTO pull_request_checks (pull_request_id, sha, name, status) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(pull_request_id, sha, name) DO UPDATE SET status = excluded.status`, id, sha, name, status); err != nil {
+			return nil, err
+		}
+		pr, err := s.GetPullRequest(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		changed = append(changed, CheckChange{PR: pr, Before: old.Checks})
+	}
+	return changed, nil
+}
+
+// CheckChange is a pull request after a check changed, with the result of
+// its checks before.
+type CheckChange struct {
+	PR     *models.PullRequest
+	Before string
+}
+
+func (s *Store) DeletePullRequest(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pull_requests WHERE id = ?`, id)
+	return err
+}
+
+// identifierPattern finds task identifiers such as ENG-12 in a text.
+var identifierPattern = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9]*-[0-9]+\b`)
+
+// workspaceBranch is the prefix of the branch of a task's workspace.
+const workspaceBranch = "cotask/"
+
+// TaskForPullRequest finds the task that a pull request belongs to: the task
+// whose workspace branch is the head branch, else the first task that the
+// branch, the title or the body names.
+func (s *Store) TaskForPullRequest(ctx context.Context, headRef, title, body string) (*models.Task, error) {
+	if id, ok := strings.CutPrefix(headRef, workspaceBranch); ok {
+		if t, err := s.GetTaskByIdentifier(ctx, id); err == nil {
+			return t, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	for _, text := range []string{headRef, title, body} {
+		for _, id := range identifierPattern.FindAllString(text, 20) {
+			t, err := s.GetTaskByIdentifier(ctx, id)
+			if err == nil {
+				return t, nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// attachPullRequests sets the pull requests of each task.
+func (s *Store) attachPullRequests(ctx context.Context, tasks []*models.Task) error {
+	ids := make([]string, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+		t.PullRequests = []models.PullRequest{}
+	}
+	byTask, err := s.pullRequestsOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if list := byTask[t.ID]; list != nil {
+			t.PullRequests = list
+		}
+	}
+	return nil
+}
+
+// FirstStateOf returns the id of the first state of a category in a project.
+func (s *Store) FirstStateOf(ctx context.Context, projectID string, category models.TaskStatus) (string, error) {
+	st, err := firstStateOf(ctx, s.db, projectID, category)
+	if err != nil {
+		return "", err
+	}
+	return st.id, nil
+}
+
+// HasActiveTurn reports whether an agent works on the task now.
+func (s *Store) HasActiveTurn(ctx context.Context, taskID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ? AND kind = 'turn' AND role != 'owner'
+		    AND status IN ('queued', 'dispatched', 'running')`, taskID).Scan(&n)
+	return n > 0, err
+}

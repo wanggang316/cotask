@@ -1,0 +1,214 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/store"
+)
+
+// roomTopic is the hub key of a room's change notifications.
+func roomTopic(taskID string) string { return "room:" + taskID }
+
+// reconcile runs the engine for a task after a fact about it changed. The
+// change itself is already stored, so a failure here is logged and the next
+// sweep tries again.
+func (a *API) reconcile(r *http.Request, taskID string) {
+	if taskID == "" {
+		return
+	}
+	if err := a.engine.Reconcile(r.Context(), taskID); err != nil && !errors.Is(err, engine.ErrNotFound) {
+		slog.Warn("reconcile", "task", taskID, "err", err)
+	}
+}
+
+// RunSweeper reconciles every task that can have work at an interval, until
+// ctx ends. It covers what no request triggers: timeouts, wait steps, and a
+// task that was in a trigger state before its workflow was enabled.
+func (a *API) RunSweeper(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := a.engine.Sweep(ctx); err != nil {
+				slog.Warn("sweep", "err", err)
+			}
+		}
+	}
+}
+
+func writeEngineErr(w http.ResponseWriter, err error) {
+	var incomplete *engine.IncompleteError
+	switch {
+	case errors.As(err, &incomplete):
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, engine.ErrNotFound), errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, engine.ErrNoActiveRun), errors.Is(err, engine.ErrNotExpecting), errors.Is(err, engine.ErrInvalidAction):
+		writeErr(w, http.StatusConflict, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// actor names who makes a request: "user" for a person, "owner" for the
+// owner of a task during its turn, "agent" for a handler during its turn.
+// The CLI sends the token of the turn when an agent runs it.
+func (a *API) actor(r *http.Request) string {
+	role, _, ok := a.store.TurnActor(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+	switch {
+	case !ok:
+		return "user"
+	case role == engine.OwnerRole:
+		return engine.OwnerRole
+	default:
+		return "agent"
+	}
+}
+
+func (a *API) handleGetRoom(w http.ResponseWriter, r *http.Request) {
+	room, err := a.store.GetRoom(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, room)
+}
+
+func (a *API) handleListRoomEvents(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	events, err := a.store.ListRoomEvents(r.Context(), chi.URLParam(r, "id"), after)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+type roomMessageRequest struct {
+	Text string `json:"text"`
+}
+
+func (a *API) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
+	var req roomMessageRequest
+	if err := decode(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if err := a.engine.PostMessageBy(r.Context(), chi.URLParam(r, "id"), a.actor(r), strings.TrimSpace(req.Text)); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type roomResolveRequest struct {
+	Action  string `json:"action"`
+	Verdict string `json:"verdict"`
+}
+
+func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
+	var req roomResolveRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := a.engine.Resolve(r.Context(), chi.URLParam(r, "id"), req.Action, req.Verdict); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRoomStream is a long-lived SSE stream that tells a client when the
+// room of a task changed. The client then reads the room and the events
+// after the seq it has. Auth is by header or ?token=, as for the chat stream.
+func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r)
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	if _, err := a.issuer.Verify(token); err != nil {
+		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
+		return
+	}
+	taskID := chi.URLParam(r, "id")
+	if _, err := a.store.GetTask(r.Context(), taskID); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	sub, unsub := a.hub.Subscribe(roomTopic(taskID))
+	defer unsub()
+	ka := time.NewTicker(15 * time.Second)
+	defer ka.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-sub:
+			if !ok {
+				return
+			}
+			writeSSE(w, rc, "", ev.Event, ev.Data)
+		case <-ka.C:
+			if _, err := io.WriteString(w, ":keepalive\n\n"); err != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+	}
+}
+
+type deliverRequest struct {
+	Verdict string `json:"verdict"`
+	Body    string `json:"body"`
+}
+
+// handleDeliver accepts the delivery of a turn. The bearer token is the turn
+// token that the engine gave to the agent's process, not a user token: it
+// authorizes exactly one thing, the delivery of that turn.
+func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r)
+	if token == "" {
+		writeErr(w, http.StatusUnauthorized, "missing turn token")
+		return
+	}
+	var req deliverRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	taskID, err := a.engine.Deliver(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body)
+	if err != nil {
+		if errors.Is(err, engine.ErrNotFound) {
+			writeErr(w, http.StatusUnauthorized, "the turn token is not valid")
+			return
+		}
+		writeEngineErr(w, err)
+		return
+	}
+	a.linkPullRequests(r, taskID, req.Body)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+}

@@ -98,6 +98,27 @@ nano /opt/cotask/shared/.env       # set COTASK_JWT_SECRET
 openssl rand -hex 32               # generate one
 ```
 
+Files of tasks and the GitHub App need more variables in the same
+file. Without them the server keeps files on the disk of the VM
+(`COTASK_UPLOAD_DIR`, default: `uploads` beside the database) and refuses the
+events of GitHub.
+
+```bash
+# Files of tasks in S3 (production has its own bucket)
+S3_BUCKET=<bucket>
+S3_PREFIX=cotask/
+AWS_ACCESS_KEY_ID=<key id>
+AWS_SECRET_ACCESS_KEY=<secret>
+AWS_DEFAULT_REGION=<region>
+
+# The GitHub App of this server (see "Connect GitHub" in docs/process.md).
+# Webhook URL https://cotask.gumpw.com/api/github/webhook,
+# setup URL https://cotask.gumpw.com/api/github/setup.
+COTASK_GITHUB_APP_SLUG=<the name in https://github.com/apps/<name>>
+COTASK_GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32, the webhook secret of the App>
+COTASK_APP_URL=https://cotask.gumpw.com
+```
+
 ### 5. Point DNS at the VM
 
 Add an A record for `cotask.gumpw.com` → the VM's IP. Caddy requests a

@@ -4,6 +4,14 @@ A Linear-style task manager — **Web + iOS + CLI** on one Go + SQLite backend.
 Tasks with rich status/priority/labels, projects, list & board (kanban) views
 with filtering, and single-user JWT auth.
 
+Each task of a project has a **room**: the one place where a person and
+coding agents (claude, codex, ...) work on it. A project says, with one line
+for each state, which agent works on a task in that state and which skill it
+follows. An **owner** agent stands between the person and those agents: it
+makes a request clear, answers questions, accepts the work, and takes over
+when something fails. The room shows what happened, the files and the pull
+requests of the task. See [`docs/process.md`](docs/process.md).
+
 > Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
 > architecture. Theme: Linear-primary (dark, compact, purple accent) with
 > Anthropic warm accents.
@@ -18,7 +26,10 @@ cotask/  (pnpm + turbo monorepo)
 │   ├── internal/
 │   │   ├── models/         domain types (the API contract source of truth)
 │   │   ├── db/             SQLite connection + embedded migrations (modernc, no CGO)
-│   │   ├── store/          repository layer (users, projects, tasks, labels)
+│   │   ├── workflow/       workflow definitions: YAML import, validation, expressions, templates
+│   │   ├── engine/         runs workflows on tasks; no SQL, one port to the store
+│   │   ├── store/          repository layer (users, projects, tasks, labels, states, workflows, rooms)
+│   │   ├── daemon/         local agent daemon: runs agent turns, shell steps and git worktrees
 │   │   ├── auth/           bcrypt + JWT (HS256)
 │   │   ├── httpapi/        chi router, middleware, JSON handlers
 │   │   ├── config/         env-based config
@@ -46,15 +57,39 @@ mirror it.
 ## Data model
 
 - **Task**: `identifier` (e.g. `ENG-12`), title, description, `status`
-  (backlog · todo · in_progress · done · canceled), `priority` (0–4:
+  (backlog · todo · in_progress · done · canceled — the category of its
+  state), `stateId` (the state in its project), `roomStatus`
+  (idle · working · needs_input · error · done), `priority` (0–4:
   none/low/medium/high/urgent), project, assignee, labels, estimate, due date,
   `position` (fractional ordering for the board), timestamps, `completedAt`.
 - **Project**: `key` (e.g. `ENG`), name, color, status (active/archived),
   per-project task counter that drives task identifiers.
+- **State**: each project owns an ordered list of states; each state has one
+  of the five status values as its category, and one line of the state
+  table: handler (nobody, an agent, the owner), skill, next state, back state.
+- **Skill**: instructions in Markdown that a handler or the owner follows.
+- **Owner**: the agent of a project that is responsible for its tasks.
+- **Attachment**: a file of a task, on the local disk or in S3.
+- **Pull request**: a pull request of a task, kept current by the GitHub App of the server.
+- **Workflow**: a versioned step tree that triggers on states, for a project
+  that needs more than the state table.
+- **Room**: the timeline of one task — messages, deliveries, state changes —
+  and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.
 - **User**: single-user bootstrap (first registration claims the instance).
 
 ## Running it
+
+For local development, one script starts the server, the web app and the
+agent daemon in the background, and one script stops them:
+
+```bash
+scripts/start.sh    # server on :8080, web on :5173; logs in .cotask/run/
+scripts/stop.sh
+```
+
+`API_PORT`, `WEB_PORT` and `COTASK_DB` change the ports and the database;
+`NO_DAEMON=1` skips the daemon. The steps below start each part by hand.
 
 ### 1. Backend
 
@@ -88,6 +123,10 @@ export COTASK_API=http://localhost:8080/api
 ./bin/cotask task list --project ENG --status in_progress
 ./bin/cotask task create "Fix the build" --project ENG --priority high
 ./bin/cotask task done ENG-12
+./bin/cotask task move ENG-12 "In Review"     # a state of the task's project
+./bin/cotask room ENG-12                      # status and timeline of the room
+./bin/cotask room say ENG-12 "Use the same date format as the list."
+./bin/cotask room resolve ENG-12 retry        # retry | accept | skip | restart | cancel
 ```
 
 Config is stored at `~/.config/cotask/config.json`.
@@ -119,12 +158,48 @@ GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
 GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
 POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
 GET    /labels                 POST /labels      DELETE /labels/{id}
+
+GET    /agents?includeArchived=   POST /agents   GET /agents/{id}   PATCH /agents/{id}
+POST   /agents/{id}/archive    POST /agents/{id}/restore   POST /agents/{id}/cancel-jobs
+GET    /agents/{id}/env        PUT /agents/{id}/env   (the only place that returns env values)
+GET    /agents/{id}/jobs       GET /agents/{id}/usage?days=   GET /runtimes
+GET    /projects/{id}/states   POST /projects/{id}/states
+GET    /states                 PATCH /states/{id}   DELETE /states/{id}
+GET    /workflows              POST /workflows      POST /workflows/validate
+GET    /workflows/{id}         POST /workflows/{id} (new version)   DELETE /workflows/{id}
+GET    /projects/{id}/workflows
+POST   /projects/{id}/workflows/{wid}                (enable, bind roles, set inputs)
+DELETE /projects/{id}/workflows/{wid}
+POST   /projects/{id}/workflows/install-templates
+POST   /projects/{id}/table/install                  (the standard state table)
+GET    /skills                 POST /skills   GET /skills/{id}   PATCH /skills/{id}   DELETE /skills/{id}
+GET    /projects/{id}/repos    POST /projects/{id}/repos
+GET    /tasks/{id}/room        GET /tasks/{id}/room/events?after=
+POST   /tasks/{id}/room/messages   POST /tasks/{id}/room/resolve
+GET    /tasks/{id}/room/stream (SSE)
+GET    /tasks/{id}/attachments POST /tasks/{id}/attachments (multipart, field "file")
+GET    /attachments/{id}/content?token=   DELETE /attachments/{id}
+GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull-requests/{id}
+POST   /github/webhook         (events of the GitHub App, signed with COTASK_GITHUB_WEBHOOK_SECRET)
+GET    /github                 -> { appSlug, installUrl, webhook, installations }
+GET    /github/setup           (the setup URL of the GitHub App; redirects to Settings)
+POST   /deliver                (bearer = the turn token of an agent turn)
 ```
+
+## Design docs
+
+- [`docs/process.md`](docs/process.md) — how a project works: the state table, the owner, skills, files and pull requests.
+- [`docs/workflows.md`](docs/workflows.md) — the step tree format of the workflow library, for a project that needs more than the state table.
+- [`docs/testing.md`](docs/testing.md) — the test levels, the scripted agent, and the runs with real agents.
+- [`docs/glossary.md`](docs/glossary.md) — the terms of the domain: task, state, room, workflow, run, job.
+- [`docs/adrs/`](docs/adrs/) — the decisions behind the room and the workflow engine.
 
 ## Tests
 
 ```bash
-cd server && go test ./...     # store + httpapi integration tests
+cd server && go test ./...     # workflow, engine, and httpapi integration tests
+cd server && go test -tags e2e ./e2e/ -timeout 15m   # real binaries, git worktrees, a scripted agent
+pnpm --filter @cotask/web e2e  # the web app in Chromium against the same installation
 pnpm --filter @cotask/web typecheck && pnpm --filter @cotask/web build
 cd apps/ios && xcodebuild -scheme Cotask -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```

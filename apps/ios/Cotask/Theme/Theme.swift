@@ -55,6 +55,17 @@ enum Theme {
         }
     }
 
+    // Room status colors, as in the web app.
+    static func roomStatus(_ s: RoomStatus) -> Color {
+        switch s {
+        case .idle: return Color(hex: "#8A8F98")
+        case .working: return accent
+        case .needsInput: return warmAccent
+        case .error: return Color(hex: "#E5675A")
+        case .done: return Color(hex: "#5E9E6E")
+        }
+    }
+
     // Priority colors
     static func priority(_ p: Priority) -> Color {
         switch p {

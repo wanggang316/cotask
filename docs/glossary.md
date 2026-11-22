@@ -1,0 +1,151 @@
+# cotask
+
+cotask manages tasks and moves each task to its result with coding agents. A task has one room. A workflow engine drives the work in the room from the state of the task.
+
+## Language
+
+### Tasks and states
+
+**Task**:
+One item of work in a project, identified by a key such as `ENG-12`. The web UI shows it with the label "Issue".
+_Avoid_: ticket, work item
+
+**Project**:
+A group of tasks that share a key prefix, a set of states and a set of enabled workflows.
+_Avoid_: repo, workspace
+
+**State**:
+A named position of a task in its project, such as `In Review`. Each project defines its own states.
+_Avoid_: status, stage, column
+
+**State Category**:
+One of five fixed groups that each state belongs to: backlog, todo, in_progress, done, canceled. The `status` field of a task carries it.
+_Avoid_: state type, status
+
+**Gate**:
+A state that no enabled workflow triggers on. A task in a gate waits until a person moves it.
+_Avoid_: approval step, manual stage
+
+### Room
+
+**Room**:
+The single place that shows the full history of one task: messages, deliveries, state changes and the turns of each role. A task has exactly one room.
+_Avoid_: chat, thread, session
+
+**Room Status**:
+A value derived from the run and its jobs that tells a person if the room needs them: idle, working, needs input, error, done.
+_Avoid_: task status, run status
+
+**Attention**:
+The condition of a run that cannot continue without a person. The room status is then "needs input".
+_Avoid_: blocked, stalled
+
+### Workflows
+
+**Workflow**:
+A declaration that says in which states it applies and which steps it runs. A project enables workflows; a workflow does not belong to one project.
+_Avoid_: pipeline, playbook
+
+**Workflow Version**:
+An immutable snapshot of a workflow. A run uses the version that was current when the run started.
+_Avoid_: revision, draft
+
+**Trigger**:
+The part of a workflow that binds it to states. At most one enabled workflow triggers on a state of a project.
+_Avoid_: hook, event handler
+
+**Step**:
+One node in the step tree of a workflow version. Each step has a stable id and one kind, such as `launch`, `message`, `run`, `wait` or `while`.
+_Avoid_: stage, phase, action
+
+**Role**:
+A named agent participant in a workflow, such as `implementer` or `reviewer`. A project binds each role to an agent.
+_Avoid_: seat, worker
+
+### Execution
+
+**Engine**:
+The part of the server that starts runs, moves cursors and checks deliveries. It contains no workflow and no state name.
+_Avoid_: dispatcher, scheduler, orchestrator
+
+**Run**:
+One execution of a workflow version on one task. A task has at most one active run.
+_Avoid_: execution, session, AgentTask
+
+**Cursor**:
+A pointer to the step where one branch of a run waits. A run holds a set of cursors.
+_Avoid_: position, pointer path
+
+**Turn**:
+One invocation of an agent for a role. A turn starts or continues the agent session of that role.
+_Avoid_: attempt, iteration, AgentTask
+
+**Job**:
+One unit of work that the engine queues and a daemon claims. Its kind is turn, exec or workspace.
+_Avoid_: AgentTask, work item
+
+**Delivery**:
+A named result that a role submits during a turn. It is the only signal that completes a step that expects it.
+_Avoid_: handoff, output, report
+
+**Verdict**:
+A value from a fixed list that a delivery carries, such as `done` or `blocked`. Workflows branch on it.
+_Avoid_: outcome, result status
+
+**Task Context**:
+The long-lived state of one task on the engine side: its workspace, the agent session of each role and its accepted deliveries. It lives across runs.
+_Avoid_: ledger entry, run record
+
+**Workspace**:
+The git worktree and branch that belong to one task context. It is on the machine of one daemon.
+_Avoid_: sandbox, checkout
+
+### State table and owner
+
+**State Table**:
+The configuration of a project: one line for each state, with a handler, a skill, a next state and a back state. The engine compiles it into workflows.
+_Avoid_: pipeline, process
+
+**Handler**:
+The party that works on a task while it is in a state: nobody, an agent, or the owner.
+_Avoid_: assignee, role
+
+**Skill**:
+Instructions in Markdown that a handler or the owner follows. Stored in cotask and edited there.
+_Avoid_: prompt, template
+
+**Next State / Back State**:
+Where a task goes when its handler delivers the verdict `done` / `changes`.
+
+**Owner**:
+The agent that is responsible for a task. It connects the person and the handlers: it clarifies, answers, accepts, and takes over when a run asks for attention.
+_Avoid_: dispatcher, manager, lead
+
+**Wake**:
+An event that starts a turn of the owner: a message of a person, entry into an owner state, an attention, a finished sub-task, a pull request event.
+
+**Sub-task**:
+A task with a parent task.
+
+**GitHub App**:
+The identity of one cotask server on GitHub. GitHub sends the events of the repositories where it is installed to the server.
+
+**Installation**:
+The GitHub App on one account of GitHub, with the repositories that the person selected.
+
+**Attachment**:
+A file that belongs to a task.
+
+### Agents
+
+**Agent**:
+A configured persona bound to a runtime: instructions, model and limits.
+_Avoid_: bot, model
+
+**Runtime**:
+One agent CLI on one machine, such as claude on a laptop. A daemon registers its runtimes.
+_Avoid_: backend, provider
+
+**Daemon**:
+The process on a machine that registers runtimes, claims jobs and executes them. It makes no workflow decision.
+_Avoid_: runner, agent

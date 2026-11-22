@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -40,6 +41,10 @@ func main() {
 	defer database.Close()
 
 	st := store.New(database)
+	if err := st.EnsureBuiltinSkills(context.Background()); err != nil {
+		slog.Error("add the built-in skills", "err", err)
+		os.Exit(1)
+	}
 	issuer := auth.NewIssuer(cfg.JWTSecret)
 	api := httpapi.New(st, issuer, cfg)
 
@@ -49,8 +54,18 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// The engine reacts to requests. The sweep covers what no request
+	// triggers: timeouts and wait steps.
+	sweepCtx, stopSweep := context.WithCancel(context.Background())
+	defer stopSweep()
+	go api.RunSweeper(sweepCtx, 30*time.Second)
+
+	streams, endStreams := context.WithCancel(context.Background())
+	defer endStreams()
+	srv.BaseContext = func(net.Listener) context.Context { return streams }
+
 	go func() {
-		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath)
+		slog.Info("cotask server listening", "addr", cfg.Addr, "db", cfg.DBPath, "files", api.StorageName())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server error", "err", err)
 			os.Exit(1)
@@ -62,6 +77,9 @@ func main() {
 	<-stop
 
 	slog.Info("shutting down")
+	// Event streams stay open for hours. They end with the base context;
+	// without this, the shutdown waits for them until its time limit.
+	endStreams()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

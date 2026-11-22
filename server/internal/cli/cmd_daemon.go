@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -53,10 +55,7 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 	if err != nil {
 		return err
 	}
-	host, _ := os.Hostname()
-	if host == "" {
-		host = "unknown"
-	}
+	host := deviceName()
 	logger := log.New(os.Stdout, "", log.LstdFlags)
 	return daemon.Run(cmd.Context(), daemon.Options{
 		APIURL:     st.client.BaseURL,
@@ -66,6 +65,28 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 		CLIVersion: cmd.Root().Version,
 		Log:        logger,
 	})
+}
+
+// deviceName is the name of this machine in the list of runtimes.
+// COTASK_DEVICE_NAME sets it. On macOS the default is the computer name from
+// the system settings, because the host name there follows the network: a
+// reverse DNS answer can make it "bogon".
+func deviceName() string {
+	if name := strings.TrimSpace(os.Getenv("COTASK_DEVICE_NAME")); name != "" {
+		return name
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
+			if name := strings.TrimSpace(string(out)); name != "" {
+				return name
+			}
+		}
+	}
+	host, _ := os.Hostname()
+	if host = strings.TrimSuffix(host, ".local"); host == "" {
+		return "unknown"
+	}
+	return host
 }
 
 func startDaemonDetached(cmd *cobra.Command, st *appState) error {
@@ -89,6 +110,7 @@ func startDaemonDetached(cmd *cobra.Command, st *appState) error {
 		return fmt.Errorf("open log %s: %w", logPath, err)
 	}
 	defer logFile.Close()
+	logStart, _ := logFile.Seek(0, io.SeekEnd)
 
 	var args []string
 	if st.apiFlag != "" {
@@ -105,24 +127,46 @@ func startDaemonDetached(cmd *cobra.Command, st *appState) error {
 		return fmt.Errorf("start daemon: %w", err)
 	}
 	pid := child.Process.Pid
-	_ = child.Process.Release()
+	exited := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(exited)
+	}()
 
 	if err := os.WriteFile(filepath.Join(home, "daemon.pid"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: write pid file: %v\n", err)
 	}
 
+	// The health endpoint answers before the daemon registers with the
+	// server. The daemon is ready only when it reports its id.
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-exited:
+			cleanupPidFile()
+			return fmt.Errorf("the daemon stopped: %s", lastLogLine(logPath, logStart))
+		case <-time.After(300 * time.Millisecond):
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		info, err := daemon.QueryHealth(ctx)
 		cancel()
-		if err == nil {
+		if err == nil && info.DaemonID != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), "daemon started (pid %d, id %s)\n", info.PID, info.DaemonID)
 			return nil
 		}
 	}
 	return fmt.Errorf("daemon did not become healthy within 30s; see %s", logPath)
+}
+
+// lastLogLine returns the last line that the daemon wrote to its log after
+// the offset. It tells the user why the daemon stopped.
+func lastLogLine(path string, offset int64) string {
+	data, err := os.ReadFile(path)
+	if err != nil || int64(len(data)) <= offset {
+		return "see " + path
+	}
+	lines := strings.Split(strings.TrimSpace(string(data[offset:])), "\n")
+	return strings.TrimPrefix(lines[len(lines)-1], "error: ")
 }
 
 func newDaemonStatusCmd(_ *appState) *cobra.Command {
@@ -178,11 +222,16 @@ func newDaemonStopCmd(_ *appState) *cobra.Command {
 
 // cotaskHome returns the ~/.cotask directory, creating it if needed.
 func cotaskHome() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	// COTASK_HOME moves the daemon's files (id, pid, log), so that a second
+	// daemon does not share them with the usual one.
+	dir := os.Getenv("COTASK_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".cotask")
 	}
-	dir := filepath.Join(home, ".cotask")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

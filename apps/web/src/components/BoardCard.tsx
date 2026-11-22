@@ -1,9 +1,12 @@
+import { useEffect, useRef } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Project, Task, User } from "@cotask/core";
 import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
 import { Avatar } from "./Avatar";
+import { RoomStatus } from "./RoomStatus";
+import { PullRequestChip } from "./PullRequestChip";
 import { cn } from "@/lib/cn";
 
 interface BoardCardProps {
@@ -11,6 +14,8 @@ interface BoardCardProps {
   project?: Project;
   assignee?: User;
   onClick: () => void;
+  /** The room of this task is open. */
+  selected?: boolean;
   /** Render as a static (non-sortable) overlay clone. */
   overlay?: boolean;
 }
@@ -20,6 +25,7 @@ export function BoardCard({
   project,
   assignee,
   onClick,
+  selected,
   overlay,
 }: BoardCardProps) {
   const sortable = useSortable({
@@ -37,9 +43,23 @@ export function BoardCard({
 
   const dimmed = task.status === "done" || task.status === "canceled";
 
+  // The room panel takes space from the board. Keep the card whose room is
+  // open in view.
+  const el = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!selected) return;
+    const id = requestAnimationFrame(() =>
+      el.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [selected]);
+
   return (
     <div
-      ref={overlay ? undefined : sortable.setNodeRef}
+      ref={(node) => {
+        el.current = node;
+        if (!overlay) sortable.setNodeRef(node);
+      }}
       style={style}
       {...(overlay ? {} : sortable.attributes)}
       {...(overlay ? {} : sortable.listeners)}
@@ -51,15 +71,21 @@ export function BoardCard({
         !overlay &&
           "animate-fade hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--color-accent)_50%,transparent)] hover:shadow-[var(--shadow-md)]",
         sortable.isDragging && "opacity-40",
+        selected &&
+          "border-[var(--color-accent)] shadow-[0_0_0_1px_var(--color-accent),var(--shadow-sm)]",
         overlay &&
           "rotate-[1.5deg] shadow-[var(--shadow-lg)] ring-1 ring-[color-mix(in_srgb,var(--color-accent)_45%,transparent)]",
       )}
     >
-      <div className="mb-1.5 flex items-center justify-between">
+      <div className="mb-1.5 flex items-center gap-2">
         <span className="font-mono text-[11px] tracking-tight text-[var(--color-faint)]">
           {task.identifier}
         </span>
-        <PriorityIcon priority={task.priority} size={14} />
+        {task.projectId && (
+          <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
+        )}
+        {task.pullRequests[0] && <PullRequestChip pr={task.pullRequests[0]} />}
+        <PriorityIcon priority={task.priority} size={14} className="ml-auto" />
       </div>
       <div
         className={cn(

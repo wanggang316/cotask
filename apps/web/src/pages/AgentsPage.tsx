@@ -1,6 +1,9 @@
-import { Bot, Cpu, Plug, Server, Terminal } from "lucide-react";
+import { useState } from "react";
+import { Bot, Cpu, KeyRound, Layers, Plug, Plus, Server, Terminal } from "lucide-react";
 import type { Agent, Runtime } from "@cotask/core";
-import { useAgents, useRuntimes } from "@/hooks/queries";
+import { useAllAgents, useRuntimes } from "@/hooks/queries";
+import { AgentModal } from "@/components/agents/AgentModal";
+import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -94,10 +97,33 @@ function RuntimeRow({ runtime }: { runtime: Runtime }) {
   );
 }
 
-function AgentCard({ agent }: { agent: Agent }) {
+/** What the agent does now, in words. */
+function agentStatusText(agent: Agent): string {
+  switch (agent.status) {
+    case "archived":
+      return "archived";
+    case "offline":
+      return "offline";
+    case "working":
+      return agent.queuedTasks > 0
+        ? `working, ${agent.queuedTasks} queued`
+        : `working on ${agent.runningTasks}`;
+    default:
+      return agent.queuedTasks > 0 ? `${agent.queuedTasks} queued` : "idle";
+  }
+}
+
+function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: () => void }) {
   const online = agent.runtimeStatus === "online";
+  const archived = agent.status === "archived";
   return (
-    <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] p-4">
+    <button
+      onClick={onOpen}
+      className={cn(
+        "panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] p-4 text-left transition-[border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--color-accent)_50%,transparent)] focus-ring",
+        archived && "opacity-60",
+      )}
+    >
       <div className="flex items-start gap-3">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
           <Bot size={16} />
@@ -107,7 +133,17 @@ function AgentCard({ agent }: { agent: Agent }) {
             <span className="truncate text-[13.5px] font-semibold text-[var(--color-fg-strong)]">
               {agent.name}
             </span>
-            <StatusDot online={online} />
+            {!archived && <StatusDot online={online} />}
+            <span
+              className={cn(
+                "ml-auto shrink-0 text-[11.5px]",
+                agent.status === "working"
+                  ? "text-[var(--color-accent)]"
+                  : "text-[var(--color-faint)]",
+              )}
+            >
+              {agentStatusText(agent)}
+            </span>
           </div>
           {agent.description && (
             <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
@@ -118,6 +154,11 @@ function AgentCard({ agent }: { agent: Agent }) {
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
               <Cpu size={11} /> {agent.provider}
             </span>
+            {agent.runtimeName && (
+              <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]">
+                {agent.runtimeName}
+              </span>
+            )}
             {agent.model && (
               <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px font-mono text-[10.5px] text-[var(--color-faint)]">
                 {agent.model}
@@ -128,32 +169,60 @@ function AgentCard({ agent }: { agent: Agent }) {
                 thinking: {agent.thinkingLevel}
               </span>
             )}
+            {agent.maxConcurrentTasks > 1 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]">
+                <Layers size={11} /> {agent.maxConcurrentTasks} at a time
+              </span>
+            )}
+            {agent.envKeys.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]">
+                <KeyRound size={11} /> {agent.envKeys.length} variable{agent.envKeys.length > 1 ? "s" : ""}
+              </span>
+            )}
           </div>
         </div>
       </div>
-    </div>
+    </button>
   );
 }
 
 export function AgentsPage() {
   const runtimes = useRuntimes();
-  const agents = useAgents();
+  const agents = useAllAgents();
+  // undefined: closed. null: create. An id: edit that agent.
+  const [editing, setEditing] = useState<string | null | undefined>(undefined);
+  const [showArchived, setShowArchived] = useState(false);
 
   const runtimeList = runtimes.data ?? [];
-  const agentList = agents.data ?? [];
+  const everyAgent = agents.data ?? [];
+  const agentList = everyAgent.filter((a) => !a.archivedAt);
+  const archivedList = everyAgent.filter((a) => a.archivedAt);
+  const editingAgent = editing ? (everyAgent.find((a) => a.id === editing) ?? null) : null;
   const loading = runtimes.isLoading || agents.isLoading;
   const hasAnything = runtimeList.length > 0 || agentList.length > 0;
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-6 py-8">
-        <header className="mb-6">
-          <h1 className="font-display text-[22px] font-medium tracking-tight text-[var(--color-fg-strong)]">
-            Agents
-          </h1>
-          <p className="mt-1 text-[13px] text-[var(--color-muted)]">
-            Coding agents exposed by the local daemons connected to your workspace.
-          </p>
+        <header className="mb-6 flex items-start justify-between gap-4">
+          <div>
+            <h1 className="font-display text-[22px] font-medium tracking-tight text-[var(--color-fg-strong)]">
+              Agents
+            </h1>
+            <p className="mt-1 text-[13px] text-[var(--color-muted)]">
+              Coding agents exposed by the local daemons connected to your workspace.
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={runtimeList.length === 0}
+            title={runtimeList.length === 0 ? "Connect a runtime first" : undefined}
+            onClick={() => setEditing(null)}
+          >
+            <Plus size={14} />
+            New agent
+          </Button>
         </header>
 
         {loading ? (
@@ -185,9 +254,28 @@ export function AgentsPage() {
                 </h2>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {agentList.map((a) => (
-                    <AgentCard key={a.id} agent={a} />
+                    <AgentCard key={a.id} agent={a} onOpen={() => setEditing(a.id)} />
                   ))}
                 </div>
+              </section>
+            )}
+
+            {archivedList.length > 0 && (
+              <section>
+                <button
+                  onClick={() => setShowArchived((v) => !v)}
+                  aria-expanded={showArchived}
+                  className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)] transition-colors hover:text-[var(--color-muted)] focus-ring"
+                >
+                  {showArchived ? "Hide" : "Show"} archived agents ({archivedList.length})
+                </button>
+                {showArchived && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {archivedList.map((a) => (
+                      <AgentCard key={a.id} agent={a} onOpen={() => setEditing(a.id)} />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
@@ -209,6 +297,12 @@ export function AgentsPage() {
           </div>
         )}
       </div>
+      <AgentModal
+        open={editing !== undefined}
+        onClose={() => setEditing(undefined)}
+        agent={editingAgent}
+        runtimes={runtimeList}
+      />
     </div>
   );
 }

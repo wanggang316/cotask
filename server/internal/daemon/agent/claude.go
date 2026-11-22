@@ -28,7 +28,10 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		"--permission-mode", "bypassPermissions",
 	}
 	if opts.Model != "" {
-		args = append(args, "-m", opts.Model)
+		args = append(args, "--model", opts.Model)
+	}
+	if opts.ThinkingLevel != "" {
+		args = append(args, "--effort", opts.ThinkingLevel)
 	}
 	if opts.PriorSessionID != "" {
 		args = append(args, "--resume", opts.PriorSessionID)
@@ -42,6 +45,10 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	if opts.WorkDir != "" {
 		cmd.Dir = opts.WorkDir
 	}
+	if opts.Env != nil {
+		cmd.Env = opts.Env
+	}
+	Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -145,7 +152,7 @@ scanLoop:
 
 	// We have what we need; stop the process and reap it.
 	_ = stdin.Close()
-	_ = cmd.Process.Kill()
+	_ = KillGroup(cmd)
 	_ = cmd.Wait()
 
 	if !haveResult {
@@ -155,7 +162,7 @@ scanLoop:
 		default:
 			result = Result{
 				Status:    "failed",
-				Error:     firstNonEmpty(strings.TrimSpace(stderr.String()), "claude exited without a result"),
+				Error:     FailureReason(stderr.String(), "claude exited without a result"),
 				SessionID: result.SessionID,
 			}
 		}

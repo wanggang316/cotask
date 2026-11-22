@@ -32,9 +32,51 @@ type Agent struct {
 	MaxConcurrentTasks int       `json:"maxConcurrentTasks"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
+	// ArchivedAt is set for an agent that no longer takes work. Its jobs and
+	// its configuration stay.
+	ArchivedAt *time.Time `json:"archivedAt"`
+	// EnvKeys are the names of the agent's environment variables. The values
+	// are only on the env endpoint.
+	EnvKeys []string `json:"envKeys"`
 	// Joined from the runtime for convenience.
 	Provider      string `json:"provider"`
 	RuntimeStatus string `json:"runtimeStatus"` // online | offline
+	RuntimeName   string `json:"runtimeName"`
+	DaemonID      string `json:"daemonId"`
+	// Derived from the job queue.
+	Status       string `json:"status"` // archived | offline | working | idle
+	RunningTasks int    `json:"runningTasks"`
+	QueuedTasks  int    `json:"queuedTasks"`
+}
+
+// AgentJob is one job of an agent, for its activity list.
+type AgentJob struct {
+	ID             string     `json:"id"`
+	Kind           string     `json:"kind"`
+	Status         string     `json:"status"`
+	Role           string     `json:"role"`
+	TaskID         *string    `json:"taskId"`         // the task whose room it belongs to
+	TaskIdentifier string     `json:"taskIdentifier"` // e.g. ENG-12
+	TaskTitle      string     `json:"taskTitle"`
+	ChatSessionID  *string    `json:"chatSessionId"`
+	FailureReason  string     `json:"failureReason"`
+	InputTokens    int        `json:"inputTokens"`
+	OutputTokens   int        `json:"outputTokens"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	StartedAt      *time.Time `json:"startedAt"`
+	CompletedAt    *time.Time `json:"completedAt"`
+}
+
+// AgentUsage sums the work of an agent over a period.
+type AgentUsage struct {
+	Days             int `json:"days"`
+	Turns            int `json:"turns"`
+	Completed        int `json:"completed"`
+	Failed           int `json:"failed"`
+	InputTokens      int `json:"inputTokens"`
+	OutputTokens     int `json:"outputTokens"`
+	CacheReadTokens  int `json:"cacheReadTokens"`
+	CacheWriteTokens int `json:"cacheWriteTokens"`
 }
 
 // AgentTask is a unit of work for an agent runtime (one chat turn).
@@ -123,6 +165,24 @@ type ClaimedTask struct {
 	CustomArgs     []string `json:"customArgs"`
 	PriorSessionID string   `json:"priorSessionId"`
 	WorkDir        string   `json:"workDir"`
+
+	// Kind is turn (default), exec or workspace. A job of a run carries the
+	// environment for its process; exec adds a script, workspace an operation.
+	Kind      string            `json:"kind"`
+	Env       map[string]string `json:"env,omitempty"`
+	Script    string            `json:"script,omitempty"`
+	Workspace *WorkspaceOp      `json:"workspace,omitempty"`
+}
+
+// WorkspaceOp asks the daemon to prepare or remove the working directory of
+// a task.
+type WorkspaceOp struct {
+	Op     string `json:"op"` // provision | cleanup
+	Root   string `json:"root,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
 
 // TaskMessageBatch is a flush of streamed timeline entries.

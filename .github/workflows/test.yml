@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - name: Unit and integration tests
+        working-directory: server
+        run: go vet -tags e2e ./... && go test ./...
+      - name: End-to-end tests with a scripted agent
+        working-directory: server
+        run: go test -tags e2e ./e2e/ -timeout 15m
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cotask/web typecheck
+      - run: pnpm --filter @cotask/web build
+      - run: pnpm --filter @cotask/web exec playwright install --with-deps chromium
+      - name: End-to-end tests of the web app
+        run: pnpm --filter @cotask/web e2e

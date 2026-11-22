@@ -336,6 +336,21 @@ struct TaskRow: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
+                    // A task of a project has a room; show its state and
+                    // whether the room needs the person.
+                    if task.projectId != nil {
+                        if !task.state.isEmpty {
+                            Text("· \(task.state)")
+                                .font(.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Text(task.roomStatus.title)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.roomStatus(task.roomStatus))
+                            .accessibilityLabel("Room: \(task.roomStatus.title)")
+                    }
                 }
 
                 Text(task.title)

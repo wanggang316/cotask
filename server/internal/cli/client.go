@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,11 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	req.Header.Set("Accept", "application/json")
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	// A command that an agent runs during a turn is an action of that agent,
+	// not of the person whose login the CLI uses.
+	if turn := os.Getenv("COTASK_TURN_TOKEN"); turn != "" {
+		req.Header.Set("X-Cotask-Turn-Token", turn)
 	}
 
 	resp, err := c.HTTP.Do(req)
@@ -268,6 +274,8 @@ type TaskInput struct {
 	Status      string   `json:"status,omitempty"`
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId,omitempty"`
+	ParentID    *string  `json:"parentId,omitempty"`
+	StateID     *string  `json:"stateId,omitempty"`
 	AssigneeID  *string  `json:"assigneeId,omitempty"`
 	Estimate    *int     `json:"estimate,omitempty"`
 	DueDate     *string  `json:"dueDate,omitempty"`

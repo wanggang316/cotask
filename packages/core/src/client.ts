@@ -1,6 +1,10 @@
 import { z } from "zod";
 import {
+  agentEnvSchema,
+  agentJobSchema,
   agentSchema,
+  agentUsageSchema,
+  attachmentSchema,
   authResponseSchema,
   authStatusSchema,
   chatMessageSchema,
@@ -8,14 +12,27 @@ import {
   labelSchema,
   larkBindingSchema,
   pendingTaskSchema,
+  pullRequestSchema,
+  projectRepoSchema,
   projectSchema,
+  projectStateSchema,
+  projectWorkflowSchema,
+  roomEventSchema,
+  roomSchema,
   runtimeSchema,
   sendChatMessageResponseSchema,
   settingsSchema,
+  skillSchema,
+  githubConnectionSchema,
   taskMessageSchema,
   taskSchema,
   userSchema,
+  workflowSchema,
+  workflowValidationSchema,
   type Agent,
+  type AgentJob,
+  type AgentUsage,
+  type Attachment,
   type AuthResponse,
   type AuthStatus,
   type ChatMessage,
@@ -25,14 +42,26 @@ import {
   type PendingTask,
   type Priority,
   type Project,
+  type ProjectRepo,
+  type ProjectState,
+  type ProjectWorkflow,
+  type PullRequest,
+  type Room,
+  type RoomEvent,
+  type RoomResolveAction,
   type Runtime,
   type SendChatMessageResponse,
   type Settings,
+  type Skill,
+  type GitHubConnection,
   type Task,
   type TaskMessage,
   type TaskStatus,
   type Theme,
   type User,
+  type Workflow,
+  type WorkflowDefinition,
+  type WorkflowValidation,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -91,14 +120,21 @@ export interface UpdateProjectInput {
   color?: string;
   icon?: string;
   status?: "active" | "archived";
+  /** An empty string removes the owner. */
+  ownerAgentId?: string;
+  ownerMayMerge?: boolean;
 }
 
 export interface CreateTaskInput {
   title: string;
   description?: string;
   status?: TaskStatus;
+  /** A state of the project. It wins over status. */
+  stateId?: string;
   priority?: Priority;
   projectId?: string | null;
+  /** The parent task; the new task is a sub-task of it. */
+  parentId?: string | null;
   assigneeId?: string | null;
   estimate?: number | null;
   dueDate?: string | null;
@@ -109,6 +145,8 @@ export interface UpdateTaskInput {
   title?: string;
   description?: string;
   status?: TaskStatus;
+  /** A state of the task's project. It wins over status. */
+  stateId?: string;
   priority?: Priority;
   /** null clears the project. */
   projectId?: string | null;
@@ -131,6 +169,8 @@ export interface TaskFilter {
   projectId?: string;
   noProject?: boolean;
   assigneeId?: string;
+  /** Only the sub-tasks of this task. */
+  parentId?: string;
   /** Label IDs (ANY match). */
   label?: string[];
   search?: string;
@@ -138,6 +178,52 @@ export interface TaskFilter {
   sortDir?: SortDir;
   limit?: number;
   offset?: number;
+}
+
+/**
+ * The fields of a state that a person sets. Absent fields stay unchanged; an
+ * empty string clears a field of the state table line.
+ */
+export interface UpdateStateInput {
+  name?: string;
+  category?: TaskStatus;
+  position?: number;
+  handler?: string;
+  agentId?: string;
+  skillId?: string;
+  nextStateId?: string;
+  backStateId?: string;
+}
+
+export interface SkillInput {
+  name?: string;
+  description?: string;
+  content?: string;
+}
+
+/** A workflow as YAML with its prompt files, or as the canonical definition. */
+export interface SaveWorkflowInput {
+  slug?: string;
+  yaml?: string;
+  prompts?: Record<string, string>;
+  definition?: WorkflowDefinition;
+}
+
+export interface ProjectWorkflowInput {
+  roleAgents?: Record<string, string>;
+  inputs?: Record<string, unknown>;
+}
+
+/** The fields of an agent that a person sets. Absent fields stay unchanged. */
+export interface AgentInput {
+  name?: string;
+  description?: string;
+  instructions?: string;
+  runtimeId?: string;
+  model?: string;
+  thinkingLevel?: string;
+  customArgs?: string[];
+  maxConcurrentTasks?: number;
 }
 
 export interface CreateLabelInput {
@@ -185,7 +271,10 @@ export class ApiClient {
     if (token) headers["Authorization"] = `Bearer ${token}`;
 
     let payload: BodyInit | undefined;
-    if (body !== undefined) {
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      // The browser sets the content type with the boundary of the form.
+      payload = body;
+    } else if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       payload = JSON.stringify(body);
     }
@@ -267,6 +356,134 @@ export class ApiClient {
       this.request("PATCH", `/projects/${encodeURIComponent(id)}`, projectSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/projects/${encodeURIComponent(id)}`, null),
+
+    states: (id: string): Promise<ProjectState[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/states`, z.array(projectStateSchema)),
+    createState: (
+      id: string,
+      input: { name: string; category: TaskStatus; position?: number },
+    ): Promise<ProjectState> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/states`, projectStateSchema, input),
+
+    workflows: (id: string): Promise<ProjectWorkflow[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/workflows`, z.array(projectWorkflowSchema)),
+    /** Enables a workflow in the project, or updates its bindings. */
+    setWorkflow: (id: string, workflowId: string, input: ProjectWorkflowInput): Promise<ProjectWorkflow[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/workflows/${encodeURIComponent(workflowId)}`,
+        z.array(projectWorkflowSchema),
+        input,
+      ),
+    removeWorkflow: (id: string, workflowId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(id)}/workflows/${encodeURIComponent(workflowId)}`,
+        null,
+      ),
+    /** Adds the template workflows and their states to the project. */
+    installTemplates: (id: string, agentId?: string): Promise<ProjectWorkflow[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/workflows/install-templates`,
+        z.array(projectWorkflowSchema),
+        { agentId: agentId ?? "" },
+      ),
+
+    /** Installs the standard state table and makes the agent the owner. */
+    installTable: (id: string, agentId: string): Promise<ProjectState[]> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(id)}/table/install`,
+        z.array(projectStateSchema),
+        { agentId },
+      ),
+
+    repos: (id: string): Promise<ProjectRepo[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema)),
+    /** An empty root removes the repository of that daemon. */
+    setRepo: (
+      id: string,
+      input: { daemonId: string; root: string; baseBranch?: string },
+    ): Promise<ProjectRepo[]> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema), input),
+  };
+
+  // ---- states ----
+  readonly states = {
+    /** Every state of every project, for views that show more than one. */
+    list: (): Promise<ProjectState[]> =>
+      this.request("GET", "/states", z.array(projectStateSchema)),
+    update: (id: string, input: UpdateStateInput): Promise<ProjectState> =>
+      this.request("PATCH", `/states/${encodeURIComponent(id)}`, projectStateSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/states/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- GitHub ----
+  readonly github = {
+    get: (): Promise<GitHubConnection> =>
+      this.request("GET", "/github", githubConnectionSchema),
+  };
+
+  // ---- skills ----
+  readonly skills = {
+    list: (): Promise<Skill[]> =>
+      this.request("GET", "/skills", z.array(skillSchema)),
+    get: (id: string): Promise<Skill> =>
+      this.request("GET", `/skills/${encodeURIComponent(id)}`, skillSchema),
+    create: (input: SkillInput & { name: string }): Promise<Skill> =>
+      this.request("POST", "/skills", skillSchema, input),
+    update: (id: string, input: SkillInput): Promise<Skill> =>
+      this.request("PATCH", `/skills/${encodeURIComponent(id)}`, skillSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/skills/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- workflows ----
+  readonly workflows = {
+    list: (): Promise<Workflow[]> =>
+      this.request("GET", "/workflows", z.array(workflowSchema)),
+    get: (idOrSlug: string): Promise<Workflow> =>
+      this.request("GET", `/workflows/${encodeURIComponent(idOrSlug)}`, workflowSchema),
+    validate: (input: SaveWorkflowInput): Promise<WorkflowValidation> =>
+      this.request("POST", "/workflows/validate", workflowValidationSchema, input),
+    /** Creates a workflow. The server refuses an invalid definition with 422. */
+    create: (input: SaveWorkflowInput & { slug: string }): Promise<Workflow> =>
+      this.request("POST", "/workflows", workflowSchema, input),
+    /** Adds a version to a workflow when the definition changed. */
+    update: (id: string, input: SaveWorkflowInput): Promise<Workflow> =>
+      this.request("POST", `/workflows/${encodeURIComponent(id)}`, workflowSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/workflows/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- rooms ----
+  readonly rooms = {
+    get: (taskId: string): Promise<Room> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/room`, roomSchema),
+    events: (taskId: string, after = 0): Promise<RoomEvent[]> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/room/events?after=${after}`,
+        z.array(roomEventSchema),
+      ),
+    postMessage: (taskId: string, text: string): Promise<void> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/messages`, null, { text }),
+    resolve: (taskId: string, action: RoomResolveAction, verdict?: string): Promise<void> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/resolve`, null, {
+        action,
+        verdict: verdict ?? "",
+      }),
+    /** Absolute SSE URL that reports changes of a room (consumed via EventSource). */
+    streamUrl: (taskId: string, token: string | null): string => {
+      const u = new URL(
+        `${this.baseUrl}/tasks/${encodeURIComponent(taskId)}/room/stream`,
+        globalThis.location?.origin ?? "http://localhost",
+      );
+      if (token) u.searchParams.set("token", token);
+      return u.toString();
+    },
   };
 
   // ---- tasks ----
@@ -281,6 +498,40 @@ export class ApiClient {
       this.request("PATCH", `/tasks/${encodeURIComponent(id)}`, taskSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/tasks/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- files of a task ----
+  readonly attachments = {
+    list: (taskId: string): Promise<Attachment[]> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/attachments`, z.array(attachmentSchema)),
+    upload: (taskId: string, file: Blob, name?: string): Promise<Attachment> => {
+      const form = new FormData();
+      const fileName = name ?? (file instanceof File ? file.name : "file");
+      form.append("file", file, fileName);
+      return this.request("POST", `/tasks/${encodeURIComponent(taskId)}/attachments`, attachmentSchema, form);
+    },
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/attachments/${encodeURIComponent(id)}`, null),
+    /** Absolute URL of the content of a file, for an image, a video or a download. */
+    contentUrl: (id: string, token: string | null): string => {
+      const u = new URL(
+        `${this.baseUrl}/attachments/${encodeURIComponent(id)}/content`,
+        globalThis.location?.origin ?? "http://localhost",
+      );
+      if (token) u.searchParams.set("token", token);
+      return u.toString();
+    },
+  };
+
+  // ---- pull requests of a task ----
+  readonly pullRequests = {
+    list: (taskId: string): Promise<PullRequest[]> =>
+      this.request("GET", `/tasks/${encodeURIComponent(taskId)}/pull-requests`, z.array(pullRequestSchema)),
+    /** Links a pull request to the task by its URL. */
+    link: (taskId: string, url: string): Promise<PullRequest> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/pull-requests`, pullRequestSchema, { url }),
+    unlink: (id: string): Promise<void> =>
+      this.request("DELETE", `/pull-requests/${encodeURIComponent(id)}`, null),
   };
 
   // ---- labels ----
@@ -303,10 +554,35 @@ export class ApiClient {
 
   // ---- agents / runtimes ----
   readonly agents = {
-    list: (): Promise<Agent[]> =>
-      this.request("GET", "/agents", z.array(agentSchema)),
+    /** Archived agents are included only on request. */
+    list: (includeArchived = false): Promise<Agent[]> =>
+      this.request(
+        "GET",
+        `/agents${includeArchived ? "?includeArchived=true" : ""}`,
+        z.array(agentSchema),
+      ),
     get: (id: string): Promise<Agent> =>
       this.request("GET", `/agents/${encodeURIComponent(id)}`, agentSchema),
+    create: (input: AgentInput & { name: string; runtimeId: string }): Promise<Agent> =>
+      this.request("POST", "/agents", agentSchema, input),
+    update: (id: string, input: AgentInput): Promise<Agent> =>
+      this.request("PATCH", `/agents/${encodeURIComponent(id)}`, agentSchema, input),
+    /** Stops the agent from taking work and cancels its jobs. */
+    archive: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/archive`, agentSchema),
+    restore: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/restore`, agentSchema),
+    /** The only call that returns the values of the environment variables. */
+    getEnv: (id: string): Promise<Record<string, string>> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/env`, agentEnvSchema).then((r) => r.env),
+    setEnv: (id: string, env: Record<string, string>): Promise<Agent> =>
+      this.request("PUT", `/agents/${encodeURIComponent(id)}/env`, agentSchema, { env }),
+    jobs: (id: string, limit = 50): Promise<AgentJob[]> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/jobs?limit=${limit}`, z.array(agentJobSchema)),
+    cancelJobs: (id: string): Promise<Agent> =>
+      this.request("POST", `/agents/${encodeURIComponent(id)}/cancel-jobs`, agentSchema),
+    usage: (id: string, days = 30): Promise<AgentUsage> =>
+      this.request("GET", `/agents/${encodeURIComponent(id)}/usage?days=${days}`, agentUsageSchema),
   };
 
   readonly runtimes = {
@@ -377,6 +653,7 @@ export function buildTaskQuery(filter: TaskFilter): string {
   if (filter.projectId) params.set("projectId", filter.projectId);
   if (filter.noProject) params.set("noProject", "true");
   if (filter.assigneeId) params.set("assigneeId", filter.assigneeId);
+  if (filter.parentId) params.set("parentId", filter.parentId);
   if (filter.label?.length) params.set("label", filter.label.join(","));
   if (filter.search) params.set("search", filter.search);
   if (filter.sortBy) params.set("sortBy", filter.sortBy);

@@ -1,0 +1,486 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/gump/cotask/server/internal/workflow"
+)
+
+// ownerMaxTurns bounds the turns of the owner on one task.
+const ownerMaxTurns = 40
+
+// ownerMaxAttempts is how many times one owner turn can run without a reply.
+const ownerMaxAttempts = 2
+
+// ownerSkill is the slug of the skill that tells the owner how to work.
+const ownerSkill = "owner"
+
+// digestBody bounds the text of one event in the owner's prompt.
+const digestBody = 6000
+
+// wake is one reason to give the owner a turn.
+type wake struct {
+	text string
+	key  string // the problem, for the takeover limit; empty for other wakes
+}
+
+// owner gives the owner of the task its turn when an event of the room asks
+// for it. The owner is an agent of the project. It is not a step of a run: it
+// works beside the run, in its own directory.
+func (o *op) owner() error {
+	if o.task.ProjectID == "" || o.task.Category == "done" || o.task.Category == "canceled" {
+		return nil
+	}
+	set, err := o.tx.Settings(o.ctx, o.task.ProjectID)
+	if err != nil {
+		return err
+	}
+	if set.OwnerAgentID == "" {
+		return nil
+	}
+	var os *OwnerState
+	if o.tc != nil {
+		os = o.tc.Owner
+	}
+
+	retry := false
+	if os != nil && os.JobID != "" {
+		running, again, err := o.pollOwner(os)
+		if err != nil || running {
+			return err
+		}
+		retry = again
+	}
+	// The question of the owner is answered when the person acts.
+	if os != nil && os.Ask != nil && !strings.EqualFold(os.Ask.State, o.task.State) {
+		os.Ask = nil
+	}
+
+	var readSeq int64
+	if os != nil {
+		readSeq = os.ReadSeq
+	}
+	events, err := o.tx.EventsAfter(o.ctx, o.task.ID, readSeq)
+	if err != nil {
+		return err
+	}
+	if os == nil {
+		// The owner starts with what happened since the project has it.
+		kept := events[:0]
+		for _, ev := range events {
+			if !ev.At.Before(set.OwnerSince) {
+				kept = append(kept, ev)
+			}
+		}
+		events = kept
+	}
+	rows, err := o.tx.Table(o.ctx, o.task.ProjectID)
+	if err != nil {
+		return err
+	}
+	wakes := o.wakes(events, rows, os, retry)
+	if len(wakes) == 0 {
+		return nil
+	}
+
+	if o.tc == nil {
+		o.tc = &Context{TaskID: o.task.ID, Roles: map[string]*RoleState{}, Deliveries: map[string]Delivery{}}
+	}
+	if os == nil {
+		os = &OwnerState{}
+		o.tc.Owner = os
+	}
+	last := events[len(events)-1].Seq
+	if os.Turns >= ownerMaxTurns {
+		os.PrevSeq, os.ReadSeq = os.ReadSeq, last
+		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State,
+			Text: fmt.Sprintf("the owner used its %d turns on this task; it needs you now", ownerMaxTurns)}
+		return nil
+	}
+	return o.startOwner(os, set, rows, events, wakes, retry)
+}
+
+// pollOwner checks the running turn of the owner. running is true while the
+// turn runs. again is true when the turn failed and must run a second time.
+func (o *op) pollOwner(os *OwnerState) (running, again bool, err error) {
+	job, err := o.tx.Job(o.ctx, os.JobID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return false, false, err
+	}
+	if job != nil && job.Active() {
+		return true, false, nil
+	}
+	if job != nil {
+		if job.SessionID != "" {
+			os.SessionID = job.SessionID
+		}
+		if job.WorkDir != "" {
+			os.WorkDir = job.WorkDir
+		}
+	}
+	replied := os.Replied
+	attempts := os.Attempts
+	os.JobID, os.Token, os.Replied, os.Attempts = "", "", false, 0
+	if replied {
+		return false, false, nil
+	}
+	// A turn that ended without a reply: the last text of the agent is the
+	// reply when there is one.
+	if job != nil && job.Status == JobCompleted && strings.TrimSpace(job.Output) != "" {
+		return false, false, o.event(EventMessage, map[string]any{"text": strings.TrimSpace(job.Output), "by": OwnerRole})
+	}
+	reason := "the turn ended without a reply"
+	if job != nil && job.Status != JobCompleted {
+		reason = "the turn " + job.Status
+		if line := lastLine(job.Error); line != "" {
+			reason += ": " + line
+		}
+	}
+	if attempts < ownerMaxAttempts && (job == nil || job.Status != JobCancelled) {
+		// The events of the failed turn wake the owner again.
+		os.ReadSeq = os.PrevSeq
+		os.Attempts = attempts // startOwner continues the count
+		return false, true, nil
+	}
+	os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
+	return false, false, o.event(EventAttention, map[string]any{"kind": "owner", "reason": os.Ask.Text})
+}
+
+// wakes returns the reasons in the new events to give the owner a turn.
+func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retry bool) []wake {
+	var out []wake
+	str := func(ev RoomEvent, key string) string {
+		s, _ := ev.Payload[key].(string)
+		return s
+	}
+	row := rowOf(rows, o.task.State)
+	entered := false
+	for _, ev := range events {
+		switch ev.Type {
+		case EventMessage:
+			switch str(ev, "by") {
+			case OwnerRole:
+			case "agent":
+				out = append(out, wake{text: "A handler wrote in the room."})
+			default:
+				out = append(out, wake{text: "The person wrote in the room."})
+			}
+		case EventStateChanged:
+			// Entry into a backlog state costs no turn: the first message of
+			// the person wakes the owner there.
+			if row != nil && row.Handler == workflow.HandlerOwner && row.Category != "backlog" &&
+				strings.EqualFold(str(ev, "to"), o.task.State) {
+				entered = true
+			}
+		case EventSubtask:
+			// The creation of a sub-task is in the room for the person. Only
+			// its end is news for the owner.
+			if created, _ := ev.Payload["created"].(bool); !created {
+				out = append(out, wake{text: fmt.Sprintf("The sub-task %s (%s) is now %s.", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))})
+			}
+		case EventPullRequest:
+			switch str(ev, "action") {
+			case "checks_failed":
+				out = append(out, wake{text: fmt.Sprintf("The checks of the pull request %s failed.", str(ev, "url")), key: "checks:" + str(ev, "url")})
+			case "closed":
+				out = append(out, wake{text: fmt.Sprintf("The pull request %s was closed without a merge.", str(ev, "url"))})
+			}
+		case EventRunFinished:
+			if str(ev, "status") == string(RunFailed) && o.run == nil {
+				out = append(out, wake{
+					text: "A run failed: " + str(ev, "detail"),
+					key:  "failed:" + o.task.State,
+				})
+			}
+		}
+	}
+	if entered {
+		out = append(out, wake{text: fmt.Sprintf("The task entered the state %q, which you handle.", o.task.State)})
+	}
+	if o.run != nil && o.run.Status == RunAttention && o.run.State.Attention != nil {
+		a := o.run.State.Attention
+		// Only an attention that the owner has not seen yet.
+		for _, ev := range events {
+			if ev.Type == EventAttention && str(ev, "stepId") == a.StepID && str(ev, "kind") == a.Kind {
+				out = append(out, wake{
+					text: "The run of the task needs help: " + a.Reason,
+					key:  a.Kind + ":" + a.StepID + ":" + o.task.State,
+				})
+				break
+			}
+		}
+	}
+	// A problem that comes back after a takeover goes to the person. Equal
+	// reasons count once.
+	kept := out[:0]
+	seen := map[string]bool{}
+	for _, w := range out {
+		if w.key != "" && os != nil && os.Handled[w.key] > 0 && !retry {
+			continue
+		}
+		if seen[w.text] {
+			continue
+		}
+		seen[w.text] = true
+		kept = append(kept, w)
+	}
+	return kept
+}
+
+func rowOf(rows []workflow.Row, state string) *workflow.Row {
+	for i := range rows {
+		if strings.EqualFold(rows[i].State, state) {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// startOwner queues one turn of the owner.
+func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, events []RoomEvent, wakes []wake, retry bool) error {
+	agent, err := o.tx.Agent(o.ctx, set.OwnerAgentID)
+	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
+		os.PrevSeq, os.ReadSeq = os.ReadSeq, events[len(events)-1].Seq
+		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner agent of the project does not exist or is archived"}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if os.AgentID != agent.ID {
+		// A session belongs to the agent that opened it.
+		os.AgentID, os.SessionID, os.WorkDir = agent.ID, "", ""
+	}
+	prompt, err := o.ownerPrompt(os, set, rows, events, wakes)
+	if err != nil {
+		return err
+	}
+	token, err := newToken()
+	if err != nil {
+		return err
+	}
+	env := o.jobEnv(OwnerRole)
+	env["COTASK_TURN_TOKEN"] = token
+	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
+		Kind: JobTurn, TaskID: o.task.ID, StepID: OwnerRole, Role: OwnerRole,
+		DaemonID: agent.DaemonID, AgentID: agent.ID,
+		Prompt: prompt, PriorSessionID: os.SessionID, Token: token,
+		WorkDir: os.WorkDir, Env: env,
+	})
+	if err != nil {
+		return err
+	}
+	if os.Handled == nil {
+		os.Handled = map[string]int{}
+	}
+	for _, w := range wakes {
+		if w.key != "" && !retry {
+			os.Handled[w.key]++
+		}
+	}
+	os.JobID, os.Token, os.Replied = jobID, token, false
+	os.Attempts++
+	os.Turns++
+	os.PrevSeq, os.ReadSeq = os.ReadSeq, events[len(events)-1].Seq
+	os.Ask = nil
+	return o.event(EventTurnStarted, map[string]any{
+		"role": OwnerRole, "agentId": agent.ID, "jobId": jobID, "stepId": OwnerRole, "attempt": os.Attempts,
+	})
+}
+
+// ownerReply accepts the reply that ends a turn of the owner.
+func (o *op) ownerReply(ref *JobRef, status, body string) error {
+	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID {
+		return ErrNotExpecting
+	}
+	os := o.tc.Owner
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return &IncompleteError{Problems: []string{"the body is empty"}}
+	}
+	switch status {
+	case OwnerHandled:
+		os.Ask = nil
+	case OwnerWaiting, OwnerEscalate:
+		os.Ask = &OwnerAsk{Status: status, Text: body, State: o.task.State}
+	default:
+		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
+	}
+	os.Replied = true
+	return o.event(EventMessage, map[string]any{"text": body, "by": OwnerRole, "status": status})
+}
+
+// ownerPrompt writes the prompt of one owner turn. The first turn of a
+// session also explains the job and the project.
+func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, events []RoomEvent, wakes []wake) (string, error) {
+	var b strings.Builder
+	id := o.task.Identifier
+	if os.SessionID == "" {
+		fmt.Fprintf(&b, "You are the owner of task **%s**: %s, in the project %s.\n\n", id, o.task.Title, o.task.ProjectName)
+		skill, err := o.tx.Skill(o.ctx, ownerSkill)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return "", err
+		}
+		if skill != nil {
+			b.WriteString(strings.TrimSpace(skill.Content) + "\n\n")
+		}
+		b.WriteString("## How the project works\n\nA task moves through these states. A handler works in a state and its verdict moves the task.\n\n")
+		b.WriteString("| State | Handler | Next | Back |\n|---|---|---|---|\n")
+		for _, r := range rows {
+			handler := "a person"
+			switch r.Handler {
+			case workflow.HandlerOwner:
+				handler = "you"
+			case workflow.HandlerAgent:
+				handler = o.roleName(workflow.RoleOf(r.AgentID))
+			}
+			if r.Category == "done" || r.Category == "canceled" {
+				handler = "(end)"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.State, handler, dash(r.Next), dash(r.Back))
+		}
+		if !set.OwnerMayMerge {
+			b.WriteString("\nIn this project only the person moves a task out of a state that you handle. When the work is ready, say so and reply with the status `escalate`.\n")
+		}
+		b.WriteString("\n## Commands\n\n")
+		fmt.Fprintf(&b, "- `cotask room %s`: the timeline of the room, with every result.\n", id)
+		fmt.Fprintf(&b, "- `cotask task update %s --description-file <file>`: write the spec of the task.\n", id)
+		fmt.Fprintf(&b, "- `cotask task move %s \"<state>\"`: move the task. A state with a handler starts that handler.\n", id)
+		fmt.Fprintf(&b, "- `cotask room say %s \"<text>\"`: write in the room. The person and the handlers read it.\n", id)
+		fmt.Fprintf(&b, "- `cotask room resolve %s retry`: let a run that needs help try again. `skip` passes the step, `restart` starts the state again.\n", id)
+		fmt.Fprintf(&b, "- `cotask task create \"<title>\" --project %s --parent %s --description-file <file>`: create a sub-task. Add `--state \"<state>\"` to start it.\n", o.task.ProjectKey, id)
+		b.WriteString("\nYou work in your own directory. Do not change files of the repository.\n\n")
+	}
+
+	fmt.Fprintf(&b, "## Task %s now\n\nState: %s.\n", id, o.task.State)
+	if ws := o.tc.Workspace; ws != nil {
+		fmt.Fprintf(&b, "Workspace of the handlers (read it, do not change it): `%s`", ws.Path)
+		if ws.Branch != "" {
+			fmt.Fprintf(&b, ", branch `%s`, base `%s`", ws.Branch, ws.Base)
+		}
+		b.WriteString(".\n")
+	}
+	b.WriteString("\nDescription:\n\n")
+	if desc := strings.TrimSpace(o.task.Description); desc != "" {
+		b.WriteString(desc + "\n")
+	} else {
+		b.WriteString("(empty)\n")
+	}
+
+	files, err := o.filesSection()
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(files)
+
+	b.WriteString("\n## Why you are woken\n\n")
+	for _, w := range wakes {
+		b.WriteString("- " + w.text + "\n")
+	}
+
+	if digest := o.digest(events); digest != "" {
+		b.WriteString("\n## What happened in the room since your last turn\n\n" + digest)
+	}
+
+	if row := rowOf(rows, o.task.State); row != nil && row.Handler == workflow.HandlerOwner && row.SkillID != "" {
+		skill, err := o.tx.Skill(o.ctx, row.SkillID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return "", err
+		}
+		if skill != nil {
+			fmt.Fprintf(&b, "\n## Instructions for the state %q (%s)\n\n%s\n", row.State, skill.Name, strings.TrimSpace(skill.Content))
+			fmt.Fprintf(&b, "\nNext state: %s. Back state: %s.\n", dash(row.Next), dash(row.Back))
+		}
+	}
+
+	b.WriteString("\n## Completion\n\nEnd this turn with your reply to the person:\n\n")
+	b.WriteString("```bash\ncotask deliver --verdict <handled|waiting|escalate> - <<'COTASK_EOF'\n...\nCOTASK_EOF\n```\n\n")
+	b.WriteString("- `handled`: you did what the event needed. Say what you did.\n")
+	b.WriteString("- `waiting`: you asked the person a question and wait for the answer.\n")
+	b.WriteString("- `escalate`: the person must decide or act. Say exactly what.\n")
+	return b.String(), nil
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// digest writes the new room events as text for the owner.
+func (o *op) digest(events []RoomEvent) string {
+	var b strings.Builder
+	str := func(ev RoomEvent, key string) string {
+		s, _ := ev.Payload[key].(string)
+		return s
+	}
+	for _, ev := range events {
+		switch ev.Type {
+		case EventMessage:
+			who := "The person"
+			switch str(ev, "by") {
+			case OwnerRole:
+				who = "You"
+			case "agent":
+				who = "A handler"
+			}
+			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
+		case EventDelivery:
+			fmt.Fprintf(&b, "- %s delivered a result with the verdict `%s`:\n\n%s\n\n", o.roleName(str(ev, "role")), str(ev, "verdict"), indent(clip(str(ev, "body"))))
+		case EventStateChanged:
+			if to := str(ev, "to"); to != "" {
+				fmt.Fprintf(&b, "- The task moved from %s to %s (by %s).\n", dash(str(ev, "from")), to, str(ev, "by"))
+			}
+		case EventAttention:
+			fmt.Fprintf(&b, "- A run needs help: %s\n", str(ev, "reason"))
+		case EventTurnFinished:
+			if status := str(ev, "status"); status != JobCompleted {
+				fmt.Fprintf(&b, "- A turn of %s ended: %s %s\n", o.roleName(str(ev, "role")), status, str(ev, "reason"))
+			}
+		case EventRunFinished:
+			if status := str(ev, "status"); status != string(RunCompleted) {
+				fmt.Fprintf(&b, "- A run ended: %s %s\n", status, str(ev, "detail"))
+			}
+		case EventResolved:
+			fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
+		case EventPullRequest:
+			fmt.Fprintf(&b, "- Pull request %s: %s.\n", str(ev, "url"), strings.ReplaceAll(str(ev, "action"), "_", " "))
+		case EventAttachment:
+			fmt.Fprintf(&b, "- A file was added to the task: %s (`%s`).\n", str(ev, "name"), str(ev, "id"))
+		case EventSubtask:
+			if created, _ := ev.Payload["created"].(bool); created {
+				fmt.Fprintf(&b, "- The sub-task %s (%s) was created.\n", str(ev, "identifier"), str(ev, "title"))
+			} else {
+				fmt.Fprintf(&b, "- The sub-task %s (%s) is now %s.\n", str(ev, "identifier"), str(ev, "title"), str(ev, "state"))
+			}
+		}
+	}
+	return b.String()
+}
+
+func clip(s string) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > digestBody {
+		return string(r[:digestBody]) + "\n[cut; read the room for the full text]"
+	}
+	return s
+}
+
+func indent(s string) string {
+	return "  " + strings.ReplaceAll(s, "\n", "\n  ")
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	const max = 160
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
+}

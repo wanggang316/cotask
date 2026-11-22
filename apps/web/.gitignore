@@ -1,0 +1,6 @@
+
+# end-to-end test state
+e2e/.world.json
+e2e/.storage.json
+test-results/
+playwright-report/

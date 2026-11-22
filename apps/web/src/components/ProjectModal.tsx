@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
 import { FieldLabel, Input, Textarea } from "./ui/Field";
-import { useCreateProject } from "@/hooks/queries";
+import { useQueryClient } from "@tanstack/react-query";
+import { useAgents, useCreateProject } from "@/hooks/queries";
+import { agentLabel, defaultAgent } from "@/lib/agents";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
 const SWATCHES = [
@@ -47,9 +50,21 @@ export function ProjectModal({
   const [description, setDescription] = useState("");
   const [color, setColor] = useState(SWATCHES[0]);
   const [error, setError] = useState<string | null>(null);
+  // Agents: one decision here sets up the state table of the project.
+  const qc = useQueryClient();
+  const agents = useAgents();
+  const agentList = agents.data ?? [];
+  const [useAgentsHere, setUseAgentsHere] = useState(true);
+  const [agentId, setAgentId] = useState("");
+  const [repoRoot, setRepoRoot] = useState("");
+  const [working, setWorking] = useState(false);
+  const chosenAgent = agentList.find((a) => a.id === agentId) ?? defaultAgent(agentList);
 
   useEffect(() => {
     if (!open) return;
+    setUseAgentsHere(true);
+    setAgentId("");
+    setRepoRoot("");
     setName("");
     setKey("");
     setKeyTouched(false);
@@ -69,16 +84,35 @@ export function ProjectModal({
       return;
     }
     setError(null);
+    setWorking(true);
     try {
-      await createProject.mutateAsync({
+      const project = await createProject.mutateAsync({
         name: name.trim(),
         key: key.trim() || undefined,
         description: description.trim() || undefined,
         color,
       });
+      // The project exists from here on. A failure of the agent setup is
+      // reported, and the Workflow page of the project can repeat it.
+      if (useAgentsHere && chosenAgent) {
+        await api.projects.installTable(project.id, chosenAgent.id);
+        if (repoRoot.trim()) {
+          await api.projects.setRepo(project.id, {
+            daemonId: chosenAgent.daemonId,
+            root: repoRoot.trim(),
+          });
+        }
+        void qc.invalidateQueries({ queryKey: ["project-workflows", project.id] });
+        void qc.invalidateQueries({ queryKey: ["project-states", project.id] });
+        void qc.invalidateQueries({ queryKey: ["workflows"] });
+        // The install also sets the owner of the project.
+        void qc.invalidateQueries({ queryKey: ["projects"] });
+      }
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create project");
+    } finally {
+      setWorking(false);
     }
   }
 
@@ -90,14 +124,10 @@ export function ProjectModal({
       title="New project"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} disabled={createProject.isPending}>
+          <Button variant="ghost" onClick={onClose} disabled={working}>
             Cancel
           </Button>
-          <Button
-            variant="primary"
-            onClick={handleSubmit}
-            disabled={createProject.isPending}
-          >
+          <Button variant="primary" onClick={handleSubmit} disabled={working}>
             Create project
           </Button>
         </>
@@ -155,6 +185,58 @@ export function ProjectModal({
             ))}
           </div>
         </div>
+        {agentList.length > 0 && (
+          <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+            <label className="flex items-start gap-2.5 text-[13px] text-[var(--color-fg)]">
+              <input
+                type="checkbox"
+                checked={useAgentsHere}
+                onChange={(e) => setUseAgentsHere(e.target.checked)}
+                className="mt-0.5 accent-[var(--color-accent)]"
+              />
+              <span>
+                Let agents work on this project
+                <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--color-faint)]">
+                  Adds the standard process: the owner makes the request clear in Backlog, then an
+                  agent builds, an agent reviews, the owner accepts, and an agent merges. You can
+                  change it on the Workflow page.
+                </span>
+              </span>
+            </label>
+            {useAgentsHere && (
+              <div className="mt-3 space-y-2.5">
+                <div>
+                  <FieldLabel>Agent for the owner and every state</FieldLabel>
+                  <select
+                    value={chosenAgent?.id ?? ""}
+                    onChange={(e) => setAgentId(e.target.value)}
+                    className="h-8 w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2 text-[13px] text-[var(--color-fg)] focus-ring"
+                  >
+                    {agentList.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {agentLabel(a)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <FieldLabel>Repository path on that machine</FieldLabel>
+                  <Input
+                    value={repoRoot}
+                    onChange={(e) => setRepoRoot(e.target.value)}
+                    placeholder="/path/to/the/repository (optional)"
+                    className="font-mono text-[12px]"
+                    spellCheck={false}
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                    Each issue gets a git worktree of it. Without a path, agents work in an empty
+                    directory.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {error && (
           <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] px-3 py-2 text-[13px] text-[var(--color-danger-fg)]">
             {error}

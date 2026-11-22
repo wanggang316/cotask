@@ -64,11 +64,118 @@ export const projectSchema = z.object({
     .transform((v) => v ?? ""),
   status: projectStatusSchema,
   taskCounter: z.number(),
+  /** The agent that owns the tasks of the project. */
+  ownerAgentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** Whether the owner can move a task out of a state that it handles. */
+  ownerMayMerge: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Project = z.infer<typeof projectSchema>;
+
+/**
+ * What a person must know about the room of a task. The server derives it
+ * from the task's run and jobs.
+ */
+export const ROOM_STATUSES = [
+  "idle",
+  "working",
+  "needs_input",
+  "error",
+  "done",
+] as const;
+export const roomStatusSchema = z
+  .enum(ROOM_STATUSES)
+  .optional()
+  .catch("idle")
+  .transform((v) => v ?? "idle");
+export type RoomStatus = (typeof ROOM_STATUSES)[number];
+
+// ── Pull requests and files of a task ───────────────────────────────────────
+export const PULL_REQUEST_STATES = ["open", "closed", "merged"] as const;
+export type PullRequestState = (typeof PULL_REQUEST_STATES)[number];
+
+export const pullRequestSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  url: z.string(),
+  title: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  state: z.enum(PULL_REQUEST_STATES).catch("open"),
+  draft: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  headRef: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  baseRef: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  headSha: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  additions: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  deletions: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  /** The result of the checks of the head commit: "", pending, success or failure. */
+  checks: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  failedChecks: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  /** False when only the link is known: the state is not current. */
+  live: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PullRequest = z.infer<typeof pullRequestSchema>;
+
+/** A file that belongs to a task. */
+export const attachmentSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  name: z.string(),
+  contentType: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  size: z.number(),
+  /** Who added the file: user, owner or agent. */
+  createdBy: z
+    .string()
+    .optional()
+    .transform((v) => v ?? "user"),
+  createdAt: z.string(),
+});
+export type Attachment = z.infer<typeof attachmentSchema>;
 
 export const taskSchema = z.object({
   id: z.string(),
@@ -80,15 +187,44 @@ export const taskSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? ""),
+  /** The category of the task's state. */
   status: taskStatusSchema,
+  /** The state of the task in its project; null without a project. */
+  stateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** The name of the state; empty without a project. */
+  state: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  roomStatus: roomStatusSchema,
+  roomDetail: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   priority: prioritySchema,
   projectId: z.string().nullable(),
+  /** The parent task of a sub-task. */
+  parentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   assigneeId: z.string().nullable(),
   estimate: z.number().nullable(),
   dueDate: z.string().nullable(),
   position: z.number(),
   labels: z
     .array(labelSchema)
+    .optional()
+    .transform((v) => v ?? []),
+  /** The pull requests of the task, the newest first. */
+  pullRequests: z
+    .array(pullRequestSchema)
+    .nullable()
     .optional()
     .transform((v) => v ?? []),
   createdAt: z.string(),
@@ -158,6 +294,9 @@ export const runtimeSchema = z.object({
 });
 export type Runtime = z.infer<typeof runtimeSchema>;
 
+export const AGENT_STATUSES = ["archived", "offline", "working", "idle"] as const;
+export type AgentStatus = (typeof AGENT_STATUSES)[number];
+
 export const agentSchema = z.object({
   id: z.string(),
   runtimeId: z.string(),
@@ -190,10 +329,102 @@ export const agentSchema = z.object({
   maxConcurrentTasks: z.number(),
   provider: z.string(),
   runtimeStatus: runtimeStatusSchema,
+  runtimeName: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  daemonId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** Set for an agent that no longer takes work. */
+  archivedAt: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** The names of the agent's environment variables; never the values. */
+  envKeys: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  status: z
+    .enum(AGENT_STATUSES)
+    .optional()
+    .catch("idle")
+    .transform((v) => v ?? "idle"),
+  runningTasks: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
+  queuedTasks: z
+    .number()
+    .optional()
+    .transform((v) => v ?? 0),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Agent = z.infer<typeof agentSchema>;
+
+/** One turn of an agent, for its activity list. */
+export const agentJobSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  status: z.string(),
+  role: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  taskId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  taskIdentifier: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  taskTitle: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  chatSessionId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  failureReason: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  createdAt: z.string(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+export type AgentJob = z.infer<typeof agentJobSchema>;
+
+export const agentUsageSchema = z.object({
+  days: z.number(),
+  turns: z.number(),
+  completed: z.number(),
+  failed: z.number(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+});
+export type AgentUsage = z.infer<typeof agentUsageSchema>;
+
+export const agentEnvSchema = z.object({
+  env: z
+    .record(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+});
 
 // ── Chat ────────────────────────────────────────────────────────────────────
 export const chatSessionSchema = z.object({
@@ -275,3 +506,385 @@ export const larkBindingSchema = z.object({
   updatedAt: z.string(),
 });
 export type LarkBinding = z.infer<typeof larkBindingSchema>;
+
+// ── Project states ──────────────────────────────────────────────────────────
+export const projectStateSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  category: taskStatusSchema,
+  position: z.number(),
+  createdAt: z.string(),
+  /** The line of the state in the state table. Empty: a person decides. */
+  handler: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  agentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  skillId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  nextStateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  backStateId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+export type ProjectState = z.infer<typeof projectStateSchema>;
+
+export const STATE_HANDLERS = ["", "agent", "owner"] as const;
+export type StateHandler = (typeof STATE_HANDLERS)[number];
+
+// ── Skills ──────────────────────────────────────────────────────────────────
+/** Instructions in Markdown that a handler or the owner follows. */
+export const skillSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  content: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  builtin: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Skill = z.infer<typeof skillSchema>;
+
+/** The slug of the skill that says how the owner works in general. */
+export const OWNER_SKILL_SLUG = "owner";
+
+// ── Workflows ───────────────────────────────────────────────────────────────
+export const WORKFLOW_STEP_KINDS = [
+  "launch",
+  "message",
+  "run",
+  "wait",
+  "input",
+  "set",
+  "while",
+  "transition",
+  "attention",
+  "note",
+  "close",
+] as const;
+export type WorkflowStepKind = (typeof WORKFLOW_STEP_KINDS)[number];
+
+export interface WorkflowExpect {
+  delivery: string;
+  format?: string;
+  sections?: string[];
+  verdicts?: string[];
+  timeoutMinutes?: number;
+  onTimeout?: string;
+  strict?: boolean;
+}
+
+/** One node of a workflow's step tree. Only the fields of its kind are set. */
+export interface WorkflowStep {
+  id: string;
+  kind: WorkflowStepKind;
+  name?: string;
+  if?: string;
+  timeoutMinutes?: number;
+  continueOnError?: boolean;
+  role?: string;
+  prompt?: string;
+  promptRef?: string;
+  resumePrompt?: string;
+  resumePromptRef?: string;
+  expect?: WorkflowExpect;
+  run?: string;
+  workingDirectory?: string;
+  env?: Record<string, string>;
+  until?: string;
+  set?: Record<string, unknown>;
+  while?: string;
+  maxIterations?: number;
+  steps?: WorkflowStep[];
+  state?: string;
+  comment?: string;
+  text?: string;
+  close?: string;
+}
+
+export interface WorkflowInput {
+  type: string;
+  default?: unknown;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  options?: string[];
+  description?: string;
+}
+
+/** The content of one workflow version. */
+export interface WorkflowDefinition {
+  name: string;
+  description?: string;
+  on: { states: string[]; tracked?: boolean };
+  onInterrupt?: string;
+  inputs?: Record<string, WorkflowInput>;
+  roles?: Record<string, { maxAttempts?: number }>;
+  state?: Record<string, unknown>;
+  prompts?: Record<string, string>;
+  steps: WorkflowStep[];
+}
+
+const workflowDefinitionSchema = z.custom<WorkflowDefinition>(
+  (v) => typeof v === "object" && v !== null,
+);
+
+export const workflowSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  version: z.number(),
+  versionId: z.string(),
+  definition: workflowDefinitionSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Workflow = z.infer<typeof workflowSchema>;
+
+export const workflowIssueSchema = z.object({
+  code: z.string(),
+  stepId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  message: z.string(),
+});
+export type WorkflowIssue = z.infer<typeof workflowIssueSchema>;
+
+export const workflowValidationSchema = z.object({
+  valid: z.boolean(),
+  issues: z
+    .array(workflowIssueSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  definition: workflowDefinitionSchema.optional(),
+});
+export type WorkflowValidation = z.infer<typeof workflowValidationSchema>;
+
+export const projectWorkflowSchema = z.object({
+  projectId: z.string(),
+  workflowId: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  position: z.number(),
+  roleAgents: z
+    .record(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  inputs: z
+    .record(z.unknown())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+});
+export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
+
+export const projectRepoSchema = z.object({
+  projectId: z.string(),
+  daemonId: z.string(),
+  root: z.string(),
+  baseBranch: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+});
+export type ProjectRepo = z.infer<typeof projectRepoSchema>;
+
+// ── Rooms ───────────────────────────────────────────────────────────────────
+export const ROOM_EVENT_TYPES = [
+  "message",
+  "run_started",
+  "run_finished",
+  "turn_started",
+  "turn_finished",
+  "delivery",
+  "attention",
+  "resolved",
+  "state_changed",
+  "input_requested",
+  "exec",
+  "workspace",
+  "subtask",
+  "attachment",
+  "pull_request",
+] as const;
+export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
+
+export const roomEventSchema = z.object({
+  taskId: z.string(),
+  seq: z.number(),
+  type: z.string(),
+  runId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  payload: z
+    .record(z.unknown())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  createdAt: z.string(),
+});
+export type RoomEvent = z.infer<typeof roomEventSchema>;
+
+export const ROOM_RESOLVE_ACTIONS = ["retry", "accept", "skip", "cancel", "restart"] as const;
+export type RoomResolveAction = (typeof ROOM_RESOLVE_ACTIONS)[number];
+
+const stringList = z
+  .array(z.string())
+  .nullable()
+  .optional()
+  .transform((v) => v ?? []);
+
+export const roomSchema = z.object({
+  taskId: z.string(),
+  status: roomStatusSchema,
+  detail: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** Why no new run starts: "", cancelled, failed or finished. */
+  parked: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  run: z
+    .object({
+      id: z.string(),
+      workflow: z.string(),
+      status: z.string(),
+      stepId: z.string(),
+      waitKind: z.string(),
+      role: z.string(),
+      jobId: z.string(),
+      attention: z
+        .object({
+          kind: z.string(),
+          reason: z.string(),
+          stepId: z.string(),
+          actions: stringList,
+          verdicts: stringList,
+        })
+        .nullable(),
+      startedAt: z.string(),
+      /** Why the job the run waits for has not started; empty when it runs. */
+      waiting: z
+        .string()
+        .optional()
+        .transform((v) => v ?? ""),
+    })
+    .nullable(),
+  roles: z
+    .array(
+      z.object({
+        role: z.string(),
+        agentId: z.string(),
+        agentName: z.string(),
+        /** What the role does, for a role of the state table. */
+        label: z
+          .string()
+          .optional()
+          .transform((v) => v ?? ""),
+      }),
+    )
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  /** The owner of the task; null when the project has no owner. */
+  owner: z
+    .object({
+      agentId: z.string(),
+      agentName: z.string(),
+      working: z.boolean(),
+      jobId: z
+        .string()
+        .optional()
+        .transform((v) => v ?? ""),
+      /** Set while the owner waits for the person. */
+      ask: z
+        .object({
+          status: z.string(),
+          text: z.string(),
+        })
+        .nullable()
+        .optional()
+        .transform((v) => v ?? null),
+    })
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  workspace: z
+    .object({
+      path: z.string(),
+      branch: z.string(),
+      base: z.string(),
+    })
+    .nullable(),
+  lastSeq: z.number(),
+});
+export type Room = z.infer<typeof roomSchema>;
+
+// ---- GitHub ----
+export const githubInstallationSchema = z.object({
+  id: z.number(),
+  account: z.string(),
+  accountType: z.string(),
+  avatarUrl: z.string(),
+  allRepos: z.boolean(),
+  suspended: z.boolean(),
+  repos: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  manageUrl: z.string(),
+});
+export type GitHubInstallation = z.infer<typeof githubInstallationSchema>;
+
+// How the server is connected to GitHub. appSlug is "" when the server has
+// no GitHub App; webhook is false when it has no webhook secret.
+export const githubConnectionSchema = z.object({
+  appSlug: z.string(),
+  installUrl: z.string(),
+  webhook: z.boolean(),
+  installations: z
+    .array(githubInstallationSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type GitHubConnection = z.infer<typeof githubConnectionSchema>;

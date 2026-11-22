@@ -156,7 +156,8 @@ func (a *API) handleMarkChatRead(w http.ResponseWriter, r *http.Request) {
 // ── Task timeline (chat side) ───────────────────────────────────────────────
 
 func (a *API) handleTaskMessages(w http.ResponseWriter, r *http.Request) {
-	msgs, err := a.store.ListTaskMessages(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), 0)
+	// -1 and not 0: older daemons numbered the first entry 0.
+	msgs, err := a.store.ListTaskMessages(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), -1)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -165,9 +166,14 @@ func (a *API) handleTaskMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCancelTask(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.CancelTask(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
+	userID, jobID := userIDFrom(r.Context()), chi.URLParam(r, "id")
+	if err := a.store.CancelTask(r.Context(), userID, jobID); err != nil {
 		writeStoreErr(w, err)
 		return
+	}
+	// A stopped turn of a run changes what the run waits for.
+	if taskID, err := a.store.JobRoomTask(r.Context(), userID, jobID); err == nil {
+		a.reconcile(r, taskID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

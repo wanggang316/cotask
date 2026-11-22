@@ -1,0 +1,473 @@
+// Package engine drives the room of a task. For one task it finds the
+// workflow that the task's state triggers, starts a run of it, and moves the
+// run's cursors step by step. It contains no workflow, no state name and no
+// SQL: definitions come from package workflow and all reads and writes go
+// through the Tx port, inside one transaction for each call.
+package engine
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/gump/cotask/server/internal/workflow"
+)
+
+// Errors that callers map to user-facing responses.
+var (
+	ErrNotFound      = errors.New("not found")
+	ErrUnknownState  = errors.New("the project has no such state")
+	ErrNoActiveRun   = errors.New("the task has no active run")
+	ErrNotExpecting  = errors.New("no step is waiting for this delivery")
+	ErrInvalidAction = errors.New("the action does not apply to the run")
+)
+
+// IncompleteError reports the problems of a delivery that a strict step
+// rejected. The agent can repair them and deliver again.
+type IncompleteError struct{ Problems []string }
+
+func (e *IncompleteError) Error() string {
+	msg := "the delivery is incomplete"
+	for _, p := range e.Problems {
+		msg += "; " + p
+	}
+	return msg
+}
+
+// RunStatus is the lifecycle of a run.
+type RunStatus string
+
+const (
+	RunRunning   RunStatus = "running"
+	RunAttention RunStatus = "attention"
+	RunCompleted RunStatus = "completed"
+	RunFailed    RunStatus = "failed"
+	RunCancelled RunStatus = "cancelled"
+)
+
+// Active reports whether the run can still move.
+func (s RunStatus) Active() bool { return s == RunRunning || s == RunAttention }
+
+// Wait kinds: what a cursor is blocked on.
+const (
+	WaitWorkspace = "workspace" // a workspace job
+	WaitTurn      = "turn"      // a turn job, or its delivery
+	WaitBusy      = "busy"      // the role's previous turn is still running
+	WaitExec      = "exec"      // an exec job
+	WaitRetry     = "retry"     // an exec step that reported "pending"
+	WaitUntil     = "until"     // a wait step's expression
+	WaitInput     = "input"     // a message from a person
+)
+
+// Attention kinds: why a run needs a person, which decides the resolve
+// actions that apply.
+const (
+	AttentionStep       = "step"                // an attention step
+	AttentionTurns      = "turns"               // the turn limit of a step
+	AttentionTimeout    = "timeout"             // a step or wait timed out
+	AttentionIncomplete = "incomplete_delivery" // a delivery misses parts
+	AttentionLoop       = "loop"                // a while reached its limit
+	AttentionFailed     = "failed"              // a step failed after a delivery
+	AttentionConfig     = "config"              // the project binding is incomplete
+)
+
+// Parked reasons: why no new run starts while the task stays in its state.
+const (
+	ParkedCancelled = "cancelled"
+	ParkedFailed    = "failed"
+	ParkedFinished  = "finished"
+)
+
+// Room status values. See RoomStatus.
+const (
+	StatusIdle       = "idle"
+	StatusWorking    = "working"
+	StatusNeedsInput = "needs_input"
+	StatusError      = "error"
+	StatusDone       = "done"
+)
+
+// Run is one execution of a workflow version on one task.
+type Run struct {
+	ID         string
+	TaskID     string
+	WorkflowID string
+	VersionID  string
+	Workflow   string // slug, for display
+	Status     RunStatus
+	State      RunState
+	StartedAt  time.Time
+	FinishedAt *time.Time
+}
+
+// RunState is the part of a run that the engine persists as one document.
+type RunState struct {
+	Cursors   []Cursor              `json:"cursors"`
+	Vars      map[string]any        `json:"vars"`
+	Inputs    map[string]any        `json:"inputs"`
+	Steps     map[string]StepResult `json:"steps"`
+	Loops     map[string]int        `json:"loops"`
+	Attention *Attention            `json:"attention,omitempty"`
+	// Delivered is set after the run accepted a delivery. A later failure
+	// then asks for attention and does not fail the run, because a restart
+	// would make an agent redo work it already handed over.
+	Delivered bool `json:"delivered,omitempty"`
+	// Interrupt is set when the task left the workflow's states and the
+	// workflow asks to finish the current step first.
+	Interrupt bool `json:"interrupt,omitempty"`
+	// Turns counts the turns the run started.
+	Turns int `json:"turns,omitempty"`
+}
+
+// Cursor points to the step where one branch of a run waits. A run holds a
+// set of cursors; the engine creates one today.
+type Cursor struct {
+	StepID string `json:"stepId"`
+	Wait   *Wait  `json:"wait,omitempty"`
+	// Reenter marks a while step that the cursor came back to from its last
+	// child: only the loop condition is checked again, not the step's if.
+	Reenter bool `json:"reenter,omitempty"`
+}
+
+// Wait records what a cursor is blocked on.
+type Wait struct {
+	Kind     string    `json:"kind"`
+	JobID    string    `json:"jobId,omitempty"`
+	Role     string    `json:"role,omitempty"`
+	Token    string    `json:"token,omitempty"`
+	Attempts int       `json:"attempts,omitempty"`
+	Since    time.Time `json:"since"`
+}
+
+// StepResult is what a finished step leaves for expressions.
+type StepResult struct {
+	Outcome string         `json:"outcome"`
+	Outputs map[string]any `json:"outputs,omitempty"`
+}
+
+// Attention is the reason a run waits for a person.
+type Attention struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	StepID string `json:"stepId,omitempty"`
+	// State is the task state when the run entered attention. A move to a
+	// different trigger state of the same workflow restarts the workflow.
+	State string `json:"state,omitempty"`
+}
+
+// Context is the long-lived state of one task: its workspace, the agent
+// session of each role and its accepted deliveries. It lives across runs.
+type Context struct {
+	TaskID     string                `json:"-"`
+	DaemonID   string                `json:"daemonId,omitempty"`
+	Workspace  *Workspace            `json:"workspace,omitempty"`
+	Roles      map[string]*RoleState `json:"roles"`
+	Deliveries map[string]Delivery   `json:"deliveries"`
+	Note       string                `json:"note,omitempty"`
+	ReadSeq    int64                 `json:"readSeq,omitempty"` // last room message given to a step
+	// Owner is the session of the task's owner and what it has seen.
+	Owner *OwnerState `json:"owner,omitempty"`
+	// Backs counts how many times the task went back from each state.
+	Backs        map[string]int `json:"backs,omitempty"`
+	ParkedState  string         `json:"parkedState,omitempty"`
+	ParkedReason string         `json:"parkedReason,omitempty"`
+	Status       string         `json:"-"` // room status, stored in its own column
+	StatusDetail string         `json:"-"`
+}
+
+// OwnerState is the owner's part of a task context. The owner is not a step
+// of a run: events of the room wake it for one turn.
+type OwnerState struct {
+	AgentID   string `json:"agentId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon
+	JobID     string `json:"jobId,omitempty"`   // the running turn
+	Token     string `json:"token,omitempty"`
+	Replied   bool   `json:"replied,omitempty"` // the running turn delivered its reply
+	// ReadSeq is the last room event that an owner turn received. PrevSeq is
+	// the value before the running turn, to give the events again to a
+	// second attempt.
+	ReadSeq  int64 `json:"readSeq,omitempty"`
+	PrevSeq  int64 `json:"prevSeq,omitempty"`
+	Attempts int   `json:"attempts,omitempty"` // attempts of the running turn
+	Turns    int   `json:"turns,omitempty"`    // all turns on this task
+	// Handled counts the takeovers for each problem. A problem that comes
+	// back goes to the person.
+	Handled map[string]int `json:"handled,omitempty"`
+	// Ask is set while the owner waits for the person.
+	Ask *OwnerAsk `json:"ask,omitempty"`
+}
+
+// OwnerAsk is what the owner needs from the person.
+type OwnerAsk struct {
+	Status string `json:"status"` // waiting | escalate
+	Text   string `json:"text"`
+	State  string `json:"state"` // the task state when the owner asked
+}
+
+// Owner reply statuses.
+const (
+	OwnerHandled  = "handled"
+	OwnerWaiting  = "waiting"
+	OwnerEscalate = "escalate"
+)
+
+// OwnerRole is the role name of the owner's jobs and messages.
+const OwnerRole = "owner"
+
+// Workspace is the working directory of a task context on one daemon.
+type Workspace struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Git    bool   `json:"git,omitempty"`
+}
+
+// RoleState is the agent session of one role in a task context.
+type RoleState struct {
+	AgentID   string `json:"agentId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	JobID     string `json:"jobId,omitempty"` // the role's last turn job
+}
+
+// Delivery is the latest result a role submitted under one name.
+type Delivery struct {
+	Body       string    `json:"body"`
+	Verdict    string    `json:"verdict,omitempty"`
+	Role       string    `json:"role,omitempty"`
+	RunID      string    `json:"runId"`
+	StepID     string    `json:"stepId"`
+	Token      string    `json:"token"`
+	Incomplete bool      `json:"incomplete,omitempty"`
+	Problems   []string  `json:"problems,omitempty"`
+	At         time.Time `json:"at"`
+}
+
+// Task is the engine's view of a task.
+type Task struct {
+	ID          string
+	Identifier  string
+	Title       string
+	Description string
+	State       string // state name; empty for a task without a project
+	Category    string
+	Labels      []string
+	Priority    int
+	ProjectID   string
+	ProjectKey  string
+	ProjectName string
+	ParentID    string
+}
+
+// Binding is one workflow that a project enables, at its current version.
+type Binding struct {
+	WorkflowID string
+	VersionID  string
+	Slug       string
+	Def        *workflow.Definition
+	RoleAgents map[string]string // role -> agent id
+	Inputs     map[string]any
+}
+
+// Agent is what the engine needs to know about a bound agent.
+type Agent struct {
+	ID       string
+	Name     string
+	DaemonID string
+	Archived bool
+}
+
+// Skill is a text of instructions for a handler or the owner.
+type Skill struct {
+	ID      string
+	Name    string
+	Content string
+}
+
+// Settings are the owner settings of a project.
+type Settings struct {
+	OwnerAgentID string
+	// OwnerMayMerge lets the owner move a task out of a state it handles.
+	OwnerMayMerge bool
+	// OwnerSince is when the project got its owner. The owner does not see
+	// older room events of a task that it never worked on.
+	OwnerSince time.Time
+}
+
+// File is a file of a task.
+type File struct {
+	ID          string
+	Name        string
+	ContentType string
+	Size        int64
+}
+
+// RoomEvent is a stored event of a room, as the owner reads it.
+type RoomEvent struct {
+	Seq     int64
+	Type    string
+	Payload map[string]any
+	At      time.Time
+}
+
+// Repo is the repository of a project on one daemon.
+type Repo struct {
+	Root string
+	Base string
+}
+
+// JobKind is the kind of work a daemon executes.
+type JobKind string
+
+const (
+	JobTurn      JobKind = "turn"
+	JobExec      JobKind = "exec"
+	JobWorkspace JobKind = "workspace"
+)
+
+// Job statuses, as the daemon protocol reports them.
+const (
+	JobQueued     = "queued"
+	JobDispatched = "dispatched"
+	JobRunning    = "running"
+	JobCompleted  = "completed"
+	JobFailed     = "failed"
+	JobCancelled  = "cancelled"
+)
+
+// Job is the engine's view of a queued or finished job.
+type Job struct {
+	ID        string
+	Kind      JobKind
+	Status    string
+	Output    string
+	Error     string
+	SessionID string
+	WorkDir   string
+}
+
+// Active reports whether a daemon can still work on the job.
+func (j *Job) Active() bool {
+	return j.Status == JobQueued || j.Status == JobDispatched || j.Status == JobRunning
+}
+
+// JobSpec describes a job to queue.
+type JobSpec struct {
+	Kind     JobKind
+	TaskID   string
+	RunID    string
+	StepID   string
+	Role     string
+	DaemonID string // every job of a task context goes to this daemon
+	AgentID  string // turn only
+
+	Prompt         string // turn
+	PriorSessionID string // turn
+	Token          string // turn: authorizes the delivery
+
+	WorkDir string            // turn, exec
+	Env     map[string]string // turn, exec
+	Script  string            // exec
+
+	Workspace *WorkspaceOp // workspace
+}
+
+// WorkspaceOp is the payload of a workspace job.
+type WorkspaceOp struct {
+	Op     string `json:"op"` // provision | cleanup
+	Root   string `json:"root,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Name   string `json:"name,omitempty"` // directory name for a new workspace
+}
+
+// JobRef locates the step that a turn token belongs to.
+type JobRef struct {
+	JobID  string
+	TaskID string
+	RunID  string
+	StepID string
+	Role   string
+}
+
+// Event is one entry of a room's timeline.
+type Event struct {
+	Type    string
+	RunID   string
+	Payload map[string]any
+}
+
+// Event types.
+const (
+	EventMessage      = "message"
+	EventRunStarted   = "run_started"
+	EventRunFinished  = "run_finished"
+	EventTurnStarted  = "turn_started"
+	EventTurnFinished = "turn_finished"
+	EventDelivery     = "delivery"
+	EventAttention    = "attention"
+	EventResolved     = "resolved"
+	EventStateChanged = "state_changed"
+	EventInputAsked   = "input_requested"
+	EventExec         = "exec"
+	EventWorkspace    = "workspace"
+	EventSubtask      = "subtask"    // a sub-task reached a terminal state
+	EventAttachment   = "attachment" // a file was added to the task
+	EventPullRequest  = "pull_request"
+)
+
+// Message is a text that a person wrote in the room.
+type Message struct {
+	Seq  int64
+	Text string
+	By   string // user | owner
+}
+
+// Tx is the port of the engine. An implementation runs every call of one
+// engine operation in the same transaction.
+type Tx interface {
+	Task(ctx context.Context, taskID string) (*Task, error)
+	Bindings(ctx context.Context, projectID string) ([]Binding, error)
+	Binding(ctx context.Context, versionID, projectID string) (*Binding, error)
+
+	Context(ctx context.Context, taskID string) (*Context, error)
+	SaveContext(ctx context.Context, c *Context) error
+	DeleteContext(ctx context.Context, taskID string) error
+
+	ActiveRun(ctx context.Context, taskID string) (*Run, error)
+	SaveRun(ctx context.Context, r *Run) error
+
+	Job(ctx context.Context, jobID string) (*Job, error)
+	JobByToken(ctx context.Context, token string) (*JobRef, error)
+	Enqueue(ctx context.Context, spec JobSpec) (string, error)
+	CancelJob(ctx context.Context, jobID string) error
+
+	Agent(ctx context.Context, agentID string) (*Agent, error)
+	Repo(ctx context.Context, projectID, daemonID string) (*Repo, error)
+	// HasRepo tells if the project has a repository path on any machine.
+	HasRepo(ctx context.Context, projectID string) (bool, error)
+
+	// Skill finds a skill by id or slug.
+	Skill(ctx context.Context, idOrSlug string) (*Skill, error)
+	// Table returns the state table of a project in board order.
+	Table(ctx context.Context, projectID string) ([]workflow.Row, error)
+	Settings(ctx context.Context, projectID string) (*Settings, error)
+	// Files returns the files of a task, oldest first.
+	Files(ctx context.Context, taskID string) ([]File, error)
+	// EventsAfter returns the room events of a task after seq, in order.
+	EventsAfter(ctx context.Context, taskID string, seq int64) ([]RoomEvent, error)
+
+	SetTaskState(ctx context.Context, taskID, state string) error
+	AppendEvent(ctx context.Context, taskID string, ev Event) error
+	MessageAfter(ctx context.Context, taskID string, seq int64) (*Message, error)
+	MessagesAfter(ctx context.Context, taskID string, seq int64) ([]Message, error)
+
+	// SweepTaskIDs lists the tasks that a periodic sweep must reconcile.
+	SweepTaskIDs(ctx context.Context) ([]string, error)
+}
+
+// Store opens the transaction of one engine operation.
+type Store interface {
+	EngineTx(ctx context.Context, fn func(Tx) error) error
+}

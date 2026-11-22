@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { STATUS_META, STATUS_ORDER, type Task } from "@cotask/core";
+import { STATUS_META, STATUS_ORDER, type Task, type TaskStatus } from "@cotask/core";
 import { Inbox } from "lucide-react";
 import { TaskRow } from "@/components/TaskRow";
 import { StatusIcon } from "@/components/StatusIcon";
 import { useProjects, useTasks, useUsers } from "@/hooks/queries";
+import { useProjectStates } from "@/hooks/roomQueries";
 import { useTaskFilter } from "@/hooks/useTaskFilter";
 import { useFilterStore } from "@/store/useFilterStore";
 import { useUIStore } from "@/store/useUIStore";
@@ -11,11 +12,15 @@ import { useUIStore } from "@/store/useUIStore";
 export function ListView() {
   const filter = useTaskFilter();
   const sortBy = useFilterStore((s) => s.sortBy);
+  const scope = useFilterStore((s) => s.scope);
+  const states = useProjectStates(scope.kind === "project" ? scope.id : null);
   const tasks = useTasks(filter);
   const projects = useProjects();
   const users = useUsers();
   const openEditTask = useUIStore((s) => s.openEditTask);
   const openCreateTask = useUIStore((s) => s.openCreateTask);
+  const roomTaskId = useUIStore((s) => s.roomTaskId);
+  const toggleRoom = useUIStore((s) => s.toggleRoom);
 
   const projectMap = useMemo(
     () => new Map((projects.data ?? []).map((p) => [p.id, p])),
@@ -29,17 +34,23 @@ export function ListView() {
   // Group by status only when sorting manually/by position; otherwise flat.
   const grouped = sortBy === "position";
 
+  // The list of one project has a group for each state of the project; the
+  // list of several projects has a group for each category.
   const groups = useMemo(() => {
     const data = tasks.data ?? [];
     if (!grouped) return null;
-    const map = new Map<string, Task[]>();
-    for (const s of STATUS_ORDER) map.set(s, []);
-    for (const t of data) map.get(t.status)?.push(t);
-    return STATUS_ORDER.map((s) => ({
-      status: s,
-      items: map.get(s) ?? [],
-    })).filter((g) => g.items.length > 0);
-  }, [tasks.data, grouped]);
+    const projectStates = scope.kind === "project" ? (states.data ?? []) : [];
+    const defs: { key: string; label: string; category: TaskStatus }[] =
+      projectStates.length > 0
+        ? projectStates.map((s) => ({ key: s.id, label: s.name, category: s.category }))
+        : STATUS_ORDER.map((s) => ({ key: s, label: STATUS_META[s].label, category: s }));
+    const byState = projectStates.length > 0;
+    const map = new Map<string, Task[]>(defs.map((d) => [d.key, []]));
+    for (const t of data) map.get(byState ? (t.stateId ?? "") : t.status)?.push(t);
+    return defs
+      .map((d) => ({ ...d, items: map.get(d.key) ?? [] }))
+      .filter((g) => g.items.length > 0);
+  }, [tasks.data, grouped, scope.kind, states.data]);
 
   if (tasks.isLoading) {
     return (
@@ -90,7 +101,8 @@ export function ListView() {
         index={index}
         project={t.projectId ? projectMap.get(t.projectId) : undefined}
         assignee={t.assigneeId ? userMap.get(t.assigneeId) : undefined}
-        onClick={() => openEditTask(t)}
+        selected={t.id === roomTaskId}
+        onClick={() => (t.projectId ? toggleRoom(t.id) : openEditTask(t))}
       />
     );
   }
@@ -101,11 +113,11 @@ export function ListView() {
     <div className="h-full overflow-y-auto pb-16">
       {grouped && groups ? (
         groups.map((g) => (
-          <div key={g.status}>
+          <div key={g.key}>
             <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-[var(--color-hairline)] bg-[var(--color-bg)]/85 px-4 py-1.5 backdrop-blur-md">
-              <StatusIcon status={g.status} size={13} />
+              <StatusIcon status={g.category} size={13} />
               <span className="text-[12px] font-semibold text-[var(--color-fg)]">
-                {STATUS_META[g.status].label}
+                {g.label}
               </span>
               <span className="rounded-full bg-[var(--color-elevated)] px-1.5 text-[11px] font-medium text-[var(--color-faint)]">
                 {g.items.length}

@@ -69,9 +69,13 @@ type Project struct {
 	Icon        string        `json:"icon"`
 	Status      ProjectStatus `json:"status"`
 	TaskCounter int           `json:"taskCounter"`
-	Position    float64       `json:"position"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	// OwnerAgentID is the agent that owns the tasks of the project.
+	OwnerAgentID *string `json:"ownerAgentId"`
+	// OwnerMayMerge lets the owner move a task out of a state it handles.
+	OwnerMayMerge bool      `json:"ownerMayMerge"`
+	Position      float64   `json:"position"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 type Label struct {
@@ -87,15 +91,22 @@ type Task struct {
 	Identifier  string     `json:"identifier"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
-	Status      TaskStatus `json:"status"`
+	Status      TaskStatus `json:"status"` // category of the state
+	StateID     *string    `json:"stateId"`
+	State       string     `json:"state"` // state name; empty without a project
+	RoomStatus  string     `json:"roomStatus"`
+	RoomDetail  string     `json:"roomDetail"`
 	Priority    Priority   `json:"priority"`
 	ProjectID   *string    `json:"projectId"`
+	ParentID    *string    `json:"parentId"`
 	AssigneeID  *string    `json:"assigneeId"`
 	Estimate    *int       `json:"estimate"`
 	DueDate     *string    `json:"dueDate"`
 	Position    float64    `json:"position"`
 	Labels      []Label    `json:"labels"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
-	CompletedAt *time.Time `json:"completedAt"`
+	// PullRequests are the pull requests of the task, newest first.
+	PullRequests []PullRequest `json:"pullRequests"`
+	CreatedAt    time.Time     `json:"createdAt"`
+	UpdatedAt    time.Time     `json:"updatedAt"`
+	CompletedAt  *time.Time    `json:"completedAt"`
 }

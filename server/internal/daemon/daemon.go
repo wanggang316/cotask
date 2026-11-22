@@ -21,9 +21,15 @@ import (
 const (
 	heartbeatInterval = 15 * time.Second
 	claimInterval     = 3 * time.Second
-	statusInterval    = 5 * time.Second
-	flushInterval     = 500 * time.Millisecond
-	finalizeTimeout   = 30 * time.Second
+	// statusInterval is how often a running job asks if it was cancelled. It
+	// is short: a person who stops a turn and starts the next one expects
+	// the first process to be gone.
+	statusInterval = time.Second
+	// maxParallelJobs bounds the jobs of one daemon. The server decides how
+	// many turns each agent runs; this protects the machine.
+	maxParallelJobs = 8
+	flushInterval   = 500 * time.Millisecond
+	finalizeTimeout = 30 * time.Second
 )
 
 // Options configures a daemon run.
@@ -57,7 +63,10 @@ func Run(ctx context.Context, opts Options) error {
 		_ = h.shutdown(sctx)
 	}()
 
-	found := discoverAgents()
+	found, broken := discoverAgents()
+	for _, f := range broken {
+		logger.Printf("skipped %s at %s: it does not run: %s", f.Provider, f.ExecPath, f.Problem)
+	}
 	if len(found) == 0 {
 		logger.Printf("no local agents found on PATH (looked for: claude, codex, cursor-agent, opencode); daemon will idle")
 	} else {
@@ -87,7 +96,7 @@ func Run(ctx context.Context, opts Options) error {
 		execByProvider[f.Provider] = f.ExecPath
 	}
 
-	d := &daemonRun{client: client, logger: logger, busy: map[string]bool{}}
+	d := &daemonRun{client: client, logger: logger, apiURL: opts.APIURL}
 
 	var runtimeIDs []string
 	var managed []managedRuntime
@@ -125,22 +134,51 @@ type managedRuntime struct {
 type daemonRun struct {
 	client *apiClient
 	logger *log.Logger
+	apiURL string
 
-	mu    sync.Mutex
-	busy  map[string]bool
-	tasks sync.WaitGroup
+	mu      sync.Mutex
+	running int
+	tasks   sync.WaitGroup
+	dirs    map[string]*sync.Mutex
 }
 
-func (d *daemonRun) isBusy(id string) bool {
+// lockDir makes the jobs of one working directory run one after the other.
+// The server already orders the turns of a task, but a cancelled job is over
+// for the server before its process is gone; the next job must not start in
+// the same directory until then.
+func (d *daemonRun) lockDir(dir string) (unlock func()) {
+	if dir == "" {
+		return func() {}
+	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.busy[id]
+	if d.dirs == nil {
+		d.dirs = map[string]*sync.Mutex{}
+	}
+	m := d.dirs[dir]
+	if m == nil {
+		m = &sync.Mutex{}
+		d.dirs[dir] = m
+	}
+	d.mu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
-func (d *daemonRun) setBusy(id string, v bool) {
+// acquire reserves a slot for one more job, if the daemon has one.
+func (d *daemonRun) acquire() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.busy[id] = v
+	if d.running >= maxParallelJobs {
+		return false
+	}
+	d.running++
+	return true
+}
+
+func (d *daemonRun) release() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.running--
 }
 
 func (d *daemonRun) heartbeatLoop(ctx context.Context, runtimeIDs []string) {
@@ -165,8 +203,17 @@ func (d *daemonRun) heartbeatLoop(ctx context.Context, runtimeIDs []string) {
 	}
 }
 
+// pollInterval is how often the daemon asks for jobs. COTASK_DAEMON_POLL
+// (a Go duration such as 200ms) shortens it for tests.
+func pollInterval() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("COTASK_DAEMON_POLL")); err == nil && d >= 50*time.Millisecond {
+		return d
+	}
+	return claimInterval
+}
+
 func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
-	t := time.NewTicker(claimInterval)
+	t := time.NewTicker(pollInterval())
 	defer t.Stop()
 	for {
 		select {
@@ -174,38 +221,51 @@ func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
 			return
 		case <-t.C:
 			for _, rt := range runtimes {
-				if ctx.Err() != nil {
-					return
-				}
-				if d.isBusy(rt.id) {
-					continue
-				}
-				task, err := d.client.Claim(ctx, rt.id)
-				if err != nil {
-					if ctx.Err() == nil {
-						d.logger.Printf("claim %s: %v", rt.provider, err)
-					}
-					continue
-				}
-				if task == nil {
-					continue
-				}
-				d.setBusy(rt.id, true)
-				d.tasks.Add(1)
-				go func(rt managedRuntime, task *models.ClaimedTask) {
-					defer d.tasks.Done()
-					defer d.setBusy(rt.id, false)
-					d.runTask(ctx, rt, task)
-				}(rt, task)
+				d.claimAll(ctx, rt)
 			}
 		}
+	}
+}
+
+// claimAll takes every job that the server gives to a runtime now. The
+// server holds a turn back while its agent is at its limit, so the daemon
+// only needs to ask until nothing comes.
+func (d *daemonRun) claimAll(ctx context.Context, rt managedRuntime) {
+	for ctx.Err() == nil {
+		if !d.acquire() {
+			return
+		}
+		task, err := d.client.Claim(ctx, rt.id)
+		if err != nil || task == nil {
+			d.release()
+			if err != nil && ctx.Err() == nil {
+				d.logger.Printf("claim %s: %v", rt.provider, err)
+			}
+			return
+		}
+		d.tasks.Add(1)
+		go func(task *models.ClaimedTask) {
+			defer d.tasks.Done()
+			defer d.release()
+			d.runTask(ctx, rt, task)
+		}(task)
 	}
 }
 
 // runTask executes a single claimed task end to end: start, stream timeline,
 // poll for cancellation, then complete or fail.
 func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.ClaimedTask) {
-	d.logger.Printf("task %s claimed for %s", t.ID, rt.provider)
+	d.logger.Printf("task %s (%s) claimed for %s", t.ID, firstNonEmptyStr(t.Kind, "turn"), rt.provider)
+
+	// A run step and a workspace operation need the machine, not the agent.
+	switch t.Kind {
+	case "exec":
+		d.runExec(ctx, t)
+		return
+	case "workspace":
+		d.runWorkspace(ctx, t)
+		return
+	}
 
 	workDir := strings.TrimSpace(t.WorkDir)
 	if workDir == "" {
@@ -215,6 +275,8 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 			workDir = wd
 		}
 	}
+
+	defer d.lockDir(workDir)()
 
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)
@@ -231,6 +293,8 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		Instructions:   t.Instructions,
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
+		Env:            d.jobEnv(t.Env),
+		WritableDirs:   gitCommonDirs(ctx, workDir),
 	})
 	if err != nil {
 		d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v", err))
@@ -243,7 +307,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	defer poll.Stop()
 
 	var pending []models.TaskMessageInput
-	seq := 0
+	// seq starts at 1: the server lists the entries after a given seq, and 0
+	// means "from the start".
+	seq := 1
 	sessionID := ""
 	cancelledByServer := false
 	var result agent.Result
@@ -303,6 +369,18 @@ loop:
 		}
 	}
 
+	// The result can arrive before the last messages are read. The backend
+	// closes msgs when it is done, so read what is left.
+	if msgs != nil {
+		for m := range msgs {
+			if m.SessionID != "" && sessionID == "" {
+				sessionID = m.SessionID
+			}
+			if m.Type != "status" {
+				pending = appendMsg(pending, m)
+			}
+		}
+	}
 	doFlush()
 
 	if cancelledByServer {
@@ -400,7 +478,7 @@ func firstLine(s string) string {
 
 // makeWorkDir creates a per-task scratch directory under ~/cotask_workspaces.
 func makeWorkDir(taskID string) (string, error) {
-	home, err := os.UserHomeDir()
+	base, err := workspaceBase()
 	if err != nil {
 		return "", err
 	}
@@ -408,9 +486,18 @@ func makeWorkDir(taskID string) (string, error) {
 	if len(short) > 8 {
 		short = short[len(short)-8:]
 	}
-	dir := filepath.Join(home, "cotask_workspaces", short)
+	dir := filepath.Join(base, short)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	return dir, nil
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

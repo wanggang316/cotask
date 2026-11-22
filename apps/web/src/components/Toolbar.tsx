@@ -6,8 +6,10 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
@@ -108,6 +110,16 @@ export function Toolbar() {
         </div>
 
         <div className="flex items-center gap-2">
+          {currentProject && (
+            <Link
+              to={`/projects/${currentProject.id}/workflow`}
+              className={cn(pill, pillIdle, "text-[12px]")}
+              title="The workflow of this project"
+            >
+              <WorkflowIcon size={13} />
+              Workflow
+            </Link>
+          )}
           {/* View switch */}
           <div className="flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-0.5">
             {segBtn("list", "List view", <ListIcon size={15} />)}
