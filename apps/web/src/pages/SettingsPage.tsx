@@ -18,6 +18,7 @@ import { useSettings, useUpdateSettings } from "@/hooks/queries";
 import { useTheme } from "@/hooks/useTheme";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
+import { GitHubIntegration } from "@/components/settings/GitHubIntegration";
 import { LarkIntegration } from "@/components/settings/LarkIntegration";
 import { cn } from "@/lib/cn";
 
@@ -387,12 +388,20 @@ function ChatSection() {
 
 function IntegrationsSection() {
   return (
-    <Section
-      title="Integrations"
-      description="Connect cotask to your chat tools. Messages route to the selected agent."
-    >
-      <LarkIntegration />
-    </Section>
+    <div className="space-y-10">
+      <Section
+        title="GitHub"
+        description="Install the GitHub App on your repositories. Their pull requests then show the live state and the checks on the tasks, and a merge ends the task."
+      >
+        <GitHubIntegration />
+      </Section>
+      <Section
+        title="Integrations"
+        description="Connect cotask to your chat tools. Messages route to the selected agent."
+      >
+        <LarkIntegration />
+      </Section>
+    </div>
   );
 }
 

@@ -328,3 +328,33 @@ test("the board shows the status of each room and a column for each state", asyn
   await expect(page.getByText("In Progress", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("Waits for an answer [blocked]", { exact: true })).toBeVisible();
 });
+
+test("the Settings page shows the accounts where the GitHub App is installed", async ({ page }) => {
+  await page.goto("/settings?tab=integrations");
+  const install = page.getByRole("link", { name: /Install the GitHub App|Add an account/ });
+  await expect(install).toHaveAttribute("href", "https://github.com/apps/cotask-e2e/installations/new");
+
+  const installation = {
+    id: 9001,
+    repository_selection: "selected",
+    account: { login: "acme-labs", type: "Organization", avatar_url: "" },
+  };
+  await githubEvent("installation", {
+    action: "created",
+    installation,
+    repositories: [{ full_name: "acme-labs/app" }, { full_name: "acme-labs/site" }],
+  });
+  await page.reload();
+  await expect(page.getByText("acme-labs", { exact: true })).toBeVisible();
+  await expect(page.getByText("app, site")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Manage" })).toHaveAttribute(
+    "href",
+    "https://github.com/organizations/acme-labs/settings/installations/9001",
+  );
+
+  // The person removes the App on GitHub: the account goes away.
+  await githubEvent("installation", { action: "deleted", installation });
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Install the GitHub App" })).toBeVisible();
+  await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
+});

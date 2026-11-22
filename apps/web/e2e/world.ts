@@ -108,6 +108,7 @@ export async function startWorld(): Promise<World> {
     COTASK_CORS_ORIGIN: WEB_URL,
     COTASK_UPLOAD_DIR: join(dir, "uploads"),
     COTASK_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    COTASK_GITHUB_APP_SLUG: "cotask-e2e",
   });
   await until("the server answers", async () => (await fetch(API_URL + "/health")).ok);
 

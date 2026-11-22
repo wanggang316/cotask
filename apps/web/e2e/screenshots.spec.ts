@@ -116,4 +116,23 @@ test("screenshots of the pages", async ({ page }) => {
   await page.getByPlaceholder("Engineering").fill("Mobile app");
   await expect(page.getByLabel(/Let agents work on this project/)).toBeChecked();
   await shot(page, "project-modal.png");
+  await page.keyboard.press("Escape");
+
+  // The GitHub App on the Settings page.
+  await githubEvent("installation", {
+    action: "created",
+    installation: {
+      id: 9100,
+      repository_selection: "selected",
+      account: { login: "acme", type: "Organization", avatar_url: "" },
+    },
+    repositories: ["app", "site", "docs", "infra", "mobile", "design"].map((r) => ({ full_name: "acme/" + r })),
+  });
+  await githubEvent("installation", {
+    action: "created",
+    installation: { id: 9101, repository_selection: "all", account: { login: "gump", type: "User", avatar_url: "" } },
+  });
+  await page.goto("/settings?tab=integrations");
+  await expect(page.getByText("All repositories")).toBeVisible();
+  await shot(page, "settings-github.png");
 });

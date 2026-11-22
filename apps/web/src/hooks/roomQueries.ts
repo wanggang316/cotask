@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type {
   Attachment,
+  GitHubConnection,
   ProjectRepo,
   ProjectState,
   ProjectWorkflow,
@@ -34,6 +35,7 @@ export const roomKeys = {
   projectWorkflows: (projectId: string) => ["project-workflows", projectId] as const,
   projectRepos: (projectId: string) => ["project-repos", projectId] as const,
   skills: ["skills"] as const,
+  github: ["github"] as const,
   attachments: (taskId: string) => ["attachments", taskId] as const,
 };
 
@@ -368,5 +370,16 @@ export function useDeleteSkill() {
     mutationFn: (id: string) => api.skills.delete(id),
     // Not awaited: the modal closes when the server answers, not after the list is read again.
     onSuccess: () => void qc.invalidateQueries({ queryKey: roomKeys.skills }),
+  });
+}
+
+// ── GitHub ──────────────────────────────────────────────────────────────────
+export function useGitHub(): UseQueryResult<GitHubConnection> {
+  return useQuery({
+    queryKey: roomKeys.github,
+    queryFn: () => api.github.get(),
+    // The events of GitHub arrive after the browser returns from the
+    // installation, so the list is read again when the window gets the focus.
+    refetchOnWindowFocus: true,
   });
 }

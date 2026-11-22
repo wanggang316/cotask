@@ -857,3 +857,34 @@ export const roomSchema = z.object({
   lastSeq: z.number(),
 });
 export type Room = z.infer<typeof roomSchema>;
+
+// ---- GitHub ----
+export const githubInstallationSchema = z.object({
+  id: z.number(),
+  account: z.string(),
+  accountType: z.string(),
+  avatarUrl: z.string(),
+  allRepos: z.boolean(),
+  suspended: z.boolean(),
+  repos: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  manageUrl: z.string(),
+});
+export type GitHubInstallation = z.infer<typeof githubInstallationSchema>;
+
+// How the server is connected to GitHub. appSlug is "" when the server has
+// no GitHub App; webhook is false when it has no webhook secret.
+export const githubConnectionSchema = z.object({
+  appSlug: z.string(),
+  installUrl: z.string(),
+  webhook: z.boolean(),
+  installations: z
+    .array(githubInstallationSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type GitHubConnection = z.infer<typeof githubConnectionSchema>;

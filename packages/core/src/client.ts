@@ -23,6 +23,7 @@ import {
   sendChatMessageResponseSchema,
   settingsSchema,
   skillSchema,
+  githubConnectionSchema,
   taskMessageSchema,
   taskSchema,
   userSchema,
@@ -52,6 +53,7 @@ import {
   type SendChatMessageResponse,
   type Settings,
   type Skill,
+  type GitHubConnection,
   type Task,
   type TaskMessage,
   type TaskStatus,
@@ -416,6 +418,12 @@ export class ApiClient {
       this.request("PATCH", `/states/${encodeURIComponent(id)}`, projectStateSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/states/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- GitHub ----
+  readonly github = {
+    get: (): Promise<GitHubConnection> =>
+      this.request("GET", "/github", githubConnectionSchema),
   };
 
   // ---- skills ----
