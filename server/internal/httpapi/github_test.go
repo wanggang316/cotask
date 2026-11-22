@@ -193,3 +193,122 @@ func TestPullRequestOfNoTaskIsIgnoredAndALinkCanBeMadeByHand(t *testing.T) {
 		t.Fatalf("remove a link: %d", resp.StatusCode)
 	}
 }
+
+type installationView struct {
+	ID                   int64
+	Account, AccountType string
+	AllRepos, Suspended  bool
+	Repos                []string
+	ManageURL            string
+}
+
+type githubView struct {
+	AppSlug, InstallURL string
+	Webhook             bool
+	Installations       []installationView
+}
+
+func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
+	// A server without the App: the page has nothing to install.
+	bare := newTableFixture(t)
+	var none githubView
+	_, data := bare.c.do(http.MethodGet, "/github", nil)
+	bare.c.mustJSON(data, &none)
+	if none.AppSlug != "" || none.InstallURL != "" || none.Webhook || len(none.Installations) != 0 {
+		t.Fatalf("a server without the App: %s", data)
+	}
+
+	f := newTableFixtureOn(t, newTestServerWith(t, config.Config{
+		GitHubSecret: hookSecret, GitHubApp: "cotask-test", AppURL: "https://cotask.example",
+	}))
+	c := f.c
+	view := func() githubView {
+		t.Helper()
+		resp, data := c.do(http.MethodGet, "/github", nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("github: %d %s", resp.StatusCode, data)
+		}
+		var v githubView
+		c.mustJSON(data, &v)
+		return v
+	}
+	send := func(event string, payload map[string]any) {
+		t.Helper()
+		if code := hook(t, c.base, event, hookSecret, payload); code != 200 {
+			t.Fatalf("%s webhook: %d", event, code)
+		}
+	}
+	if v := view(); v.AppSlug != "cotask-test" || v.InstallURL != "https://github.com/apps/cotask-test/installations/new" || !v.Webhook || len(v.Installations) != 0 {
+		t.Fatalf("before an installation: %+v", v)
+	}
+
+	acme := map[string]any{
+		"id": 501, "repository_selection": "selected",
+		"account": map[string]any{"login": "acme", "type": "Organization", "avatar_url": "https://avatars.example/acme"},
+	}
+	send("installation", map[string]any{
+		"action": "created", "installation": acme,
+		"repositories": []map[string]any{{"full_name": "acme/app"}},
+	})
+	v := view()
+	if len(v.Installations) != 1 {
+		t.Fatalf("after the installation: %+v", v)
+	}
+	in := v.Installations[0]
+	if in.ID != 501 || in.Account != "acme" || in.AccountType != "Organization" || in.AllRepos || in.Suspended ||
+		strings.Join(in.Repos, ",") != "acme/app" || in.ManageURL != "https://github.com/organizations/acme/settings/installations/501" {
+		t.Fatalf("the installation: %+v", in)
+	}
+
+	send("installation_repositories", map[string]any{
+		"action": "added", "installation": acme,
+		"repositories_added": []map[string]any{{"full_name": "acme/web"}},
+	})
+	send("installation_repositories", map[string]any{
+		"action": "removed", "installation": acme,
+		"repositories_removed": []map[string]any{{"full_name": "acme/app"}},
+	})
+	if in := view().Installations[0]; strings.Join(in.Repos, ",") != "acme/web" {
+		t.Fatalf("after a change of the repositories: %+v", in)
+	}
+
+	send("installation", map[string]any{"action": "suspend", "installation": acme})
+	if in := view().Installations[0]; !in.Suspended || in.Account != "acme" || len(in.Repos) != 1 {
+		t.Fatalf("after suspend: %+v", in)
+	}
+	send("installation", map[string]any{"action": "unsuspend", "installation": acme})
+	if in := view().Installations[0]; in.Suspended {
+		t.Fatalf("after unsuspend: %+v", in)
+	}
+
+	// An event of a repository names its installation: the server learns an
+	// installation whose first event it did not get.
+	ev := prEvent("opened", "open", false, "sha1")
+	ev["installation"] = map[string]any{"id": 777}
+	ev["repository"] = map[string]any{"full_name": "gump/tool", "owner": map[string]any{"login": "gump", "type": "User"}}
+	send("pull_request", ev)
+	v = view()
+	if len(v.Installations) != 2 {
+		t.Fatalf("an installation from an event of a repository: %+v", v)
+	}
+	if in := v.Installations[1]; in.ID != 777 || in.Account != "gump" || strings.Join(in.Repos, ",") != "gump/tool" ||
+		in.ManageURL != "https://github.com/settings/installations/777" {
+		t.Fatalf("the learned installation: %+v", in)
+	}
+
+	send("installation", map[string]any{"action": "deleted", "installation": acme})
+	if v := view(); len(v.Installations) != 1 || v.Installations[0].ID != 777 {
+		t.Fatalf("after the removal: %+v", v)
+	}
+
+	// GitHub sends the browser here after the installation.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noFollow.Get(c.base + "/github/setup?installation_id=501&setup_action=install")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "https://cotask.example/settings?tab=integrations" {
+		t.Fatalf("setup: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}

@@ -28,7 +28,8 @@ type Config struct {
 	S3SecretKey  string
 	S3Session    string
 	S3PathStyle  bool
-	GitHubSecret string // shared secret of the GitHub webhook
+	GitHubSecret string // secret of the webhook of the GitHub App
+	GitHubApp    string // name of the GitHub App in its URL: github.com/apps/<name>
 }
 
 func Load() Config {
@@ -50,6 +51,7 @@ func Load() Config {
 		S3Session:    os.Getenv("AWS_SESSION_TOKEN"),
 		S3PathStyle:  os.Getenv("S3_USE_PATH_STYLE") == "true",
 		GitHubSecret: os.Getenv("COTASK_GITHUB_WEBHOOK_SECRET"),
+		GitHubApp:    os.Getenv("COTASK_GITHUB_APP_SLUG"),
 	}
 	if c.UploadDir == "" {
 		c.UploadDir = filepath.Join(filepath.Dir(c.DBPath), "uploads")

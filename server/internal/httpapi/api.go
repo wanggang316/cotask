@@ -72,6 +72,8 @@ func (a *API) Router() http.Handler {
 		r.Post("/lark/events", a.handleLarkEvents)
 		// Public GitHub webhook; the signature of the shared secret authorizes it.
 		r.Post("/github/webhook", a.handleGitHubWebhook)
+		// GitHub sends the browser here after an installation of the App.
+		r.Get("/github/setup", a.handleGitHubSetup)
 
 		// Everything else gets a bounded request timeout.
 		r.Group(func(r chi.Router) {
@@ -113,6 +115,7 @@ func (a *API) Router() http.Handler {
 
 				r.Delete("/attachments/{id}", a.handleDeleteAttachment)
 				r.Delete("/pull-requests/{id}", a.handleDeletePullRequest)
+				r.Get("/github", a.handleGitHub)
 				r.Get("/skills", a.handleListSkills)
 				r.Post("/skills", a.handleCreateSkill)
 				r.Get("/skills/{id}", a.handleGetSkill)

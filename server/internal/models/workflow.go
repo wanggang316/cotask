@@ -183,3 +183,20 @@ type Room struct {
 	} `json:"workspace"`
 	LastSeq int64 `json:"lastSeq"`
 }
+
+// GitHubInstallation is one installation of the GitHub App of this server on
+// an account of GitHub.
+type GitHubInstallation struct {
+	ID          int64  `json:"id"`
+	Account     string `json:"account"`
+	AccountType string `json:"accountType"` // User | Organization
+	AvatarURL   string `json:"avatarUrl"`
+	// AllRepos is true when the App has access to all repositories of the
+	// account. Repos are the repositories that the server knows.
+	AllRepos  bool      `json:"allRepos"`
+	Suspended bool      `json:"suspended"`
+	Repos     []string  `json:"repos"`
+	ManageURL string    `json:"manageUrl"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/engine"
@@ -107,9 +108,20 @@ func (a *API) handleDeletePullRequest(w http.ResponseWriter, r *http.Request) {
 type githubEvent struct {
 	Action     string `json:"action"`
 	Repository struct {
-		FullName string `json:"full_name"`
+		FullName string        `json:"full_name"`
+		Owner    githubAccount `json:"owner"`
 	} `json:"repository"`
-	PullRequest *struct {
+	// Each event of a GitHub App names its installation. The events
+	// installation and installation_repositories give all its fields.
+	Installation *struct {
+		ID                  int64         `json:"id"`
+		Account             githubAccount `json:"account"`
+		RepositorySelection string        `json:"repository_selection"`
+	} `json:"installation"`
+	Repositories        []githubRepo `json:"repositories"`
+	RepositoriesAdded   []githubRepo `json:"repositories_added"`
+	RepositoriesRemoved []githubRepo `json:"repositories_removed"`
+	PullRequest         *struct {
 		Number    int    `json:"number"`
 		HTMLURL   string `json:"html_url"`
 		Title     string `json:"title"`
@@ -139,6 +151,26 @@ type githubEvent struct {
 	State   string `json:"state"`
 }
 
+type githubAccount struct {
+	Login     string `json:"login"`
+	Type      string `json:"type"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+type githubRepo struct {
+	FullName string `json:"full_name"`
+}
+
+func repoNames(list []githubRepo) []string {
+	out := make([]string, 0, len(list))
+	for _, r := range list {
+		if r.FullName != "" {
+			out = append(out, r.FullName)
+		}
+	}
+	return out
+}
+
 // handleGitHubWebhook receives the events of GitHub about pull requests and
 // their checks. The signature of the shared secret authorizes the request.
 func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +196,10 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Header.Get("X-GitHub-Event") {
+	case "installation", "installation_repositories":
+		a.onInstallation(r, &ev)
 	case "pull_request":
+		a.learnInstallation(r, &ev)
 		a.onPullRequest(r, &ev)
 	case "check_run":
 		if c := ev.CheckRun; c != nil {
@@ -175,6 +210,93 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	// GitHub needs a 2xx also for an event that cotask does not use.
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// onInstallation keeps an installation of the App and its repositories.
+func (a *API) onInstallation(r *http.Request, ev *githubEvent) {
+	in := ev.Installation
+	if in == nil || in.ID == 0 {
+		return
+	}
+	ctx := r.Context()
+	if r.Header.Get("X-GitHub-Event") == "installation" && ev.Action == "deleted" {
+		if err := a.store.DeleteInstallation(ctx, in.ID); err != nil {
+			slog.Error("remove an installation", "id", in.ID, "err", err)
+		}
+		return
+	}
+	input := store.InstallationInput{
+		ID: in.ID, Account: in.Account.Login, AccountType: in.Account.Type, AvatarURL: in.Account.AvatarURL,
+	}
+	if in.RepositorySelection != "" {
+		all := in.RepositorySelection == "all"
+		input.AllRepos = &all
+	}
+	switch ev.Action {
+	case "suspend", "unsuspend":
+		suspended := ev.Action == "suspend"
+		input.Suspended = &suspended
+	}
+	err := a.store.UpsertInstallation(ctx, input)
+	if err == nil && ev.Repositories != nil {
+		err = a.store.SetInstallationRepos(ctx, in.ID, repoNames(ev.Repositories))
+	}
+	if err == nil {
+		err = a.store.ChangeInstallationRepos(ctx, in.ID, repoNames(ev.RepositoriesAdded), repoNames(ev.RepositoriesRemoved))
+	}
+	if err != nil {
+		slog.Error("store an installation", "id", in.ID, "err", err)
+	}
+}
+
+// learnInstallation records the installation that an event of a repository
+// names. The list stays correct when the server did not get the event of the
+// installation itself.
+func (a *API) learnInstallation(r *http.Request, ev *githubEvent) {
+	in := ev.Installation
+	if in == nil || in.ID == 0 || ev.Repository.FullName == "" {
+		return
+	}
+	ctx := r.Context()
+	err := a.store.UpsertInstallation(ctx, store.InstallationInput{
+		ID: in.ID, Account: ev.Repository.Owner.Login, AccountType: ev.Repository.Owner.Type, AvatarURL: ev.Repository.Owner.AvatarURL,
+	})
+	if err == nil {
+		err = a.store.ChangeInstallationRepos(ctx, in.ID, []string{ev.Repository.FullName}, nil)
+	}
+	if err != nil {
+		slog.Warn("learn an installation", "id", in.ID, "err", err)
+	}
+}
+
+// handleGitHub tells a client how this server is connected to GitHub.
+func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
+	list, err := a.store.ListInstallations(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	installURL := ""
+	if a.cfg.GitHubApp != "" {
+		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"appSlug": a.cfg.GitHubApp, "installUrl": installURL,
+		"webhook": a.cfg.GitHubSecret != "", "installations": list,
+	})
+}
+
+// handleGitHubSetup is the setup URL of the App: GitHub sends the browser
+// here after an installation. The events of the App carry the data, so this
+// only returns the person to the page that shows the installations.
+func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
+	base := a.cfg.AppURL
+	if base == "" {
+		if origins := a.cfg.CORSOrigins(); origins[0] != "*" {
+			base = strings.TrimRight(origins[0], "/")
+		}
+	}
+	http.Redirect(w, r, base+"/settings?tab=integrations", http.StatusFound)
 }
 
 // checkStatus maps a check run of GitHub to pending, success or failure.
