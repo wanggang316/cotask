@@ -127,6 +127,12 @@ An event that starts a turn of the owner: a message of a person, entry into an o
 **Sub-task**:
 A task with a parent task.
 
+**GitHub App**:
+The identity of one cotask server on GitHub. GitHub sends the events of the repositories where it is installed to the server.
+
+**Installation**:
+The GitHub App on one account of GitHub, with the repositories that the person selected.
+
 **Attachment**:
 A file that belongs to a task.
 

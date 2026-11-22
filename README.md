@@ -70,7 +70,7 @@ mirror it.
 - **Skill**: instructions in Markdown that a handler or the owner follows.
 - **Owner**: the agent of a project that is responsible for its tasks.
 - **Attachment**: a file of a task, on the local disk or in S3.
-- **Pull request**: a pull request of a task, kept current by a webhook.
+- **Pull request**: a pull request of a task, kept current by the GitHub App of the server.
 - **Workflow**: a versioned step tree that triggers on states, for a project
   that needs more than the state table.
 - **Room**: the timeline of one task — messages, deliveries, state changes —
@@ -180,7 +180,9 @@ GET    /tasks/{id}/room/stream (SSE)
 GET    /tasks/{id}/attachments POST /tasks/{id}/attachments (multipart, field "file")
 GET    /attachments/{id}/content?token=   DELETE /attachments/{id}
 GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull-requests/{id}
-POST   /github/webhook         (signed with COTASK_GITHUB_WEBHOOK_SECRET)
+POST   /github/webhook         (events of the GitHub App, signed with COTASK_GITHUB_WEBHOOK_SECRET)
+GET    /github                 -> { appSlug, installUrl, webhook, installations }
+GET    /github/setup           (the setup URL of the GitHub App; redirects to Settings)
 POST   /deliver                (bearer = the turn token of an agent turn)
 ```
 

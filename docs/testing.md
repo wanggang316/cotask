@@ -71,6 +71,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A running turn is stopped and tried again.
 - A file is added in the composer, shows in the timeline and in Files, and is deleted.
 - A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
+- The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
 - The board has a column for each state and shows the status of each room.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages.

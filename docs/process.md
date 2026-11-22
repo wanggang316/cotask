@@ -101,11 +101,27 @@ With S3, a download is a redirect to a presigned link that is valid for 30 minut
 A task shows its pull requests on its card and in its room.
 
 - A pull request belongs to a task when its head branch is the branch of the workspace (`cotask/<identifier>`), or when its branch, title or body names the identifier of the task. A handler also names the URL of its pull request in its result, which links it. A person can link one by its URL in the room.
-- A webhook of GitHub keeps the state current: open, merged or closed, the checks, and the size of the change. Without a webhook the task has the link only.
+- The GitHub App of the server keeps the state current: open, merged or closed, the checks, and the size of the change. A pull request of a repository where the App is not installed has the link only.
 - A merged pull request moves its task to the first done state, unless an agent still works on the task or the task has another open pull request.
 - Failed checks and a pull request that is closed without a merge wake the owner.
 
-Set up the webhook in the repository on GitHub: payload URL `https://<your server>/api/github/webhook`, content type `application/json`, a secret, and the events "Pull requests", "Check runs" and "Statuses". Give the server the same secret in `COTASK_GITHUB_WEBHOOK_SECRET`. A server without the secret refuses the webhook.
+### Connect GitHub
+
+Open Settings, Integrations, and select "Install the GitHub App". GitHub asks for the account and the repositories. Do this one time for each account; a repository that you add to the installation later needs no more configuration. The page lists the accounts and the repositories that are connected.
+
+The operator of the server registers the App one time (GitHub, Settings, Developer settings, GitHub Apps):
+
+| Field | Value |
+|---|---|
+| Webhook URL | `https://<your server>/api/github/webhook` |
+| Webhook secret | a random text; the server gets the same text in `COTASK_GITHUB_WEBHOOK_SECRET` |
+| Setup URL | `https://<your server>/api/github/setup`, with "Redirect on update" |
+| Repository permissions | Pull requests: read. Checks: read. Commit statuses: read. Metadata: read. |
+| Events | Pull request, Check run, Status |
+
+The server gets the name of the App (the last part of `https://github.com/apps/<name>`) in `COTASK_GITHUB_APP_SLUG`. A server without the secret refuses the events.
+
+A webhook on one repository, with the same URL, secret and events, also works. Use it for a repository where you cannot install the App.
 
 ## Sub-tasks
 

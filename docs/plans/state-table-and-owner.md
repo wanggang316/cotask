@@ -15,7 +15,7 @@ A person configures one line for each state. An owner agent stands between the p
 | 3 | Web: state table page, skills page, owner settings, room | done |
 | 4 | Attachments: storage interface, local disk and S3, upload and download, `cotask attach` | done |
 | 5 | Pull requests: link, webhook, display, task done on merge | done |
-| 6 | Production: its own bucket, the webhook of the repository, a run with real agents | open |
+| 6 | Production: its own bucket, the GitHub App, a run with real agents | open |
 
 ## Design notes
 

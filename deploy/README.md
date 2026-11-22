@@ -98,10 +98,10 @@ nano /opt/cotask/shared/.env       # set COTASK_JWT_SECRET
 openssl rand -hex 32               # generate one
 ```
 
-Files of tasks and the webhook of GitHub need more variables in the same
+Files of tasks and the GitHub App need more variables in the same
 file. Without them the server keeps files on the disk of the VM
 (`COTASK_UPLOAD_DIR`, default: `uploads` beside the database) and refuses the
-webhook.
+events of GitHub.
 
 ```bash
 # Files of tasks in S3 (production has its own bucket)
@@ -111,10 +111,12 @@ AWS_ACCESS_KEY_ID=<key id>
 AWS_SECRET_ACCESS_KEY=<secret>
 AWS_DEFAULT_REGION=<region>
 
-# Webhook of GitHub: the same secret as in the webhook of the repository.
-# Payload URL https://cotask.gumpw.com/api/github/webhook, content type
-# application/json, events: Pull requests, Check runs, Statuses.
-COTASK_GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32>
+# The GitHub App of this server (see "Connect GitHub" in docs/process.md).
+# Webhook URL https://cotask.gumpw.com/api/github/webhook,
+# setup URL https://cotask.gumpw.com/api/github/setup.
+COTASK_GITHUB_APP_SLUG=<the name in https://github.com/apps/<name>>
+COTASK_GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32, the webhook secret of the App>
+COTASK_APP_URL=https://cotask.gumpw.com
 ```
 
 ### 5. Point DNS at the VM
