@@ -48,6 +48,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newLoginCmd(st),
 		newRegisterCmd(st),
 		newLogoutCmd(st),
+		newConnectCmd(st),
 		newWhoamiCmd(st),
 		newProjectCmd(st),
 		newTaskCmd(st),
@@ -65,7 +66,7 @@ func NewRootCmd(version string) *cobra.Command {
 // to log in first.
 func (s *appState) requireToken() error {
 	if s.client == nil || s.client.Token == "" {
-		return fmt.Errorf("not authenticated: run `cotask login` (or set COTASK_TOKEN)")
+		return fmt.Errorf("not authenticated: copy the connect command from the Agents page of the web app, or run `cotask login` (or set COTASK_TOKEN)")
 	}
 	return nil
 }
