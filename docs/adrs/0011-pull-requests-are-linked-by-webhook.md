@@ -1,13 +1,31 @@
-# Pull requests are linked to tasks and kept current by a webhook
+# Pull requests are linked to tasks and kept current by a GitHub App
 
-Status: Accepted
+Status: Accepted (revised 2026-11-22: a GitHub App replaces a webhook on each repository)
 
 A task shows its pull requests: number, title, state, checks, and if it can be merged. A click opens the pull request.
 
 A pull request belongs to a task when its head branch is the branch of the task's workspace (`cotask/<identifier>`), or when its title, branch or body names the identifier of the task (for example `Closes ENG-12`).
 
-GitHub sends `pull_request`, `check_suite`, `check_run` and `status` events to a webhook of the server. The server checks the signature with a shared secret, stores the new state, and reconciles the task. A merged pull request moves its task to the first state of the category `done`, unless the task is already there. Failed checks and a pull request that is closed without a merge wake the owner.
+## A GitHub App is the connection
 
-A webhook needs a public address. A local server has none, so the webhook is tested on the production deployment. A handler agent also reports the URL of its pull request in its delivery, so a local server shows the link without the live state.
+The operator of an installation registers one GitHub App for it. A person installs the App on an account and selects the repositories, one time. GitHub then sends the events of all those repositories to the one webhook of the App. A new repository needs no configuration when the App has access to all repositories of the account.
 
-We rejected polling with `gh` from the daemon as the main path: it is late, it spends API calls, and it depends on a machine that is online.
+GitHub sends `pull_request`, `check_run` and `status` events, and `installation` and `installation_repositories` events, to the webhook. The server checks the signature with the secret of the App, stores the new state, and reconciles the task. A merged pull request moves its task to the first state of the category `done`, unless the task is already there. Failed checks and a pull request that is closed without a merge wake the owner.
+
+The server keeps the installations and their repositories from the events. It also learns an installation from each other event, because each event of an App names its installation. Thus the list is correct also when the server did not get the event of the installation. The Settings page shows the accounts and the repositories that are connected, and has the link that installs the App.
+
+A webhook needs a public address. A local server has none, so the App is tested on the production deployment. A handler agent also reports the URL of its pull request in its delivery, so a local server shows the link without the live state.
+
+## Steps
+
+1. The webhook of the App and the list of installations. The server needs only the name of the App and the secret of its webhook. This step is implemented.
+2. The server reads GitHub with the private key of the App: it gets the state of a pull request that a person or a delivery links, and it gets again what a lost event did not bring.
+3. The App writes as `<app>[bot]`: a comment of the owner on a pull request, a check with the verdict of a review, a merge.
+
+Steps 2 and 3 need the id and the private key of the App. They are not implemented.
+
+## Rejected
+
+- A webhook on each repository. It is the same endpoint and the same signature, so it continues to work, but each repository needs configuration and a person forgets it. The server has no identity on GitHub.
+- A webhook that the server creates through the API when a person adds a repository. The server must then keep a token of a person with the permission to administer repositories.
+- Polling with `gh` from the daemon as the main path: it is late, it spends API calls, and it depends on a machine that is online.
