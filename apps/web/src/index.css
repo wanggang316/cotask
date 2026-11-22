@@ -374,3 +374,13 @@
     }
   }
 }
+
+/* iOS zooms the page when a field with a font smaller than 16px gets the
+   focus. On a touch screen the fields use 16px. */
+@media (pointer: coarse) and (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}

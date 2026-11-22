@@ -12,7 +12,7 @@ import {
   MessageSquare,
   Settings,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useProjects } from "@/hooks/queries";
 import { useFilterStore, type Scope } from "@/store/useFilterStore";
@@ -112,6 +112,14 @@ export function Sidebar() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const navOpen = useUIStore((s) => s.navOpen);
+  const closeNav = useUIStore((s) => s.closeNav);
+
+  // The drawer of a small screen closes when the page changes.
+  useEffect(() => {
+    closeNav();
+  }, [location.pathname, location.search, closeNav]);
+
   const onIssues = location.pathname === "/";
   const activeProjects = (projects.data ?? []).filter(
     (p) => p.status === "active",
@@ -119,11 +127,20 @@ export function Sidebar() {
 
   function goScope(next: Scope) {
     setScope(next);
+    closeNav();
     if (!onIssues) navigate("/");
   }
 
   return (
-    <aside className="relative flex h-full w-60 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
+    <aside
+      aria-label="Navigation"
+      className={cn(
+        "fixed inset-y-0 left-0 z-50 flex h-full w-[280px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] transition-[transform,visibility] duration-200 ease-out md:visible md:relative md:z-auto md:w-60 md:max-w-none md:translate-x-0 md:transition-none",
+        // A closed drawer is not visible, so that it is also out of the
+        // keyboard order and of the accessibility tree.
+        navOpen ? "translate-x-0 shadow-[var(--shadow-lg)] md:shadow-none" : "invisible -translate-x-full",
+      )}
+    >
       {/* warm glow bleeding from the top-left behind the wordmark */}
       <div
         aria-hidden

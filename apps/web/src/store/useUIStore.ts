@@ -10,6 +10,8 @@ interface UIState {
   labelModalOpen: boolean;
   /** The task whose room is open in the panel on the right, if any. */
   roomTaskId: string | null;
+  /** On a small screen the navigation is a drawer; this says if it is open. */
+  navOpen: boolean;
 
   openCreateTask: (opts?: {
     status?: TaskStatus;
@@ -26,6 +28,8 @@ interface UIState {
   toggleRoom: (taskId: string) => void;
   openRoom: (taskId: string) => void;
   closeRoom: () => void;
+  openNav: () => void;
+  closeNav: () => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -33,6 +37,7 @@ export const useUIStore = create<UIState>((set) => ({
   projectModalOpen: false,
   labelModalOpen: false,
   roomTaskId: null,
+  navOpen: false,
 
   openCreateTask: (opts) =>
     set({
@@ -53,4 +58,6 @@ export const useUIStore = create<UIState>((set) => ({
     set((st) => ({ roomTaskId: st.roomTaskId === taskId ? null : taskId })),
   openRoom: (taskId) => set({ roomTaskId: taskId }),
   closeRoom: () => set({ roomTaskId: null }),
+  openNav: () => set({ navOpen: true }),
+  closeNav: () => set({ navOpen: false }),
 }));

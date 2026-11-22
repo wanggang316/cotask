@@ -46,7 +46,7 @@ export function TaskRow({
       }}
       style={{ "--i": index } as React.CSSProperties}
       className={cn(
-        "group stagger-rise relative flex w-full cursor-pointer items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2 pl-5 text-left transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring",
+        "group stagger-rise relative flex w-full cursor-pointer items-center gap-2.5 border-b border-[var(--color-hairline)] px-3 py-2.5 pl-4 text-left sm:gap-3 sm:px-4 sm:py-2 sm:pl-5 transition-colors hover:bg-[var(--color-elevated)]/55 focus-ring",
         selected && "bg-[var(--color-elevated)]/55",
       )}
     >
@@ -59,7 +59,7 @@ export function TaskRow({
 
       <PriorityIcon priority={task.priority} size={15} />
       <StatusIcon status={task.status} size={14} />
-      <span className="w-[58px] shrink-0 truncate font-mono text-[11.5px] tracking-tight text-[var(--color-faint)]">
+      <span className="w-[52px] shrink-0 truncate font-mono text-[11.5px] tracking-tight text-[var(--color-faint)]">
         {task.identifier}
       </span>
       <span
@@ -79,7 +79,7 @@ export function TaskRow({
         <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
       )}
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
         {task.labels.slice(0, 3).map((l) => (
           <LabelChip key={l.id} label={l} />
         ))}
@@ -98,7 +98,7 @@ export function TaskRow({
       {due && (
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1 text-[11px] tabular-nums",
+            "hidden shrink-0 items-center gap-1 text-[11px] tabular-nums sm:flex",
             overdue ? "text-[var(--color-warm)]" : "text-[var(--color-faint)]",
           )}
         >
@@ -107,7 +107,7 @@ export function TaskRow({
         </span>
       )}
 
-      <span className="flex w-5 shrink-0 justify-center">
+      <span className="hidden w-5 shrink-0 justify-center sm:flex">
         {assignee ? (
           <Avatar id={assignee.id} name={assignee.name} size={19} />
         ) : (

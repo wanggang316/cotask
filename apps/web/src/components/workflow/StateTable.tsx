@@ -12,8 +12,14 @@ import { AddState } from "./StateLane";
 
 const selectCls =
   "h-7 w-full min-w-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring disabled:opacity-50";
+// A wide screen shows a state as one line of five cells. A narrow screen
+// shows the name on its own line and the four selections below it, two in a
+// line, each with its label.
 const rowCls =
-  "grid grid-cols-[minmax(150px,1.1fr)_minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 px-3 py-2";
+  "grid grid-cols-2 items-center gap-2 px-3 py-2.5 md:grid-cols-[minmax(150px,1.1fr)_minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] md:py-2";
+const nameCls = "col-span-2 md:col-span-1";
+const cellLabelCls =
+  "mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)] md:hidden";
 
 /** The value of the handler selection: "", "owner", or "agent:<id>". */
 function handlerValue(handler: string, agentId: string | null): string {
@@ -98,7 +104,7 @@ export function StateTable({
           <div
             className={cn(
               rowCls,
-              "py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]",
+              "hidden py-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)] md:grid md:py-1.5",
             )}
           >
             <span>State</span>
@@ -116,7 +122,7 @@ export function StateTable({
             const knownSkill = !state.skillId || lineSkills.some((s) => s.id === state.skillId);
             return (
               <div key={state.id} className={rowCls}>
-                <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-[var(--color-fg)]">
+                <div className={cn(nameCls, "flex min-w-0 items-center gap-1.5 text-[12.5px] text-[var(--color-fg)]")}>
                   <StatusIcon status={state.category} size={13} />
                   {renaming === state.id ? (
                     <input
@@ -197,70 +203,82 @@ export function StateTable({
                   </Dropdown>
                 </div>
                 {terminal ? (
-                  <span className="col-span-4 text-[11.5px] text-[var(--color-faint)]">End</span>
+                  <span className="col-span-2 text-[11.5px] text-[var(--color-faint)] md:col-span-4">End</span>
                 ) : (
                   <>
-                    <select
-                      value={handler}
-                      onChange={(e) => setHandler(state, e.target.value)}
-                      aria-label={`Handler of ${state.name}`}
-                      className={selectCls}
-                    >
-                      <option value="">Nobody — a person decides</option>
-                      <option value="owner">Owner</option>
-                      {!knownAgent && <option value={`agent:${state.agentId}`}>An agent that is not available</option>}
-                      {agents.map((a) => (
-                        <option key={a.id} value={`agent:${a.id}`}>
-                          {agentLabel(a)}
+                    <div className="min-w-0">
+                      <span className={cellLabelCls} aria-hidden>Handler</span>
+                      <select
+                        value={handler}
+                        onChange={(e) => setHandler(state, e.target.value)}
+                        aria-label={`Handler of ${state.name}`}
+                        className={selectCls}
+                      >
+                        <option value="">Nobody — a person decides</option>
+                        <option value="owner">Owner</option>
+                        {!knownAgent && <option value={`agent:${state.agentId}`}>An agent that is not available</option>}
+                        {agents.map((a) => (
+                          <option key={a.id} value={`agent:${a.id}`}>
+                            {agentLabel(a)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="min-w-0">
+                      <span className={cellLabelCls} aria-hidden>Skill</span>
+                      <select
+                        value={handler === "" ? "" : (state.skillId ?? "")}
+                        disabled={handler === ""}
+                        onChange={(e) => setSkill(state, e.target.value)}
+                        aria-label={`Skill of ${state.name}`}
+                        className={cn(
+                          selectCls,
+                          waiting && "border-[color-mix(in_srgb,var(--color-warm)_55%,transparent)]",
+                        )}
+                      >
+                        <option value="" disabled={handler !== ""}>
+                          {handler === "" ? "—" : "Choose a skill"}
                         </option>
-                      ))}
-                    </select>
-                    <select
-                      value={handler === "" ? "" : (state.skillId ?? "")}
-                      disabled={handler === ""}
-                      onChange={(e) => setSkill(state, e.target.value)}
-                      aria-label={`Skill of ${state.name}`}
-                      className={cn(
-                        selectCls,
-                        waiting && "border-[color-mix(in_srgb,var(--color-warm)_55%,transparent)]",
-                      )}
-                    >
-                      <option value="" disabled={handler !== ""}>
-                        {handler === "" ? "—" : "Choose a skill"}
-                      </option>
-                      {!knownSkill && <option value={state.skillId ?? ""}>A skill that is not available</option>}
-                      {lineSkills.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={state.nextStateId ?? ""}
-                      onChange={(e) => save(state.id, { nextStateId: e.target.value })}
-                      aria-label={`Next state of ${state.name}`}
-                      className={selectCls}
-                    >
-                      <option value="">—</option>
-                      {others.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={state.backStateId ?? ""}
-                      onChange={(e) => save(state.id, { backStateId: e.target.value })}
-                      aria-label={`Back state of ${state.name}`}
-                      className={selectCls}
-                    >
-                      <option value="">—</option>
-                      {others.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
+                        {!knownSkill && <option value={state.skillId ?? ""}>A skill that is not available</option>}
+                        {lineSkills.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="min-w-0">
+                      <span className={cellLabelCls} aria-hidden>Next</span>
+                      <select
+                        value={state.nextStateId ?? ""}
+                        onChange={(e) => save(state.id, { nextStateId: e.target.value })}
+                        aria-label={`Next state of ${state.name}`}
+                        className={selectCls}
+                      >
+                        <option value="">—</option>
+                        {others.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="min-w-0">
+                      <span className={cellLabelCls} aria-hidden>Back</span>
+                      <select
+                        value={state.backStateId ?? ""}
+                        onChange={(e) => save(state.id, { backStateId: e.target.value })}
+                        aria-label={`Back state of ${state.name}`}
+                        className={selectCls}
+                      >
+                        <option value="">—</option>
+                        {others.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </>
                 )}
               </div>

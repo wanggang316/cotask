@@ -82,7 +82,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   return (
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="relative flex h-full w-[560px] max-w-[62vw] shrink-0 animate-fade flex-col border-l border-[var(--color-line-strong)] bg-[var(--color-surface)]"
+      className="fixed inset-0 z-40 flex h-dvh w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[560px] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
       onPaste={(e) => {
         // Pasted text stays with the field that has the focus.
         if (e.clipboardData.files.length === 0) return;
@@ -111,14 +111,14 @@ export function RoomPanel({ taskId }: { taskId: string }) {
       )}
       <header className="flex flex-col gap-2.5 border-b border-[var(--color-border)] px-4 py-3">
         <div className="flex items-center gap-2">
-          <span className="font-mono text-[12px] tracking-tight text-[var(--color-muted)]">
+          <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tracking-tight text-[var(--color-muted)]">
             {t?.identifier ?? "…"}
           </span>
           {r && <RoomStatus status={r.status} detail={r.detail} />}
           {r && r.status === "working" && r.detail && (
-            <span className="truncate text-[11px] text-[var(--color-faint)]">{r.detail}</span>
+            <span className="hidden min-w-0 truncate text-[11px] text-[var(--color-faint)] sm:inline">{r.detail}</span>
           )}
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {t && states.data && states.data.length > 0 && (
               <StatePicker value={t.stateId} states={states.data} onChange={moveTo} align="right" />
             )}

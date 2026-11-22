@@ -115,9 +115,10 @@ export function Toolbar() {
               to={`/projects/${currentProject.id}/workflow`}
               className={cn(pill, pillIdle, "text-[12px]")}
               title="The workflow of this project"
+              aria-label="Workflow"
             >
               <WorkflowIcon size={13} />
-              Workflow
+              <span className="hidden sm:inline">Workflow</span>
             </Link>
           )}
           {/* View switch */}
@@ -136,7 +137,8 @@ export function Toolbar() {
             }
           >
             <Plus size={14} />
-            New issue
+            <span className="hidden sm:inline">New issue</span>
+            <span className="sm:hidden">New</span>
           </Button>
         </div>
       </div>
@@ -304,7 +306,7 @@ export function Toolbar() {
         </Dropdown>
 
         {/* Search */}
-        <div className="relative ml-auto">
+        <div className="relative w-full sm:ml-auto sm:w-auto">
           <Search
             size={13}
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
@@ -313,7 +315,7 @@ export function Toolbar() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search…"
-            className="h-7 w-48 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none transition-[border-color,box-shadow,width] duration-150 focus:w-56 focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]"
+            className="h-7 w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none transition-[border-color,box-shadow,width] duration-150 sm:w-48 sm:focus:w-56 focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]"
           />
         </div>
 
