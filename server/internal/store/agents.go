@@ -122,13 +122,16 @@ func (s *Store) HeartbeatRuntimes(ctx context.Context, userID string, ids []stri
 	return gone, nil
 }
 
-const runtimeSelect = `SELECT id, daemon_id, name, provider, version, last_seen_at, created_at, updated_at FROM runtimes`
+// connected: the machine of the runtime has a token that is not revoked.
+const runtimeSelect = `SELECT id, daemon_id, name, provider, version, last_seen_at, created_at, updated_at,
+	EXISTS (SELECT 1 FROM machine_tokens m WHERE m.user_id = runtimes.user_id AND m.daemon_id = runtimes.daemon_id AND m.revoked_at IS NULL)
+	FROM runtimes`
 
 func scanRuntime(scan func(...any) error) (models.Runtime, error) {
 	var rt models.Runtime
 	var lastSeen sql.NullString
 	var created, updated string
-	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.Provider, &rt.Version, &lastSeen, &created, &updated); err != nil {
+	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.Provider, &rt.Version, &lastSeen, &created, &updated, &rt.Connected); err != nil {
 		return models.Runtime{}, err
 	}
 	rt.LastSeenAt = parseTimePtr(lastSeen)

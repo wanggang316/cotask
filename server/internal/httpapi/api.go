@@ -86,6 +86,9 @@ func (a *API) Router() http.Handler {
 			r.Post("/auth/login", a.handleLogin)
 			r.Get("/auth/status", a.handleAuthStatus)
 
+			// A machine exchanges the code of a connect command for its token.
+			r.Post("/daemon/connect", a.handleDaemonConnect)
+
 			// Delivery of a turn (the bearer is the turn token, not a JWT).
 			r.Post("/deliver", a.handleDeliver)
 
@@ -192,8 +195,12 @@ func (a *API) Router() http.Handler {
 					r.Post("/{id}/read", a.handleMarkChatRead)
 				})
 
-				// Daemon protocol (daemon sends the user's JWT).
+				r.Delete("/machines/{daemonId}", a.handleDisconnectMachine)
+
+				// Daemon protocol. The daemon sends the token of its machine,
+				// or the JWT of a login.
 				r.Route("/daemon", func(r chi.Router) {
+					r.Post("/connect-codes", a.handleCreateConnectCode)
 					r.Post("/register", a.handleDaemonRegister)
 					r.Post("/heartbeat", a.handleDaemonHeartbeat)
 					r.Post("/runtimes/{rid}/tasks/claim", a.handleDaemonClaim)

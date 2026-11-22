@@ -8,12 +8,15 @@ import (
 // Runtime is a local agent backend (e.g. claude, codex) registered by the
 // daemon running on a user's machine. Presence is derived from LastSeenAt.
 type Runtime struct {
-	ID         string     `json:"id"`
-	DaemonID   string     `json:"daemonId"`
-	Name       string     `json:"name"`
-	Provider   string     `json:"provider"` // claude | codex | cursor | opencode
-	Version    string     `json:"version"`
-	Status     string     `json:"status"` // online | offline
+	ID       string `json:"id"`
+	DaemonID string `json:"daemonId"`
+	Name     string `json:"name"`
+	Provider string `json:"provider"` // claude | codex | cursor | opencode
+	Version  string `json:"version"`
+	Status   string `json:"status"` // online | offline
+	// Connected: the machine has a token from a connect command, which a
+	// person can revoke.
+	Connected  bool       `json:"connected"`
 	LastSeenAt *time.Time `json:"lastSeenAt"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	UpdatedAt  time.Time  `json:"updatedAt"`

@@ -189,7 +189,7 @@ func (a *API) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		token = r.URL.Query().Get("token")
 	}
-	userID, err := a.issuer.Verify(token)
+	userID, err := a.authenticate(r.Context(), token)
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 		return
