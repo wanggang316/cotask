@@ -319,8 +319,8 @@ function AgentsSection() {
       <div className="max-w-xl space-y-4">
         <div className="rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)]/50 p-4">
           <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">
-            Manage connected runtimes and browse available agents on the Agents
-            page.
+            Connect a machine, manage connected runtimes and browse available
+            agents on the Agents page.
           </p>
           <div className="mt-3">
             <Link to="/agents">
@@ -329,15 +329,6 @@ function AgentsSection() {
               </Button>
             </Link>
           </div>
-        </div>
-        <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-3">
-          <p className="text-[12px] text-[var(--color-muted)]">
-            To bring an agent online, run the daemon on your machine:
-          </p>
-          <code className="mt-2 block rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[12.5px] text-[var(--color-fg)]">
-            <span className="select-none text-[var(--color-faint)]">$ </span>
-            cotask daemon start
-          </code>
         </div>
       </div>
     </Section>

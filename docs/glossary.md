@@ -149,3 +149,18 @@ _Avoid_: backend, provider
 **Daemon**:
 The process on a machine that registers runtimes, claims jobs and executes them. It makes no workflow decision.
 _Avoid_: runner, agent
+
+**Machine**:
+A computer of the person where a daemon runs. The server knows it by the id of its daemon.
+_Avoid_: device, host, node
+
+**Connect Command**:
+The command that the Agents page gives for one machine: `cotask connect <server> --token <code>`. It connects the machine and starts its daemon.
+
+**Connect Code**:
+The token in a connect command. It works one time and for a short time. The server exchanges it for a machine token.
+_Avoid_: invite, access token
+
+**Machine Token**:
+The credential of one machine, which its CLI and its daemon send. It does not expire; the person revokes it when they disconnect the machine.
+_Avoid_: access token, API key

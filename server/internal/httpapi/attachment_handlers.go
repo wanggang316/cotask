@@ -62,7 +62,7 @@ func (a *API) authAny(next http.HandlerFunc) http.HandlerFunc {
 		if token == "" {
 			token = r.URL.Query().Get("token")
 		}
-		if _, err := a.issuer.Verify(token); err != nil {
+		if _, err := a.authenticate(r.Context(), token); err != nil {
 			writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 			return
 		}

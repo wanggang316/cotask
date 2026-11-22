@@ -200,21 +200,11 @@ func newDaemonStopCmd(_ *appState) *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the agent daemon",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Second)
-			defer cancel()
-			if err := daemon.RequestShutdown(ctx); err == nil {
-				if waitDaemonGone(5 * time.Second) {
-					cleanupPidFile()
-					fmt.Fprintln(cmd.OutOrStdout(), "daemon stopped")
-					return nil
-				}
+			if stopDaemon(cmd.Context()) {
+				fmt.Fprintln(cmd.OutOrStdout(), "daemon stopped")
+			} else {
+				fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
 			}
-			if killByPidFile() {
-				cleanupPidFile()
-				fmt.Fprintln(cmd.OutOrStdout(), "daemon stopped (via signal)")
-				return nil
-			}
-			fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
 			return nil
 		},
 	}

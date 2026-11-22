@@ -20,6 +20,7 @@ import {
   roomEventSchema,
   roomSchema,
   runtimeSchema,
+  connectCodeSchema,
   sendChatMessageResponseSchema,
   settingsSchema,
   skillSchema,
@@ -50,6 +51,7 @@ import {
   type RoomEvent,
   type RoomResolveAction,
   type Runtime,
+  type ConnectCode,
   type SendChatMessageResponse,
   type Settings,
   type Skill,
@@ -588,6 +590,16 @@ export class ApiClient {
   readonly runtimes = {
     list: (): Promise<Runtime[]> =>
       this.request("GET", "/runtimes", z.array(runtimeSchema)),
+  };
+
+  // ---- machines ----
+  readonly machines = {
+    /** The code for the connect command of one machine. */
+    connectCode: (): Promise<ConnectCode> =>
+      this.request("POST", "/daemon/connect-codes", connectCodeSchema),
+    /** Revokes the token of a machine; its daemon stops working. */
+    disconnect: (daemonId: string): Promise<void> =>
+      this.request("DELETE", `/machines/${encodeURIComponent(daemonId)}`, null),
   };
 
   // ---- chat ----

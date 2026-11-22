@@ -6,7 +6,7 @@ A task is the one place where a person and agents work together. Each task has a
 
 ## Set up a project
 
-1. Start a daemon on the machine that has the repository: `cotask login`, then `cotask daemon start`. The daemon registers the agent CLIs that run on the machine.
+1. Connect the machine that has the repository: open the Agents page, copy the connect command, and run it on that machine (`cotask connect <server> --token <code>`). The command gives the machine a credential of its own and starts the daemon. No password is necessary. The daemon registers the agent CLIs that run on the machine.
 2. Create the project in the web app. Keep "Let agents work on this project" on, choose an agent and type the path of the repository. This gives the project the standard state table, makes the agent the owner, and stores the repository path for the machine of the agent.
 
 For an existing project, open its Workflow page and use "Use the standard process".
