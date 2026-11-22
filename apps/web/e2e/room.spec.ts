@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   PIXEL_PNG,
@@ -357,6 +361,33 @@ test("the Settings page shows the accounts where the GitHub App is installed", a
   await page.reload();
   await expect(page.getByRole("link", { name: "Install the GitHub App" })).toBeVisible();
   await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
+});
+
+test("the Agents page gives a connect command; the CLI connects a machine with it, one time", async ({ page }, testInfo) => {
+  await page.goto("/agents");
+  await page.getByRole("button", { name: "Copy the connect command" }).click();
+  const text = (await page.getByTestId("connect-command").innerText()).replace(/^\$\s*/, "").trim();
+  expect(text).toMatch(/^cotask connect http:\/\/[\w.]+:\d+ --token ctc_[0-9a-f]+$/);
+  await expect(page.getByText("The command works one time")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("connect-command.png"), animations: "disabled" });
+
+  // A second machine: its own home, and no credential in the environment.
+  const home = mkdtempSync(join(tmpdir(), "cotask-machine-"));
+  const env = {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, "config"),
+    COTASK_HOME: join(home, "cotask"),
+    COTASK_DEVICE_NAME: "second machine",
+  };
+  const cotask = (...args: string[]) =>
+    execFileSync(join(readWorld().dir, "bin", "cotask"), args, { env, encoding: "utf8", stdio: "pipe" });
+  const args = text.split(" ").slice(1);
+
+  expect(cotask(...args, "--no-start")).toContain("Connected to");
+  expect(cotask("whoami")).toContain("@");
+  // The command in the history of the shell does not work again.
+  expect(() => cotask(...args, "--no-start")).toThrow(/not valid/);
 });
 
 test.describe("on a phone", () => {

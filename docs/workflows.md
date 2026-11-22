@@ -12,7 +12,7 @@ The short way: start the daemon, then create a project. With an agent connected,
 
 For an existing project, or to change the setup:
 
-1. Start the daemon on the machine that has the agent CLIs and the code: `cotask daemon start`. It registers one runtime and one agent for each CLI it finds (`claude`, `codex`, `cursor-agent`, `opencode`).
+1. Connect the machine that has the agent CLIs and the code: copy the connect command from the Agents page and run it there. It starts the daemon. It registers one runtime and one agent for each CLI it finds (`claude`, `codex`, `cursor-agent`, `opencode`).
 2. In the web app, open the project and select **Workflow**. A checklist shows what is missing.
 3. Select **Use the standard workflow**. This adds the states `In Review`, `Reviewed` and `Merging`, and enables five workflows with each role bound to the agent you chose.
 4. In **Repository**, enter the path of the project's git repository on the daemon's machine, and the base branch. Without a repository, each task gets an empty directory instead of a git worktree.

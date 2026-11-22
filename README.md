@@ -119,7 +119,8 @@ First load shows a one-time "Set up cotask" registration screen.
 cd server
 go build -o bin/cotask ./cmd/cotask
 export COTASK_API=http://localhost:8080/api
-./bin/cotask login --email you@example.com
+./bin/cotask login --email you@example.com      # or: copy the connect command from the Agents page
+./bin/cotask connect http://localhost:8080 --token ctc_...   # no password; also starts the agent daemon
 ./bin/cotask task list --project ENG --status in_progress
 ./bin/cotask task create "Fix the build" --project ENG --priority high
 ./bin/cotask task done ENG-12
@@ -144,7 +145,7 @@ The simulator reaches the host's `localhost:8080` directly
 
 ## API surface
 
-Base path `/api`. Bearer-token auth. Error envelope `{ "error": string }`.
+Base path `/api`. Bearer-token auth: the JWT of a login, or the token of a machine. Error envelope `{ "error": string }`.
 
 ```
 GET    /health
@@ -183,6 +184,9 @@ GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull
 POST   /github/webhook         (events of the GitHub App, signed with COTASK_GITHUB_WEBHOOK_SECRET)
 GET    /github                 -> { appSlug, installUrl, webhook, installations }
 GET    /github/setup           (the setup URL of the GitHub App; redirects to Settings)
+POST   /daemon/connect-codes   -> { code, expiresAt }  (the code of a connect command)
+POST   /daemon/connect         { code, daemonId, deviceName } -> { token, user }  (no bearer; the code authorizes)
+DELETE /machines/{daemonId}    (revoke the token of a machine)
 POST   /deliver                (bearer = the turn token of an agent turn)
 ```
 
