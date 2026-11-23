@@ -20,6 +20,7 @@ import { useUIStore } from "@/store/useUIStore";
 import { useAuth } from "@/auth/AuthContext";
 import { useTheme } from "@/hooks/useTheme";
 import { Avatar } from "./Avatar";
+import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { Logo } from "./Logo";
 import { cn } from "@/lib/cn";
 
@@ -260,48 +261,81 @@ export function Sidebar() {
 
       {/* User footer */}
       {user && (
-        <div className="relative flex items-center gap-2.5 border-t border-[var(--color-hairline)] px-3 py-3">
-          <Avatar id={user.id} name={user.name} size={24} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
-              {user.name}
-            </div>
-            <div className="truncate text-[11px] text-[var(--color-faint)]">
-              {user.email}
-            </div>
-          </div>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              cn(
-                "rounded-[var(--radius-sm)] p-1.5 transition-colors focus-ring",
-                isActive
-                  ? "bg-[var(--color-elevated)] text-[var(--color-fg)]"
-                  : "text-[var(--color-faint)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
-              )
-            }
-            aria-label="Settings"
-            title="Settings"
-          >
-            <Settings size={15} />
-          </NavLink>
-          <button
-            onClick={toggleTheme}
-            className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-            aria-label={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            title={resolved === "dark" ? "Light theme" : "Dark theme"}
-          >
-            {resolved === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-          </button>
-          <button
-            onClick={logout}
-            className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-            aria-label="Sign out"
-            title="Sign out"
-          >
-            <LogOut size={15} />
-          </button>
-        </div>
+        <Dropdown
+          side="top"
+          role="menu"
+          className="border-t border-[var(--color-hairline)] px-2 py-2"
+          contentClassName="inset-x-2 min-w-0"
+          trigger={(open) => (
+            <button
+              type="button"
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-1.5 py-1.5 text-left transition-colors focus-ring",
+                open
+                  ? "bg-[var(--color-elevated)]"
+                  : "hover:bg-[var(--color-elevated)]/60",
+              )}
+            >
+              <Avatar id={user.id} name={user.name} size={24} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
+                  {user.name}
+                </div>
+                <div className="truncate text-[11px] text-[var(--color-faint)]">
+                  {user.email}
+                </div>
+              </div>
+            </button>
+          )}
+        >
+          {(close) => (
+            <>
+              <DropdownItem
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  navigate("/settings");
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <Settings size={14} className="text-[var(--color-faint)]" />
+                  Settings
+                </span>
+              </DropdownItem>
+              <DropdownItem
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  toggleTheme();
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  {resolved === "dark" ? (
+                    <Sun size={14} className="text-[var(--color-faint)]" />
+                  ) : (
+                    <Moon size={14} className="text-[var(--color-faint)]" />
+                  )}
+                  {resolved === "dark" ? "Light theme" : "Dark theme"}
+                </span>
+              </DropdownItem>
+              <DropdownItem
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  logout();
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <LogOut size={14} className="text-[var(--color-faint)]" />
+                  Sign out
+                </span>
+              </DropdownItem>
+            </>
+          )}
+        </Dropdown>
       )}
     </aside>
   );
