@@ -81,3 +81,10 @@ test("the items of the account menu change the theme, open Settings and sign out
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(trigger).toHaveCount(0);
 });
+
+test("the logo shows the name with a capital first letter", async ({ page }) => {
+  await page.goto("/");
+  const nav = page.getByRole("complementary", { name: "Navigation" });
+  await expect(nav.getByText("Cotask", { exact: true })).toBeVisible();
+  await expect(nav.getByRole("img", { name: "Cotask" })).toBeVisible();
+});

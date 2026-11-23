@@ -38,7 +38,7 @@ export function LogoMark({
         viewBox="0 0 32 32"
         fill="none"
         role="img"
-        aria-label="cotask"
+        aria-label="Cotask"
       >
         <defs>
           <linearGradient
@@ -88,12 +88,12 @@ export function Logo({
       <LogoMark size={size} glow={glow} />
       <span
         className={cn(
-          "font-display font-medium lowercase tracking-tight text-[var(--color-fg-strong)]",
+          "font-display font-medium tracking-tight text-[var(--color-fg-strong)]",
           wordmarkClassName,
         )}
         style={{ fontSize: size * 0.72 }}
       >
-        cotask
+        Cotask
       </span>
     </span>
   );
