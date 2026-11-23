@@ -220,6 +220,18 @@ test("a file is added in the composer, shown in the timeline and in Files, and d
   await expect(image).toBeVisible();
   // The image is loaded from the server, not only named.
   await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+
+  // A click on the image enlarges it in the page; it does not open a new page.
+  const pages = page.context().pages().length;
+  await panel.getByRole("button", { name: "Enlarge pixel.png" }).click();
+  const viewer = page.getByRole("dialog", { name: "pixel.png" });
+  await expect(viewer.getByRole("img", { name: "pixel.png" })).toBeVisible();
+  expect(page.context().pages()).toHaveLength(pages);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await panel.getByRole("button", { name: "Enlarge pixel.png" }).click();
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toHaveCount(0);
   const files = panel.getByRole("region", { name: "Files" });
   await expect(files.getByRole("link", { name: /pixel\.png/ })).toHaveAttribute("target", "_blank");
   await expect(files).toContainText("B");
