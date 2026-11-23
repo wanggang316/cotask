@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowUp, Paperclip, Pencil, X } from "lucide-react";
@@ -16,6 +16,8 @@ import {
   useUploadAttachments,
 } from "@/hooks/roomQueries";
 import { useUIStore } from "@/store/useUIStore";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
+import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { RoomStatus } from "@/components/RoomStatus";
 import { StatePicker } from "@/components/pickers";
 import { cn } from "@/lib/cn";
@@ -48,6 +50,13 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   const files = useAttachments(taskId);
   const upload = useUploadAttachments(taskId);
   const [dropping, setDropping] = useState(false);
+  const resizable = useResizableWidth({
+    storageKey: "cotask.width.room",
+    initial: 560,
+    min: 400,
+    // The board keeps more than a third of the window.
+    max: Math.min(960, Math.round(window.innerWidth * 0.62)),
+  });
   useRoomStream(taskId);
 
   function attach(list: FileList | File[] | null | undefined) {
@@ -82,7 +91,8 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   return (
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="fixed inset-0 z-40 flex h-dvh w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[560px] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
+      className="fixed inset-0 z-40 flex h-dvh w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[var(--room-w)] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
+      style={{ "--room-w": `${resizable.width}px` } as CSSProperties}
       onPaste={(e) => {
         // Pasted text stays with the field that has the focus.
         if (e.clipboardData.files.length === 0) return;
@@ -104,6 +114,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
         attach(e.dataTransfer.files);
       }}
     >
+      <ResizeHandle label="Resize the room" edge="left" resizable={resizable} />
       {dropping && (
         <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-[var(--radius-lg)] border border-dashed border-[var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,var(--color-surface))] text-[13px] text-[var(--color-fg)]">
           Drop the files to add them to this issue
