@@ -122,6 +122,11 @@ test("screenshots of the pages", async ({ page }) => {
   await expect(panel.getByText(/Checks failed on #42: test/)).toBeVisible();
   await expect(panel.getByRole("img", { name: "header-before.png" })).toBeVisible();
   await shot(page, "room-files-pr.png");
+  await panel.getByRole("button", { name: "Enlarge header-before.png" }).click();
+  await expect(page.getByRole("dialog", { name: "header-before.png" })).toBeVisible();
+  await page.waitForTimeout(300); // the fade-in of the overlay
+  await shot(page, "room-image-enlarged.png");
+  await page.keyboard.press("Escape");
   await panel.getByRole("button", { name: "Close room" }).click();
 
   // The project modal.
