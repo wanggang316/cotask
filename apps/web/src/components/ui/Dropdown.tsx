@@ -3,9 +3,13 @@ import { Check } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 interface DropdownProps {
-  trigger: ReactNode;
+  /** A function gets the open state, for example to set `aria-expanded`. */
+  trigger: ReactNode | ((open: boolean) => ReactNode);
   children: (close: () => void) => ReactNode;
   align?: "left" | "right";
+  /** "top" opens the panel above the trigger, for a trigger at the bottom of the screen. */
+  side?: "bottom" | "top";
+  role?: "menu";
   className?: string;
   contentClassName?: string;
 }
@@ -14,6 +18,8 @@ export function Dropdown({
   trigger,
   children,
   align = "left",
+  side = "bottom",
+  role,
   className,
   contentClassName,
 }: DropdownProps) {
@@ -40,11 +46,15 @@ export function Dropdown({
 
   return (
     <div ref={ref} className={cn("relative", className)}>
-      <div onClick={() => setOpen((v) => !v)}>{trigger}</div>
+      <div onClick={() => setOpen((v) => !v)}>
+        {typeof trigger === "function" ? trigger(open) : trigger}
+      </div>
       {open && (
         <div
+          role={role}
           className={cn(
-            "absolute z-40 mt-1.5 min-w-[210px] origin-top animate-pop overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-overlay)] p-1 [box-shadow:inset_0_1px_0_0_#ffffff10,var(--shadow-pop)]",
+            "absolute z-40 min-w-[210px] animate-pop overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-overlay)] p-1 [box-shadow:inset_0_1px_0_0_#ffffff10,var(--shadow-pop)]",
+            side === "top" ? "bottom-full mb-1.5 origin-bottom" : "mt-1.5 origin-top",
             align === "right" ? "right-0" : "left-0",
             contentClassName,
           )}
@@ -59,6 +69,7 @@ export function Dropdown({
 interface DropdownItemProps {
   onClick?: () => void;
   selected?: boolean;
+  role?: "menuitem";
   children: ReactNode;
   className?: string;
 }
@@ -66,12 +77,14 @@ interface DropdownItemProps {
 export function DropdownItem({
   onClick,
   selected,
+  role,
   children,
   className,
 }: DropdownItemProps) {
   return (
     <button
       type="button"
+      role={role}
       onClick={onClick}
       className={cn(
         "flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] transition-colors",
