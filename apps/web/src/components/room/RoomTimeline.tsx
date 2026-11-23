@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
 import type { Attachment, Room, RoomEvent, Task } from "@cotask/core";
 import { Markdown } from "@/components/chat/Markdown";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { ImageViewer } from "@/components/ui/ImageViewer";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "./RoomFiles";
 import { OWNER_ROLE, roleColor, roleInfo, type RoleInfo } from "./roles";
 
@@ -309,6 +310,8 @@ function AttachmentEvent({ ev, gone }: { ev: RoomEvent; gone: boolean }) {
   const name = str(p.name);
   const kind = fileKind(str(p.contentType));
   const url = fileUrl(str(p.id));
+  const [enlarged, setEnlarged] = useState(false);
+  const close = useCallback(() => setEnlarged(false), []);
   return (
     <div className="flex flex-col gap-1.5">
       <Line time={ev.createdAt}>
@@ -316,15 +319,18 @@ function AttachmentEvent({ ev, gone }: { ev: RoomEvent; gone: boolean }) {
         {gone && <span className="text-[var(--color-faint)]">: {name} (deleted)</span>}
       </Line>
       {gone ? null : kind === "image" ? (
-        <a
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          title={`Open ${name}`}
-          className="self-start overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] focus-ring"
-        >
-          <img src={url} alt={name} loading="lazy" className="block max-h-[220px] max-w-full object-contain" />
-        </a>
+        <>
+          <button
+            type="button"
+            onClick={() => setEnlarged(true)}
+            aria-label={`Enlarge ${name}`}
+            title={`Enlarge ${name}`}
+            className="self-start cursor-zoom-in overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] focus-ring"
+          >
+            <img src={url} alt={name} loading="lazy" className="block max-h-[220px] max-w-full object-contain" />
+          </button>
+          {enlarged && <ImageViewer src={url} alt={name} onClose={close} />}
+        </>
       ) : kind === "video" ? (
         <video
           src={url}
