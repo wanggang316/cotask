@@ -12,16 +12,18 @@ import {
   MessageSquare,
   Settings,
 } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useProjects } from "@/hooks/queries";
 import { useFilterStore, type Scope } from "@/store/useFilterStore";
 import { useUIStore } from "@/store/useUIStore";
 import { useAuth } from "@/auth/AuthContext";
 import { useTheme } from "@/hooks/useTheme";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
 import { Avatar } from "./Avatar";
 import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { Logo } from "./Logo";
+import { ResizeHandle } from "./ui/ResizeHandle";
 import { cn } from "@/lib/cn";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
@@ -115,6 +117,7 @@ export function Sidebar() {
 
   const navOpen = useUIStore((s) => s.navOpen);
   const closeNav = useUIStore((s) => s.closeNav);
+  const resizable = useResizableWidth({ storageKey: "cotask.width.sidebar", initial: 240, min: 200, max: 400 });
 
   // The drawer of a small screen closes when the page changes.
   useEffect(() => {
@@ -136,12 +139,14 @@ export function Sidebar() {
     <aside
       aria-label="Navigation"
       className={cn(
-        "fixed inset-y-0 left-0 z-50 flex h-full w-[280px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] transition-[transform,visibility] duration-200 ease-out md:visible md:relative md:z-auto md:w-60 md:max-w-none md:translate-x-0 md:transition-none",
+        "fixed inset-y-0 left-0 z-50 flex h-full w-[280px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] transition-[transform,visibility] duration-200 ease-out md:visible md:relative md:z-auto md:w-[var(--sidebar-w)] md:max-w-none md:translate-x-0 md:transition-none",
         // A closed drawer is not visible, so that it is also out of the
         // keyboard order and of the accessibility tree.
         navOpen ? "translate-x-0 shadow-[var(--shadow-lg)] md:shadow-none" : "invisible -translate-x-full",
       )}
+      style={{ "--sidebar-w": `${resizable.width}px` } as CSSProperties}
     >
+      <ResizeHandle label="Resize the navigation" edge="right" resizable={resizable} />
       {/* warm glow bleeding from the top-left behind the wordmark */}
       <div
         aria-hidden
