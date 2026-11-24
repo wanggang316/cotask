@@ -162,9 +162,6 @@ func TestTeamIsolation(t *testing.T) {
 	b.team = teamB.ID
 
 	// A request selects a team it is a member of.
-	if code := (&client{t: t, base: base, token: a.token}).status(http.MethodGet, "/projects", nil); code != http.StatusBadRequest {
-		t.Fatalf("a request without a team: %d", code)
-	}
 	if code := (&client{t: t, base: base, token: a.token, team: teamB.ID}).status(http.MethodGet, "/projects", nil); code != http.StatusNotFound {
 		t.Fatalf("a request for a team of another user: %d", code)
 	}
@@ -358,5 +355,47 @@ func TestTurnTokenTeamOverridesTheHeader(t *testing.T) {
 	}
 	if code := agent.status(http.MethodGet, "/projects/"+otherProject, nil); code != http.StatusNotFound {
 		t.Fatalf("a project of the team of the header: %d", code)
+	}
+}
+
+// TestRequestWithoutATeamUsesTheOnlyTeam covers the temporary fallback until
+// COT-10: a request without a team uses the only team of the caller.
+func TestRequestWithoutATeamUsesTheOnlyTeam(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	base := srv.URL + "/api"
+	a := &client{t: t, base: base}
+	_, data := a.do(http.MethodPost, "/auth/register", map[string]string{"email": "a@example.com", "password": "secret123", "name": "A"})
+	var reg struct{ Token string }
+	a.mustJSON(data, &reg)
+	a.token = reg.Token
+
+	// One team: the request uses it.
+	project := a.mustCreate("/projects", map[string]string{"name": "Engine", "key": "ENG"})
+	a.useFirstTeam()
+	if code := a.status(http.MethodGet, "/projects/"+project, nil); code != http.StatusOK {
+		t.Fatalf("the project made without a header is in the only team: %d", code)
+	}
+	noHeader := &client{t: t, base: base, token: a.token}
+	if code := noHeader.status(http.MethodGet, "/projects/"+project, nil); code != http.StatusOK {
+		t.Fatalf("a request without a team, one team: %d", code)
+	}
+
+	// A header for a team of another user is not found.
+	b := addUser(t, st, base, "b@example.com")
+	if code := b.status(http.MethodGet, "/projects", nil); code != http.StatusBadRequest {
+		t.Fatalf("a request without a team, no team: %d", code)
+	}
+	other := b.createTeam("B Team", "b-team")
+	if code := (&client{t: t, base: base, token: a.token, team: other.ID}).status(http.MethodGet, "/projects", nil); code != http.StatusNotFound {
+		t.Fatalf("a header for a team of another user: %d", code)
+	}
+
+	// Several teams: the request must select one.
+	a.createTeam("Second", "second")
+	if code := noHeader.status(http.MethodGet, "/projects", nil); code != http.StatusBadRequest {
+		t.Fatalf("a request without a team, two teams: %d", code)
+	}
+	if code := a.status(http.MethodGet, "/projects/"+project, nil); code != http.StatusOK {
+		t.Fatalf("a request with the header, two teams: %d", code)
 	}
 }

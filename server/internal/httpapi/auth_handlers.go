@@ -50,14 +50,10 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
-	user, err := a.store.CreateUser(r.Context(), req.Email, strings.TrimSpace(req.Name), hash)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	// The first user owns the first team, which holds the data of the
 	// instance, as the migration of teams does for an older instance.
-	if _, err := a.store.CreateTeam(r.Context(), user.ID, "Default", ""); err != nil {
+	user, _, err := a.store.RegisterUser(r.Context(), req.Email, strings.TrimSpace(req.Name), hash, "Default")
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
