@@ -4,6 +4,20 @@ cotask manages tasks and moves each task to its result with coding agents. A tas
 
 ## Language
 
+### People and teams
+
+**User**:
+A person with a login. A user can be a member of more than one team.
+_Avoid_: account, person (in the API)
+
+**Team**:
+The tenant of cotask. A team holds projects (and through them tasks, states, rooms and files), labels, skills, workflows, GitHub installations and Lark bindings. A user sees and changes only the data of the teams that the user is a member of. A request names its team with the header `X-Cotask-Team`.
+_Avoid_: workspace (a workspace is the worktree of a task), organization, tenant
+
+**Member**:
+A user in a team, with a role: owner, admin or member.
+_Avoid_: seat, collaborator
+
 ### Tasks and states
 
 **Task**:
