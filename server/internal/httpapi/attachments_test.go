@@ -31,6 +31,9 @@ func upload(t *testing.T, c *client, taskID, name, contentType string, content [
 	if c.turn != "" {
 		req.Header.Set("X-Cotask-Turn-Token", c.turn)
 	}
+	if c.team != "" {
+		req.Header.Set("X-Cotask-Team", c.team)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -64,11 +67,12 @@ func TestAttachmentIsStoredServedAndShownInTheRoom(t *testing.T) {
 		t.Fatalf("the storage key must not leave the server: %s", data)
 	}
 
-	// A browser reads the content with the token in the query.
+	// A browser reads the content with the token and the team in the query.
 	get := func(url string, auth bool) (*http.Response, []byte) {
 		req, _ := http.NewRequest(http.MethodGet, c.base+url, nil)
 		if auth {
 			req.Header.Set("Authorization", "Bearer "+c.token)
+			req.Header.Set("X-Cotask-Team", c.team)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -78,7 +82,10 @@ func TestAttachmentIsStoredServedAndShownInTheRoom(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return resp, body
 	}
-	resp, body := get("/attachments/"+att.ID+"/content?token="+c.token, false)
+	if resp, _ := get("/attachments/"+att.ID+"/content?token="+c.token, false); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("content without a team: %d", resp.StatusCode)
+	}
+	resp, body := get("/attachments/"+att.ID+"/content?token="+c.token+"&team="+c.team, false)
 	if resp.StatusCode != 200 || !bytes.Equal(body, png) || resp.Header.Get("Content-Type") != "image/png" {
 		t.Fatalf("content: %d %q %s", resp.StatusCode, body, resp.Header.Get("Content-Type"))
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,7 +54,7 @@ func (a *API) emitPR(r *http.Request, pr *models.PullRequest, action string) {
 }
 
 func (a *API) handleListPullRequests(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListPullRequests(r.Context(), chi.URLParam(r, "id"))
+	list, err := a.store.ListPullRequests(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -75,19 +76,19 @@ func (a *API) handleLinkPullRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "give the URL of a pull request: https://github.com/<owner>/<repo>/pull/<number>")
 		return
 	}
-	task, err := a.store.GetTask(r.Context(), chi.URLParam(r, "id"))
+	task, err := a.store.GetTask(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
 	number, _ := strconv.Atoi(m[2])
 	pr, _, created, err := a.store.UpsertPullRequest(r.Context(), task.ID, store.PullRequestInput{Repo: m[1], Number: number, URL: m[0]})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if errors.Is(err, store.ErrConflict) || (err == nil && !created && pr.TaskID != task.ID) {
+		writeErr(w, http.StatusConflict, "the pull request belongs to another task")
 		return
 	}
-	if !created && pr.TaskID != task.ID {
-		writeErr(w, http.StatusConflict, "the pull request belongs to another task")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if created {
@@ -195,21 +196,44 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the body is not JSON")
 		return
 	}
-	switch r.Header.Get("X-GitHub-Event") {
+	switch event := r.Header.Get("X-GitHub-Event"); event {
 	case "installation", "installation_repositories":
 		a.onInstallation(r, &ev)
-	case "pull_request":
-		a.learnInstallation(r, &ev)
-		a.onPullRequest(r, &ev)
-	case "check_run":
-		if c := ev.CheckRun; c != nil {
-			a.onCheck(r, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
+	case "pull_request", "check_run", "status":
+		if event == "pull_request" {
+			a.learnInstallation(r, &ev)
 		}
-	case "status":
-		a.onCheck(r, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
+		// The installation of the event finds the team. The event of an
+		// installation that no team has claimed changes nothing.
+		team := a.installationTeam(r, &ev)
+		if team == "" {
+			break
+		}
+		switch {
+		case event == "pull_request":
+			a.onPullRequest(r, team, &ev)
+		case event == "check_run" && ev.CheckRun != nil:
+			c := ev.CheckRun
+			a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
+		case event == "status":
+			a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
+		}
 	}
 	// GitHub needs a 2xx also for an event that cotask does not use.
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// installationTeam returns the team of the installation of an event, or ""
+// when the event names no installation that a team has.
+func (a *API) installationTeam(r *http.Request, ev *githubEvent) string {
+	if ev.Installation == nil || ev.Installation.ID == 0 {
+		return ""
+	}
+	team, err := a.store.InstallationTeam(r.Context(), ev.Installation.ID)
+	if err != nil {
+		slog.Warn("find the team of an installation", "id", ev.Installation.ID, "err", err)
+	}
+	return team
 }
 
 // onInstallation keeps an installation of the App and its repositories.
@@ -269,16 +293,19 @@ func (a *API) learnInstallation(r *http.Request, ev *githubEvent) {
 	}
 }
 
-// handleGitHub tells a client how this server is connected to GitHub.
+// handleGitHub tells a client how the team is connected to GitHub. The
+// install URL carries the team in its state: GitHub gives the state back to
+// the setup URL, which gives the new installation to the team.
 func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListInstallations(r.Context())
+	team := teamIDFrom(r.Context())
+	list, err := a.store.ListInstallations(r.Context(), team)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	installURL := ""
 	if a.cfg.GitHubApp != "" {
-		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
+		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new?state=" + url.QueryEscape(a.installState(team))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appSlug": a.cfg.GitHubApp, "installUrl": installURL,
@@ -286,10 +313,37 @@ func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// installState signs a team for the state of an install URL, so that a
+// setup request cannot name a team that did not ask for the installation.
+func (a *API) installState(teamID string) string {
+	mac := hmac.New(sha256.New, []byte(a.cfg.JWTSecret))
+	mac.Write([]byte("github-install:" + teamID))
+	return teamID + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// installStateTeam returns the team of a state that installState made, or "".
+func (a *API) installStateTeam(state string) string {
+	team, _, ok := strings.Cut(state, ".")
+	if !ok || team == "" || !hmac.Equal([]byte(a.installState(team)), []byte(state)) {
+		return ""
+	}
+	return team
+}
+
 // handleGitHubSetup is the setup URL of the App: GitHub sends the browser
-// here after an installation. The events of the App carry the data, so this
-// only returns the person to the page that shows the installations.
+// here after an installation, with the state of the install URL. A new
+// installation goes to the team of the state; the events of the App carry
+// the rest of the data. Then the person returns to the page that shows the
+// installations.
 func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if team := a.installStateTeam(q.Get("state")); team != "" {
+		if id, err := strconv.ParseInt(q.Get("installation_id"), 10, 64); err == nil && id > 0 {
+			if err := a.store.ClaimInstallation(r.Context(), id, team); err != nil {
+				slog.Warn("give an installation to a team", "id", id, "err", err)
+			}
+		}
+	}
 	base := a.cfg.AppURL
 	if base == "" {
 		if origins := a.cfg.CORSOrigins(); origins[0] != "*" {
@@ -324,7 +378,7 @@ func statusState(state string) string {
 	}
 }
 
-func (a *API) onPullRequest(r *http.Request, ev *githubEvent) {
+func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 	p := ev.PullRequest
 	if p == nil || ev.Repository.FullName == "" {
 		return
@@ -340,14 +394,18 @@ func (a *API) onPullRequest(r *http.Request, ev *githubEvent) {
 		Additions: &p.Additions, Deletions: &p.Deletions, Live: true,
 	}
 	// A pull request that is already linked keeps its task. A new one
-	// belongs to the task of its branch, or to a task that it names.
+	// belongs to the task of its branch, or to a task that it names, in the
+	// team of the installation.
+	if prTeam, err := a.store.PullRequestTeam(ctx, in.Repo, in.Number); err != nil || (prTeam != "" && prTeam != team) {
+		return // the pull request is of a task of another team
+	}
 	taskID := ""
-	if task, err := a.store.TaskForPullRequest(ctx, p.Head.Ref, p.Title, p.Body); err == nil {
+	if task, err := a.store.TaskForPullRequest(ctx, team, p.Head.Ref, p.Title, p.Body); err == nil {
 		taskID = task.ID
 	}
 	pr, before, created, err := a.store.UpsertPullRequest(ctx, taskID, in)
-	if errors.Is(err, store.ErrNotFound) {
-		return // the pull request belongs to no task
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
+		return // the pull request belongs to no task of the team
 	}
 	if err != nil {
 		slog.Error("store a pull request", "repo", in.Repo, "number", in.Number, "err", err)
@@ -406,11 +464,11 @@ func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
 	}
 }
 
-func (a *API) onCheck(r *http.Request, repo, sha, name, status string) {
+func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) {
 	if repo == "" || sha == "" || name == "" {
 		return
 	}
-	changes, err := a.store.SetCheck(r.Context(), repo, sha, name, status)
+	changes, err := a.store.SetCheck(r.Context(), team, repo, sha, name, status)
 	if err != nil {
 		slog.Error("store a check", "repo", repo, "sha", sha, "err", err)
 		return

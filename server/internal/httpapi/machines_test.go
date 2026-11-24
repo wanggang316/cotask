@@ -45,6 +45,7 @@ func TestAMachineConnectsWithACodeFromTheWebApp(t *testing.T) {
 	var auth struct{ Token string }
 	person.mustJSON(data, &auth)
 	person.token = auth.Token
+	person.useFirstTeam()
 
 	// A connect code needs a person who is logged in.
 	if resp, _ := (&client{t: t, base: base}).do(http.MethodPost, "/daemon/connect-codes", nil); resp.StatusCode != http.StatusUnauthorized {

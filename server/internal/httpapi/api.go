@@ -55,7 +55,7 @@ func (a *API) Router() http.Handler {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   a.cfg.CORSOrigins(),
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Last-Event-ID"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Last-Event-ID", teamHeader, "X-Cotask-Turn-Token"},
 		AllowCredentials: false,
 		MaxAge:           300,
 	}))
@@ -66,8 +66,8 @@ func (a *API) Router() http.Handler {
 		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
 		// Files: an upload can take longer than the request timeout, and a
 		// browser reads the content without an Authorization header.
-		r.Post("/tasks/{id}/attachments", a.authAny(a.handleUploadAttachment))
-		r.Get("/attachments/{id}/content", a.authAny(a.handleAttachmentContent))
+		r.With(a.authAny, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)
+		r.With(a.authAny, a.requireTeam, a.inTeam(store.KindAttachment)).Get("/attachments/{id}/content", a.handleAttachmentContent)
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
 		// Public GitHub webhook; the signature of the shared secret authorizes it.
@@ -97,69 +97,96 @@ func (a *API) Router() http.Handler {
 				r.Use(a.requireAuth)
 
 				r.Get("/auth/me", a.handleMe)
-				r.Get("/users", a.handleListUsers)
 
-				r.Route("/projects", func(r chi.Router) {
-					r.Get("/", a.handleListProjects)
-					r.Post("/", a.handleCreateProject)
-					r.Get("/{id}", a.handleGetProject)
-					r.Patch("/{id}", a.handleUpdateProject)
-					r.Delete("/{id}", a.handleDeleteProject)
-					r.Get("/{id}/states", a.handleListProjectStates)
-					r.Post("/{id}/states", a.handleCreateState)
-					r.Get("/{id}/workflows", a.handleListProjectWorkflows)
-					r.Post("/{id}/workflows/install-templates", a.handleInstallTemplates)
-					r.Post("/{id}/table/install", a.handleInstallTable)
-					r.Post("/{id}/workflows/{wid}", a.handleSetProjectWorkflow)
-					r.Delete("/{id}/workflows/{wid}", a.handleRemoveProjectWorkflow)
-					r.Get("/{id}/repos", a.handleListProjectRepos)
-					r.Post("/{id}/repos", a.handleSetProjectRepo)
+				r.Route("/teams", func(r chi.Router) {
+					r.Get("/", a.handleListTeams)
+					r.Post("/", a.handleCreateTeam)
+					r.Get("/{id}", a.handleGetTeam)
+					r.Get("/{id}/members", a.handleListMembers)
 				})
 
-				r.Delete("/attachments/{id}", a.handleDeleteAttachment)
-				r.Delete("/pull-requests/{id}", a.handleDeletePullRequest)
-				r.Get("/github", a.handleGitHub)
-				r.Get("/skills", a.handleListSkills)
-				r.Post("/skills", a.handleCreateSkill)
-				r.Get("/skills/{id}", a.handleGetSkill)
-				r.Patch("/skills/{id}", a.handleUpdateSkill)
-				r.Delete("/skills/{id}", a.handleDeleteSkill)
-				r.Get("/states", a.handleListStates)
-				r.Patch("/states/{id}", a.handleUpdateState)
-				r.Delete("/states/{id}", a.handleDeleteState)
+				// Agent-task timeline + control (chat side). The id is the
+				// id of a job of the user, not of a task of a team.
+				r.Get("/tasks/{id}/messages", a.handleTaskMessages)
+				r.Post("/tasks/{id}/cancel", a.handleCancelTask)
 
-				r.Route("/workflows", func(r chi.Router) {
-					r.Get("/", a.handleListWorkflows)
-					r.Post("/", a.handleSaveWorkflow)
-					r.Post("/validate", a.handleValidateWorkflow)
-					r.Get("/{id}", a.handleGetWorkflow)
-					r.Post("/{id}", a.handleSaveWorkflow)
-					r.Delete("/{id}", a.handleDeleteWorkflow)
-				})
+				// Team-scoped routes: the request selects a team that the
+				// user is a member of, and sees only its data.
+				r.Group(func(r chi.Router) {
+					r.Use(a.requireTeam)
 
-				r.Route("/tasks", func(r chi.Router) {
-					r.Get("/", a.handleListTasks)
-					r.Post("/", a.handleCreateTask)
-					r.Get("/{id}", a.handleGetTask)
-					r.Patch("/{id}", a.handleUpdateTask)
-					r.Delete("/{id}", a.handleDeleteTask)
-					// Agent-task timeline + control (chat side).
-					r.Get("/{id}/messages", a.handleTaskMessages)
-					r.Post("/{id}/cancel", a.handleCancelTask)
-					// Room of a task.
-					r.Get("/{id}/attachments", a.handleListAttachments)
-					r.Get("/{id}/pull-requests", a.handleListPullRequests)
-					r.Post("/{id}/pull-requests", a.handleLinkPullRequest)
-					r.Get("/{id}/room", a.handleGetRoom)
-					r.Get("/{id}/room/events", a.handleListRoomEvents)
-					r.Post("/{id}/room/messages", a.handlePostRoomMessage)
-					r.Post("/{id}/room/resolve", a.handleResolveRoom)
-				})
+					r.Get("/users", a.handleListUsers)
 
-				r.Route("/labels", func(r chi.Router) {
-					r.Get("/", a.handleListLabels)
-					r.Post("/", a.handleCreateLabel)
-					r.Delete("/{id}", a.handleDeleteLabel)
+					r.Route("/projects", func(r chi.Router) {
+						r.Get("/", a.handleListProjects)
+						r.Post("/", a.handleCreateProject)
+						r.Route("/{id}", func(r chi.Router) {
+							r.Use(a.inTeam(store.KindProject))
+							r.Get("/", a.handleGetProject)
+							r.Patch("/", a.handleUpdateProject)
+							r.Delete("/", a.handleDeleteProject)
+							r.Get("/states", a.handleListProjectStates)
+							r.Post("/states", a.handleCreateState)
+							r.Get("/workflows", a.handleListProjectWorkflows)
+							r.Post("/workflows/install-templates", a.handleInstallTemplates)
+							r.Post("/table/install", a.handleInstallTable)
+							r.Post("/workflows/{wid}", a.handleSetProjectWorkflow)
+							r.Delete("/workflows/{wid}", a.handleRemoveProjectWorkflow)
+							r.Get("/repos", a.handleListProjectRepos)
+							r.Post("/repos", a.handleSetProjectRepo)
+						})
+					})
+
+					r.With(a.inTeam(store.KindAttachment)).Delete("/attachments/{id}", a.handleDeleteAttachment)
+					r.With(a.inTeam(store.KindPullRequest)).Delete("/pull-requests/{id}", a.handleDeletePullRequest)
+					r.Get("/github", a.handleGitHub)
+					r.Get("/skills", a.handleListSkills)
+					r.Post("/skills", a.handleCreateSkill)
+					r.Get("/skills/{id}", a.handleGetSkill)
+					r.Patch("/skills/{id}", a.handleUpdateSkill)
+					r.Delete("/skills/{id}", a.handleDeleteSkill)
+					r.Get("/states", a.handleListStates)
+					r.With(a.inTeam(store.KindState)).Patch("/states/{id}", a.handleUpdateState)
+					r.With(a.inTeam(store.KindState)).Delete("/states/{id}", a.handleDeleteState)
+
+					r.Route("/workflows", func(r chi.Router) {
+						r.Get("/", a.handleListWorkflows)
+						r.Post("/", a.handleSaveWorkflow)
+						r.Post("/validate", a.handleValidateWorkflow)
+						r.Get("/{id}", a.handleGetWorkflow)
+						r.Post("/{id}", a.handleSaveWorkflow)
+						r.Delete("/{id}", a.handleDeleteWorkflow)
+					})
+
+					r.Route("/tasks", func(r chi.Router) {
+						r.Get("/", a.handleListTasks)
+						r.Post("/", a.handleCreateTask)
+						r.Group(func(r chi.Router) {
+							r.Use(a.teamTask)
+							r.Get("/{id}", a.handleGetTask)
+							r.Patch("/{id}", a.handleUpdateTask)
+							r.Delete("/{id}", a.handleDeleteTask)
+							// Room of a task.
+							r.Get("/{id}/attachments", a.handleListAttachments)
+							r.Get("/{id}/pull-requests", a.handleListPullRequests)
+							r.Post("/{id}/pull-requests", a.handleLinkPullRequest)
+							r.Get("/{id}/room", a.handleGetRoom)
+							r.Get("/{id}/room/events", a.handleListRoomEvents)
+							r.Post("/{id}/room/messages", a.handlePostRoomMessage)
+							r.Post("/{id}/room/resolve", a.handleResolveRoom)
+						})
+					})
+
+					r.Route("/labels", func(r chi.Router) {
+						r.Get("/", a.handleListLabels)
+						r.Post("/", a.handleCreateLabel)
+						r.Delete("/{id}", a.handleDeleteLabel)
+					})
+
+					// Lark / Feishu bindings
+					r.Get("/integrations/lark/bindings", a.handleListLarkBindings)
+					r.Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
+					r.Delete("/integrations/lark/bindings/{id}", a.handleDeleteLarkBinding)
 				})
 
 				// Settings
@@ -212,11 +239,6 @@ func (a *API) Router() http.Handler {
 					r.Post("/tasks/{tid}/complete", a.handleDaemonComplete)
 					r.Post("/tasks/{tid}/fail", a.handleDaemonFail)
 				})
-
-				// Lark / Feishu bindings
-				r.Get("/integrations/lark/bindings", a.handleListLarkBindings)
-				r.Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
-				r.Delete("/integrations/lark/bindings/{id}", a.handleDeleteLarkBinding)
 			})
 		})
 	})

@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
@@ -57,7 +56,7 @@ func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tasks, err := a.store.ListTasks(r.Context(), f)
+	tasks, err := a.store.ListTasks(r.Context(), teamIDFrom(r.Context()), f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -104,12 +103,10 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A sub-task names its parent by id or by identifier.
+	team := teamIDFrom(r.Context())
 	parentID := emptyToNil(req.ParentID)
 	if parentID != nil {
-		parent, err := a.store.GetTask(r.Context(), *parentID)
-		if errors.Is(err, store.ErrNotFound) {
-			parent, err = a.store.GetTaskByIdentifier(r.Context(), *parentID)
-		}
+		parent, err := a.store.TeamTask(r.Context(), team, *parentID)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "the parent task does not exist")
 			return
@@ -119,7 +116,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			req.ProjectID = parent.ProjectID
 		}
 	}
-	t, err := a.store.CreateTask(r.Context(), store.TaskInput{
+	t, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      status,
@@ -167,7 +164,7 @@ func (a *API) writeTask(w http.ResponseWriter, r *http.Request, status int, id s
 }
 
 func (a *API) handleGetTask(w http.ResponseWriter, r *http.Request) {
-	t, err := a.store.GetTask(r.Context(), chi.URLParam(r, "id"))
+	t, err := a.store.GetTask(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -251,7 +248,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	id := chi.URLParam(r, "id")
+	id := taskIDFrom(r)
 	before, err := a.store.GetTask(r.Context(), id)
 	if err != nil {
 		writeStoreErr(w, err)
@@ -288,7 +285,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteTask(r.Context(), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteTask(r.Context(), taskIDFrom(r)); err != nil {
 		writeStoreErr(w, err)
 		return
 	}
@@ -350,7 +347,7 @@ func (a *API) ownerMoveRefused(r *http.Request, before *models.Task, fields map[
 	if (!moves && !status) || before.ProjectID == nil || before.StateID == nil {
 		return ""
 	}
-	p, err := a.store.GetProject(r.Context(), *before.ProjectID)
+	p, err := a.store.GetProject(r.Context(), before.TeamID, *before.ProjectID)
 	if err != nil || p.OwnerMayMerge {
 		return ""
 	}

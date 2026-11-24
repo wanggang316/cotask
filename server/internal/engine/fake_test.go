@@ -87,7 +87,7 @@ func (s *fakeStore) Bindings(_ context.Context, projectID string) ([]Binding, er
 	return s.bindings, nil
 }
 
-func (s *fakeStore) Skill(_ context.Context, id string) (*Skill, error) {
+func (s *fakeStore) Skill(_ context.Context, _, id string) (*Skill, error) {
 	sk, ok := s.skills[id]
 	if !ok {
 		return nil, ErrNotFound

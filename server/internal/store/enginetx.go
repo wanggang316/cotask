@@ -382,8 +382,15 @@ func (e *engineTx) HasRepo(ctx context.Context, projectID string) (bool, error) 
 	return n > 0, err
 }
 
-func (e *engineTx) Skill(ctx context.Context, idOrSlug string) (*engine.Skill, error) {
-	sk, err := getSkill(ctx, e.tx, idOrSlug)
+func (e *engineTx) Skill(ctx context.Context, taskID, idOrSlug string) (*engine.Skill, error) {
+	var team string
+	if err := e.tx.QueryRowContext(ctx, `SELECT team_id FROM tasks WHERE id = ?`, taskID).Scan(&team); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, engine.ErrNotFound
+		}
+		return nil, err
+	}
+	sk, err := getSkill(ctx, e.tx, team, idOrSlug)
 	if errors.Is(err, ErrNotFound) {
 		return nil, engine.ErrNotFound
 	}

@@ -71,15 +71,18 @@ func (s *Store) GetUserByEmailWithHash(ctx context.Context, email string) (*user
 	return &u, nil
 }
 
-// ListUsers returns all users (used by clients to resolve assignees).
-func (s *Store) ListUsers(ctx context.Context) ([]models.User, error) {
+// ListUsers returns the users that are members of the team (clients use
+// them to resolve assignees).
+func (s *Store) ListUsers(ctx context.Context, teamID string) ([]models.User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, email, name, created_at, updated_at FROM users ORDER BY created_at`)
+		`SELECT u.id, u.email, u.name, u.created_at, u.updated_at
+		   FROM users u JOIN members m ON m.user_id = u.id AND m.team_id = ?
+		  ORDER BY u.created_at`, teamID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []models.User
+	out := []models.User{}
 	for rows.Next() {
 		var u models.User
 		var created, updated string

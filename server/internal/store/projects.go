@@ -18,7 +18,7 @@ type ProjectInput struct {
 	Icon        string
 }
 
-func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*models.Project, error) {
+func (s *Store) CreateProject(ctx context.Context, teamID string, in ProjectInput) (*models.Project, error) {
 	id := newID()
 	now := nowStr()
 	color := in.Color
@@ -27,7 +27,7 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*models.Pro
 	}
 	// Append to the end of the project ordering.
 	var maxPos sql.NullFloat64
-	_ = s.db.QueryRowContext(ctx, `SELECT MAX(position) FROM projects`).Scan(&maxPos)
+	_ = s.db.QueryRowContext(ctx, `SELECT MAX(position) FROM projects WHERE team_id = ?`, teamID).Scan(&maxPos)
 	pos := 1.0
 	if maxPos.Valid {
 		pos = maxPos.Float64 + 1
@@ -38,9 +38,9 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*models.Pro
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO projects (id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?)`,
-		id, in.Key, in.Name, in.Description, color, in.Icon, pos, now, now); err != nil {
+		`INSERT INTO projects (id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?)`,
+		id, teamID, in.Key, in.Name, in.Description, color, in.Icon, pos, now, now); err != nil {
 		return nil, err
 	}
 	if err := ensureStates(ctx, tx, id, defaultStates); err != nil {
@@ -49,25 +49,27 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput) (*models.Pro
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.GetProject(ctx, id)
+	return s.GetProject(ctx, teamID, id)
 }
 
-func (s *Store) GetProject(ctx context.Context, id string) (*models.Project, error) {
-	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE id = ?`, id))
+// GetProject returns a project of the team.
+func (s *Store) GetProject(ctx context.Context, teamID, id string) (*models.Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE id = ? AND team_id = ?`, id, teamID))
 }
 
-// GetProjectByKey resolves a project by its short key (case-insensitive).
-func (s *Store) GetProjectByKey(ctx context.Context, key string) (*models.Project, error) {
-	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE key = ? COLLATE NOCASE`, key))
+// GetProjectByKey resolves a project of the team by its short key
+// (case-insensitive).
+func (s *Store) GetProjectByKey(ctx context.Context, teamID, key string) (*models.Project, error) {
+	return s.scanProject(s.db.QueryRowContext(ctx, projectSelect+` WHERE key = ? COLLATE NOCASE AND team_id = ?`, key, teamID))
 }
 
-func (s *Store) ListProjects(ctx context.Context, includeArchived bool) ([]models.Project, error) {
-	q := projectSelect
+func (s *Store) ListProjects(ctx context.Context, teamID string, includeArchived bool) ([]models.Project, error) {
+	q := projectSelect + ` WHERE team_id = ?`
 	if !includeArchived {
-		q += ` WHERE status = 'active'`
+		q += ` AND status = 'active'`
 	}
 	q += ` ORDER BY position, created_at`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.db.QueryContext(ctx, q, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +87,9 @@ func (s *Store) ListProjects(ctx context.Context, includeArchived bool) ([]model
 
 // UpdateProject applies non-nil fields. status, name etc. are addressed via
 // the typed setters to keep the call sites explicit.
-func (s *Store) UpdateProject(ctx context.Context, id string, fields map[string]any) (*models.Project, error) {
+func (s *Store) UpdateProject(ctx context.Context, teamID, id string, fields map[string]any) (*models.Project, error) {
 	if len(fields) == 0 {
-		return s.GetProject(ctx, id)
+		return s.GetProject(ctx, teamID, id)
 	}
 	set := ""
 	args := []any{}
@@ -99,19 +101,19 @@ func (s *Store) UpdateProject(ctx context.Context, id string, fields map[string]
 		args = append(args, val)
 	}
 	set += ", updated_at = ?"
-	args = append(args, nowStr(), id)
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET `+set+` WHERE id = ?`, args...)
+	args = append(args, nowStr(), id, teamID)
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET `+set+` WHERE id = ? AND team_id = ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.GetProject(ctx, id)
+	return s.GetProject(ctx, teamID, id)
 }
 
-func (s *Store) DeleteProject(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+func (s *Store) DeleteProject(ctx context.Context, teamID, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ? AND team_id = ?`, id, teamID)
 	if err != nil {
 		return err
 	}
@@ -136,13 +138,13 @@ func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string
 	return n, nil
 }
 
-const projectSelect = `SELECT id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge FROM projects`
+const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge FROM projects`
 
 func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
 	var owner sql.NullString
-	err := row.Scan(&p.ID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge)
+	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -159,7 +161,7 @@ func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
 	var owner sql.NullString
-	if err := rows.Scan(&p.ID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge); err != nil {
+	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge); err != nil {
 		return nil, err
 	}
 	p.OwnerAgentID = strPtr(owner)

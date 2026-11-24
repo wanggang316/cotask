@@ -35,6 +35,7 @@ func newRoomFixtureOn(t *testing.T, srv *httptest.Server) *roomFixture {
 	var auth struct{ Token string }
 	c.mustJSON(data, &auth)
 	c.token = auth.Token
+	c.useFirstTeam()
 
 	_, data = c.do(http.MethodPost, "/daemon/register", map[string]any{
 		"daemonId": "dmn-1", "deviceName": "Mac", "cliVersion": "0.0.1",

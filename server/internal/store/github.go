@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/gump/cotask/server/internal/models"
@@ -78,11 +81,44 @@ func (s *Store) DeleteInstallation(ctx context.Context, id int64) error {
 	return err
 }
 
-// ListInstallations returns the installations of the App, by account.
-func (s *Store) ListInstallations(ctx context.Context) ([]models.GitHubInstallation, error) {
+// InstallationTeam returns the team of an installation, or "" when no team
+// has claimed it.
+func (s *Store) InstallationTeam(ctx context.Context, id int64) (string, error) {
+	var team sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM github_installations WHERE id = ?`, id).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return team.String, err
+}
+
+// ClaimInstallation gives an installation that has no team to the team. The
+// installation can be unknown yet: GitHub can send the browser back before
+// it sends the event. An installation of another team is ErrConflict.
+func (s *Store) ClaimInstallation(ctx context.Context, id int64, teamID string) error {
+	now := nowStr()
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO github_installations (id, team_id, created_at, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET team_id = excluded.team_id, updated_at = excluded.updated_at
+		  WHERE team_id IS NULL`, id, teamID, now, now); err != nil {
+		return err
+	}
+	team, err := s.InstallationTeam(ctx, id)
+	if err != nil {
+		return err
+	}
+	if team != teamID {
+		return fmt.Errorf("%w: another team has the installation", ErrConflict)
+	}
+	return nil
+}
+
+// ListInstallations returns the installations of the App that the team has,
+// by account.
+func (s *Store) ListInstallations(ctx context.Context, teamID string) ([]models.GitHubInstallation, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, account, account_type, avatar_url, all_repos, suspended, created_at, updated_at
-		   FROM github_installations ORDER BY account COLLATE NOCASE, id`)
+		   FROM github_installations WHERE team_id = ? ORDER BY account COLLATE NOCASE, id`, teamID)
 	if err != nil {
 		return nil, err
 	}

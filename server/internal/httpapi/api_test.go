@@ -42,6 +42,19 @@ type client struct {
 	base  string
 	token string
 	turn  string // the token of a turn, as the CLI sends it for an agent
+	team  string // the team of the requests, sent as X-Cotask-Team
+}
+
+// useFirstTeam makes the first team of the user the team of the requests.
+func (c *client) useFirstTeam() {
+	c.t.Helper()
+	resp, data := c.do(http.MethodGet, "/teams", nil)
+	var teams []struct{ ID string }
+	c.mustJSON(data, &teams)
+	if resp.StatusCode != http.StatusOK || len(teams) == 0 {
+		c.t.Fatalf("teams: %d %s", resp.StatusCode, data)
+	}
+	c.team = teams[0].ID
 }
 
 func (c *client) do(method, path string, body any) (*http.Response, []byte) {
@@ -61,6 +74,9 @@ func (c *client) do(method, path string, body any) (*http.Response, []byte) {
 	}
 	if c.turn != "" {
 		req.Header.Set("X-Cotask-Turn-Token", c.turn)
+	}
+	if c.team != "" {
+		req.Header.Set("X-Cotask-Team", c.team)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -109,6 +125,7 @@ func TestFullFlow(t *testing.T) {
 		t.Fatalf("bad auth response: %s", data)
 	}
 	c.token = authResp.Token
+	c.useFirstTeam()
 
 	// second register is forbidden
 	if resp, _ = c.do(http.MethodPost, "/auth/register", map[string]string{"email": "x@y.z", "password": "secret123"}); resp.StatusCode != http.StatusForbidden {

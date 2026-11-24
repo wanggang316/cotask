@@ -79,7 +79,7 @@ func (a *API) actor(r *http.Request) string {
 }
 
 func (a *API) handleGetRoom(w http.ResponseWriter, r *http.Request) {
-	room, err := a.store.GetRoom(r.Context(), chi.URLParam(r, "id"))
+	room, err := a.store.GetRoom(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -89,7 +89,7 @@ func (a *API) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleListRoomEvents(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	events, err := a.store.ListRoomEvents(r.Context(), chi.URLParam(r, "id"), after)
+	events, err := a.store.ListRoomEvents(r.Context(), taskIDFrom(r), after)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -107,7 +107,7 @@ func (a *API) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := a.engine.PostMessageBy(r.Context(), chi.URLParam(r, "id"), a.actor(r), strings.TrimSpace(req.Text)); err != nil {
+	if err := a.engine.PostMessageBy(r.Context(), taskIDFrom(r), a.actor(r), strings.TrimSpace(req.Text)); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -125,7 +125,7 @@ func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := a.engine.Resolve(r.Context(), chi.URLParam(r, "id"), req.Action, req.Verdict); err != nil {
+	if err := a.engine.Resolve(r.Context(), taskIDFrom(r), req.Action, req.Verdict); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -134,21 +134,29 @@ func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
 
 // handleRoomStream is a long-lived SSE stream that tells a client when the
 // room of a task changed. The client then reads the room and the events
-// after the seq it has. Auth is by header or ?token=, as for the chat stream.
+// after the seq it has. Auth is by header or ?token=, as for the chat stream;
+// the team is in the header or in ?team=.
 func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
 	token := bearerToken(r)
 	if token == "" {
 		token = r.URL.Query().Get("token")
 	}
-	if _, err := a.authenticate(r.Context(), token); err != nil {
+	userID, err := a.authenticate(r.Context(), token)
+	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 		return
 	}
-	taskID := chi.URLParam(r, "id")
-	if _, err := a.store.GetTask(r.Context(), taskID); err != nil {
+	team, err := a.requestTeam(r, userID)
+	if err != nil {
+		writeTeamErr(w, err)
+		return
+	}
+	task, err := a.store.TeamTask(r.Context(), team, chi.URLParam(r, "id"))
+	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
+	taskID := task.ID
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

@@ -55,6 +55,12 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The first user owns the first team, which holds the data of the
+	// instance, as the migration of teams does for an older instance.
+	if _, err := a.store.CreateTeam(r.Context(), user.ID, "Default", ""); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	a.issueAndRespond(w, user)
 }
 
@@ -109,7 +115,7 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleListUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := a.store.ListUsers(r.Context())
+	users, err := a.store.ListUsers(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

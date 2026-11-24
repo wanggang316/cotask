@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -43,7 +44,9 @@ type PullRequestInput struct {
 
 // UpsertPullRequest stores a pull request. taskID links a new pull request;
 // a stored one keeps its task. created is true for a new row, and before is
-// the state the pull request had.
+// the state the pull request had. A pull request that a task of another team
+// than the team of taskID has is ErrConflict; without a taskID, every stored
+// pull request is updated.
 func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -74,6 +77,17 @@ func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullReq
 	case err != nil:
 		return nil, "", false, err
 	default:
+		if taskID != "" && cur.TaskID != taskID {
+			var same int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM tasks a JOIN tasks b ON a.team_id = b.team_id WHERE a.id = ? AND b.id = ?`,
+				cur.TaskID, taskID).Scan(&same); err != nil {
+				return nil, "", false, err
+			}
+			if same == 0 {
+				return nil, "", false, fmt.Errorf("%w: a task of another team has the pull request", ErrConflict)
+			}
+		}
 		before = cur.State
 		keep := func(dst *string, src string) {
 			if src != "" {
@@ -110,6 +124,19 @@ func intOr(p *int, fallback int) int {
 		return fallback
 	}
 	return *p
+}
+
+// PullRequestTeam returns the team of the task of a stored pull request, or
+// "" when no task has the pull request.
+func (s *Store) PullRequestTeam(ctx context.Context, repo string, number int) (string, error) {
+	var team string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT t.team_id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
+		  WHERE pr.repo = ? COLLATE NOCASE AND pr.number = ?`, repo, number).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return team, err
 }
 
 func (s *Store) GetPullRequest(ctx context.Context, id string) (*models.PullRequest, error) {
@@ -217,10 +244,12 @@ func (s *Store) attachChecks(ctx context.Context, prs []*models.PullRequest) err
 }
 
 // SetCheck records the status of one check of a commit, for every pull
-// request whose head is that commit. It returns those pull requests with
-// the result of their checks before and after.
-func (s *Store) SetCheck(ctx context.Context, repo, sha, name, status string) (changed []CheckChange, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM pull_requests WHERE repo = ? COLLATE NOCASE AND head_sha = ?`, repo, sha)
+// request of the team whose head is that commit. It returns those pull
+// requests with the result of their checks before and after.
+func (s *Store) SetCheck(ctx context.Context, teamID, repo, sha, name, status string) (changed []CheckChange, err error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT pr.id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
+		  WHERE pr.repo = ? COLLATE NOCASE AND pr.head_sha = ? AND t.team_id = ?`, repo, sha, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -271,12 +300,12 @@ var identifierPattern = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9]*-[0-9]+\b`)
 // workspaceBranch is the prefix of the branch of a task's workspace.
 const workspaceBranch = "cotask/"
 
-// TaskForPullRequest finds the task that a pull request belongs to: the task
-// whose workspace branch is the head branch, else the first task that the
-// branch, the title or the body names.
-func (s *Store) TaskForPullRequest(ctx context.Context, headRef, title, body string) (*models.Task, error) {
+// TaskForPullRequest finds the task of the team that a pull request belongs
+// to: the task whose workspace branch is the head branch, else the first
+// task that the branch, the title or the body names.
+func (s *Store) TaskForPullRequest(ctx context.Context, teamID, headRef, title, body string) (*models.Task, error) {
 	if id, ok := strings.CutPrefix(headRef, workspaceBranch); ok {
-		if t, err := s.GetTaskByIdentifier(ctx, id); err == nil {
+		if t, err := s.GetTaskByIdentifier(ctx, teamID, id); err == nil {
 			return t, nil
 		} else if !errors.Is(err, ErrNotFound) {
 			return nil, err
@@ -284,7 +313,7 @@ func (s *Store) TaskForPullRequest(ctx context.Context, headRef, title, body str
 	}
 	for _, text := range []string{headRef, title, body} {
 		for _, id := range identifierPattern.FindAllString(text, 20) {
-			t, err := s.GetTaskByIdentifier(ctx, id)
+			t, err := s.GetTaskByIdentifier(ctx, teamID, id)
 			if err == nil {
 				return t, nil
 			}
