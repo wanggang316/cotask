@@ -18,20 +18,22 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 - A request selects its team with the header `X-Cotask-Team`, by id or by slug. A browser request without headers (an image, an event stream) sends `?team=`.
 - The token of a turn names a task, and so a team. It wins over the header: an agent works in the team of its task.
 - A team-scoped route without a team is 400. A team that the user is not a member of is 404.
+- Temporary, until COT-10 makes the web app, iOS and the CLI send the team: a request without a team uses the only team of the user. A user of zero or several teams gets 400. This lets the server ship before the clients.
 - A resource of another team is 404, also through a route with only an id (`/tasks/{id}`, `/states/{id}`, `/attachments/{id}/content`, the room stream). A 404 does not tell that the resource exists.
 - The routes of the user (agents, runtimes, machines, settings, chat, the daemon protocol) need no team.
 
 ## Integrations
 
 - An installation of the GitHub App belongs to the team that asked for it. The install URL carries the team in a signed `state`; GitHub gives it back to the setup URL, which gives the new installation to that team. An event of the App finds the team from its installation. An installation that no team claimed changes no task.
+- Temporary, until COT-10 and COT-16 (which verifies an installation with GitHub): while the instance has exactly one team, GitHub works as before teams. The install URL has no state, and an installation that no team claimed, or an event without an installation, belongs to that team.
 - A Lark binding belongs to a team. The inbound route finds the binding, and with it the team.
 
 ## Migration
 
-The migration makes one team for the data of an existing instance, makes the first user its owner, and gives every row to it. On an empty database it makes no team; the first user who registers gets a new team. Each new team gets the skills that ship with cotask.
+The migration makes one team for the data of an existing instance, makes the first user its owner, and gives every row to it. On an empty database it makes no team; the first user who registers gets a new team, in the same transaction as the user and the owner membership. Each new team gets the skills that ship with cotask.
 
 ## Rejected
 
 - A `team_id` on every table. The rows under a project have one team through the project; a second copy can disagree with it. Tasks are the exception, see above.
 - A team from the URL path only (`/api/teams/{id}/projects`). Every client and every route would change, and a turn token still needs to select the team. The header keeps the routes and lets the turn token win.
-- A default team when the header is missing. It hides a missing header in a client until the user joins a second team.
+- A default team when the header is missing, as a lasting rule. It hides a missing header in a client until the user joins a second team. It exists only as the temporary fallback above.
