@@ -42,7 +42,9 @@ type TaskFilter struct {
 	Offset     int
 }
 
-func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, error) {
+// CreateTask adds a task to the team. The project and the parent of the
+// task are of the same team.
+func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*models.Task, error) {
 	if in.Status == "" {
 		in.Status = models.StatusBacklog
 	}
@@ -57,7 +59,7 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 	var stateID any
 	if in.ProjectID != nil && *in.ProjectID != "" {
 		var key string
-		if err := tx.QueryRowContext(ctx, `SELECT key FROM projects WHERE id = ?`, *in.ProjectID).Scan(&key); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT key FROM projects WHERE id = ? AND team_id = ?`, *in.ProjectID, teamID).Scan(&key); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("%w: project", ErrNotFound)
 			}
@@ -81,12 +83,22 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 		}
 		stateID, in.Status = st.id, st.category
 	} else {
-		// Inbox tasks (no project) get a global TASK-N sequence.
+		// Inbox tasks (no project) get a TASK-N sequence of the team.
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id IS NULL`).Scan(&number); err != nil {
+			`SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id IS NULL AND team_id = ?`, teamID).Scan(&number); err != nil {
 			return nil, err
 		}
 		identifier = fmt.Sprintf("TASK-%d", number)
+	}
+
+	if in.ParentID != nil {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ? AND team_id = ?`, *in.ParentID, teamID).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("%w: parent task", ErrNotFound)
+		}
 	}
 
 	id := newID()
@@ -98,9 +110,9 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 		completedAt = now
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, number, identifier, in.Title, in.Description, string(in.Status), stateID, int(in.Priority),
+		`INSERT INTO tasks (id, team_id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, teamID, number, identifier, in.Title, in.Description, string(in.Status), stateID, int(in.Priority),
 		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt, nullStr(in.ParentID))
 	if err != nil {
@@ -115,8 +127,27 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (*models.Task, err
 	return s.GetTask(ctx, id)
 }
 
+// GetTask returns a task by id, of any team. A handler finds the task of a
+// request with TeamTask.
 func (s *Store) GetTask(ctx context.Context, id string) (*models.Task, error) {
-	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE t.id = ?`, id))
+	return s.getTask(ctx, taskSelect+` WHERE t.id = ?`, id)
+}
+
+// TeamTask returns a task of the team by its id or its identifier (e.g.
+// "ENG-12").
+func (s *Store) TeamTask(ctx context.Context, teamID, idOrIdentifier string) (*models.Task, error) {
+	return s.getTask(ctx, taskSelect+` WHERE t.team_id = ? AND (t.id = ? OR t.identifier = ? COLLATE NOCASE)
+		ORDER BY t.id = ? DESC LIMIT 1`, teamID, idOrIdentifier, idOrIdentifier, idOrIdentifier)
+}
+
+// GetTaskByIdentifier resolves a task of the team by its human identifier
+// (e.g. "ENG-12").
+func (s *Store) GetTaskByIdentifier(ctx context.Context, teamID, identifier string) (*models.Task, error) {
+	return s.getTask(ctx, taskSelect+` WHERE t.team_id = ? AND t.identifier = ? COLLATE NOCASE`, teamID, identifier)
+}
+
+func (s *Store) getTask(ctx context.Context, q string, args ...any) (*models.Task, error) {
+	t, err := s.scanTask(s.db.QueryRowContext(ctx, q, args...))
 	if err != nil {
 		return nil, err
 	}
@@ -129,24 +160,10 @@ func (s *Store) GetTask(ctx context.Context, id string) (*models.Task, error) {
 	return t, nil
 }
 
-// GetTaskByIdentifier resolves a task by its human identifier (e.g. "ENG-12").
-func (s *Store) GetTaskByIdentifier(ctx context.Context, identifier string) (*models.Task, error) {
-	t, err := s.scanTask(s.db.QueryRowContext(ctx, taskSelect+` WHERE t.identifier = ? COLLATE NOCASE`, identifier))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.attachLabels(ctx, []*models.Task{t}); err != nil {
-		return nil, err
-	}
-	if err := s.attachPullRequests(ctx, []*models.Task{t}); err != nil {
-		return nil, err
-	}
-	return t, nil
-}
-
-func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]models.Task, error) {
-	var where []string
-	var args []any
+// ListTasks returns the tasks of the team that match the filter.
+func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]models.Task, error) {
+	where := []string{"t.team_id = ?"}
+	args := []any{teamID}
 
 	if len(f.Statuses) > 0 {
 		ph := make([]string, len(f.Statuses))
@@ -192,10 +209,7 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]models.Task, err
 		args = append(args, like, like)
 	}
 
-	q := taskSelect
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
+	q := taskSelect + " WHERE " + strings.Join(where, " AND ")
 	q += " ORDER BY " + orderClause(f.SortBy, f.SortDir)
 	if f.Limit > 0 {
 		q += " LIMIT ?"
@@ -301,7 +315,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 
 // --- helpers ---
 
-const taskSelect = `SELECT t.id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
+const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
        t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id
   FROM tasks t
   LEFT JOIN project_states ps ON ps.id = t.state_id
@@ -317,11 +331,11 @@ const taskSelect = `SELECT t.id, t.number, t.identifier, t.title, t.description,
 //     the first state of that category, unless its state already has it.
 func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any) error {
 	var curProject, curState sql.NullString
-	var curStatus, curStateName string
+	var team, curStatus, curStateName string
 	err := tx.QueryRowContext(ctx,
-		`SELECT t.project_id, t.state_id, t.status, COALESCE(ps.name, '')
+		`SELECT t.team_id, t.project_id, t.state_id, t.status, COALESCE(ps.name, '')
 		   FROM tasks t LEFT JOIN project_states ps ON ps.id = t.state_id WHERE t.id = ?`, id).
-		Scan(&curProject, &curState, &curStatus, &curStateName)
+		Scan(&team, &curProject, &curState, &curStatus, &curStateName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -335,6 +349,15 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 		next, _ := v.(string)
 		projectChanged = next != project
 		project = next
+		if projectChanged && project != "" {
+			// A task moves only to a project of its own team.
+			if pt, err := projectTeam(ctx, tx, project); err != nil || pt != team {
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return err
+				}
+				return fmt.Errorf("%w: the project does not exist", ErrInvalid)
+			}
+		}
 	}
 	status := models.TaskStatus(curStatus)
 	if v, ok := fields["status"]; ok {
@@ -401,7 +424,7 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var projectID, assigneeID, dueDate, completedAt, stateID, parentID sql.NullString
 	var estimate sql.NullInt64
 	var created, updated string
-	if err := scan(&t.ID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
+	if err := scan(&t.ID, &t.TeamID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
 		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
 		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID); err != nil {
 		return nil, err

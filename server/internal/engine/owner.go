@@ -319,7 +319,7 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	id := o.task.Identifier
 	if os.SessionID == "" {
 		fmt.Fprintf(&b, "You are the owner of task **%s**: %s, in the project %s.\n\n", id, o.task.Title, o.task.ProjectName)
-		skill, err := o.tx.Skill(o.ctx, ownerSkill)
+		skill, err := o.tx.Skill(o.ctx, o.task.ID, ownerSkill)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return "", err
 		}
@@ -385,7 +385,7 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	}
 
 	if row := rowOf(rows, o.task.State); row != nil && row.Handler == workflow.HandlerOwner && row.SkillID != "" {
-		skill, err := o.tx.Skill(o.ctx, row.SkillID)
+		skill, err := o.tx.Skill(o.ctx, o.task.ID, row.SkillID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return "", err
 		}

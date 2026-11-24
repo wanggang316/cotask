@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -56,22 +57,23 @@ func (a *API) StorageName() string { return a.files.Describe() }
 
 // authAny accepts the login of a person in the header or in ?token=. A
 // browser cannot set a header on the request of an image or a video.
-func (a *API) authAny(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func (a *API) authAny(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r)
 		if token == "" {
 			token = r.URL.Query().Get("token")
 		}
-		if _, err := a.authenticate(r.Context(), token); err != nil {
+		userID, err := a.authenticate(r.Context(), token)
+		if err != nil {
 			writeErr(w, http.StatusUnauthorized, "invalid or expired token")
 			return
 		}
-		next(w, r)
-	}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))
+	})
 }
 
 func (a *API) handleListAttachments(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListAttachments(r.Context(), chi.URLParam(r, "id"))
+	list, err := a.store.ListAttachments(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -82,10 +84,7 @@ func (a *API) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 // handleUploadAttachment stores one file of a multipart form (field "file")
 // and adds it to the room of the task.
 func (a *API) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
-	task, err := a.store.GetTask(r.Context(), chi.URLParam(r, "id"))
-	if errors.Is(err, store.ErrNotFound) {
-		task, err = a.store.GetTaskByIdentifier(r.Context(), chi.URLParam(r, "id"))
-	}
+	task, err := a.store.GetTask(r.Context(), taskIDFrom(r))
 	if err != nil {
 		writeStoreErr(w, err)
 		return

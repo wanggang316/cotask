@@ -129,7 +129,7 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 					continue
 				}
 				label := ""
-				if sk, err := tx.Skill(ctx, row.SkillID); err == nil {
+				if sk, err := tx.Skill(ctx, task.ID, row.SkillID); err == nil {
 					label = sk.Name
 				}
 				role := workflow.RoleOf(row.AgentID)

@@ -20,7 +20,7 @@ type projectCreateRequest struct {
 
 func (a *API) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	includeArchived := r.URL.Query().Get("includeArchived") == "true"
-	projects, err := a.store.ListProjects(r.Context(), includeArchived)
+	projects, err := a.store.ListProjects(r.Context(), teamIDFrom(r.Context()), includeArchived)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -47,7 +47,7 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "key must be 1-6 letters/digits")
 		return
 	}
-	p, err := a.store.CreateProject(r.Context(), store.ProjectInput{
+	p, err := a.store.CreateProject(r.Context(), teamIDFrom(r.Context()), store.ProjectInput{
 		Key:         req.Key,
 		Name:        req.Name,
 		Description: req.Description,
@@ -66,7 +66,7 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleGetProject(w http.ResponseWriter, r *http.Request) {
-	p, err := a.store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	p, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -131,7 +131,7 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if req.OwnerMayMerge != nil {
 		fields["owner_may_merge"] = *req.OwnerMayMerge
 	}
-	p, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "id"), fields)
+	p, err := a.store.UpdateProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"), fields)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -140,7 +140,7 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteProject(r.Context(), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

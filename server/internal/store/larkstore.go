@@ -28,13 +28,15 @@ type LarkBindingInput struct {
 type LarkBindingRow struct {
 	models.LarkBinding
 	UserID             string
+	TeamID             string
 	AppSecretEncrypted []byte
 	EncryptKey         string
 	VerificationToken  string
 }
 
-// CreateLarkBinding inserts an active binding.
-func (s *Store) CreateLarkBinding(ctx context.Context, userID string, in LarkBindingInput) (*models.LarkBinding, error) {
+// CreateLarkBinding inserts an active binding of the team. userID is the
+// user whose agent answers the inbound messages.
+func (s *Store) CreateLarkBinding(ctx context.Context, userID, teamID string, in LarkBindingInput) (*models.LarkBinding, error) {
 	region := in.Region
 	if region == "" {
 		region = "feishu"
@@ -43,14 +45,14 @@ func (s *Store) CreateLarkBinding(ctx context.Context, userID string, in LarkBin
 	now := nowStr()
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO lark_bindings
-		   (id, user_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-		id, userID, in.Name, in.AppID, in.AppSecretEncrypted, in.VerificationToken, in.EncryptKey,
+		   (id, user_id, team_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+		id, userID, teamID, in.Name, in.AppID, in.AppSecretEncrypted, in.VerificationToken, in.EncryptKey,
 		in.BotOpenID, in.DefaultChatID, region, nullStr(in.AgentID), now, now)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetLarkBinding(ctx, userID, id)
+	return s.GetLarkBinding(ctx, teamID, id)
 }
 
 const larkBindingSelect = `SELECT id, name, app_id, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
@@ -68,10 +70,10 @@ func scanLarkBinding(scan func(...any) error) (models.LarkBinding, error) {
 	return b, nil
 }
 
-// GetLarkBinding returns a binding (API view, no secret) owned by the user.
-func (s *Store) GetLarkBinding(ctx context.Context, userID, id string) (*models.LarkBinding, error) {
+// GetLarkBinding returns a binding of the team (API view, no secret).
+func (s *Store) GetLarkBinding(ctx context.Context, teamID, id string) (*models.LarkBinding, error) {
 	b, err := scanLarkBinding(s.db.QueryRowContext(ctx,
-		larkBindingSelect+` WHERE user_id = ? AND id = ?`, userID, id).Scan)
+		larkBindingSelect+` WHERE team_id = ? AND id = ?`, teamID, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -81,9 +83,9 @@ func (s *Store) GetLarkBinding(ctx context.Context, userID, id string) (*models.
 	return &b, nil
 }
 
-// ListLarkBindings returns the user's bindings (API view).
-func (s *Store) ListLarkBindings(ctx context.Context, userID string) ([]models.LarkBinding, error) {
-	rows, err := s.db.QueryContext(ctx, larkBindingSelect+` WHERE user_id = ? ORDER BY created_at`, userID)
+// ListLarkBindings returns the bindings of the team (API view).
+func (s *Store) ListLarkBindings(ctx context.Context, teamID string) ([]models.LarkBinding, error) {
+	rows, err := s.db.QueryContext(ctx, larkBindingSelect+` WHERE team_id = ? ORDER BY created_at`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -99,13 +101,13 @@ func (s *Store) ListLarkBindings(ctx context.Context, userID string) ([]models.L
 	return out, rows.Err()
 }
 
-const larkBindingFullSelect = `SELECT id, user_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
+const larkBindingFullSelect = `SELECT id, user_id, COALESCE(team_id, ''), name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
 
 func scanLarkBindingRow(scan func(...any) error) (LarkBindingRow, error) {
 	var r LarkBindingRow
 	var agentID sql.NullString
 	var created, updated string
-	if err := scan(&r.ID, &r.UserID, &r.Name, &r.AppID, &r.AppSecretEncrypted, &r.VerificationToken,
+	if err := scan(&r.ID, &r.UserID, &r.TeamID, &r.Name, &r.AppID, &r.AppSecretEncrypted, &r.VerificationToken,
 		&r.EncryptKey, &r.BotOpenID, &r.DefaultChatID, &r.Region, &agentID, &r.Status, &created, &updated); err != nil {
 		return LarkBindingRow{}, err
 	}
@@ -165,9 +167,9 @@ func (s *Store) ListLarkBindingRows(ctx context.Context) ([]LarkBindingRow, erro
 	return out, rows.Err()
 }
 
-// DeleteLarkBinding removes a binding owned by the user.
-func (s *Store) DeleteLarkBinding(ctx context.Context, userID, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM lark_bindings WHERE id = ? AND user_id = ?`, id, userID)
+// DeleteLarkBinding removes a binding of the team.
+func (s *Store) DeleteLarkBinding(ctx context.Context, teamID, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM lark_bindings WHERE id = ? AND team_id = ?`, id, teamID)
 	if err != nil {
 		return err
 	}

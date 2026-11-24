@@ -448,8 +448,8 @@ type Tx interface {
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
 
-	// Skill finds a skill by id or slug.
-	Skill(ctx context.Context, idOrSlug string) (*Skill, error)
+	// Skill finds a skill of the team of a task by id or slug.
+	Skill(ctx context.Context, taskID, idOrSlug string) (*Skill, error)
 	// Table returns the state table of a project in board order.
 	Table(ctx context.Context, projectID string) ([]workflow.Row, error)
 	Settings(ctx context.Context, projectID string) (*Settings, error)

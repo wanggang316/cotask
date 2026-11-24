@@ -8,7 +8,7 @@ import (
 )
 
 func (a *API) handleListLabels(w http.ResponseWriter, r *http.Request) {
-	labels, err := a.store.ListLabels(r.Context())
+	labels, err := a.store.ListLabels(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -32,7 +32,7 @@ func (a *API) handleCreateLabel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	l, err := a.store.CreateLabel(r.Context(), req.Name, req.Color)
+	l, err := a.store.CreateLabel(r.Context(), teamIDFrom(r.Context()), req.Name, req.Color)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			writeErr(w, http.StatusConflict, "a label with that name already exists")
@@ -45,7 +45,7 @@ func (a *API) handleCreateLabel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteLabel(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteLabel(r.Context(), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteLabel(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

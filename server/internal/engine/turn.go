@@ -371,7 +371,7 @@ func newToken() (string, error) {
 // skill of the state, the last result (the handoff from the handler before),
 // and the workspace. problem is set when the configuration is not usable.
 func (o *op) skillPrompt(step *workflow.Step, resume bool) (prompt, problem string, err error) {
-	skill, err := o.tx.Skill(o.ctx, step.Skill)
+	skill, err := o.tx.Skill(o.ctx, o.task.ID, step.Skill)
 	if errors.Is(err, ErrNotFound) {
 		return "", fmt.Sprintf("the skill of the state %s no longer exists", o.task.State), nil
 	}

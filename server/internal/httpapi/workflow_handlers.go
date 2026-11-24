@@ -30,7 +30,7 @@ func writeRuleErr(w http.ResponseWriter, err error) {
 // --- states ---
 
 func (a *API) handleListStates(w http.ResponseWriter, r *http.Request) {
-	states, err := a.store.ListStates(r.Context(), r.URL.Query().Get("projectId"))
+	states, err := a.store.ListStates(r.Context(), teamIDFrom(r.Context()), r.URL.Query().Get("projectId"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -39,7 +39,7 @@ func (a *API) handleListStates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleListProjectStates(w http.ResponseWriter, r *http.Request) {
-	states, err := a.store.ListStates(r.Context(), chi.URLParam(r, "id"))
+	states, err := a.store.ListStates(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -88,10 +88,6 @@ func (a *API) handleCreateState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
-	if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
-		writeStoreErr(w, err)
-		return
-	}
 	st, err := a.store.CreateState(r.Context(), projectID, *req.Name, *category)
 	if err != nil {
 		writeRuleErr(w, err)
@@ -144,7 +140,7 @@ func (a *API) handleDeleteState(w http.ResponseWriter, r *http.Request) {
 // --- workflows ---
 
 func (a *API) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListWorkflows(r.Context())
+	list, err := a.store.ListWorkflows(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -153,7 +149,7 @@ func (a *API) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
-	wf, err := a.store.GetWorkflow(r.Context(), chi.URLParam(r, "id"))
+	wf, err := a.store.GetWorkflow(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -223,7 +219,7 @@ func (a *API) handleSaveWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id := chi.URLParam(r, "id"); id != "" {
-		cur, err := a.store.GetWorkflow(r.Context(), id)
+		cur, err := a.store.GetWorkflow(r.Context(), teamIDFrom(r.Context()), id)
 		if err != nil {
 			writeStoreErr(w, err)
 			return
@@ -239,7 +235,7 @@ func (a *API) handleSaveWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, res)
 		return
 	}
-	wf, err := a.store.SaveWorkflow(r.Context(), req.Slug, res.Definition)
+	wf, err := a.store.SaveWorkflow(r.Context(), teamIDFrom(r.Context()), req.Slug, res.Definition)
 	if err != nil {
 		writeRuleErr(w, err)
 		return
@@ -248,7 +244,7 @@ func (a *API) handleSaveWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteWorkflow(r.Context(), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteWorkflow(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeRuleErr(w, err)
 		return
 	}
@@ -307,10 +303,6 @@ func (a *API) handleInstallTemplates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
-	if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
-		writeStoreErr(w, err)
-		return
-	}
 	if err := a.store.InstallTemplates(r.Context(), projectID, req.AgentID); err != nil {
 		writeRuleErr(w, err)
 		return
@@ -368,10 +360,6 @@ func (a *API) handleInstallTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
-	if _, err := a.store.GetProject(r.Context(), projectID); err != nil {
-		writeStoreErr(w, err)
-		return
-	}
 	if err := a.store.InstallStandardTable(r.Context(), projectID, req.AgentID); err != nil {
 		writeRuleErr(w, err)
 		return
@@ -383,7 +371,7 @@ func (a *API) handleInstallTable(w http.ResponseWriter, r *http.Request) {
 // --- skills ---
 
 func (a *API) handleListSkills(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListSkills(r.Context())
+	list, err := a.store.ListSkills(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -409,7 +397,7 @@ func (a *API) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		return *p
 	}
-	sk, err := a.store.CreateSkill(r.Context(), *req.Name, str(req.Description), str(req.Content))
+	sk, err := a.store.CreateSkill(r.Context(), teamIDFrom(r.Context()), *req.Name, str(req.Description), str(req.Content))
 	if err != nil {
 		writeRuleErr(w, err)
 		return
@@ -418,7 +406,7 @@ func (a *API) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleGetSkill(w http.ResponseWriter, r *http.Request) {
-	sk, err := a.store.GetSkill(r.Context(), chi.URLParam(r, "id"))
+	sk, err := a.store.GetSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -432,7 +420,7 @@ func (a *API) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	sk, err := a.store.UpdateSkill(r.Context(), chi.URLParam(r, "id"), req.Name, req.Description, req.Content)
+	sk, err := a.store.UpdateSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"), req.Name, req.Description, req.Content)
 	if err != nil {
 		writeRuleErr(w, err)
 		return
@@ -441,7 +429,7 @@ func (a *API) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteSkill(r.Context(), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeRuleErr(w, err)
 		return
 	}

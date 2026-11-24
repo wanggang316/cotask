@@ -62,6 +62,7 @@ type User struct {
 
 type Project struct {
 	ID          string        `json:"id"`
+	TeamID      string        `json:"teamId"`
 	Key         string        `json:"key"`
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
@@ -87,6 +88,7 @@ type Label struct {
 
 type Task struct {
 	ID          string     `json:"id"`
+	TeamID      string     `json:"teamId"`
 	Number      int        `json:"number"`
 	Identifier  string     `json:"identifier"`
 	Title       string     `json:"title"`

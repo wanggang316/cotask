@@ -84,7 +84,9 @@ func (s *Store) SetStateLine(ctx context.Context, id string, in StateLine) (*mod
 	}
 	if cur.SkillID != nil {
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM skills WHERE id = ?`, *cur.SkillID).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM skills WHERE id = ? AND team_id = (SELECT team_id FROM projects WHERE id = ?)`,
+			*cur.SkillID, cur.ProjectID).Scan(&n); err != nil {
 			return nil, err
 		}
 		if n == 0 {
@@ -164,14 +166,18 @@ var standardTable = []standardLine{
 // workflows of the library from the project. A line that already has a
 // handler is left as it is.
 func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID string) error {
-	if err := s.EnsureBuiltinSkills(ctx); err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	team, err := projectTeam(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
+	if err := ensureBuiltinSkills(ctx, tx, team); err != nil {
+		return err
+	}
 
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = ?`, agentID).Scan(&n); err != nil {
@@ -214,7 +220,7 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 			return err
 		}
 		var skillID string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM skills WHERE slug = ?`, line.skill).Scan(&skillID); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM skills WHERE slug = ? AND team_id = ?`, line.skill, team).Scan(&skillID); err != nil {
 			return fmt.Errorf("skill %s: %w", line.skill, err)
 		}
 		var agent any
@@ -254,27 +260,54 @@ func scanSkill(scan func(...any) error) (*models.Skill, error) {
 	return &sk, nil
 }
 
-// EnsureBuiltinSkills adds the skills that ship with cotask and are not in
-// the database yet. It does not change a skill that a person edited.
+// EnsureBuiltinSkills adds to each team the skills that ship with cotask
+// and that the team does not have yet. It does not change a skill that a
+// person edited.
 func (s *Store) EnsureBuiltinSkills(ctx context.Context) error {
-	list, err := skills.Builtin()
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM teams`)
 	if err != nil {
 		return err
 	}
-	now := nowStr()
-	for _, sk := range list {
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO skills (id, slug, name, description, content, builtin, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(slug) DO NOTHING`,
-			newID(), sk.Slug, sk.Name, sk.Description, sk.Content, now, now); err != nil {
+	var teams []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		teams = append(teams, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, team := range teams {
+		if err := ensureBuiltinSkills(ctx, s.db, team); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Store) ListSkills(ctx context.Context) ([]models.Skill, error) {
-	rows, err := s.db.QueryContext(ctx, skillSelect+` ORDER BY builtin DESC, name`)
+func ensureBuiltinSkills(ctx context.Context, q dbtx, teamID string) error {
+	list, err := skills.Builtin()
+	if err != nil {
+		return err
+	}
+	now := nowStr()
+	for _, sk := range list {
+		if _, err := q.ExecContext(ctx,
+			`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(team_id, slug) DO NOTHING`,
+			newID(), teamID, sk.Slug, sk.Name, sk.Description, sk.Content, now, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ListSkills(ctx context.Context, teamID string) ([]models.Skill, error) {
+	rows, err := s.db.QueryContext(ctx, skillSelect+` WHERE team_id = ? ORDER BY builtin DESC, name`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -290,13 +323,15 @@ func (s *Store) ListSkills(ctx context.Context) ([]models.Skill, error) {
 	return out, rows.Err()
 }
 
-// GetSkill finds a skill by id or slug.
-func (s *Store) GetSkill(ctx context.Context, idOrSlug string) (*models.Skill, error) {
-	return getSkill(ctx, s.db, idOrSlug)
+// GetSkill finds a skill of the team by id or slug.
+func (s *Store) GetSkill(ctx context.Context, teamID, idOrSlug string) (*models.Skill, error) {
+	return getSkill(ctx, s.db, teamID, idOrSlug)
 }
 
-func getSkill(ctx context.Context, q dbtx, idOrSlug string) (*models.Skill, error) {
-	sk, err := scanSkill(q.QueryRowContext(ctx, skillSelect+` WHERE id = ? OR slug = ?`, idOrSlug, idOrSlug).Scan)
+func getSkill(ctx context.Context, q dbtx, teamID, idOrSlug string) (*models.Skill, error) {
+	sk, err := scanSkill(q.QueryRowContext(ctx,
+		skillSelect+` WHERE team_id = ? AND (id = ? OR slug = ?) ORDER BY id = ? DESC LIMIT 1`,
+		teamID, idOrSlug, idOrSlug, idOrSlug).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -320,14 +355,14 @@ func slugOf(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-func (s *Store) CreateSkill(ctx context.Context, name, description, content string) (*models.Skill, error) {
+func (s *Store) CreateSkill(ctx context.Context, teamID, name, description, content string) (*models.Skill, error) {
 	name = strings.TrimSpace(name)
 	slug := slugOf(name)
 	if slug == "" {
 		return nil, fmt.Errorf("%w: the name of a skill needs a letter or a digit", ErrInvalid)
 	}
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM skills WHERE slug = ?`, slug).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM skills WHERE slug = ? AND team_id = ?`, slug, teamID).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n > 0 {
@@ -335,16 +370,16 @@ func (s *Store) CreateSkill(ctx context.Context, name, description, content stri
 	}
 	id, now := newID(), nowStr()
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO skills (id, slug, name, description, content, builtin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-		id, slug, name, description, content, now, now); err != nil {
+		`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		id, teamID, slug, name, description, content, now, now); err != nil {
 		return nil, err
 	}
-	return s.GetSkill(ctx, id)
+	return s.GetSkill(ctx, teamID, id)
 }
 
 // UpdateSkill changes the fields that are not nil. The slug does not change.
-func (s *Store) UpdateSkill(ctx context.Context, id string, name, description, content *string) (*models.Skill, error) {
-	sk, err := s.GetSkill(ctx, id)
+func (s *Store) UpdateSkill(ctx context.Context, teamID, id string, name, description, content *string) (*models.Skill, error) {
+	sk, err := s.GetSkill(ctx, teamID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -365,13 +400,13 @@ func (s *Store) UpdateSkill(ctx context.Context, id string, name, description, c
 		sk.Name, sk.Description, sk.Content, nowStr(), sk.ID); err != nil {
 		return nil, err
 	}
-	return s.GetSkill(ctx, sk.ID)
+	return s.GetSkill(ctx, teamID, sk.ID)
 }
 
 // DeleteSkill removes a skill that no state uses and that did not ship with
 // cotask.
-func (s *Store) DeleteSkill(ctx context.Context, id string) error {
-	sk, err := s.GetSkill(ctx, id)
+func (s *Store) DeleteSkill(ctx context.Context, teamID, id string) error {
+	sk, err := s.GetSkill(ctx, teamID, id)
 	if err != nil {
 		return err
 	}

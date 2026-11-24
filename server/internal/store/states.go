@@ -128,13 +128,13 @@ func scanState(scan func(...any) error) (*models.ProjectState, error) {
 	return &st, nil
 }
 
-// ListStates returns the states of a project in board order. An empty
-// projectID returns the states of every project.
-func (s *Store) ListStates(ctx context.Context, projectID string) ([]models.ProjectState, error) {
-	q := stateSelect
-	var args []any
+// ListStates returns the states of a project of the team in board order. An
+// empty projectID returns the states of every project of the team.
+func (s *Store) ListStates(ctx context.Context, teamID, projectID string) ([]models.ProjectState, error) {
+	q := stateSelect + ` WHERE project_id IN (SELECT id FROM projects WHERE team_id = ?)`
+	args := []any{teamID}
 	if projectID != "" {
-		q += ` WHERE project_id = ?`
+		q += ` AND project_id = ?`
 		args = append(args, projectID)
 	}
 	q += ` ORDER BY project_id, position, created_at`
@@ -326,11 +326,15 @@ func firstStateOf(ctx context.Context, q dbtx, projectID string, category models
 // it without a message.
 func stateFreeOfWorkflows(ctx context.Context, q dbtx, projectID, state string) error {
 	enabled, err := listProjectWorkflows(ctx, q, projectID)
+	if err != nil || len(enabled) == 0 {
+		return err
+	}
+	team, err := projectTeam(ctx, q, projectID)
 	if err != nil {
 		return err
 	}
 	for _, pw := range enabled {
-		w, err := getWorkflow(ctx, q, pw.WorkflowID)
+		w, err := getWorkflow(ctx, q, team, pw.WorkflowID)
 		if err != nil {
 			return err
 		}

@@ -19,7 +19,7 @@ func (a *API) larkWebhookURL() string {
 }
 
 func (a *API) handleListLarkBindings(w http.ResponseWriter, r *http.Request) {
-	bindings, err := a.store.ListLarkBindings(r.Context(), userIDFrom(r.Context()))
+	bindings, err := a.store.ListLarkBindings(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -84,7 +84,7 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	binding, err := a.store.CreateLarkBinding(r.Context(), userIDFrom(r.Context()), store.LarkBindingInput{
+	binding, err := a.store.CreateLarkBinding(r.Context(), userIDFrom(r.Context()), teamIDFrom(r.Context()), store.LarkBindingInput{
 		Name:               strings.TrimSpace(req.Name),
 		AppID:              req.AppID,
 		AppSecretEncrypted: enc,
@@ -108,7 +108,7 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteLarkBinding(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteLarkBinding(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
+	if err := a.store.DeleteLarkBinding(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

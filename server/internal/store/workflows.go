@@ -27,8 +27,8 @@ func scanWorkflow(scan func(...any) error) (*models.Workflow, error) {
 	return &w, nil
 }
 
-func (s *Store) ListWorkflows(ctx context.Context) ([]models.Workflow, error) {
-	rows, err := s.db.QueryContext(ctx, workflowSelect+` ORDER BY w.slug`)
+func (s *Store) ListWorkflows(ctx context.Context, teamID string) ([]models.Workflow, error) {
+	rows, err := s.db.QueryContext(ctx, workflowSelect+` WHERE w.team_id = ? ORDER BY w.slug`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -44,29 +44,31 @@ func (s *Store) ListWorkflows(ctx context.Context) ([]models.Workflow, error) {
 	return out, rows.Err()
 }
 
-// GetWorkflow resolves a workflow by id or by slug.
-func (s *Store) GetWorkflow(ctx context.Context, idOrSlug string) (*models.Workflow, error) {
-	return getWorkflow(ctx, s.db, idOrSlug)
+// GetWorkflow resolves a workflow of the team by id or by slug.
+func (s *Store) GetWorkflow(ctx context.Context, teamID, idOrSlug string) (*models.Workflow, error) {
+	return getWorkflow(ctx, s.db, teamID, idOrSlug)
 }
 
-func getWorkflow(ctx context.Context, q dbtx, idOrSlug string) (*models.Workflow, error) {
-	w, err := scanWorkflow(q.QueryRowContext(ctx, workflowSelect+` WHERE w.id = ? OR w.slug = ?`, idOrSlug, idOrSlug).Scan)
+func getWorkflow(ctx context.Context, q dbtx, teamID, idOrSlug string) (*models.Workflow, error) {
+	w, err := scanWorkflow(q.QueryRowContext(ctx,
+		workflowSelect+` WHERE w.team_id = ? AND (w.id = ? OR w.slug = ?) ORDER BY w.id = ? DESC LIMIT 1`,
+		teamID, idOrSlug, idOrSlug, idOrSlug).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return w, err
 }
 
-// SaveWorkflow stores a definition under a slug. It creates the workflow, or
-// adds a new version when the definition differs from the current one. The
-// caller validates the definition.
-func (s *Store) SaveWorkflow(ctx context.Context, slug string, def *workflow.Definition) (*models.Workflow, error) {
+// SaveWorkflow stores a definition under a slug of the team. It creates the
+// workflow, or adds a new version when the definition differs from the
+// current one. The caller validates the definition.
+func (s *Store) SaveWorkflow(ctx context.Context, teamID, slug string, def *workflow.Definition) (*models.Workflow, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	w, err := saveWorkflow(ctx, tx, slug, def)
+	w, err := saveWorkflow(ctx, tx, teamID, slug, def)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +78,7 @@ func (s *Store) SaveWorkflow(ctx context.Context, slug string, def *workflow.Def
 	return w, nil
 }
 
-func saveWorkflow(ctx context.Context, tx *sql.Tx, slug string, def *workflow.Definition) (*models.Workflow, error) {
+func saveWorkflow(ctx context.Context, tx *sql.Tx, teamID, slug string, def *workflow.Definition) (*models.Workflow, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		return nil, fmt.Errorf("%w: a workflow needs a slug", ErrConflict)
@@ -87,13 +89,13 @@ func saveWorkflow(ctx context.Context, tx *sql.Tx, slug string, def *workflow.De
 	}
 	now := nowStr()
 
-	cur, err := getWorkflow(ctx, tx, slug)
+	cur, err := getWorkflow(ctx, tx, teamID, slug)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		cur = &models.Workflow{ID: newID(), Slug: slug}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO workflows (id, slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			cur.ID, slug, def.Name, def.Description, now, now); err != nil {
+			`INSERT INTO workflows (id, team_id, slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			cur.ID, teamID, slug, def.Name, def.Description, now, now); err != nil {
 			return nil, err
 		}
 	case err != nil:
@@ -113,7 +115,7 @@ func saveWorkflow(ctx context.Context, tx *sql.Tx, slug string, def *workflow.De
 		def.Name, def.Description, versionID, now, cur.ID); err != nil {
 		return nil, err
 	}
-	return getWorkflow(ctx, tx, cur.ID)
+	return getWorkflow(ctx, tx, teamID, cur.ID)
 }
 
 func jsonEqual(a, b []byte) bool {
@@ -129,7 +131,7 @@ func jsonEqual(a, b []byte) bool {
 // DeleteWorkflow removes a workflow and its versions. Active runs keep
 // working only as long as their version exists, so the caller must not delete
 // a workflow that a project still enables.
-func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {
+func (s *Store) DeleteWorkflow(ctx context.Context, teamID, id string) error {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_workflows WHERE workflow_id = ?`, id).Scan(&n); err != nil {
 		return err
@@ -137,7 +139,7 @@ func (s *Store) DeleteWorkflow(ctx context.Context, id string) error {
 	if n > 0 {
 		return fmt.Errorf("%w: a project still enables this workflow", ErrConflict)
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE id = ? AND team_id = ?`, id, teamID)
 	if err != nil {
 		return err
 	}
@@ -193,7 +195,11 @@ func (s *Store) SetProjectWorkflow(ctx context.Context, projectID, workflowID st
 }
 
 func setProjectWorkflow(ctx context.Context, tx *sql.Tx, projectID, workflowID string, roleAgents map[string]string, inputs map[string]any) error {
-	w, err := getWorkflow(ctx, tx, workflowID)
+	team, err := projectTeam(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
+	w, err := getWorkflow(ctx, tx, team, workflowID)
 	if err != nil {
 		return err
 	}
@@ -221,7 +227,7 @@ func setProjectWorkflow(ctx context.Context, tx *sql.Tx, projectID, workflowID s
 		if other.WorkflowID == w.ID {
 			continue
 		}
-		ow, err := getWorkflow(ctx, tx, other.WorkflowID)
+		ow, err := getWorkflow(ctx, tx, team, other.WorkflowID)
 		if err != nil {
 			return err
 		}
@@ -283,6 +289,10 @@ func (s *Store) InstallTemplates(ctx context.Context, projectID, defaultAgentID 
 		return err
 	}
 	defer tx.Rollback()
+	team, err := projectTeam(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
 
 	seeds := make([]StateSeed, len(workflow.TemplateStates))
 	for i, st := range workflow.TemplateStates {
@@ -301,9 +311,9 @@ func (s *Store) InstallTemplates(ctx context.Context, projectID, defaultAgentID 
 		have[pw.WorkflowID] = true
 	}
 	for _, tp := range tpls {
-		w, err := getWorkflow(ctx, tx, tp.Slug)
+		w, err := getWorkflow(ctx, tx, team, tp.Slug)
 		if errors.Is(err, ErrNotFound) {
-			w, err = saveWorkflow(ctx, tx, tp.Slug, tp.Definition)
+			w, err = saveWorkflow(ctx, tx, team, tp.Slug, tp.Definition)
 		}
 		if err != nil {
 			return err

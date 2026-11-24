@@ -16,6 +16,7 @@ func TestNewEndpointsSmoke(t *testing.T) {
 	var auth struct{ Token string }
 	c.mustJSON(data, &auth)
 	c.token = auth.Token
+	c.useFirstTeam()
 
 	// settings: default then patch
 	resp, data := c.do(http.MethodGet, "/settings", nil)
