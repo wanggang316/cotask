@@ -25,16 +25,25 @@ func newTestServer(t *testing.T) *httptest.Server {
 // origin and the upload directory are set for the test.
 func newTestServerWith(t *testing.T, cfg config.Config) *httptest.Server {
 	t.Helper()
+	srv, _ := newTestServerAndStore(t, cfg)
+	return srv
+}
+
+// newTestServerAndStore starts a server and returns its store too, for a
+// test that needs data that the API cannot make, such as a second user.
+func newTestServerAndStore(t *testing.T, cfg config.Config) (*httptest.Server, *store.Store) {
+	t.Helper()
 	cfg.CORSOrigin, cfg.UploadDir = "*", t.TempDir()
 	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { database.Close() })
-	api := httpapi.New(store.New(database), auth.NewIssuer("test-secret"), cfg)
+	st := store.New(database)
+	api := httpapi.New(st, auth.NewIssuer("test-secret"), cfg)
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, st
 }
 
 type client struct {
