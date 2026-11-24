@@ -152,7 +152,7 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 		code := hook(t, c.base, "check_run", hookSecret, map[string]any{
 			"installation": map[string]any{"id": 900},
 			"repository":   map[string]any{"full_name": "acme/app"},
-			"check_run":  map[string]any{"name": name, "head_sha": "sha1", "status": status, "conclusion": conclusion},
+			"check_run":    map[string]any{"name": name, "head_sha": "sha1", "status": status, "conclusion": conclusion},
 		})
 		if code != 200 {
 			t.Fatalf("check webhook: %d", code)
