@@ -1,0 +1,172 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+// openAt opens a database with the migrations up to upTo.
+func openAt(t *testing.T, upTo string) *sql.DB {
+	t.Helper()
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(ON)", filepath.Join(t.TempDir(), "old.db"))
+	d, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetMaxOpenConns(1)
+	t.Cleanup(func() { d.Close() })
+	if err := migrate(d, upTo); err != nil {
+		t.Fatalf("migrate to %s: %v", upTo, err)
+	}
+	return d
+}
+
+func exec(t *testing.T, d *sql.DB, q string, args ...any) {
+	t.Helper()
+	if _, err := d.Exec(q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func count(t *testing.T, d *sql.DB, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := d.QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
+}
+
+const now = "2026-01-01T00:00:00Z"
+
+// TestTeamsMigrationMovesDataToOneTeam runs the migration of teams on a
+// database with data of the schema before it.
+func TestTeamsMigrationMovesDataToOneTeam(t *testing.T) {
+	d := openAt(t, "0009_machines.sql")
+
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', 'h', '2026-02-01T00:00:00Z', ?)`, now)
+	exec(t, d, `INSERT INTO projects (id, key, name, task_counter, created_at, updated_at, owner_agent_id, owner_may_merge) VALUES ('p1', 'ENG', 'Eng', 2, ?, ?, 'ag', 0)`, now, now)
+	exec(t, d, `INSERT INTO project_states (id, project_id, name, category, position, created_at) VALUES ('s1', 'p1', 'Todo', 'todo', 1, ?)`, now)
+	exec(t, d, `INSERT INTO labels (id, name, color, created_at) VALUES ('l1', 'bug', '#f00', ?)`, now)
+	exec(t, d, `INSERT INTO tasks (id, number, identifier, title, status, project_id, state_id, position, created_at, updated_at) VALUES ('t1', 1, 'ENG-1', 'one', 'todo', 'p1', 's1', 1, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, number, identifier, title, status, project_id, parent_id, position, created_at, updated_at) VALUES ('t2', 2, 'ENG-2', 'two', 'todo', 'p1', 't1', 1, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, number, identifier, title, position, created_at, updated_at) VALUES ('t3', 1, 'TASK-1', 'inbox', 1, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO task_labels (task_id, label_id) VALUES ('t1', 'l1')`)
+	exec(t, d, `INSERT INTO room_events (task_id, seq, type, created_at) VALUES ('t1', 1, 'message', ?)`, now)
+	exec(t, d, `INSERT INTO attachments (id, task_id, name, storage_key, created_at) VALUES ('a1', 't1', 'f.png', 'k', ?)`, now)
+	exec(t, d, `INSERT INTO pull_requests (id, task_id, repo, number, url, created_at, updated_at) VALUES ('pr1', 't1', 'o/r', 7, 'u', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO skills (id, slug, name, builtin, created_at, updated_at) VALUES ('k1', 'owner', 'Owner', 1, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO skills (id, slug, name, builtin, created_at, updated_at) VALUES ('k2', 'mine', 'Mine', 0, ?, ?)`, now, now)
+	exec(t, d, `UPDATE project_states SET skill_id = 'k2' WHERE id = 's1'`)
+	exec(t, d, `INSERT INTO workflows (id, slug, name, created_at, updated_at) VALUES ('w1', 'build', 'Build', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO workflow_versions (id, workflow_id, version, definition, created_at) VALUES ('v1', 'w1', 1, '{}', ?)`, now)
+	exec(t, d, `INSERT INTO project_workflows (project_id, workflow_id) VALUES ('p1', 'w1')`)
+	exec(t, d, `INSERT INTO github_installations (id, account, created_at, updated_at) VALUES (42, 'o', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO github_installation_repos (installation_id, repo) VALUES (42, 'o/r')`)
+	exec(t, d, `INSERT INTO lark_bindings (id, user_id, app_id, app_secret_encrypted, created_at, updated_at) VALUES ('lb1', 'u1', 'app', x'00', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	if n := count(t, d, `SELECT COUNT(*) FROM teams`); n != 1 {
+		t.Fatalf("teams = %d, want 1", n)
+	}
+	var team string
+	if err := d.QueryRow(`SELECT id FROM teams WHERE slug = 'default'`).Scan(&team); err != nil {
+		t.Fatalf("the team: %v", err)
+	}
+	if role := roleOf(t, d, team, "u1"); role != "owner" {
+		t.Fatalf("role of the first user = %q, want owner", role)
+	}
+	if role := roleOf(t, d, team, "u2"); role != "member" {
+		t.Fatalf("role of the second user = %q, want member", role)
+	}
+
+	for table, want := range map[string]int{
+		"projects": 1, "labels": 1, "tasks": 3, "workflows": 1, "skills": 2, "github_installations": 1, "lark_bindings": 1,
+	} {
+		if n := count(t, d, `SELECT COUNT(*) FROM `+table+` WHERE team_id = ?`, team); n != want {
+			t.Errorf("%s in the team = %d, want %d", table, n, want)
+		}
+	}
+	// The rows under the copied tables are kept.
+	for table, want := range map[string]int{
+		"project_states": 1, "task_labels": 1, "room_events": 1, "attachments": 1, "pull_requests": 1,
+		"workflow_versions": 1, "project_workflows": 1, "github_installation_repos": 1,
+	} {
+		if n := count(t, d, `SELECT COUNT(*) FROM `+table); n != want {
+			t.Errorf("%s = %d, want %d", table, n, want)
+		}
+	}
+	var counter, mayMerge int
+	var owner string
+	if err := d.QueryRow(`SELECT task_counter, owner_agent_id, owner_may_merge FROM projects WHERE id = 'p1'`).Scan(&counter, &owner, &mayMerge); err != nil {
+		t.Fatal(err)
+	}
+	if counter != 2 || owner != "ag" || mayMerge != 0 {
+		t.Errorf("project = %d %s %d, want the old values", counter, owner, mayMerge)
+	}
+	var parent, state, project string
+	if err := d.QueryRow(`SELECT parent_id, project_id, (SELECT state_id FROM tasks WHERE id = 't1') FROM tasks WHERE id = 't2'`).Scan(&parent, &project, &state); err != nil {
+		t.Fatal(err)
+	}
+	if parent != "t1" || project != "p1" || state != "s1" {
+		t.Errorf("parent %q project %q state %q, want t1 p1 s1", parent, project, state)
+	}
+
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Errorf("foreign key check: %d rows", n)
+	}
+	if on := count(t, d, `PRAGMA foreign_keys`); on != 1 {
+		t.Errorf("foreign keys are off after the migration")
+	}
+	// The cascades of the old tables still work on the copied tables.
+	exec(t, d, `DELETE FROM tasks WHERE id = 't1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM room_events`); n != 0 {
+		t.Errorf("room events of a removed task = %d, want 0", n)
+	}
+
+	// Names are unique in a team, not in the instance.
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t2', 'Other', 'other', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p2', 't2', 'ENG', 'Eng', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO labels (id, team_id, name, created_at) VALUES ('l2', 't2', 'bug', ?)`, now)
+	exec(t, d, `INSERT INTO skills (id, team_id, slug, name, created_at, updated_at) VALUES ('k3', 't2', 'owner', 'Owner', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO workflows (id, team_id, slug, name, created_at, updated_at) VALUES ('w2', 't2', 'build', 'Build', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, position, created_at, updated_at) VALUES ('t9', 't2', 1, 'TASK-1', 'x', 1, ?, ?)`, now, now)
+	if _, err := d.Exec(`INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p3', 't2', 'ENG', 'Again', ?, ?)`, now, now); err == nil {
+		t.Error("a second project ENG in a team was accepted")
+	}
+	if _, err := d.Exec(`INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t2', 'u1', 'boss', ?)`, now); err == nil {
+		t.Error("the role boss was accepted")
+	}
+}
+
+func roleOf(t *testing.T, d *sql.DB, team, user string) string {
+	t.Helper()
+	var role string
+	if err := d.QueryRow(`SELECT role FROM members WHERE team_id = ? AND user_id = ?`, team, user).Scan(&role); err != nil {
+		t.Fatalf("role of %s: %v", user, err)
+	}
+	return role
+}
+
+// TestTeamsMigrationOnEmptyDatabase makes no team. The built-in skills that
+// an earlier start added have no team and are dropped.
+func TestTeamsMigrationOnEmptyDatabase(t *testing.T) {
+	d := openAt(t, "0009_machines.sql")
+	exec(t, d, `INSERT INTO skills (id, slug, name, builtin, created_at, updated_at) VALUES ('k1', 'owner', 'Owner', 1, ?, ?)`, now, now)
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for _, table := range []string{"teams", "members", "skills"} {
+		if n := count(t, d, `SELECT COUNT(*) FROM `+table); n != 0 {
+			t.Errorf("%s = %d, want 0", table, n)
+		}
+	}
+}
