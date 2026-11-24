@@ -165,7 +165,8 @@ func (a *API) handleLarkEvents(w http.ResponseWriter, r *http.Request) {
 	case ev.Header.Token != "":
 		row, _ = a.store.GetLarkBindingByToken(r.Context(), ev.Header.Token)
 	}
-	if row == nil {
+	// The binding finds the team; a binding of no team takes no event.
+	if row == nil || row.TeamID == "" {
 		larkAck(w)
 		return
 	}

@@ -30,6 +30,7 @@ type world struct {
 	bin    string
 	api    string
 	token  string
+	team   string   // the team of the requests of the person
 	env    []string // environment of the daemon
 	daemon *exec.Cmd
 
@@ -126,6 +127,12 @@ func newWorldWith(t *testing.T, table bool) *world {
 	var auth struct{ Token string }
 	w.call("POST", "/auth/register", map[string]string{"email": "e2e@example.com", "password": "secret123", "name": "E2E"}, &auth)
 	w.token = auth.Token
+	var teams []struct{ ID string }
+	w.call("GET", "/teams", nil, &teams)
+	if len(teams) != 1 {
+		t.Fatalf("the person must have one team: %+v", teams)
+	}
+	w.team = teams[0].ID
 
 	// Daemon: only the scripted agent is on its PATH, and it keeps its files
 	// away from the home of the person who runs the tests.
@@ -213,6 +220,9 @@ func (w *world) callAs(token, method, path string, body, out any) int {
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if w.team != "" {
+		req.Header.Set("X-Cotask-Team", w.team)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
