@@ -227,13 +227,44 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 // when the event names no installation that a team has.
 func (a *API) installationTeam(r *http.Request, ev *githubEvent) string {
 	if ev.Installation == nil || ev.Installation.ID == 0 {
-		return ""
+		return a.soleTeam(r)
 	}
 	team, err := a.store.InstallationTeam(r.Context(), ev.Installation.ID)
 	if err != nil {
 		slog.Warn("find the team of an installation", "id", ev.Installation.ID, "err", err)
 	}
+	if team == "" {
+		team = a.soleTeam(r)
+	}
 	return team
+}
+
+// soleTeam returns the team of an instance that has exactly one team, else
+// "". While an instance has one team, GitHub works as before teams: the
+// install URL has no state, and an installation that no team claimed or an
+// event without an installation belongs to that team.
+//
+// It is temporary, as the fallback of requestTeam: COT-10 (S2) makes the
+// clients select a team, and COT-16 verifies the installation with GitHub;
+// they remove it.
+func (a *API) soleTeam(r *http.Request) string {
+	team, err := a.store.SoleTeam(r.Context())
+	if err != nil {
+		slog.Warn("find the only team", "err", err)
+	}
+	return team
+}
+
+// adoptInstallation gives an installation that no team claimed to the only
+// team of the instance, see soleTeam.
+func (a *API) adoptInstallation(r *http.Request, id int64) {
+	team := a.soleTeam(r)
+	if team == "" {
+		return
+	}
+	if err := a.store.ClaimInstallation(r.Context(), id, team); err != nil && !errors.Is(err, store.ErrConflict) {
+		slog.Warn("give an installation to the only team", "id", id, "err", err)
+	}
 }
 
 // onInstallation keeps an installation of the App and its repositories.
@@ -262,6 +293,9 @@ func (a *API) onInstallation(r *http.Request, ev *githubEvent) {
 		input.Suspended = &suspended
 	}
 	err := a.store.UpsertInstallation(ctx, input)
+	if err == nil {
+		a.adoptInstallation(r, in.ID)
+	}
 	if err == nil && ev.Repositories != nil {
 		err = a.store.SetInstallationRepos(ctx, in.ID, repoNames(ev.Repositories))
 	}
@@ -286,6 +320,7 @@ func (a *API) learnInstallation(r *http.Request, ev *githubEvent) {
 		ID: in.ID, Account: ev.Repository.Owner.Login, AccountType: ev.Repository.Owner.Type, AvatarURL: ev.Repository.Owner.AvatarURL,
 	})
 	if err == nil {
+		a.adoptInstallation(r, in.ID)
 		err = a.store.ChangeInstallationRepos(ctx, in.ID, []string{ev.Repository.FullName}, nil)
 	}
 	if err != nil {
@@ -305,7 +340,10 @@ func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 	}
 	installURL := ""
 	if a.cfg.GitHubApp != "" {
-		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new?state=" + url.QueryEscape(a.installState(team))
+		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
+		if a.soleTeam(r) != team {
+			installURL += "?state=" + url.QueryEscape(a.installState(team))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appSlug": a.cfg.GitHubApp, "installUrl": installURL,

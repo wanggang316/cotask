@@ -107,7 +107,6 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 
 	f = newTableFixtureOn(t, newTestServerWith(t, githubConfig))
 	c := f.c
-	claim(t, c, 900)
 	_, data := c.do(http.MethodPost, "/tasks", map[string]any{"title": "Add the export", "projectId": f.projectID, "stateId": f.states["Todo"]})
 	var task taskView
 	c.mustJSON(data, &task)
@@ -202,7 +201,6 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 func TestPullRequestOfNoTaskIsIgnoredAndALinkCanBeMadeByHand(t *testing.T) {
 	f := newTableFixtureOn(t, newTestServerWith(t, githubConfig))
 	c := f.c
-	claim(t, c, 900)
 	ev := prEvent("opened", "open", false, "sha1")
 	ev["pull_request"].(map[string]any)["head"] = map[string]any{"ref": "feature/other", "sha": "sha1"}
 	if code := hook(t, c.base, "pull_request", hookSecret, ev); code != 200 {
@@ -284,17 +282,12 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 			t.Fatalf("%s webhook: %d", event, code)
 		}
 	}
-	if v := view(); v.AppSlug != "cotask-test" || !strings.HasPrefix(v.InstallURL, "https://github.com/apps/cotask-test/installations/new?state=") ||
+	// An instance with one team works as before teams (until COT-10 and
+	// COT-16): the install URL has no state, and an installation goes to
+	// the only team.
+	if v := view(); v.AppSlug != "cotask-test" || v.InstallURL != "https://github.com/apps/cotask-test/installations/new" ||
 		!v.Webhook || len(v.Installations) != 0 {
 		t.Fatalf("before an installation: %+v", v)
-	}
-
-	// GitHub sends the browser to the setup URL with the state of the
-	// install URL; it can come before the event of the installation. The
-	// installation goes to the team of the state.
-	resp := setup(t, c, 501, installState(t, c))
-	if resp.Header.Get("Location") != "https://cotask.example/settings?tab=integrations" {
-		t.Fatalf("setup: %s", resp.Header.Get("Location"))
 	}
 
 	acme := map[string]any{
@@ -337,16 +330,11 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 	}
 
 	// An event of a repository names its installation: the server learns an
-	// installation whose first event it did not get. The team sees it when
-	// it claims it.
+	// installation whose first event it did not get.
 	ev := prEvent("opened", "open", false, "sha1")
 	ev["installation"] = map[string]any{"id": 777}
 	ev["repository"] = map[string]any{"full_name": "gump/tool", "owner": map[string]any{"login": "gump", "type": "User"}}
 	send("pull_request", ev)
-	if v := view(); len(v.Installations) != 1 {
-		t.Fatalf("an installation of no team is not shown: %+v", v)
-	}
-	claim(t, c, 777)
 	v = view()
 	if len(v.Installations) != 2 {
 		t.Fatalf("an installation from an event of a repository: %+v", v)
@@ -361,12 +349,29 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 		t.Fatalf("after the removal: %+v", v)
 	}
 
-	// A state that the server did not sign gives no installation.
+	// With a second team, an installation needs the team in the state of
+	// the install URL. GitHub sends the browser to the setup URL with it;
+	// it can come before the event of the installation.
+	c.createTeam("Second", "second")
+	if v := view(); !strings.HasPrefix(v.InstallURL, "https://github.com/apps/cotask-test/installations/new?state=") {
+		t.Fatalf("the install URL of an instance with two teams: %s", v.InstallURL)
+	}
+	resp := setup(t, c, 502, installState(t, c))
+	if resp.Header.Get("Location") != "https://cotask.example/settings?tab=integrations" {
+		t.Fatalf("setup: %s", resp.Header.Get("Location"))
+	}
+	send("installation", map[string]any{"action": "created", "installation": map[string]any{"id": 502, "account": map[string]any{"login": "beta"}}})
+	if v := view(); len(v.Installations) != 2 {
+		t.Fatalf("an installation with the state of the team: %+v", v)
+	}
+
+	// An installation that no team claimed, or of a state that the server
+	// did not sign, is not shown.
 	team, _, _ := strings.Cut(installState(t, c), ".")
 	setup(t, c, 888, team+".forged")
 	setup(t, c, 888, "")
 	send("installation", map[string]any{"action": "created", "installation": map[string]any{"id": 888, "account": map[string]any{"login": "evil"}}})
-	if v := view(); len(v.Installations) != 1 {
-		t.Fatalf("an installation of a forged state: %+v", v)
+	if v := view(); len(v.Installations) != 2 {
+		t.Fatalf("an installation of no team: %+v", v)
 	}
 }
