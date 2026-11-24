@@ -54,48 +54,132 @@ func scanTeam(scan func(...any) error, extra ...any) (*models.Team, error) {
 // number when another team has it; a slug that another team has is a
 // conflict.
 func (s *Store) CreateTeam(ctx context.Context, ownerID, name, slug string) (*models.Team, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, fmt.Errorf("%w: a team needs a name", ErrInvalid)
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if slug == "" {
-		if slug, err = freeTeamSlug(ctx, tx, TeamSlugOf(name)); err != nil {
-			return nil, err
-		}
-	}
-	if !ValidTeamSlug(slug) {
-		return nil, fmt.Errorf("%w: a slug has 2 to %d lower-case letters, digits and hyphens", ErrInvalid, maxTeamSlug)
-	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM teams WHERE slug = ?`, slug).Scan(&n); err != nil {
-		return nil, err
-	}
-	if n > 0 {
-		return nil, fmt.Errorf("%w: a team with the slug %q exists", ErrConflict, slug)
-	}
-	id, now := newID(), nowStr()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		id, name, slug, now, now); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO members (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`,
-		id, ownerID, string(models.RoleOwner), now); err != nil {
-		return nil, err
-	}
-	if err := ensureBuiltinSkills(ctx, tx, id); err != nil {
+	id, err := createTeam(ctx, tx, ownerID, name, slug)
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.MemberTeam(ctx, ownerID, id)
+}
+
+// RegisterUser makes a user, a team and the owner membership in one
+// transaction, so that a failure leaves no user without a team.
+func (s *Store) RegisterUser(ctx context.Context, email, name, passwordHash, teamName string) (*models.User, *models.Team, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	userID, now := newID(), nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		userID, email, name, passwordHash, now, now); err != nil {
+		return nil, nil, err
+	}
+	teamID, err := createTeam(ctx, tx, userID, teamName, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	user, err := s.GetUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	team, err := s.MemberTeam(ctx, userID, teamID)
+	return user, team, err
+}
+
+// createTeam adds a team, its owner and its built-in skills in the
+// transaction, and returns the id of the team.
+func createTeam(ctx context.Context, tx *sql.Tx, ownerID, name, slug string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("%w: a team needs a name", ErrInvalid)
+	}
+	var err error
+	if slug == "" {
+		if slug, err = freeTeamSlug(ctx, tx, TeamSlugOf(name)); err != nil {
+			return "", err
+		}
+	}
+	if !ValidTeamSlug(slug) {
+		return "", fmt.Errorf("%w: a slug has 2 to %d lower-case letters, digits and hyphens", ErrInvalid, maxTeamSlug)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM teams WHERE slug = ?`, slug).Scan(&n); err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return "", fmt.Errorf("%w: a team with the slug %q exists", ErrConflict, slug)
+	}
+	id, now := newID(), nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		id, name, slug, now, now); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO members (team_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`,
+		id, ownerID, string(models.RoleOwner), now); err != nil {
+		return "", err
+	}
+	if err := ensureBuiltinSkills(ctx, tx, id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// SoleTeam returns the id of the team of an instance that has exactly one
+// team, else "".
+func (s *Store) SoleTeam(ctx context.Context) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM teams LIMIT 2`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) != 1 {
+		return "", err
+	}
+	return ids[0], nil
+}
+
+// OnlyTeam returns the id of the team of a user who is a member of exactly
+// one team, else "".
+func (s *Store) OnlyTeam(ctx context.Context, userID string) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT team_id FROM members WHERE user_id = ? LIMIT 2`, userID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) != 1 {
+		return "", err
+	}
+	return ids[0], nil
 }
 
 // freeTeamSlug returns base, or base with a number, that no team has.
