@@ -28,15 +28,17 @@ func Open(path string) (*sql.DB, error) {
 	if err := d.Ping(); err != nil {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	if err := migrate(d); err != nil {
+	if err := migrate(d, ""); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
 // migrate applies every embedded .sql migration that has not yet run, in
-// lexical filename order, recording each in schema_migrations.
-func migrate(d *sql.DB) error {
+// lexical filename order, recording each in schema_migrations. A non-empty
+// upTo stops after the migration of that name; tests use it to make a
+// database of an older schema.
+func migrate(d *sql.DB, upTo string) error {
 	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -57,6 +59,9 @@ func migrate(d *sql.DB) error {
 	sort.Strings(names)
 
 	for _, name := range names {
+		if upTo != "" && name > upTo {
+			break
+		}
 		var exists int
 		if err := d.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&exists); err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
