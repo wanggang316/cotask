@@ -209,7 +209,6 @@ func projectTeam(ctx context.Context, q dbtx, projectID string) (string, error) 
 const (
 	KindProject     = "project"
 	KindState       = "state"
-	KindLabel       = "label"
 	KindAttachment  = "attachment"
 	KindPullRequest = "pull request"
 )
@@ -218,7 +217,6 @@ const (
 var teamOfQueries = map[string]string{
 	KindProject:     `SELECT team_id FROM projects WHERE id = ?`,
 	KindState:       `SELECT p.team_id FROM project_states s JOIN projects p ON p.id = s.project_id WHERE s.id = ?`,
-	KindLabel:       `SELECT team_id FROM labels WHERE id = ?`,
 	KindAttachment:  `SELECT t.team_id FROM attachments a JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`,
 	KindPullRequest: `SELECT t.team_id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id WHERE pr.id = ?`,
 }
