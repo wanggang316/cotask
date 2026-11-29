@@ -22,6 +22,9 @@ test.describe("privacy policy", () => {
     for (const item of ["Google account ID", "Email address", "Name", "Profile picture"]) {
       await expect(page.getByText(item, { exact: true })).toBeVisible();
     }
+    // A team cannot add a person by email; the email only identifies the account.
+    await expect(page.getByText("Identifies your account, decides if you can sign up", { exact: false })).toBeVisible();
+    await expect(page.getByText("add you", { exact: false })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Delete your account" })).toBeVisible();
     await expect(page.getByRole("link", { name: CONTACT }).first()).toHaveAttribute("href", `mailto:${CONTACT}`);
     // The page is not the sign-in form.
