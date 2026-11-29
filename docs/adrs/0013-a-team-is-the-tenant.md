@@ -18,7 +18,7 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 - A request selects its team with the header `X-Cotask-Team`, by id or by slug. A browser request without headers (an image, an event stream) sends `?team=`.
 - The token of a turn names a task, and so a team. It wins over the header: an agent works in the team of its task.
 - A team-scoped route without a team is 400. A team that the user is not a member of is 404.
-- Temporary, until COT-10 makes the web app, iOS and the CLI send the team: a request without a team uses the only team of the user. A user of zero or several teams gets 400. This lets the server ship before the clients.
+- Every client sends the team. The web app has it in the URL (`/t/<slug>/...`) and keeps a query cache for each team; iOS remembers the chosen team; the CLI saves it in its config (`cotask team use`), and `--team` and `COTASK_TEAM` override it. The daemon sets `COTASK_TEAM` for a job to the team of its task.
 - A resource of another team is 404, also through a route with only an id (`/tasks/{id}`, `/states/{id}`, `/attachments/{id}/content`, the room stream). A 404 does not tell that the resource exists.
 - The routes of the user (agents, runtimes, machines, settings, chat, the daemon protocol) need no team.
 
@@ -36,4 +36,4 @@ The migration makes one team for the data of an existing instance, makes the fir
 
 - A `team_id` on every table. The rows under a project have one team through the project; a second copy can disagree with it. Tasks are the exception, see above.
 - A team from the URL path only (`/api/teams/{id}/projects`). Every client and every route would change, and a turn token still needs to select the team. The header keeps the routes and lets the turn token win.
-- A default team when the header is missing, as a lasting rule. It hides a missing header in a client until the user joins a second team. It exists only as the temporary fallback above.
+- A default team when the header is missing. It hides a missing header in a client until the user joins a second team. It existed until COT-10, while the clients did not send the team.
