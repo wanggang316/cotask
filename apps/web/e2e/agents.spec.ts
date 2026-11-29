@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 import { openWorkflow, room } from "./helpers";
-import { call, readWorld } from "./world";
+import { API_URL, WEB_URL, call, readWorld } from "./world";
 
 /** COTASK_SHOTS=<directory> saves the screenshots of this test too. */
 async function shot(page: Page, name: string): Promise<void> {
@@ -46,23 +46,47 @@ function removeAdmin(): void {
     DELETE FROM users WHERE id = 'ada';`);
 }
 
-test("an agent shared with the team is offered in the pickers; a private agent of another user is not", async ({ page }) => {
+/** Logs Ada in and opens a page of the app as Ada. */
+async function pageOfAda(browser: Browser): Promise<{ page: Page; close: () => Promise<void> }> {
+  const res = await fetch(API_URL + "/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "ada@example.com", password: "secret123" }),
+  });
+  const { token } = (await res.json()) as { token: string };
+  const context = await browser.newContext({
+    storageState: { cookies: [], origins: [{ origin: WEB_URL, localStorage: [{ name: "cotask_token", value: token }] }] },
+  });
+  return { page: await context.newPage(), close: () => context.close() };
+}
+
+test("only its owner shares an agent; a shared agent is offered in the pickers, a private one is not", async ({ page, browser }) => {
   addAdminWithAgent();
+  const ada = await pageOfAda(browser);
   try {
     const owner = () => page.getByLabel("Owner", { exact: true });
     await openWorkflow(page, "Engineering");
     await expect(owner().locator("option", { hasText: readWorld().agentName })).toHaveCount(1);
     await expect(owner().locator("option", { hasText: "Ada agent" })).toHaveCount(0);
 
-    // An owner of the team manages the agent of the admin, and shares it.
+    // The owner of the team edits the agent of the admin, but cannot share it.
     await page.goto(`/t/${readWorld().teamSlug}/agents`);
     await page.getByRole("button", { name: /Ada agent/ }).click();
-    await expect(page.getByRole("dialog")).toContainText("the machine of its owner");
-    await page.getByLabel("Visibility").selectOption("team");
-    await shot(page, "agent-visibility.png");
-    await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(page.getByRole("button", { name: /Ada agent/ })).toContainText("shared with the team");
-    await shot(page, "agents-shared.png");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("the machine of its owner");
+    await expect(dialog.getByLabel("Visibility")).toHaveText("Only its owner");
+    await expect(dialog.locator("select[aria-label=Visibility]")).toHaveCount(0);
+    await shot(page, "agent-visibility-of-another-user.png");
+    await page.keyboard.press("Escape");
+
+    // Ada shares her agent.
+    await ada.page.goto(`/t/${readWorld().teamSlug}/agents`);
+    await ada.page.getByRole("button", { name: /Ada agent/ }).click();
+    await ada.page.getByLabel("Visibility").selectOption("team");
+    await shot(ada.page, "agent-visibility.png");
+    await ada.page.getByRole("button", { name: "Save changes" }).click();
+    await expect(ada.page.getByRole("button", { name: /Ada agent/ })).toContainText("shared with the team");
+    await shot(ada.page, "agents-shared.png");
     await expect
       .poll(async () => (await call<{ visibility: string }>("GET", "/agents/ag-ada")).visibility)
       .toBe("team");
@@ -70,6 +94,7 @@ test("an agent shared with the team is offered in the pickers; a private agent o
     await openWorkflow(page, "Engineering");
     await expect(owner().locator("option", { hasText: "Ada agent" })).toHaveCount(1);
   } finally {
+    await ada.close();
     removeAdmin();
   }
 });
