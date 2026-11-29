@@ -80,7 +80,7 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 	owner, m := f.as[models.RoleOwner], f.as[models.RoleMember]
 	mID := f.ids[models.RoleMember]
 	// An admin can bind its agents to the projects of the team.
-	if _, err := f.st.SetMemberRole(ctx, f.team, mID, models.RoleAdmin); err != nil {
+	if _, err := f.st.SetMemberRole(ctx, f.team, mID, models.RoleAdmin, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +135,7 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 	// The daemon of the member claims the job of the agent.
 	job := claimJob(t, m, reg.Runtimes[0].ID)
 
-	if _, err := f.st.SetMemberRole(ctx, f.team, mID, models.RoleMember); err != nil {
+	if _, err := f.st.SetMemberRole(ctx, f.team, mID, models.RoleMember, nil); err != nil {
 		t.Fatal(err)
 	}
 	if code := owner.status(http.MethodDelete, "/teams/"+f.team+"/members/"+mID, nil); code != http.StatusNoContent {

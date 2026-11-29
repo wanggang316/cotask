@@ -41,6 +41,8 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrConflict):
 		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrForbidden):
+		writeForbidden(w)
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 	}
