@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createTask, openBoard, openRoom, openWorkflow, room, say, showNav, waitForTask } from "./helpers";
-import { githubEvent } from "./world";
+import { claimInstallation, githubEvent } from "./world";
 
 /**
  * Screenshots of the main pages, for a review of the design. They are made
@@ -101,8 +101,10 @@ test("screenshots of the pages", async ({ page }) => {
     await prs.getByRole("button", { name: "Link", exact: true }).click();
     await expect(prs.getByLabel("URL of the pull request")).toHaveCount(0);
   }
+  await claimInstallation(9100);
   await githubEvent("pull_request", {
     action: "synchronize",
+    installation: { id: 9100 },
     repository: { full_name: "acme/app" },
     pull_request: {
       number: 42,
@@ -116,6 +118,7 @@ test("screenshots of the pages", async ({ page }) => {
     },
   });
   await githubEvent("check_run", {
+    installation: { id: 9100 },
     repository: { full_name: "acme/app" },
     check_run: { name: "test", head_sha: "shot42", status: "completed", conclusion: "failure" },
   });
@@ -138,6 +141,7 @@ test("screenshots of the pages", async ({ page }) => {
   await page.keyboard.press("Escape");
 
   // The GitHub App on the Settings page.
+  await claimInstallation(9101);
   await githubEvent("installation", {
     action: "created",
     installation: {

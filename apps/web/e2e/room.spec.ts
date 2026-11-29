@@ -14,7 +14,7 @@ import {
   waitForTask,
   type Task,
 } from "./helpers";
-import { call, githubEvent, readWorld } from "./world";
+import { API_URL, call, claimInstallation, githubEvent, installState, readWorld } from "./world";
 
 test("the side room has no shadow in board and list views", async ({ page }, testInfo) => {
   const title = "Room without a shadow";
@@ -292,7 +292,10 @@ test("a pull request is linked by its URL and shown on the card; a webhook makes
   });
   await expect(panel).toBeVisible();
 
-  // GitHub reports the pull request and a failed check.
+  // GitHub reports the pull request and a failed check, through the
+  // installation of the App of the team.
+  await claimInstallation(9000);
+  const installation = { id: 9000 };
   const pullRequest = {
     number: 12,
     html_url: url,
@@ -305,10 +308,12 @@ test("a pull request is linked by its URL and shown on the card; a webhook makes
   };
   await githubEvent("pull_request", {
     action: "synchronize",
+    installation,
     repository: { full_name: "acme/app" },
     pull_request: pullRequest,
   });
   await githubEvent("check_run", {
+    installation,
     repository: { full_name: "acme/app" },
     check_run: { name: "test", head_sha: "abc123", status: "completed", conclusion: "failure" },
   });
@@ -348,8 +353,14 @@ test("the board shows the status of each room and a column for each state", asyn
 test("the Settings page shows the accounts where the GitHub App is installed", async ({ page }) => {
   await page.goto("/settings?tab=integrations");
   const install = page.getByRole("link", { name: /Install the GitHub App|Add an account/ });
-  await expect(install).toHaveAttribute("href", "https://github.com/apps/cotask-e2e/installations/new");
+  // The install URL carries the team in a signed state.
+  const state = await installState();
+  await expect(install).toHaveAttribute(
+    "href",
+    "https://github.com/apps/cotask-e2e/installations/new?state=" + encodeURIComponent(state),
+  );
 
+  // The event of the installation alone gives it to no team.
   const installation = {
     id: 9001,
     repository_selection: "selected",
@@ -361,17 +372,32 @@ test("the Settings page shows the accounts where the GitHub App is installed", a
     repositories: [{ full_name: "acme-labs/app" }, { full_name: "acme-labs/site" }],
   });
   await page.reload();
+  await expect(install).toBeVisible();
+  await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
+
+  // GitHub sends the browser back with the code of a person who cannot
+  // access the installation: the server refuses it, and the page says why.
+  const setup = (code: string) =>
+    API_URL + "/github/setup?" + new URLSearchParams({ installation_id: "9001", setup_action: "install", state, code });
+  await page.goto(setup("4711"));
+  await expect(page.getByRole("alert")).toHaveText(/GitHub did not confirm that you can access the installation/);
+  await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath("setup-refused.png") });
+
+  // The person can access it: the installation goes to the team.
+  await page.goto(setup("9001"));
+  await expect(page).toHaveURL(/\/settings\?tab=integrations$/);
   await expect(page.getByText("acme-labs", { exact: true })).toBeVisible();
   await expect(page.getByText("app, site")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Manage" })).toHaveAttribute(
-    "href",
-    "https://github.com/organizations/acme-labs/settings/installations/9001",
-  );
+  await expect(
+    page.getByRole("link", { name: "Manage" }).and(page.locator('[href="https://github.com/organizations/acme-labs/settings/installations/9001"]')),
+  ).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("setup-verified.png") });
 
   // The person removes the App on GitHub: the account goes away.
   await githubEvent("installation", { action: "deleted", installation });
   await page.reload();
-  await expect(page.getByRole("link", { name: "Install the GitHub App" })).toBeVisible();
+  await expect(install).toBeVisible();
   await expect(page.getByText("acme-labs", { exact: true })).toHaveCount(0);
 });
 

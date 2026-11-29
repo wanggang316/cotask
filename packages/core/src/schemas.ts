@@ -933,6 +933,8 @@ export const githubConnectionSchema = z.object({
   appSlug: z.string(),
   installUrl: z.string(),
   webhook: z.boolean(),
+  /** The server has the OAuth client of the App, so it can verify an installation. */
+  verify: z.boolean().optional().default(false),
   installations: z
     .array(githubInstallationSchema)
     .nullable()

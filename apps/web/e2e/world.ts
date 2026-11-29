@@ -12,6 +12,7 @@ export const API_PORT = 18095;
 export const WEB_PORT = 5195;
 export const API_URL = `http://127.0.0.1:${API_PORT}/api`;
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
+const GITHUB_PORT = 18096;
 export const STATE_FILE = join(here, ".world.json");
 export const STORAGE_FILE = join(here, ".storage.json");
 const WEBHOOK_SECRET = "web-e2e-webhook";
@@ -109,6 +110,7 @@ export async function startWorld(): Promise<World> {
     spawned.push(child);
   };
 
+  run(process.execPath, [join(here, "fake-github.mjs")], { PORT: String(GITHUB_PORT) });
   run(join(bin, "cotask-server"), [], {
     COTASK_ADDR: `127.0.0.1:${API_PORT}`,
     COTASK_DB: join(dir, "cotask.db"),
@@ -117,6 +119,10 @@ export async function startWorld(): Promise<World> {
     COTASK_UPLOAD_DIR: join(dir, "uploads"),
     COTASK_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
     COTASK_GITHUB_APP_SLUG: "cotask-e2e",
+    COTASK_GITHUB_CLIENT_ID: "e2e-client",
+    COTASK_GITHUB_CLIENT_SECRET: "e2e-secret",
+    COTASK_GITHUB_URL: `http://127.0.0.1:${GITHUB_PORT}`,
+    COTASK_GITHUB_API_URL: `http://127.0.0.1:${GITHUB_PORT}`,
   });
   await until("the server answers", async () => (await fetch(API_URL + "/health")).ok);
 
@@ -216,4 +222,24 @@ export async function githubEvent(event: string, payload: unknown): Promise<void
     body,
   });
   if (!res.ok) throw new Error(`webhook ${event}: ${res.status} ${await res.text()}`);
+}
+
+/** The state of the install URL of a team, as the Settings page links it. */
+export async function installState(team?: string): Promise<string> {
+  const github = await call<{ installUrl: string }>("GET", "/github", undefined, team);
+  const state = new URL(github.installUrl).searchParams.get("state");
+  if (!state) throw new Error(`install URL without a state: ${github.installUrl}`);
+  return state;
+}
+
+/**
+ * Gives an installation to a team, as GitHub does after an installation: it
+ * sends the browser to the setup URL with the state and the code of a
+ * person who can access the installation.
+ */
+export async function claimInstallation(id: number, team?: string): Promise<void> {
+  const q = new URLSearchParams({ installation_id: String(id), setup_action: "install", state: await installState(team), code: String(id) });
+  const res = await fetch(API_URL + "/github/setup?" + q, { redirect: "manual" });
+  const page = res.headers.get("location") ?? "";
+  if (res.status !== 302 || page.includes("github_error")) throw new Error(`claim ${id}: ${res.status} ${page}`);
 }
