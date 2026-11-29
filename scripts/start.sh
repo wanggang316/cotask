@@ -47,6 +47,12 @@ if [ -z "${COTASK_JWT_SECRET:-}" ]; then
   [ -f "$RUN/jwt-secret" ] || (umask 077 && openssl rand -hex 32 >"$RUN/jwt-secret")
   COTASK_JWT_SECRET=$(cat "$RUN/jwt-secret")
 fi
+# A constant key encrypts the secrets of the database, such as the
+# environment of an agent; without it they cannot be read after a restart.
+if [ -z "${COTASK_SECRETS_KEY:-}" ]; then
+  [ -f "$RUN/secrets-key" ] || (umask 077 && openssl rand -base64 32 >"$RUN/secrets-key")
+  COTASK_SECRETS_KEY=$(cat "$RUN/secrets-key")
+fi
 
 # File storage of the server: S3 when the configuration file exists.
 S3_ENV=${S3_ENV:-$HOME/.config/aws/s3.env}
@@ -61,7 +67,7 @@ fi
 if running server; then
   echo "server: already running (pid $(cat "$RUN/server.pid"))"
 else
-  COTASK_ADDR=":$API_PORT" COTASK_JWT_SECRET="$COTASK_JWT_SECRET" \
+  COTASK_ADDR=":$API_PORT" COTASK_JWT_SECRET="$COTASK_JWT_SECRET" COTASK_SECRETS_KEY="$COTASK_SECRETS_KEY" \
     COTASK_CORS_ORIGIN="http://localhost:$WEB_PORT" \
     nohup "$ROOT/server/bin/cotask-server" >"$RUN/server.log" 2>&1 &
   echo $! >"$RUN/server.pid"

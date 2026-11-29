@@ -73,6 +73,10 @@ func newRoleFixture(t *testing.T) *roleFixture {
 	var agents []struct{ ID string }
 	owner.mustJSON(data, &agents)
 	f.agentID = agents[0].ID
+	// The owners and admins of the team can bind the agent.
+	if code := owner.status(http.MethodPatch, "/agents/"+f.agentID, map[string]string{"visibility": "team"}); code != http.StatusOK {
+		t.Fatalf("share the agent with the team: %d", code)
+	}
 	f.project = f.newProject(owner)
 	return f
 }

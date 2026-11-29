@@ -433,6 +433,34 @@ func TestAgentOnAnotherMachineThanTheWorkspaceNeedsAttention(t *testing.T) {
 	}
 }
 
+func TestJobsWithoutAnAgentGoToTheUserOfTheMachine(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.reconcile()
+	if job := h.theJob(JobWorkspace); job.Spec.DaemonID != "daemon-1" || job.Spec.UserID != "user-1" {
+		t.Fatalf("workspace job: daemon %q, user %q", job.Spec.DaemonID, job.Spec.UserID)
+	}
+}
+
+func TestAJobWithoutAnAgentOnTheMachineNeedsAttention(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.noAgent = true
+	h.reconcile()
+	a := h.wantAttention(AttentionConfig)
+	if !strings.Contains(a.Reason, "no agent") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+}
+
+func TestAgentOfAnotherUserOnTheSameDaemonIDNeedsAttention(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.contexts[taskID] = `{"daemonId":"daemon-1","userId":"user-2","workspace":{"path":"/ws/ENG-42","git":true},"roles":{},"deliveries":{}}`
+	h.reconcile()
+	a := h.wantAttention(AttentionConfig)
+	if !strings.Contains(a.Reason, "different machine") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+}
+
 func TestFailedTurnsTellTheReason(t *testing.T) {
 	h := newHarness(t, "Todo", templates(t, "implement")...)
 	h.reconcile()

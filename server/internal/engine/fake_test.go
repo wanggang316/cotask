@@ -27,6 +27,7 @@ type fakeStore struct {
 	jobOrder []string
 	events   map[string][]Event
 	agents   map[string]*Agent
+	noAgent  bool             // a job without an agent finds no agent on the machine
 	repos    map[string]*Repo // daemon id -> repo
 	seq      int
 	table    []workflow.Row // the state table; set by newTableHarness
@@ -223,6 +224,9 @@ func (s *fakeStore) JobByToken(_ context.Context, token string) (*JobRef, error)
 }
 
 func (s *fakeStore) Enqueue(_ context.Context, spec JobSpec) (string, error) {
+	if s.noAgent && spec.AgentID == "" {
+		return "", fmt.Errorf("%w: no agent of the team is on the machine", ErrNoAgent)
+	}
 	s.seq++
 	id := fmt.Sprintf("job-%d", s.seq)
 	s.jobs[id] = &fakeJob{Job: Job{ID: id, Kind: spec.Kind, Status: JobQueued}, Spec: spec}
@@ -345,7 +349,7 @@ func newHarness(t *testing.T, state string, defs ...*workflow.Definition) *harne
 		}
 		for role := range def.Roles {
 			b.RoleAgents[role] = "agent-" + role
-			s.agents["agent-"+role] = &Agent{ID: "agent-" + role, Name: role, DaemonID: "daemon-1"}
+			s.agents["agent-"+role] = &Agent{ID: "agent-" + role, Name: role, DaemonID: "daemon-1", UserID: "user-1"}
 		}
 		s.bindings = append(s.bindings, b)
 	}
@@ -489,7 +493,7 @@ func newTableHarness(t *testing.T, state, owner string) *harness {
 	h := newHarness(t, state)
 	h.s.table = standardRows()
 	for _, id := range []string{"coder", "critic", "boss"} {
-		h.s.agents[id] = &Agent{ID: id, Name: id, DaemonID: "daemon-1"}
+		h.s.agents[id] = &Agent{ID: id, Name: id, DaemonID: "daemon-1", UserID: "user-1"}
 	}
 	for _, id := range []string{"clarify", "implement", "review", "accept", "land", "owner"} {
 		h.s.skills[id] = &Skill{ID: id, Name: id, Content: "Follow the " + id + " skill."}

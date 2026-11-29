@@ -377,7 +377,7 @@ func TestTeamScopedRequestWithoutATeamIsABadRequest(t *testing.T) {
 	if code := noHeader.status(http.MethodPost, "/projects", map[string]string{"name": "Engine", "key": "ENG"}); code != http.StatusBadRequest {
 		t.Fatalf("a create without a team, one team: %d", code)
 	}
-	if code := noHeader.status(http.MethodGet, "/agents", nil); code != http.StatusOK {
+	if code := noHeader.status(http.MethodGet, "/runtimes", nil); code != http.StatusOK {
 		t.Fatalf("a user route without a team: %d", code)
 	}
 	a.useFirstTeam()

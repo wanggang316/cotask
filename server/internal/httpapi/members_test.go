@@ -92,14 +92,24 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 		Runtimes []struct{ ID string } `json:"runtimes"`
 	}
 	m.mustJSON(data, &reg)
-	_, data = m.do(http.MethodGet, "/agents", nil)
-	var agents []struct{ ID string }
-	m.mustJSON(data, &agents)
-	only := agents[0].ID // used only in the team
+	ownAgent := func() string {
+		t.Helper()
+		_, data := m.do(http.MethodGet, "/agents", nil)
+		var agents []struct{ ID, OwnerID string }
+		m.mustJSON(data, &agents)
+		for _, a := range agents {
+			if a.OwnerID == mID {
+				return a.ID
+			}
+		}
+		t.Fatalf("the member has no agent in the team: %s", data)
+		return ""
+	}
+	only := ownAgent()
 	shared := m.mustCreate("/agents", map[string]any{"name": "Shared", "runtimeId": reg.Runtimes[0].ID})
 
 	// The team: the agent is the owner and the handler of the project; the
-	// shared agent has a role of a workflow in another project.
+	// other agent has a role of a workflow in another project.
 	mustOK := func(c *client, method, path string, body any) {
 		t.Helper()
 		if resp, data := c.do(method, path, body); resp.StatusCode >= 300 {
@@ -111,11 +121,16 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 	other := f.newProject(owner)
 	mustOK(m, http.MethodPost, "/projects/"+other+"/workflows/install-templates", map[string]string{"agentId": shared})
 
-	// A team of the member uses the shared agent too.
+	// A team of the member has an agent of its own on the same machine. An
+	// agent of the first team does not exist there.
 	mine := m.createTeam("Mine", "")
 	m.team = mine.ID
 	minePrj := f.newProject(m)
-	mustOK(m, http.MethodPost, "/projects/"+minePrj+"/table/install", map[string]string{"agentId": shared})
+	if code := m.status(http.MethodPost, "/projects/"+minePrj+"/table/install", map[string]string{"agentId": shared}); code != http.StatusNotFound {
+		t.Fatalf("bind an agent of another team: %d, want 404", code)
+	}
+	mineAgent := ownAgent()
+	mustOK(m, http.MethodPost, "/projects/"+minePrj+"/table/install", map[string]string{"agentId": mineAgent})
 	m.team = f.team
 
 	// A task in Todo gets a job of the agent; it is assigned to the member.
@@ -142,14 +157,20 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 		t.Fatalf("remove: %d", code)
 	}
 
-	archived := func(agent string) bool {
-		_, data := m.do(http.MethodGet, "/agents/"+agent, nil)
+	archived := func(c *client, agent string) bool {
+		_, data := c.do(http.MethodGet, "/agents/"+agent, nil)
 		var a agentView
-		m.mustJSON(data, &a)
+		c.mustJSON(data, &a)
 		return a.ArchivedAt != nil
 	}
-	if !archived(only) || archived(shared) {
-		t.Fatalf("archived: only %v, shared %v; want true, false", archived(only), archived(shared))
+	m.team = mine.ID
+	if archived(m, mineAgent) {
+		t.Fatal("the agent of the other team of the member is archived")
+	}
+	m.team = f.team
+	// The owner of the team still sees the agents of the member, archived.
+	if !archived(owner, only) || !archived(owner, shared) {
+		t.Fatalf("archived: %v, %v; want both", archived(owner, only), archived(owner, shared))
 	}
 	if st := jobStatus(t, m, job); st != "cancelled" {
 		t.Fatalf("the job after the removal: %s", st)
@@ -200,10 +221,10 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 	m.mustJSON(data, &states)
 	kept := false
 	for _, s := range states {
-		kept = kept || (s.AgentID != nil && *s.AgentID == shared)
+		kept = kept || (s.AgentID != nil && *s.AgentID == mineAgent)
 	}
 	if !kept {
-		t.Errorf("the team of the member lost the shared agent: %s", data)
+		t.Errorf("the team of the member lost its agent: %s", data)
 	}
 	m.team = f.team
 	if code := m.status(http.MethodGet, "/projects", nil); code != http.StatusNotFound {

@@ -8,14 +8,22 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+
+	"github.com/gump/cotask/server/internal/secrets"
 )
 
 // Store wraps the database connection.
 type Store struct {
 	db *sql.DB
+	// secrets encrypts the secrets of the database. Without it (development
+	// without COTASK_SECRETS_KEY) they are stored as plain text.
+	secrets *secrets.Box
 }
 
 func New(db *sql.DB) *Store { return &Store{db: db} }
+
+// UseSecrets sets the box that encrypts the secrets of the database.
+func (s *Store) UseSecrets(box *secrets.Box) { s.secrets = box }
 
 // DB exposes the underlying handle for health checks.
 func (s *Store) DB() *sql.DB { return s.db }

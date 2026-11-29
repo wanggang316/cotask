@@ -211,5 +211,9 @@ func useJoinLink(ctx context.Context, tx *sql.Tx, code, userID string) (string, 
 		l.TeamID, userID, string(l.Role), nowStr()); err != nil {
 		return "", err
 	}
+	// The machines of the user can work for the team at once.
+	if err := ensureDefaultAgents(ctx, tx, userID, l.TeamID); err != nil {
+		return "", err
+	}
 	return l.TeamID, nil
 }

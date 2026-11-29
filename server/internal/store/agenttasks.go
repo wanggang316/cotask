@@ -73,8 +73,12 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 	}
 	// The agent's own variables go to its turns. A variable of the job wins.
 	if kind == "turn" || kind == "" {
-		agentEnv := map[string]string{}
-		_ = json.Unmarshal([]byte(customEnv), &agentEnv)
+		agentEnv, err := s.openEnv(agentID, customEnv)
+		if err != nil {
+			// The job is dispatched already; left so, it would hold its
+			// agent for ever. It fails, so that its run can tell why.
+			return nil, s.failClaimed(ctx, taskID, "the environment of the agent cannot be read: "+err.Error())
+		}
 		if len(agentEnv) > 0 {
 			merged := make(map[string]string, len(agentEnv)+len(ct.Env))
 			for k, v := range agentEnv {
@@ -111,6 +115,27 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		}
 	}
 	return ct, nil
+}
+
+// JobFailedError reports a claimed job that cannot run, and that the store
+// failed. RoomTaskID is the task whose run waits for the job, or "".
+type JobFailedError struct {
+	RoomTaskID string
+	Reason     string
+}
+
+func (e *JobFailedError) Error() string { return "the job failed: " + e.Reason }
+
+// failClaimed fails a dispatched job with the reason.
+func (s *Store) failClaimed(ctx context.Context, jobID, reason string) error {
+	var room sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = ?, completed_at = ?
+		  WHERE id = ? RETURNING room_task_id`, reason, reason, nowStr(), jobID).Scan(&room)
+	if err != nil {
+		return err
+	}
+	return &JobFailedError{RoomTaskID: room.String, Reason: reason}
 }
 
 // TaskStatus returns a task's current status (used for cancel polling and

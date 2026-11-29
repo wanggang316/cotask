@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucid
 import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
-import { agentLabel, defaultAgent } from "@/lib/agents";
+import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import {
   useInstallTable,
   useProjectRepos,
@@ -269,13 +269,14 @@ export function WorkflowPage() {
 
 function StartCard({
   projectId,
-  agents,
+  agents: all,
   replacesLibrary,
 }: {
   projectId: string;
   agents: Agent[];
   replacesLibrary: boolean;
 }) {
+  const agents = bindableAgents(all);
   const install = useInstallTable(projectId);
   const path = useTeamPath();
   const [agentId, setAgentId] = useState("");
@@ -362,7 +363,7 @@ function OwnerSettings({ project, agents }: { project: Project; agents: Agent[] 
           >
             <option value="">No owner</option>
             {!known && <option value={ownerId}>An agent that is not available</option>}
-            {agents.map((a) => (
+            {bindableAgents(agents, ownerId).map((a) => (
               <option key={a.id} value={a.id}>
                 {agentLabel(a)}
               </option>
@@ -470,7 +471,7 @@ function BindingPanel({
                   className={selectCls}
                 >
                   <option value="">No agent</option>
-                  {agents.map((a) => (
+                  {bindableAgents(agents, roleAgents[role]).map((a) => (
                     <option key={a.id} value={a.id}>
                       {agentLabel(a)}
                     </option>

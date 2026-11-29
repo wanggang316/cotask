@@ -11,7 +11,7 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 - `projects`, `labels`, `skills`, `workflows`, `github_installations` and `lark_bindings` have a `team_id`. A name that was unique in the instance is unique in the team: the key of a project, the name of a label, the slug of a skill or a workflow.
 - Rows under a project (states, rooms, runs, files, pull requests, repositories) belong to the team of their project.
 - `tasks` also has a `team_id`. A task without a project (the inbox, or a task of a removed project) must stay in its team, and the identifier of a task (`ENG-12`) is unique in its team.
-- Agents, runtimes, machines, settings and chat stay with the user. A later change decides who can use an agent in a team.
+- Agents, runtimes, machines, settings and chat stay with the user. A later change decides who can use an agent in a team. (S6: an agent now belongs to its user in one team; see ADR 0014.)
 
 ## The team of a request
 
@@ -20,7 +20,7 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 - A team-scoped route without a team is 400. A team that the user is not a member of is 404.
 - Every client sends the team. The web app has it in the URL (`/t/<slug>/...`) and keeps a query cache for each team; iOS remembers the chosen team; the CLI saves it in its config (`cotask team use`), and `--team` and `COTASK_TEAM` override it. The daemon sets `COTASK_TEAM` for a job to the team of its task.
 - A resource of another team is 404, also through a route with only an id (`/tasks/{id}`, `/states/{id}`, `/attachments/{id}/content`, the room stream). A 404 does not tell that the resource exists.
-- The routes of the user (agents, runtimes, machines, settings, chat, the daemon protocol) need no team.
+- The routes of the user (runtimes, machines, settings, chat, the daemon protocol) need no team. The agent routes need one since S6.
 
 ## Integrations
 

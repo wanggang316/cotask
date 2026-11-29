@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bot, Cpu, KeyRound, Layers, Plug, Plus, Server, Terminal } from "lucide-react";
+import { Bot, Cpu, KeyRound, Layers, Plug, Plus, Server, Terminal, Users } from "lucide-react";
 import type { Agent, Runtime } from "@cotask/core";
 import {
   useAllAgents,
@@ -220,6 +220,14 @@ function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: () => void }) {
             {agent.runtimeName && (
               <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]">
                 {agent.runtimeName}
+              </span>
+            )}
+            {agent.visibility === "team" && (
+              <span
+                title="The owners and admins of the team can bind it"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]"
+              >
+                <Users size={11} /> shared with the team
               </span>
             )}
             {agent.model && (

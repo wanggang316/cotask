@@ -5,7 +5,7 @@ import { FieldLabel, Input, Textarea } from "./ui/Field";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAgents, useCreateProject } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
-import { agentLabel, defaultAgent } from "@/lib/agents";
+import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
@@ -54,7 +54,8 @@ export function ProjectModal({
   // Agents: one decision here sets up the state table of the project.
   const qc = useQueryClient();
   const agents = useAgents();
-  const agentList = agents.data ?? [];
+  // Only the agents that the user may bind set up the project.
+  const agentList = bindableAgents(agents.data ?? []);
   const [useAgentsHere, setUseAgentsHere] = useState(true);
   const [agentId, setAgentId] = useState("");
   const [repoRoot, setRepoRoot] = useState("");

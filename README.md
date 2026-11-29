@@ -103,6 +103,8 @@ COTASK_ADDR=:8080 COTASK_JWT_SECRET=change-me ./bin/cotask-server
 Env: `COTASK_ADDR` (`:8080`), `COTASK_DB` (default `~/Library/Application Support/cotask/cotask.db`),
 `COTASK_JWT_SECRET` (set in prod — a random ephemeral secret is used otherwise),
 `COTASK_CORS_ORIGIN` (default `http://localhost:5173`),
+`COTASK_SECRETS_KEY` (base64 32-byte key that encrypts agent environments; `openssl rand -base64 32`),
+`COTASK_ENV` (`production` refuses to start without `COTASK_SECRETS_KEY`),
 `COTASK_SIGNUP` (`open`, `allowlist` (default) or `closed`) with
 `COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS` (comma-separated).
 The first user and a person with a valid join link can always sign up.
