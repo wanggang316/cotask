@@ -15,6 +15,7 @@ import {
 import { Avatar } from "@/components/Avatar";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
+import { JoinLinks } from "@/components/settings/JoinLinks";
 
 const selectClass =
   "h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] outline-none transition-[border-color] focus:border-[var(--color-accent)] disabled:opacity-60";
@@ -190,9 +191,10 @@ function LeaveTeam() {
   );
 }
 
-/** Settings → Members: the team, its members with their roles, and leaving. */
+/** Settings → Members: the team, its members with their roles, join links, and leaving. */
 export function TeamMembers() {
   const members = useMembers();
+  const { canManageTeam } = usePermissions();
 
   return (
     <div className="space-y-6">
@@ -202,6 +204,7 @@ export function TeamMembers() {
           <MemberRow key={m.userId} member={m} />
         ))}
       </div>
+      {canManageTeam && <JoinLinks />}
       <LeaveTeam />
     </div>
   );

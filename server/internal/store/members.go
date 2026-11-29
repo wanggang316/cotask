@@ -14,6 +14,30 @@ import (
 // ErrLastOwner refuses a change that leaves a team without an owner.
 var ErrLastOwner = fmt.Errorf("%w: a team needs at least one owner", ErrConflict)
 
+// ErrForbidden refuses a change that the rule of the caller does not allow.
+var ErrForbidden = errors.New("forbidden")
+
+// MemberRule tells if the caller may change or remove a member with the role
+// current. The store calls it in the transaction of the change, so the role
+// it gets is the role at the time of the write. A nil rule allows all.
+type MemberRule func(current models.Role) bool
+
+// checkRule returns ErrForbidden when the rule refuses the current role of
+// the user.
+func checkRule(ctx context.Context, tx *sql.Tx, teamID, userID string, allow MemberRule) error {
+	if allow == nil {
+		return nil
+	}
+	role, err := memberRole(ctx, tx, teamID, userID)
+	if err != nil {
+		return err
+	}
+	if !allow(role) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // AddMember adds the user to the team with the role.
 func (s *Store) AddMember(ctx context.Context, teamID, userID string, role models.Role) error {
 	if !role.Valid() {
@@ -72,9 +96,9 @@ func keepAnOwner(ctx context.Context, tx *sql.Tx, teamID, userID string) error {
 	return nil
 }
 
-// SetMemberRole gives the member the role. The last owner keeps the role
-// owner.
-func (s *Store) SetMemberRole(ctx context.Context, teamID, userID string, role models.Role) (*models.Member, error) {
+// SetMemberRole gives the member the role when allow accepts the current
+// role. The last owner keeps the role owner.
+func (s *Store) SetMemberRole(ctx context.Context, teamID, userID string, role models.Role, allow MemberRule) (*models.Member, error) {
 	if !role.Valid() {
 		return nil, fmt.Errorf("%w: role %q", ErrInvalid, role)
 	}
@@ -83,6 +107,9 @@ func (s *Store) SetMemberRole(ctx context.Context, teamID, userID string, role m
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := checkRule(ctx, tx, teamID, userID, allow); err != nil {
+		return nil, err
+	}
 	if role != models.RoleOwner {
 		if err := keepAnOwner(ctx, tx, teamID, userID); err != nil {
 			return nil, err
@@ -138,14 +165,17 @@ func agentsOfTeam(ctx context.Context, tx *sql.Tx, userID, teamID string) (map[s
 //   - Assigned tasks stay assigned. Machines and their tokens belong to the
 //     user, not to the team, and do not change.
 //
-// The last owner cannot leave. It returns the tasks whose rooms had a
-// cancelled job.
-func (s *Store) RemoveMember(ctx context.Context, teamID, userID string) ([]string, error) {
+// Allow must accept the current role of the user. The last owner cannot
+// leave. It returns the tasks whose rooms had a cancelled job.
+func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow MemberRule) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := checkRule(ctx, tx, teamID, userID, allow); err != nil {
+		return nil, err
+	}
 	if err := keepAnOwner(ctx, tx, teamID, userID); err != nil {
 		return nil, err
 	}

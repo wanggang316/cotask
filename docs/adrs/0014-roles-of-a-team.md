@@ -55,7 +55,7 @@ Only an owner deletes a team. The delete removes the projects, tasks, labels, sk
 ## Where the checks are
 
 - `requireRole(min)` in the router refuses a route by role. It covers the team, member and project-setting routes.
-- `canManageTeam`, `canManageCreated`, `canChangeMember`, `canManageAgent` and `canBindAgent` in `server/internal/httpapi/permissions.go` cover the checks that depend on the resource: the creator, the role of the target member, or the owner and visibility of an agent.
+- `canManageTeam`, `canManageCreated`, `canChangeMember`, `canManageAgent`, `canShareAgent` and `canBindAgent` in `server/internal/httpapi/permissions.go` cover the checks that depend on the resource: the creator, the role of the target member, or the owner and visibility of an agent. The store calls `canChangeMember` (as a `store.MemberRule`) in the transaction that changes or removes the member, so the check sees the role at the time of the write.
 - The last-owner rule is in the store, in the transaction of the change.
 
 ## Rejected

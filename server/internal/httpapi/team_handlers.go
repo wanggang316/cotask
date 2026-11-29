@@ -229,16 +229,8 @@ func (a *API) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, team, user := r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "userId")
-	current, err := a.store.MemberRole(ctx, team, user)
-	if err != nil {
-		writeStoreErr(w, err)
-		return
-	}
-	if !canChangeMember(ctx, current, req.Role) {
-		writeForbidden(w)
-		return
-	}
-	m, err := a.store.SetMemberRole(ctx, team, user, req.Role)
+	allow := func(current models.Role) bool { return canChangeMember(ctx, current, req.Role) }
+	m, err := a.store.SetMemberRole(ctx, team, user, req.Role, allow)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -248,26 +240,21 @@ func (a *API) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 
 // handleRemoveMember removes a member from the team.
 func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
-	ctx, team, user := r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "userId")
-	current, err := a.store.MemberRole(ctx, team, user)
-	if err != nil {
-		writeStoreErr(w, err)
-		return
+	ctx, user := r.Context(), chi.URLParam(r, "userId")
+	var allow store.MemberRule
+	if user != userIDFrom(ctx) {
+		allow = func(current models.Role) bool { return canChangeMember(ctx, current, "") }
 	}
-	if user != userIDFrom(ctx) && !canChangeMember(ctx, current, "") {
-		writeForbidden(w)
-		return
-	}
-	a.removeMember(w, r, user)
+	a.removeMember(w, r, user, allow)
 }
 
 // handleLeaveTeam removes the caller from the team.
 func (a *API) handleLeaveTeam(w http.ResponseWriter, r *http.Request) {
-	a.removeMember(w, r, userIDFrom(r.Context()))
+	a.removeMember(w, r, userIDFrom(r.Context()), nil)
 }
 
-func (a *API) removeMember(w http.ResponseWriter, r *http.Request, userID string) {
-	tasks, err := a.store.RemoveMember(r.Context(), teamIDFrom(r.Context()), userID)
+func (a *API) removeMember(w http.ResponseWriter, r *http.Request, userID string, allow store.MemberRule) {
+	tasks, err := a.store.RemoveMember(r.Context(), teamIDFrom(r.Context()), userID, allow)
 	if err != nil {
 		writeStoreErr(w, err)
 		return

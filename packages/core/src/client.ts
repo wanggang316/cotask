@@ -12,6 +12,8 @@ import {
   labelSchema,
   larkBindingSchema,
   memberSchema,
+  joinLinkSchema,
+  joinLinkInfoSchema,
   pendingTaskSchema,
   pullRequestSchema,
   projectRepoSchema,
@@ -44,6 +46,9 @@ import {
   type Label,
   type LarkBinding,
   type Member,
+  type JoinLink,
+  type JoinLinkInfo,
+  type JoinLinkRole,
   type PendingTask,
   type Priority,
   type Project,
@@ -354,7 +359,13 @@ export class ApiClient {
   readonly auth = {
     status: (): Promise<AuthStatus> =>
       this.request("GET", "/auth/status", authStatusSchema),
-    register: (input: { email: string; password: string; name: string }): Promise<AuthResponse> =>
+    /** A valid joinCode signs up when the policy does not, and joins its team. */
+    register: (input: {
+      email: string;
+      password: string;
+      name: string;
+      joinCode?: string;
+    }): Promise<AuthResponse> =>
       this.request("POST", "/auth/register", authResponseSchema, input),
     login: (input: { email: string; password: string }): Promise<AuthResponse> =>
       this.request("POST", "/auth/login", authResponseSchema, input),
@@ -385,6 +396,29 @@ export class ApiClient {
       this.request("DELETE", `/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, null),
     leave: (id: string): Promise<void> =>
       this.request("POST", `/teams/${encodeURIComponent(id)}/leave`, null),
+    joinLinks: (id: string): Promise<JoinLink[]> =>
+      this.request("GET", `/teams/${encodeURIComponent(id)}/join-links`, z.array(joinLinkSchema)),
+    createJoinLink: (
+      id: string,
+      input: { role: JoinLinkRole; expiresAt?: string; maxUses?: number },
+    ): Promise<JoinLink> =>
+      this.request("POST", `/teams/${encodeURIComponent(id)}/join-links`, joinLinkSchema, input),
+    disableJoinLink: (id: string, linkId: string): Promise<JoinLink> =>
+      this.request(
+        "POST",
+        `/teams/${encodeURIComponent(id)}/join-links/${encodeURIComponent(linkId)}/disable`,
+        joinLinkSchema,
+      ),
+  };
+
+  // ---- join links ----
+  readonly join = {
+    /** Public: the team and the role of a valid link. */
+    get: (code: string): Promise<JoinLinkInfo> =>
+      this.request("GET", `/join/${encodeURIComponent(code)}`, joinLinkInfoSchema),
+    /** Makes the caller a member of the team of the link; returns the team. */
+    accept: (code: string): Promise<Team> =>
+      this.request("POST", `/join/${encodeURIComponent(code)}`, teamSchema),
   };
 
   // ---- users ----

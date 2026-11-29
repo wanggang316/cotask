@@ -126,6 +126,29 @@ COTASK_GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32, the webhook secret of the Ap
 COTASK_APP_URL=https://cotask.gumpw.com
 ```
 
+Who can make an account. The first account of an empty instance can always
+sign up, and a person with a valid join link of a team can always sign up
+(an owner or an admin makes the link in Settings → Members). For everyone
+else:
+
+| Variable | Value |
+|---|---|
+| `COTASK_SIGNUP` | `open` (each email), `allowlist` (default: only the emails and domains below), or `closed` (nobody). The server does not start with another value. |
+| `COTASK_ALLOWED_EMAILS` | Comma-separated emails that can sign up under `allowlist`. Case does not matter. |
+| `COTASK_ALLOWED_EMAIL_DOMAINS` | Comma-separated domains (`example.com`, no `@`) whose emails can sign up under `allowlist`. A subdomain does not match. |
+
+Production keeps `allowlist`. With both lists empty, only join links let new
+people in:
+
+```bash
+COTASK_SIGNUP=allowlist
+COTASK_ALLOWED_EMAILS=
+COTASK_ALLOWED_EMAIL_DOMAINS=
+```
+
+A user who signs up without a join link is a member of no team, and creates
+one on the first visit.
+
 ### 5. Point DNS at the VM
 
 Add an A record for `cotask.gumpw.com` → the VM's IP. Caddy requests a
@@ -135,7 +158,8 @@ Let's Encrypt certificate automatically the first time the domain is hit.
 
 Push to `main` (or Actions → "Build and Deploy" → "Run workflow"). On success,
 `https://cotask.gumpw.com` is live and shows the one-time "Set up cotask"
-registration screen (the first account claims the single-user instance).
+registration screen. The first account owns the first team; later people
+join with a join link (see the sign-up policy in step 4).
 
 ## Routine deploys
 

@@ -80,6 +80,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
 - The pickers of the Workflow page offer the agents that the person may bind: a private agent of an admin is missing until the admin shares it on the Agents page; the owner of the team sees its visibility but cannot change it.
 - A job of a task of another team opens its room in that team from the activity of the agent.
+- An owner makes a join link on the Members page and disables another; a visitor sees the team and the role, signs up on the page of the link, which passes the sign-up policy, and enters the team; the visitor signs in on the link of another team and joins; a signed-in user joins with one click.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 

@@ -64,6 +64,32 @@ export const memberSchema = z.object({
 });
 export type Member = z.infer<typeof memberSchema>;
 
+/** A join link can give these roles; it never makes an owner. */
+export const joinLinkRoleSchema = z.enum(["admin", "member"]);
+export type JoinLinkRole = z.infer<typeof joinLinkRoleSchema>;
+
+/** A link that lets a person join a team. The code is its secret. */
+export const joinLinkSchema = z.object({
+  id: z.string(),
+  teamId: z.string(),
+  code: z.string(),
+  role: joinLinkRoleSchema,
+  createdBy: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  maxUses: z.number().int().nullable(),
+  useCount: z.number().int(),
+  disabledAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type JoinLink = z.infer<typeof joinLinkSchema>;
+
+/** What a visitor of a valid join link sees. */
+export const joinLinkInfoSchema = z.object({
+  teamName: z.string(),
+  role: joinLinkRoleSchema,
+});
+export type JoinLinkInfo = z.infer<typeof joinLinkInfoSchema>;
+
 export const labelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -276,8 +302,13 @@ export const authResponseSchema = z.object({
 });
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 
+export const signupModeSchema = z.enum(["open", "allowlist", "closed"]);
+export type SignupMode = z.infer<typeof signupModeSchema>;
+
 export const authStatusSchema = z.object({
   initialized: z.boolean(),
+  /** Who can sign up without a join link. An older server does not tell. */
+  signup: signupModeSchema.optional(),
 });
 export type AuthStatus = z.infer<typeof authStatusSchema>;
 

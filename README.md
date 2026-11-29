@@ -2,7 +2,7 @@
 
 A Linear-style task manager — **Web + iOS + CLI** on one Go + SQLite backend.
 Tasks with rich status/priority/labels, projects, list & board (kanban) views
-with filtering, and single-user JWT auth.
+with filtering, teams with roles and join links, and JWT auth.
 
 Each task of a project has a **room**: the one place where a person and
 coding agents (claude, codex, ...) work on it. A project says, with one line
@@ -76,7 +76,8 @@ mirror it.
 - **Room**: the timeline of one task — messages, deliveries, state changes —
   and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.
-- **User**: single-user bootstrap (first registration claims the instance).
+- **User**: the first registration owns the first team; later people sign up
+  under the sign-up policy or with a join link of a team.
 
 ## Running it
 
@@ -103,7 +104,11 @@ Env: `COTASK_ADDR` (`:8080`), `COTASK_DB` (default `~/Library/Application Suppor
 `COTASK_JWT_SECRET` (set in prod — a random ephemeral secret is used otherwise),
 `COTASK_CORS_ORIGIN` (default `http://localhost:5173`),
 `COTASK_SECRETS_KEY` (base64 32-byte key that encrypts agent environments; `openssl rand -base64 32`),
-`COTASK_ENV` (`production` refuses to start without `COTASK_SECRETS_KEY`).
+`COTASK_ENV` (`production` refuses to start without `COTASK_SECRETS_KEY`),
+`COTASK_SIGNUP` (`open`, `allowlist` (default) or `closed`) with
+`COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS` (comma-separated).
+The first user and a person with a valid join link can always sign up. See
+[`deploy/README.md`](deploy/README.md).
 
 ### 2. Web
 
@@ -160,11 +165,16 @@ Base path `/api`. Bearer-token auth: the JWT of a login, or the token of a machi
 
 ```
 GET    /health
-GET    /auth/status            -> { initialized }
-POST   /auth/register          -> { token, user }   (403 once initialized)
+GET    /auth/status            -> { initialized, signup }
+POST   /auth/register          { email, password, name, joinCode? } -> { token, user }
+                               (403 when the policy refuses the email and there is no join code)
 POST   /auth/login             -> { token, user }
 GET    /auth/me                -> User
 GET    /users                  -> User[]
+GET    /join/{code}            -> { teamName, role }   (public; 404 when not valid)
+POST   /join/{code}            -> Team   (join with the role of the link; no change for a member)
+GET    /teams/{id}/join-links  POST /teams/{id}/join-links { role, expiresAt?, maxUses? }
+POST   /teams/{id}/join-links/{linkId}/disable   (owners and admins)
 GET    /projects               POST /projects
 GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
 GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
