@@ -11,7 +11,7 @@ import { readWorld } from "./world";
  * whose button gives the token that the test signed.
  */
 export const GOOGLE_CLIENT_ID = "web-e2e.apps.googleusercontent.com";
-const JWKS_PORT = 18096;
+const JWKS_PORT = 18097;
 const KEY_ID = "e2e-key";
 
 function keyFile(dir: string): string {
