@@ -10,11 +10,18 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { WorkflowPage } from "@/pages/WorkflowPage";
 import { CreateTeamPage } from "@/pages/CreateTeamPage";
 import { JoinPage } from "@/pages/JoinPage";
+import { PRIVACY_PATH, PrivacyPage } from "@/pages/PrivacyPage";
 import { NEW_TEAM_PATH, TeamRedirect, TeamScope, useTeamPath } from "@/team/TeamScope";
 
 export function App() {
   const { user, loading } = useAuth();
   const joinMatch = useMatch("/join/:code");
+  const privacyMatch = useMatch(PRIVACY_PATH);
+
+  // The privacy policy is public and needs no data of the server.
+  if (privacyMatch) {
+    return <PrivacyPage />;
+  }
 
   if (loading) {
     return (

@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
 import { LogoMark } from "@/components/Logo";
 import { useAuth } from "@/auth/AuthContext";
 import { GoogleButton } from "@/auth/GoogleButton";
+import { PRIVACY_PATH } from "@/pages/PrivacyPage";
 
 /** The frame of a page for a signed-out visitor: the logo, a title and the content. */
 export function AuthFrame({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
@@ -189,6 +191,11 @@ export function AuthPage() {
         {!first && signup === "closed"
           ? "Sign-up is closed. Ask a team for a join link."
           : "Keyboard-first task management · Issues, projects, board & list"}
+      </p>
+      <p className="mt-2 text-center text-[11.5px] text-[var(--color-faint)]">
+        <Link to={PRIVACY_PATH} className="hover:text-[var(--color-muted)] hover:underline">
+          Privacy policy
+        </Link>
       </p>
     </AuthFrame>
   );
