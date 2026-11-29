@@ -74,6 +74,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
 - On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
 - The board has a column for each state and shows the status of each room.
+- A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 
