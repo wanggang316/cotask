@@ -1,4 +1,5 @@
 import { ExternalLink, Github } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import type { GitHubInstallation } from "@cotask/core";
 import { useGitHub } from "@/hooks/roomQueries";
 import { Button } from "@/components/ui/Button";
@@ -13,8 +14,18 @@ function repoSummary(inst: GitHubInstallation): string {
   return names.length > 4 ? `${shown} and ${names.length - 4} more` : shown;
 }
 
+// Why the setup URL did not give an installation to the team.
+const setupErrors: Record<string, string> = {
+  state: "The installation did not come from this page, so the server did not connect it. Install the App again from here.",
+  not_verified: "GitHub did not confirm that you can access the installation, so the server did not connect it.",
+  taken: "Another team has this installation.",
+  failed: "The server could not connect the installation. Try again.",
+};
+
 export function GitHubIntegration() {
   const github = useGitHub();
+  const [params] = useSearchParams();
+  const setupError = params.get("github_error");
   const data = github.data;
   if (!data) return null;
 
@@ -36,6 +47,22 @@ export function GitHubIntegration() {
       {!data.webhook && (
         <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_7%,transparent)] p-3 text-[12.5px] text-[var(--color-fg)]">
           The server has no webhook secret, so it refuses the events of GitHub.
+        </div>
+      )}
+      {!data.verify && (
+        <div className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_7%,transparent)] p-3 text-[12.5px] text-[var(--color-fg)]">
+          The server has no OAuth client of the App, so it cannot verify a new
+          installation. Its operator sets{" "}
+          <code className="font-mono text-[12px]">COTASK_GITHUB_CLIENT_ID</code> and{" "}
+          <code className="font-mono text-[12px]">COTASK_GITHUB_CLIENT_SECRET</code>.
+        </div>
+      )}
+      {setupError && (
+        <div
+          role="alert"
+          className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_7%,transparent)] p-3 text-[12.5px] text-[var(--color-fg)]"
+        >
+          {setupErrors[setupError] ?? setupErrors.failed}
         </div>
       )}
 
@@ -100,7 +127,7 @@ export function GitHubIntegration() {
             No account is connected.
           </span>
         )}
-        {!data.installUrl && (
+        {!data.installUrl && data.verify && (
           <span className="text-[12px] text-[var(--color-muted)]">
             An owner or an admin of the team installs the App.
           </span>

@@ -159,7 +159,7 @@ A task with a parent task.
 The identity of one cotask server on GitHub. GitHub sends the events of the repositories where it is installed to the server.
 
 **Installation**:
-The GitHub App on one account of GitHub, with the repositories that the person selected.
+The GitHub App on one account of GitHub, with the repositories that the person selected. It belongs to the team that installed it, after the server verifies with GitHub that the person can access it.
 
 **Attachment**:
 A file that belongs to a task.

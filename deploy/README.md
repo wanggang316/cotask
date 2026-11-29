@@ -113,9 +113,12 @@ AWS_DEFAULT_REGION=<region>
 
 # The GitHub App of this server (see "Connect GitHub" in docs/process.md).
 # Webhook URL https://cotask.gumpw.com/api/github/webhook,
-# setup URL https://cotask.gumpw.com/api/github/setup.
+# callback URL https://cotask.gumpw.com/api/github/setup, with
+# "Request user authorization (OAuth) during installation".
 COTASK_GITHUB_APP_SLUG=<the name in https://github.com/apps/<name>>
 COTASK_GITHUB_WEBHOOK_SECRET=<openssl rand -hex 32, the webhook secret of the App>
+COTASK_GITHUB_CLIENT_ID=<the client ID of the App>
+COTASK_GITHUB_CLIENT_SECRET=<a client secret of the App>
 COTASK_APP_URL=https://cotask.gumpw.com
 ```
 
