@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +15,7 @@ export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const STATE_FILE = join(here, ".world.json");
 export const STORAGE_FILE = join(here, ".storage.json");
 const WEBHOOK_SECRET = "web-e2e-webhook";
+const JWT_SECRET = "web-e2e";
 
 /** What the setup tells the tests about the installation it started. */
 export interface World {
@@ -47,6 +48,48 @@ async function api<T>(token: string, method: string, path: string, body?: unknow
 /** An API call as the person, for the setup of a test. */
 export function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   return api<T>(readWorld().token, method, path, body);
+}
+
+/** A second member of the team of the person. */
+export interface Member {
+  id: string;
+  name: string;
+  token: string;
+}
+
+/**
+ * Adds a user to the team of the person and returns a token of that user.
+ * The server has no way yet to invite a member, so the user and the
+ * membership go into the database, and the token is signed with the secret
+ * of the server.
+ */
+export async function addMember(name: string, email: string): Promise<Member> {
+  // A dynamic import: node:sqlite is new in Node 22, and only this helper needs it.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(readWorld().dir, "cotask.db"));
+  const id = randomBytes(16).toString("hex");
+  const now = new Date().toISOString();
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      "INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'x', ?, ?)",
+    ).run(id, email, name, now, now);
+    db.prepare(
+      "INSERT INTO members (team_id, user_id, role, created_at) SELECT id, ?, 'member', ? FROM teams",
+    ).run(id, now);
+  } finally {
+    db.close();
+  }
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const iat = Math.floor(Date.now() / 1000);
+  const unsigned = `${part({ alg: "HS256", typ: "JWT" })}.${part({ sub: id, iat, exp: iat + 3600 })}`;
+  const signature = createHmac("sha256", JWT_SECRET).update(unsigned).digest("base64url");
+  return { id, name, token: `${unsigned}.${signature}` };
+}
+
+/** An API call as a member, for the setup of a test. */
+export function callAs<T>(member: Member, method: string, path: string, body?: unknown): Promise<T> {
+  return api<T>(member.token, method, path, body);
 }
 
 async function until(what: string, ok: () => Promise<boolean>, ms = 20_000): Promise<void> {
@@ -104,7 +147,7 @@ export async function startWorld(): Promise<World> {
   run(join(bin, "cotask-server"), [], {
     COTASK_ADDR: `127.0.0.1:${API_PORT}`,
     COTASK_DB: join(dir, "cotask.db"),
-    COTASK_JWT_SECRET: "web-e2e",
+    COTASK_JWT_SECRET: JWT_SECRET,
     COTASK_CORS_ORIGIN: WEB_URL,
     COTASK_UPLOAD_DIR: join(dir, "uploads"),
     COTASK_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
