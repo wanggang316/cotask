@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useMatch } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { AuthPage } from "@/pages/AuthPage";
 import { AppShell } from "@/components/AppShell";
@@ -9,10 +9,12 @@ import { SkillsPage } from "@/pages/SkillsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { WorkflowPage } from "@/pages/WorkflowPage";
 import { CreateTeamPage } from "@/pages/CreateTeamPage";
+import { JoinPage } from "@/pages/JoinPage";
 import { NEW_TEAM_PATH, TeamRedirect, TeamScope, useTeamPath } from "@/team/TeamScope";
 
 export function App() {
   const { user, loading } = useAuth();
+  const joinMatch = useMatch("/join/:code");
 
   if (loading) {
     return (
@@ -21,6 +23,12 @@ export function App() {
         Loading…
       </div>
     );
+  }
+
+  // The page of a join link is the same for a visitor and a user, so that it
+  // keeps its state when the visitor signs in on it.
+  if (joinMatch?.params.code) {
+    return <JoinPage code={joinMatch.params.code} />;
   }
 
   if (!user) {

@@ -7,16 +7,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { User } from "@cotask/core";
+import type { SignupMode, User } from "@cotask/core";
 import { api, setUnauthorizedHandler } from "@/lib/api";
 import { clearToken, getToken, setToken } from "@/lib/token";
 
 interface AuthContextValue {
   user: User | null;
   initialized: boolean | null;
+  /** Who can sign up without a join link; null when the server is not reachable. */
+  signup: SignupMode | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, name: string) => Promise<void>;
+  /** A valid joinCode signs up when the policy does not, and joins its team. */
+  register: (email: string, password: string, name: string, joinCode?: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -25,6 +28,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [initialized, setInitialized] = useState<boolean | null>(null);
+  const [signup, setSignup] = useState<SignupMode | null>(null);
   const [loading, setLoading] = useState(true);
 
   const logout = useCallback(() => {
@@ -45,6 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const status = await api.auth.status();
         if (cancelled) return;
         setInitialized(status.initialized);
+        setSignup(status.signup ?? "allowlist");
 
         const token = getToken();
         if (token) {
@@ -79,8 +84,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const register = useCallback(
-    async (email: string, password: string, name: string) => {
-      const res = await api.auth.register({ email, password, name });
+    async (email: string, password: string, name: string, joinCode?: string) => {
+      const res = await api.auth.register({ email, password, name, joinCode });
       setToken(res.token);
       setUser(res.user);
       setInitialized(true);
@@ -89,8 +94,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, initialized, loading, login, register, logout }),
-    [user, initialized, loading, login, register, logout],
+    () => ({ user, initialized, signup, loading, login, register, logout }),
+    [user, initialized, signup, loading, login, register, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

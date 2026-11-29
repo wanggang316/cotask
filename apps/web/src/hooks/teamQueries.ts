@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { Member, TeamRole } from "@cotask/core";
+import type { JoinLink, JoinLinkRole, Member, TeamRole } from "@cotask/core";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
 import { invalidateTeams, putTeam, useTeam } from "@/team/TeamScope";
@@ -73,4 +73,32 @@ export function useUpdateTeam() {
       void invalidateTeams();
     },
   });
+}
+
+const joinLinksKey = (teamId: string) => ["join-links", teamId] as const;
+
+/** The join links of the team; only an owner or an admin can list them. */
+export function useJoinLinks(enabled: boolean): UseQueryResult<JoinLink[]> {
+  const { id } = useTeam();
+  return useQuery({ queryKey: joinLinksKey(id), queryFn: () => api.teams.joinLinks(id), enabled });
+}
+
+function useJoinLinkMutation<T, R>(fn: (teamId: string, input: T) => Promise<R>) {
+  const qc = useQueryClient();
+  const { id } = useTeam();
+  return useMutation({
+    mutationFn: (input: T) => fn(id, input),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: joinLinksKey(id) }),
+  });
+}
+
+export function useCreateJoinLink() {
+  return useJoinLinkMutation(
+    (teamId, input: { role: JoinLinkRole; expiresAt?: string; maxUses?: number }) =>
+      api.teams.createJoinLink(teamId, input),
+  );
+}
+
+export function useDisableJoinLink() {
+  return useJoinLinkMutation((teamId, linkId: string) => api.teams.disableJoinLink(teamId, linkId));
 }
