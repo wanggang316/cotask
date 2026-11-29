@@ -99,7 +99,7 @@ func newRegisterCmd(st *appState) *cobra.Command {
 	var email, name, password string
 	cmd := &cobra.Command{
 		Use:   "register",
-		Short: "Register the first user (single-user instance)",
+		Short: "Register a user (the first user, or as the sign-up policy of the server allows)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if email == "" {
 				v, err := promptLine("Email: ")

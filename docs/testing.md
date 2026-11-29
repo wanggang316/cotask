@@ -77,6 +77,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
 - A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
 - A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
+- An owner makes a join link on the Members page and disables another; a visitor sees the team and the role, signs up on the page of the link, which passes the sign-up policy, and enters the team; the visitor signs in on the link of another team and joins; a signed-in user joins with one click.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 
