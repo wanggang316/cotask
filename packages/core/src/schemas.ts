@@ -39,6 +39,31 @@ export const userSchema = z.object({
 });
 export type User = z.infer<typeof userSchema>;
 
+export const teamRoleSchema = z.enum(["owner", "admin", "member"]);
+export type TeamRole = z.infer<typeof teamRoleSchema>;
+
+/** The tenant: projects, tasks, labels, skills and integrations belong to a team. */
+export const teamSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  slug: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** The role of the caller, in the list of the caller's teams. */
+  role: teamRoleSchema.optional(),
+});
+export type Team = z.infer<typeof teamSchema>;
+
+export const memberSchema = z.object({
+  teamId: z.string(),
+  userId: z.string(),
+  email: z.string(),
+  name: z.string(),
+  role: teamRoleSchema,
+  createdAt: z.string(),
+});
+export type Member = z.infer<typeof memberSchema>;
+
 export const labelSchema = z.object({
   id: z.string(),
   name: z.string(),
