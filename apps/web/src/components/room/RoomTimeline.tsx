@@ -40,10 +40,24 @@ export function RoomTimeline({
   onOpenTurn: (jobId: string) => void;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const count = events.length;
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [count]);
+
+  // When the timeline gets smaller, for example when the on-screen keyboard
+  // opens, a timeline that showed its end still shows its end.
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (atEnd.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const roles = roleInfo(room?.roles ?? []);
   const me = useAuth().user?.id;
@@ -51,7 +65,16 @@ export function RoomTimeline({
   const ownerJobId = room?.owner?.working ? room.owner.jobId : "";
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+    <div
+      ref={scrollRef}
+      role="log"
+      aria-label="Timeline"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+    >
       {loading ? (
         <div className="text-[12.5px] text-[var(--color-faint)]">Loading the room…</div>
       ) : count === 0 ? (
