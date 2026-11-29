@@ -250,12 +250,17 @@ func TestAgentJobsAndUsage(t *testing.T) {
 	var jobs []struct {
 		ID, Kind, Status, Role, TaskIdentifier string
 		InputTokens                            int
+		Team                                   *struct{ ID, Slug string }
 	}
 	c.mustJSON(data, &jobs)
 	// Newest first: the second turn that the engine queued, then the first.
 	if len(jobs) != 2 || jobs[1].ID != turn.ID || jobs[1].Status != "completed" ||
 		jobs[1].Role != "implementer" || jobs[1].TaskIdentifier != "ENG-1" || jobs[1].InputTokens != 1200 {
 		t.Fatalf("jobs: %s", data)
+	}
+	// A job names the team of its task, for the link to its room.
+	if tm := jobs[1].Team; tm == nil || tm.ID != c.team || tm.Slug == "" {
+		t.Fatalf("the team of the job: %s", data)
 	}
 
 	_, data = c.do(http.MethodGet, "/agents/"+f.agentID+"/usage", nil)
