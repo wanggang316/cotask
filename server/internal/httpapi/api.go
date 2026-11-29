@@ -89,6 +89,8 @@ func (a *API) Router() http.Handler {
 			r.Post("/auth/register", a.handleRegister)
 			r.Post("/auth/login", a.handleLogin)
 			r.Get("/auth/status", a.handleAuthStatus)
+			// Public: the code is the secret of the link.
+			r.Get("/join/{code}", a.handleGetJoinLink)
 
 			// A machine exchanges the code of a connect command for its token.
 			r.Post("/daemon/connect", a.handleDaemonConnect)
@@ -101,6 +103,7 @@ func (a *API) Router() http.Handler {
 				r.Use(a.requireAuth)
 
 				r.Get("/auth/me", a.handleMe)
+				r.Post("/join/{code}", a.handleJoin)
 
 				r.Route("/teams", func(r chi.Router) {
 					r.Get("/", a.handleListTeams)
@@ -115,6 +118,9 @@ func (a *API) Router() http.Handler {
 						// A member can remove itself; the handler checks the rest.
 						r.Delete("/members/{userId}", a.handleRemoveMember)
 						r.Post("/leave", a.handleLeaveTeam)
+						r.With(admin).Get("/join-links", a.handleListJoinLinks)
+						r.With(admin).Post("/join-links", a.handleCreateJoinLink)
+						r.With(admin).Post("/join-links/{linkId}/disable", a.handleDisableJoinLink)
 					})
 				})
 
