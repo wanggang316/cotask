@@ -5,9 +5,12 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gump/cotask/server/internal/secrets"
 )
 
 type Config struct {
@@ -17,6 +20,12 @@ type Config struct {
 	CORSOrigin    string // allowed web origin(s), comma-separated; "*" for any
 	AppURL        string // public base URL of the deployment, e.g. https://cotask.gumpw.com
 	LarkSecretKey string // base64 32-byte NaCl secretbox key encrypting Lark app secrets
+	// Env is "production" on a deployment. Production refuses to start
+	// without the keys that protect secrets.
+	Env string
+	// SecretsKey is the base64 32-byte AES key that encrypts the secrets in
+	// the database, such as the environment of an agent.
+	SecretsKey string
 
 	// Files of tasks go to S3 when S3Bucket is set, else to UploadDir.
 	UploadDir    string // directory of the local file storage
@@ -40,6 +49,8 @@ func Load() Config {
 		CORSOrigin:    getenv("COTASK_CORS_ORIGIN", "http://localhost:5173"),
 		AppURL:        strings.TrimRight(os.Getenv("COTASK_APP_URL"), "/"),
 		LarkSecretKey: os.Getenv("COTASK_LARK_SECRET_KEY"),
+		Env:           os.Getenv("COTASK_ENV"),
+		SecretsKey:    os.Getenv("COTASK_SECRETS_KEY"),
 
 		UploadDir:    os.Getenv("COTASK_UPLOAD_DIR"),
 		S3Bucket:     os.Getenv("S3_BUCKET"),
@@ -62,6 +73,26 @@ func Load() Config {
 		c.JWTSecret = randomHex(32)
 	}
 	return c
+}
+
+// Production tells if the server runs as a deployment.
+func (c Config) Production() bool { return strings.EqualFold(strings.TrimSpace(c.Env), "production") }
+
+// Secrets returns the box that encrypts the secrets in the database. Without
+// a key it returns nil outside production, and the secrets stay plain text;
+// in production it is an error. A key that is not valid is always an error.
+func (c Config) Secrets() (*secrets.Box, error) {
+	if strings.TrimSpace(c.SecretsKey) == "" {
+		if c.Production() {
+			return nil, errors.New("COTASK_SECRETS_KEY is required in production; make one with: openssl rand -base64 32")
+		}
+		return nil, nil
+	}
+	box, err := secrets.New(c.SecretsKey)
+	if err != nil {
+		return nil, errors.New("COTASK_SECRETS_KEY: " + err.Error())
+	}
+	return box, nil
 }
 
 // CORSOrigins returns the configured origins as a slice.
