@@ -334,7 +334,6 @@ func emptyToNil(p *string) *string {
 	return p
 }
 
-// nullableString returns nil for JSON null/empty, else the string value.
 const errNotAMember = "the assignee is not a member of the team"
 
 // assignable reports whether a user can be the assignee of a task of the
@@ -347,6 +346,7 @@ func (a *API) assignable(r *http.Request, team string, userID *string) bool {
 	return err == nil
 }
 
+// nullableString returns nil for JSON null/empty, else the string value.
 func nullableString(msg json.RawMessage) any {
 	if string(msg) == "null" {
 		return nil
