@@ -17,6 +17,7 @@ The accounts and settings outside this repository that production needs. No key 
 |---|---|
 | App name | cotask |
 | Home page | `https://cotask.gumpw.com` |
+| Privacy policy | `https://cotask.gumpw.com/privacy` (the web app serves it to visitors without sign-in) |
 | Authorized domain | `gumpw.com` |
 | Audience | External |
 | Scopes | `openid`, `email`, `profile` only. Other scopes or a logo start a Google verification. |
