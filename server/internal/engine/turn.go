@@ -79,7 +79,7 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 
 func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier}
-	repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.DaemonID)
+	repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 	if err != nil {
 		return result{}, err
 	}

@@ -347,7 +347,7 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 	}
 	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {
 		ws := o.tc.Workspace
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.DaemonID)
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
 		}
@@ -417,7 +417,7 @@ func (o *op) startExec(c *Cursor, step *workflow.Step) (result, error) {
 		dir = o.tc.Workspace.Path
 	}
 	if dir == "" {
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, daemonID)
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, daemonID)
 		if err != nil {
 			return result{}, err
 		}

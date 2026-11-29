@@ -194,7 +194,7 @@ func TestBlockedVerdictAsksForAttentionAndRetryIsRefused(t *testing.T) {
 
 func TestMoveToAnEndStateCancelsTheRunAndCleansTheWorkspace(t *testing.T) {
 	h := newHarness(t, "Todo", templates(t, "implement", "teardown")...)
-	h.s.repos["daemon-1"] = &Repo{Root: "/repo", Base: "main"}
+	h.s.repos["user-1/daemon-1"] = &Repo{Root: "/repo", Base: "main"}
 	h.reconcile()
 	ws := h.theJob(JobWorkspace)
 	if ws.Spec.Workspace.Root != "/repo" || ws.Spec.Workspace.Branch != "cotask/eng-42" {
@@ -476,7 +476,7 @@ func TestFailedTurnsTellTheReason(t *testing.T) {
 
 func TestRepositoryOnAnotherMachineNeedsAttention(t *testing.T) {
 	h := newHarness(t, "Todo", templates(t, "implement")...)
-	h.s.repos["daemon-gone"] = &Repo{Root: "/src/app", Base: "main"}
+	h.s.repos["user-1/daemon-gone"] = &Repo{Root: "/src/app", Base: "main"}
 	h.reconcile()
 	a := h.wantAttention(AttentionConfig)
 	if !strings.Contains(a.Reason, "repository path") {
@@ -484,6 +484,21 @@ func TestRepositoryOnAnotherMachineNeedsAttention(t *testing.T) {
 	}
 	if len(h.queued()) != 0 {
 		t.Fatal("no workspace job may be queued without the repository path")
+	}
+}
+
+// Two users can send one daemon id: the path of the other user is not the
+// path of the machine of the agent.
+func TestRepositoryOfAnotherUserOfTheDaemonIDNeedsAttention(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.repos["user-2/daemon-1"] = &Repo{Root: "/src/app", Base: "main"}
+	h.reconcile()
+	a := h.wantAttention(AttentionConfig)
+	if !strings.Contains(a.Reason, "repository path") {
+		t.Fatalf("reason: %s", a.Reason)
+	}
+	if len(h.queued()) != 0 {
+		t.Fatal("no workspace job may be queued with the path of another user")
 	}
 }
 

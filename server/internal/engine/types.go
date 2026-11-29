@@ -481,7 +481,9 @@ type Tx interface {
 	CancelJob(ctx context.Context, jobID string) error
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
-	Repo(ctx context.Context, projectID, daemonID string) (*Repo, error)
+	// Repo returns the repository path of a project on the machine of a
+	// user, or nil.
+	Repo(ctx context.Context, projectID, userID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
 
