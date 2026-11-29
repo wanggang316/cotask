@@ -27,6 +27,8 @@ import {
   githubConnectionSchema,
   taskMessageSchema,
   taskSchema,
+  teamSchema,
+  memberSchema,
   userSchema,
   workflowSchema,
   workflowValidationSchema,
@@ -59,6 +61,8 @@ import {
   type Task,
   type TaskMessage,
   type TaskStatus,
+  type Team,
+  type Member,
   type Theme,
   type User,
   type Workflow,
@@ -99,9 +103,17 @@ export class ApiError extends Error {
   }
 }
 
+/** The header that selects the team of a team-scoped request. */
+export const TEAM_HEADER = "X-Cotask-Team";
+
 export interface ApiClientOptions {
   baseUrl: string;
   getToken?: () => string | null;
+  /**
+   * The id or slug of the team of the requests. Team-scoped routes need it;
+   * the routes of the user ignore it.
+   */
+  getTeam?: () => string | null;
   /** Optional fetch override (for testing). Defaults to global fetch. */
   fetch?: typeof fetch;
   /** Invoked when a request returns 401. Useful for clearing auth state. */
@@ -252,12 +264,14 @@ function parseOrWarn<S extends z.ZodTypeAny>(
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly getToken: () => string | null;
+  private readonly getTeam: () => string | null;
   private readonly fetchImpl: typeof fetch;
   private readonly onUnauthorized?: () => void;
 
   constructor(opts: ApiClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.getToken = opts.getToken ?? (() => null);
+    this.getTeam = opts.getTeam ?? (() => null);
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
     this.onUnauthorized = opts.onUnauthorized;
   }
@@ -271,6 +285,8 @@ export class ApiClient {
     const headers: Record<string, string> = {};
     const token = this.getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
+    const team = this.getTeam();
+    if (team) headers[TEAM_HEADER] = team;
 
     let payload: BodyInit | undefined;
     if (typeof FormData !== "undefined" && body instanceof FormData) {
@@ -320,6 +336,12 @@ export class ApiClient {
     return parseOrWarn(schema, json, `${method} ${path}`);
   }
 
+  /** A browser load (an image, an event stream) cannot set a header. */
+  private setTeamParam(u: URL): void {
+    const team = this.getTeam();
+    if (team) u.searchParams.set("team", team);
+  }
+
   // ---- health ----
   health(): Promise<{ status: string }> {
     return this.request("GET", "/health", z.object({ status: z.string() }));
@@ -334,6 +356,17 @@ export class ApiClient {
     login: (input: { email: string; password: string }): Promise<AuthResponse> =>
       this.request("POST", "/auth/login", authResponseSchema, input),
     me: (): Promise<User> => this.request("GET", "/auth/me", userSchema),
+  };
+
+  // ---- teams ----
+  readonly teams = {
+    list: (): Promise<Team[]> => this.request("GET", "/teams", z.array(teamSchema)),
+    create: (input: { name: string; slug?: string }): Promise<Team> =>
+      this.request("POST", "/teams", teamSchema, input),
+    get: (idOrSlug: string): Promise<Team> =>
+      this.request("GET", `/teams/${encodeURIComponent(idOrSlug)}`, teamSchema),
+    members: (idOrSlug: string): Promise<Member[]> =>
+      this.request("GET", `/teams/${encodeURIComponent(idOrSlug)}/members`, z.array(memberSchema)),
   };
 
   // ---- users ----
@@ -484,6 +517,7 @@ export class ApiClient {
         globalThis.location?.origin ?? "http://localhost",
       );
       if (token) u.searchParams.set("token", token);
+      this.setTeamParam(u);
       return u.toString();
     },
   };
@@ -521,6 +555,7 @@ export class ApiClient {
         globalThis.location?.origin ?? "http://localhost",
       );
       if (token) u.searchParams.set("token", token);
+      this.setTeamParam(u);
       return u.toString();
     },
   };
