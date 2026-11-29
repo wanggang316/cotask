@@ -1,0 +1,73 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// The roles of a team decide what a member can do. The matrix is in
+// docs/adrs/0014-roles-of-a-team.md. The router enforces the checks that
+// depend only on the role, with requireRole. A handler enforces the checks
+// that depend on the resource, with the can* helpers below. No other code
+// compares roles.
+
+const roleKey ctxKey = "teamRole"
+
+// roleFrom returns the role of the user in the team of the request.
+func roleFrom(ctx context.Context) models.Role {
+	v, _ := ctx.Value(roleKey).(models.Role)
+	return v
+}
+
+// withTeam puts the team of the request and the role of the user in it into
+// the context.
+func withTeam(r *http.Request, team *models.Team) *http.Request {
+	ctx := context.WithValue(r.Context(), teamIDKey, team.ID)
+	return r.WithContext(context.WithValue(ctx, roleKey, team.Role))
+}
+
+// requireRole refuses with 403 a request of a member whose role is lower
+// than min. It runs after the middleware that selects the team.
+func (a *API) requireRole(min models.Role) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !roleFrom(r.Context()).AtLeast(min) {
+				writeForbidden(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writeForbidden(w http.ResponseWriter) {
+	writeErr(w, http.StatusForbidden, "your role in the team does not allow this")
+}
+
+// canManageTeam: change roles and remove members, change the team, its
+// integrations and the settings of its projects.
+func canManageTeam(ctx context.Context) bool {
+	return roleFrom(ctx).AtLeast(models.RoleAdmin)
+}
+
+// canManageCreated: change or delete a task, a project or a skill. An owner
+// or an admin can; a member can when the member created it.
+func canManageCreated(ctx context.Context, createdBy *string) bool {
+	if canManageTeam(ctx) {
+		return true
+	}
+	return createdBy != nil && *createdBy == userIDFrom(ctx)
+}
+
+// canChangeMember: give the member with the role target the role to, or
+// remove the member when to is "". Only an owner makes an owner, or changes
+// or removes one.
+func canChangeMember(ctx context.Context, target, to models.Role) bool {
+	actor := roleFrom(ctx)
+	if actor == models.RoleOwner {
+		return true
+	}
+	return actor == models.RoleAdmin && target != models.RoleOwner && to != models.RoleOwner
+}

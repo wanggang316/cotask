@@ -397,7 +397,7 @@ func (a *API) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		return *p
 	}
-	sk, err := a.store.CreateSkill(r.Context(), teamIDFrom(r.Context()), *req.Name, str(req.Description), str(req.Content))
+	sk, err := a.store.CreateSkill(r.Context(), teamIDFrom(r.Context()), userIDFrom(r.Context()), *req.Name, str(req.Description), str(req.Content))
 	if err != nil {
 		writeRuleErr(w, err)
 		return
@@ -420,6 +420,9 @@ func (a *API) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if !a.mayManageSkill(w, r) {
+		return
+	}
 	sk, err := a.store.UpdateSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"), req.Name, req.Description, req.Content)
 	if err != nil {
 		writeRuleErr(w, err)
@@ -429,9 +432,27 @@ func (a *API) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	if !a.mayManageSkill(w, r) {
+		return
+	}
 	if err := a.store.DeleteSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeRuleErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// mayManageSkill writes the error and returns false unless the user may
+// change or delete the skill of the route.
+func (a *API) mayManageSkill(w http.ResponseWriter, r *http.Request) bool {
+	sk, err := a.store.GetSkill(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return false
+	}
+	if !canManageCreated(r.Context(), sk.CreatedBy) {
+		writeForbidden(w)
+		return false
+	}
+	return true
 }

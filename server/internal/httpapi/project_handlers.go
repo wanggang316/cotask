@@ -53,6 +53,7 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Description: req.Description,
 		Color:       req.Color,
 		Icon:        req.Icon,
+		CreatedBy:   userIDFrom(r.Context()),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -90,6 +91,19 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	// The owner agent is a setting of the project; the other fields belong to
+	// whoever may delete the project.
+	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil {
+		if !canManageTeam(r.Context()) {
+			writeForbidden(w)
+			return
+		}
+	}
+	if req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Status != nil {
+		if !a.mayManageProject(w, r) {
+			return
+		}
 	}
 	fields := map[string]any{}
 	if req.Name != nil {
@@ -140,6 +154,9 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if !a.mayManageProject(w, r) {
+		return
+	}
 	if err := a.store.DeleteProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id")); err != nil {
 		writeStoreErr(w, err)
 		return
@@ -173,6 +190,21 @@ func validKey(key string) bool {
 		if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
 			return false
 		}
+	}
+	return true
+}
+
+// mayManageProject writes the error and returns false unless the user may
+// change or delete the project of the route.
+func (a *API) mayManageProject(w http.ResponseWriter, r *http.Request) bool {
+	p, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return false
+	}
+	if !canManageCreated(r.Context(), p.CreatedBy) {
+		writeForbidden(w)
+		return false
 	}
 	return true
 }

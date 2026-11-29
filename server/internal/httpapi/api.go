@@ -15,6 +15,7 @@ import (
 	"github.com/gump/cotask/server/internal/config"
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/lark"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/secretbox"
 	"github.com/gump/cotask/server/internal/storage"
 	"github.com/gump/cotask/server/internal/store"
@@ -60,6 +61,9 @@ func (a *API) Router() http.Handler {
 		MaxAge:           300,
 	}))
 
+	// The roles of a team; see permissions.go.
+	admin, owner := a.requireRole(models.RoleAdmin), a.requireRole(models.RoleOwner)
+
 	r.Route("/api", func(r chi.Router) {
 		// Long-lived SSE stream: no request timeout; auth via header or ?token=.
 		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
@@ -101,8 +105,17 @@ func (a *API) Router() http.Handler {
 				r.Route("/teams", func(r chi.Router) {
 					r.Get("/", a.handleListTeams)
 					r.Post("/", a.handleCreateTeam)
-					r.Get("/{id}", a.handleGetTeam)
-					r.Get("/{id}/members", a.handleListMembers)
+					r.Route("/{id}", func(r chi.Router) {
+						r.Use(a.pathTeam)
+						r.Get("/", a.handleGetTeam)
+						r.With(admin).Patch("/", a.handleUpdateTeam)
+						r.With(owner).Delete("/", a.handleDeleteTeam)
+						r.Get("/members", a.handleListMembers)
+						r.With(admin).Patch("/members/{userId}", a.handleUpdateMember)
+						// A member can remove itself; the handler checks the rest.
+						r.Delete("/members/{userId}", a.handleRemoveMember)
+						r.Post("/leave", a.handleLeaveTeam)
+					})
 				})
 
 				// Agent-task timeline + control (chat side). The id is the
@@ -126,14 +139,18 @@ func (a *API) Router() http.Handler {
 							r.Patch("/", a.handleUpdateProject)
 							r.Delete("/", a.handleDeleteProject)
 							r.Get("/states", a.handleListProjectStates)
-							r.Post("/states", a.handleCreateState)
 							r.Get("/workflows", a.handleListProjectWorkflows)
-							r.Post("/workflows/install-templates", a.handleInstallTemplates)
-							r.Post("/table/install", a.handleInstallTable)
-							r.Post("/workflows/{wid}", a.handleSetProjectWorkflow)
-							r.Delete("/workflows/{wid}", a.handleRemoveProjectWorkflow)
 							r.Get("/repos", a.handleListProjectRepos)
-							r.Post("/repos", a.handleSetProjectRepo)
+							// The settings of a project.
+							r.Group(func(r chi.Router) {
+								r.Use(admin)
+								r.Post("/states", a.handleCreateState)
+								r.Post("/workflows/install-templates", a.handleInstallTemplates)
+								r.Post("/table/install", a.handleInstallTable)
+								r.Post("/workflows/{wid}", a.handleSetProjectWorkflow)
+								r.Delete("/workflows/{wid}", a.handleRemoveProjectWorkflow)
+								r.Post("/repos", a.handleSetProjectRepo)
+							})
 						})
 					})
 
@@ -146,16 +163,16 @@ func (a *API) Router() http.Handler {
 					r.Patch("/skills/{id}", a.handleUpdateSkill)
 					r.Delete("/skills/{id}", a.handleDeleteSkill)
 					r.Get("/states", a.handleListStates)
-					r.With(a.inTeam(store.KindState)).Patch("/states/{id}", a.handleUpdateState)
-					r.With(a.inTeam(store.KindState)).Delete("/states/{id}", a.handleDeleteState)
+					r.With(a.inTeam(store.KindState), admin).Patch("/states/{id}", a.handleUpdateState)
+					r.With(a.inTeam(store.KindState), admin).Delete("/states/{id}", a.handleDeleteState)
 
 					r.Route("/workflows", func(r chi.Router) {
 						r.Get("/", a.handleListWorkflows)
-						r.Post("/", a.handleSaveWorkflow)
+						r.With(admin).Post("/", a.handleSaveWorkflow)
 						r.Post("/validate", a.handleValidateWorkflow)
 						r.Get("/{id}", a.handleGetWorkflow)
-						r.Post("/{id}", a.handleSaveWorkflow)
-						r.Delete("/{id}", a.handleDeleteWorkflow)
+						r.With(admin).Post("/{id}", a.handleSaveWorkflow)
+						r.With(admin).Delete("/{id}", a.handleDeleteWorkflow)
 					})
 
 					r.Route("/tasks", func(r chi.Router) {
@@ -185,8 +202,8 @@ func (a *API) Router() http.Handler {
 
 					// Lark / Feishu bindings
 					r.Get("/integrations/lark/bindings", a.handleListLarkBindings)
-					r.Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
-					r.Delete("/integrations/lark/bindings/{id}", a.handleDeleteLarkBinding)
+					r.With(admin).Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
+					r.With(admin).Delete("/integrations/lark/bindings/{id}", a.handleDeleteLarkBinding)
 				})
 
 				// Settings
