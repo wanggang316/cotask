@@ -41,6 +41,8 @@ actor APIClient {
     private let baseURL: String
     private let session: URLSession
     private var token: String?
+    /// The id of the selected team. Team-scoped routes need it.
+    private var teamID: String?
 
     private let decoder: JSONDecoder = {
         // All timestamps are decoded as String in the models, so no date
@@ -72,6 +74,11 @@ actor APIClient {
 
     var hasToken: Bool { token != nil }
 
+    /// Sets the team that all requests send in the team header.
+    func setTeam(_ id: String?) {
+        self.teamID = id
+    }
+
     // MARK: - Request building
 
     private enum Method: String { case GET, POST, PATCH, DELETE }
@@ -93,6 +100,10 @@ actor APIClient {
         request.timeoutInterval = 30
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        // User routes ignore the header, so it is safe to send it always.
+        if let teamID {
+            request.setValue(teamID, forHTTPHeaderField: "X-Cotask-Team")
         }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -190,6 +201,10 @@ actor APIClient {
 
     func me() async throws -> User {
         try await send(.GET, "/auth/me", as: User.self)
+    }
+
+    func teams() async throws -> [Team] {
+        try await send(.GET, "/teams", as: [Team].self)
     }
 
     func users() async throws -> [User] {

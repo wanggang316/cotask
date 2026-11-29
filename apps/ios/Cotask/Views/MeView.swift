@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// Account screen: shows the signed-in user, a few workspace stats, and logout.
+/// Account screen: shows the signed-in user, the team, a few team stats, and logout.
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
+
+    @State private var showingTeams = false
 
     private var data: TaskStore { store.data }
 
@@ -14,6 +16,7 @@ struct MeView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         profileHeader
+                        teamRow
                         statsGrid
                         VStack(spacing: 0) {
                             infoRow(icon: "envelope", label: "Email", value: user.email)
@@ -25,21 +28,7 @@ struct MeView: View {
                         }
                         .panel()
 
-                        Button(role: .destructive) {
-                            _Concurrency.Task { await store.logout() }
-                        } label: {
-                            HStack {
-                                Image(systemName: "rectangle.portrait.and.arrow.right")
-                                Text("Sign out")
-                            }
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Theme.panel)
-                            .foregroundStyle(Theme.warmAccent)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-                        }
+                        SignOutButton()
                     }
                     .padding(16)
                 }
@@ -48,7 +37,38 @@ struct MeView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(Theme.surface, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .sheet(isPresented: $showingTeams) {
+                TeamSwitcherSheet()
+            }
         }
+    }
+
+    private var teamRow: some View {
+        Button {
+            showingTeams = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "person.3")
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 20)
+                Text("Team")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Text(store.currentTeam?.name ?? "—")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .panel()
     }
 
     private var profileHeader: some View {
