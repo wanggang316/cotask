@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import type { Member, TeamRole } from "@cotask/core";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
-import { invalidateTeams, useTeam } from "@/team/TeamScope";
+import { invalidateTeams, putTeam, useTeam } from "@/team/TeamScope";
 
 export interface Permissions {
   role: TeamRole | null;
@@ -60,6 +60,17 @@ export function useLeaveTeam() {
   return useMutation({ mutationFn: (teamId: string) => api.teams.leave(teamId) });
 }
 
+/**
+ * Changes the name or the slug of the team. The list of teams gets the new
+ * slug at once; the team scope then moves the pages to it.
+ */
 export function useUpdateTeam() {
-  return useTeamMutation((teamId, input: { name?: string; slug?: string }) => api.teams.update(teamId, input));
+  const { id } = useTeam();
+  return useMutation({
+    mutationFn: (input: { name?: string; slug?: string }) => api.teams.update(id, input),
+    onSuccess: (team) => {
+      putTeam(team);
+      void invalidateTeams();
+    },
+  });
 }

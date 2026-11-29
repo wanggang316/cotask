@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { LogOut, Trash2 } from "lucide-react";
 import type { Member, TeamRole } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
-import { invalidateTeams, teamPath, useTeam } from "@/team/TeamScope";
+import { invalidateTeams, useTeam } from "@/team/TeamScope";
 import {
   useLeaveTeam,
   useMembers,
@@ -30,7 +30,6 @@ function rolesFor(actor: TeamRole | null, target: Member): TeamRole[] {
 
 function TeamName() {
   const team = useTeam();
-  const navigate = useNavigate();
   const { canManageTeam } = usePermissions();
   const update = useUpdateTeam();
   const [name, setName] = useState("");
@@ -46,11 +45,7 @@ function TeamName() {
       className="grid max-w-md grid-cols-2 gap-3"
       onSubmit={(e) => {
         e.preventDefault();
-        update.mutate(
-          { name: name.trim(), slug: slug.trim() },
-          // The pages of the team are under its slug.
-          { onSuccess: (t) => navigate(teamPath(t.slug, "/settings") + "?tab=members", { replace: true }) },
-        );
+        update.mutate({ name: name.trim(), slug: slug.trim() });
       }}
     >
       <div>

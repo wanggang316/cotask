@@ -85,3 +85,28 @@ test("a member reads the settings; an owner changes the role and removes the mem
   await row.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(row).toHaveCount(0);
 });
+
+test("a new slug keeps the user in the renamed team, also with a second team", async ({ page }) => {
+  // The first team of the user is another team: a lost slug would land there.
+  const ops = await call<{ id: string; slug: string }>("POST", "/teams", { name: "Ops", slug: "ops" });
+  try {
+    await page.goto(`/t/${ops.slug}/settings?tab=members`);
+    const slug = page.getByRole("textbox").nth(1);
+    await expect(slug).toHaveValue("ops");
+    await slug.fill("ops-renamed");
+    // A slow list of teams, as on a real network: the refetch after the save
+    // must not take the page to another team.
+    await page.route("**/api/teams", async (route) => {
+      await new Promise((r) => setTimeout(r, 500));
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page).toHaveURL(/\/t\/ops-renamed\/settings\?tab=members$/);
+    // Wait past the refetch of the teams: the page stays in the renamed team.
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(/\/t\/ops-renamed\/settings\?tab=members$/);
+    await expect(page.getByRole("button", { name: "Switch team" })).toContainText("Ops");
+  } finally {
+    await call("DELETE", `/teams/${ops.id}`);
+  }
+});
