@@ -108,7 +108,7 @@ func (f *roleFixture) setTarget(role models.Role) {
 		}
 		return
 	}
-	if _, err := f.st.SetMemberRole(ctx, f.team, f.target, role); err != nil {
+	if _, err := f.st.SetMemberRole(ctx, f.team, f.target, role, nil); err != nil {
 		f.t.Fatal(err)
 	}
 }
