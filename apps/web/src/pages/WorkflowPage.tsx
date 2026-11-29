@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucide-react";
 import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
+import { usePermissions } from "@/hooks/teamQueries";
 import { agentLabel, defaultAgent } from "@/lib/agents";
 import {
   useInstallTable,
@@ -47,6 +48,9 @@ export function WorkflowPage() {
   const [editing, setEditing] = useState<Workflow | null>(null);
   const runtimes = useRuntimes();
   const repos = useProjectRepos(projectId);
+  // The settings of a project belong to the owners and the admins of the team.
+  const { canManageTeam } = usePermissions();
+  const readOnly = !canManageTeam;
 
   const project = (projects.data ?? []).find((p) => p.id === projectId);
   const enabledList = enabled.data ?? [];
@@ -124,34 +128,45 @@ export function WorkflowPage() {
                 ]}
               />
 
-              {!usesTable && (
-                <StartCard projectId={projectId} agents={agents.data ?? []} replacesLibrary={usesLibrary} />
+              {readOnly && (
+                <p
+                  role="note"
+                  className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)]/60 px-3 py-2 text-[12.5px] text-[var(--color-muted)]"
+                >
+                  You can read the workflow of this project. An owner or an admin of the team changes it.
+                </p>
               )}
 
-              {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
+              <fieldset disabled={readOnly} className="m-0 flex min-w-0 flex-col gap-7 border-0 p-0">
+                {!usesTable && !readOnly && (
+                  <StartCard projectId={projectId} agents={agents.data ?? []} replacesLibrary={usesLibrary} />
+                )}
 
-              <section className="flex flex-col gap-2">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h2 className={sectionTitle}>States</h2>
-                  <span className="text-[12.5px] text-[var(--color-muted)]">
-                    Who works on an issue in each state. A state with no handler waits for you.
-                  </span>
-                  <Link
-                    to="/skills"
-                    className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-                  >
-                    Edit skills
-                  </Link>
-                </div>
-                <StateTable
-                  projectId={projectId}
-                  states={stateList}
-                  agents={agents.data ?? []}
-                  skills={skills.data ?? []}
-                />
-              </section>
+                {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
 
-              <Repos projectId={projectId} />
+                <section className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h2 className={sectionTitle}>States</h2>
+                    <span className="text-[12.5px] text-[var(--color-muted)]">
+                      Who works on an issue in each state. A state with no handler waits for you.
+                    </span>
+                    <Link
+                      to="/skills"
+                      className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+                    >
+                      Edit skills
+                    </Link>
+                  </div>
+                  <StateTable
+                    projectId={projectId}
+                    states={stateList}
+                    agents={agents.data ?? []}
+                    skills={skills.data ?? []}
+                  />
+                </section>
+
+                <Repos projectId={projectId} />
+              </fieldset>
 
               {usesLibrary && (
                 <section className="flex flex-col gap-4">
@@ -174,15 +189,17 @@ export function WorkflowPage() {
                             A workflow starts when an issue enters its state. A state with no workflow waits
                             for you.
                           </span>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            className="ml-auto"
-                            onClick={() => setImportOpen(true)}
-                          >
-                            <Plus size={14} />
-                            New workflow
-                          </Button>
+                          {!readOnly && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="ml-auto"
+                              onClick={() => setImportOpen(true)}
+                            >
+                              <Plus size={14} />
+                              New workflow
+                            </Button>
+                          )}
                         </div>
                         <StateLane
                           projectId={projectId}
@@ -206,22 +223,26 @@ export function WorkflowPage() {
                               <span className="font-mono text-[11px] text-[var(--color-faint)]">
                                 v{selected.version}
                               </span>
-                              <button
-                                onClick={() => setEditing(selected)}
-                                className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-                              >
-                                Edit definition
-                              </button>
+                              {!readOnly && (
+                                <button
+                                  onClick={() => setEditing(selected)}
+                                  className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+                                >
+                                  Edit definition
+                                </button>
+                              )}
                             </div>
                             <StepList definition={selected.definition} />
                           </div>
-                          <BindingPanel
-                            key={selected.id}
-                            projectId={projectId}
-                            workflow={selected}
-                            binding={binding}
-                            agents={agents.data ?? []}
-                          />
+                          <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
+                            <BindingPanel
+                              key={selected.id}
+                              projectId={projectId}
+                              workflow={selected}
+                              binding={binding}
+                              agents={agents.data ?? []}
+                            />
+                          </fieldset>
                         </div>
                       )}
 

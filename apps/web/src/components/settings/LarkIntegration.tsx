@@ -9,6 +9,7 @@ import {
 } from "@/hooks/queries";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
+import { usePermissions } from "@/hooks/teamQueries";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { cn } from "@/lib/cn";
 
@@ -60,6 +61,7 @@ export function LarkIntegration() {
   const agents = useAgents();
   const createBinding = useCreateLarkBinding();
   const deleteBinding = useDeleteLarkBinding();
+  const { canManageTeam } = usePermissions();
 
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ ...EMPTY_FORM });
@@ -112,6 +114,7 @@ export function LarkIntegration() {
                   {REGION_LABELS[b.region]}
                 </span>
                 <StatusBadge status={b.status} />
+                {canManageTeam && (
                 <button
                   onClick={() => deleteBinding.mutate(b.id)}
                   className="ml-auto rounded-[var(--radius-sm)] p-1 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-danger)] focus-ring"
@@ -120,6 +123,7 @@ export function LarkIntegration() {
                 >
                   <Trash2 size={14} />
                 </button>
+                )}
               </div>
               <div className="mt-1 font-mono text-[11.5px] text-[var(--color-faint)]">
                 App ID: {b.appId}
@@ -138,7 +142,9 @@ export function LarkIntegration() {
       )}
 
       {/* Add / form */}
-      {!showForm ? (
+      {!canManageTeam ? (
+        <p className="text-[12px] text-[var(--color-muted)]">An owner or an admin of the team connects Feishu.</p>
+      ) : !showForm ? (
         <Button variant="secondary" size="sm" onClick={() => setShowForm(true)}>
           <Plus size={14} /> Connect Feishu
         </Button>

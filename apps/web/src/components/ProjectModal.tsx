@@ -4,6 +4,7 @@ import { Button } from "./ui/Button";
 import { FieldLabel, Input, Textarea } from "./ui/Field";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAgents, useCreateProject } from "@/hooks/queries";
+import { usePermissions } from "@/hooks/teamQueries";
 import { agentLabel, defaultAgent } from "@/lib/agents";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -58,6 +59,8 @@ export function ProjectModal({
   const [agentId, setAgentId] = useState("");
   const [repoRoot, setRepoRoot] = useState("");
   const [working, setWorking] = useState(false);
+  // The state table is a setting of the project: a member cannot set it up.
+  const { canManageTeam } = usePermissions();
   const chosenAgent = agentList.find((a) => a.id === agentId) ?? defaultAgent(agentList);
 
   useEffect(() => {
@@ -94,7 +97,7 @@ export function ProjectModal({
       });
       // The project exists from here on. A failure of the agent setup is
       // reported, and the Workflow page of the project can repeat it.
-      if (useAgentsHere && chosenAgent) {
+      if (canManageTeam && useAgentsHere && chosenAgent) {
         await api.projects.installTable(project.id, chosenAgent.id);
         if (repoRoot.trim()) {
           await api.projects.setRepo(project.id, {
@@ -185,7 +188,7 @@ export function ProjectModal({
             ))}
           </div>
         </div>
-        {agentList.length > 0 && (
+        {canManageTeam && agentList.length > 0 && (
           <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
             <label className="flex items-start gap-2.5 text-[13px] text-[var(--color-fg)]">
               <input
