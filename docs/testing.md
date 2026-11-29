@@ -74,6 +74,8 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
 - On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
 - The board has a column for each state and shows the status of each room.
+- A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
+- A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 

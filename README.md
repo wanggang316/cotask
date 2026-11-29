@@ -112,6 +112,9 @@ pnpm dev            # vite on :5173, talks to http://localhost:8080/api
 
 Set `VITE_API_URL` to point at a non-default backend (see `apps/web/.env.example`).
 First load shows a one-time "Set up cotask" registration screen.
+The pages of a team are under `/t/<slug>/...`; a URL without a team opens
+the same page in the last used team. The team switcher at the top of the
+navigation changes the team and creates a team.
 
 ### 3. CLI
 
@@ -121,6 +124,8 @@ go build -o bin/cotask ./cmd/cotask
 export COTASK_API=http://localhost:8080/api
 ./bin/cotask login --email you@example.com      # or: copy the connect command from the Agents page
 ./bin/cotask connect http://localhost:8080 --token ctc_...   # no password; also starts the agent daemon
+./bin/cotask team list                        # the teams of the user; * marks the selected team
+./bin/cotask team use acme                    # saved in the config; --team and COTASK_TEAM override it
 ./bin/cotask task list --project ENG --status in_progress
 ./bin/cotask task create "Fix the build" --project ENG --priority high
 ./bin/cotask task done ENG-12
@@ -130,7 +135,11 @@ export COTASK_API=http://localhost:8080/api
 ./bin/cotask room resolve ENG-12 retry        # retry | accept | skip | restart | cancel
 ```
 
-Config is stored at `~/.config/cotask/config.json`.
+Config is stored at `~/.config/cotask/config.json`. A command that reads or
+changes team data needs a team: `login` keeps the saved team or selects the
+only team of the user, else run `cotask team use <slug>`. Task identifiers
+such as `ENG-12` resolve inside the team. In an agent turn, the daemon sets
+`COTASK_TEAM` to the team of the task.
 
 ### 4. iOS
 
