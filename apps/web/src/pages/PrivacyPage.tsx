@@ -10,7 +10,7 @@ const EFFECTIVE_DATE = "November 29, 2026";
 /** The Google sign-in data that the server keeps for a user. */
 const GOOGLE_DATA = [
   { item: "Google account ID", use: "Links your Google account to your cotask account, so that you can sign in." },
-  { item: "Email address", use: "Identifies your account, and lets a team add you and find you." },
+  { item: "Email address", use: "Identifies your account, decides if you can sign up, and shows to the members of your teams." },
   { item: "Name", use: "Shows who wrote a message or moved a task to the members of your teams." },
   { item: "Profile picture", use: "Shows next to your name. cotask keeps the URL of the picture, not the image." },
 ];
