@@ -840,6 +840,8 @@ export type ProjectWorkflow = z.infer<typeof projectWorkflowSchema>;
 
 export const projectRepoSchema = z.object({
   projectId: z.string(),
+  /** The user of the machine: two users can send the same daemon id. */
+  userId: z.string(),
   daemonId: z.string(),
   root: z.string(),
   baseBranch: z

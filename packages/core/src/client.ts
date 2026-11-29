@@ -505,7 +505,7 @@ export class ApiClient {
 
     repos: (id: string): Promise<ProjectRepo[]> =>
       this.request("GET", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema)),
-    /** An empty root removes the repository of that daemon. */
+    /** Sets the path on the machine of the caller. An empty root removes it. */
     setRepo: (
       id: string,
       input: { daemonId: string; root: string; baseBranch?: string },

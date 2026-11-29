@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucide-react";
 import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
+import { useAuth } from "@/auth/AuthContext";
 import { usePermissions } from "@/hooks/teamQueries";
 import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import {
@@ -621,8 +622,10 @@ function Repos({ projectId }: { projectId: string }) {
   const runtimes = useRuntimes();
   const repos = useProjectRepos(projectId);
   const setRepo = useSetProjectRepo(projectId);
+  const { user } = useAuth();
   const list = machines(runtimes.data ?? []);
-  const byDaemon = new Map((repos.data ?? []).map((r) => [r.daemonId, r]));
+  // The machines are those of the caller; another user can send the same daemon id.
+  const byDaemon = new Map((repos.data ?? []).filter((r) => r.userId === user?.id).map((r) => [r.daemonId, r]));
 
   return (
     <section className="flex flex-col gap-2">
