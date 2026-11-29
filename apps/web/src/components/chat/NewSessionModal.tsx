@@ -7,6 +7,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 export function NewSessionModal({
   open,
@@ -18,6 +19,7 @@ export function NewSessionModal({
   const agents = useAgents();
   const createSession = useCreateSession();
   const navigate = useNavigate();
+  const path = useTeamPath();
   const [agentId, setAgentId] = useState("");
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function NewSessionModal({
         title: title.trim() || undefined,
       });
       onClose();
-      navigate(`/chat/${session.id}`);
+      navigate(path(`/chat/${session.id}`));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create session");
     }
@@ -85,7 +87,7 @@ export function NewSessionModal({
             size="sm"
             onClick={() => {
               onClose();
-              navigate("/agents");
+              navigate(path("/agents"));
             }}
           >
             View agents

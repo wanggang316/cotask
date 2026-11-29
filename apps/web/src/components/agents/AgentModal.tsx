@@ -18,6 +18,7 @@ import {
 import { useUIStore } from "@/store/useUIStore";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 type Tab = "settings" | "environment" | "activity";
 
@@ -385,6 +386,7 @@ const JOB_COLOR: Record<string, string> = {
 };
 
 function ActivityTab({ agent, onNavigate }: { agent: Agent; onNavigate: () => void }) {
+  const path = useTeamPath();
   const jobs = useAgentJobs(agent.id);
   const usage = useAgentUsage(agent.id);
   const cancel = useCancelAgentJobs(agent.id);
@@ -396,9 +398,9 @@ function ActivityTab({ agent, onNavigate }: { agent: Agent; onNavigate: () => vo
   function open(job: AgentJob) {
     if (job.taskId) {
       openRoom(job.taskId);
-      navigate("/");
+      navigate(path());
     } else if (job.chatSessionId) {
-      navigate(`/chat/${job.chatSessionId}`);
+      navigate(path(`/chat/${job.chatSessionId}`));
     } else {
       return;
     }

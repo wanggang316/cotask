@@ -8,6 +8,8 @@ import { ChatPage } from "@/pages/ChatPage";
 import { SkillsPage } from "@/pages/SkillsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { WorkflowPage } from "@/pages/WorkflowPage";
+import { CreateTeamPage } from "@/pages/CreateTeamPage";
+import { NEW_TEAM_PATH, TeamRedirect, TeamScope, useTeamPath } from "@/team/TeamScope";
 
 export function App() {
   const { user, loading } = useAuth();
@@ -27,16 +29,41 @@ export function App() {
 
   return (
     <Routes>
+      <Route path={NEW_TEAM_PATH} element={<CreateTeamPage />} />
+      <Route
+        path="/t/:teamSlug/*"
+        element={
+          <TeamScope>
+            <TeamRoutes />
+          </TeamScope>
+        }
+      />
+      {/* A URL without a team goes to the same page in a team. */}
+      <Route path="*" element={<TeamRedirect />} />
+    </Routes>
+  );
+}
+
+/** The pages of a team, under /t/<slug>. */
+function TeamRoutes() {
+  return (
+    <Routes>
       <Route element={<AppShell />}>
-        <Route path="/" element={<IssuesPage />} />
-        <Route path="/agents" element={<AgentsPage />} />
-        <Route path="/skills" element={<SkillsPage />} />
-        <Route path="/chat" element={<ChatPage />} />
-        <Route path="/chat/:sessionId" element={<ChatPage />} />
-        <Route path="/projects/:projectId/workflow" element={<WorkflowPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route index element={<IssuesPage />} />
+        <Route path="agents" element={<AgentsPage />} />
+        <Route path="skills" element={<SkillsPage />} />
+        <Route path="chat" element={<ChatPage />} />
+        <Route path="chat/:sessionId" element={<ChatPage />} />
+        <Route path="projects/:projectId/workflow" element={<WorkflowPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<TeamHome />} />
       </Route>
     </Routes>
   );
+}
+
+/** An unknown page of a team shows the issues of the team. */
+function TeamHome() {
+  const path = useTeamPath();
+  return <Navigate to={path()} replace />;
 }

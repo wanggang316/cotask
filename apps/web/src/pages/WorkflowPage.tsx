@@ -27,6 +27,7 @@ import { StateTable } from "@/components/workflow/StateTable";
 import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
 import { hasHandlers, triggersByState } from "@/lib/workflow";
+import { useTeamPath } from "@/team/TeamScope";
 
 const sectionTitle =
   "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
@@ -34,6 +35,7 @@ const selectCls =
   "h-7 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] focus-ring";
 
 export function WorkflowPage() {
+  const path = useTeamPath();
   const { projectId = "" } = useParams();
   const projects = useProjects();
   const states = useProjectStates(projectId);
@@ -78,7 +80,7 @@ export function WorkflowPage() {
             />
           )}
           <Link
-            to="/"
+            to={path()}
             className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-muted)] transition-colors hover:text-[var(--color-fg)] focus-ring"
           >
             {project?.name ?? "Project"}
@@ -137,7 +139,7 @@ export function WorkflowPage() {
                     Who works on an issue in each state. A state with no handler waits for you.
                   </span>
                   <Link
-                    to="/skills"
+                    to={path("/skills")}
                     className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
                   >
                     Edit skills
@@ -254,6 +256,7 @@ function StartCard({
   replacesLibrary: boolean;
 }) {
   const install = useInstallTable(projectId);
+  const path = useTeamPath();
   const [agentId, setAgentId] = useState("");
   const chosen = agentId || defaultAgent(agents)?.id || "";
   return (
@@ -298,7 +301,7 @@ function StartCard({
             <p className="mt-2 text-[12px] text-[var(--color-faint)]">
               The standard process needs an agent.{" "}
               <Link
-                to="/agents"
+                to={path("/agents")}
                 className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
               >
                 Add an agent
