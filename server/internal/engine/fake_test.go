@@ -28,7 +28,7 @@ type fakeStore struct {
 	events   map[string][]Event
 	agents   map[string]*Agent
 	noAgent  bool             // a job without an agent finds no agent on the machine
-	repos    map[string]*Repo // daemon id -> repo
+	repos    map[string]*Repo // user id + "/" + daemon id -> repo
 	seq      int
 	table    []workflow.Row // the state table; set by newTableHarness
 	skills   map[string]*Skill
@@ -249,8 +249,8 @@ func (s *fakeStore) Agent(_ context.Context, id string) (*Agent, error) {
 	return a, nil
 }
 
-func (s *fakeStore) Repo(_ context.Context, _, daemonID string) (*Repo, error) {
-	return s.repos[daemonID], nil
+func (s *fakeStore) Repo(_ context.Context, _, userID, daemonID string) (*Repo, error) {
+	return s.repos[userID+"/"+daemonID], nil
 }
 
 func (s *fakeStore) HasRepo(context.Context, string) (bool, error) {

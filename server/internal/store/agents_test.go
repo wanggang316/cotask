@@ -314,3 +314,56 @@ func TestAClaimWhoseEnvDoesNotOpenFailsTheJob(t *testing.T) {
 		t.Fatalf("second claim: %+v %v", job, err)
 	}
 }
+
+func TestTwoUsersOfOneDaemonIDKeepTheirOwnRepoPath(t *testing.T) {
+	f := newMachineFixture(t)
+	ctx := context.Background()
+	var project string
+	if err := f.s.db.QueryRow(`SELECT project_id FROM tasks WHERE id = ?`, f.task).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	set := func(user, root string) {
+		t.Helper()
+		if err := f.s.SetProjectRepo(ctx, models.ProjectRepo{ProjectID: project, UserID: user, DaemonID: "dmn-shared", Root: root, BaseBranch: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := func(user string) string {
+		t.Helper()
+		var root string
+		err := f.s.EngineTx(ctx, func(tx engine.Tx) error {
+			r, err := tx.Repo(ctx, project, user, "dmn-shared")
+			if r != nil {
+				root = r.Root
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	set(f.u1, "/u1/src")
+	set(f.u2, "/u2/src")
+	if got := repo(f.u1); got != "/u1/src" {
+		t.Fatalf("repo of u1 = %q", got)
+	}
+	if got := repo(f.u2); got != "/u2/src" {
+		t.Fatalf("repo of u2 = %q", got)
+	}
+	if got := repo(f.u3); got != "" {
+		t.Fatalf("repo of u3 = %q, want none", got)
+	}
+	list, err := f.s.ListProjectRepos(ctx, project)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("repos: %+v %v", list, err)
+	}
+	// The removal of the path of u2 keeps the path of u1.
+	set(f.u2, "")
+	if got := repo(f.u1); got != "/u1/src" {
+		t.Fatalf("repo of u1 after the removal of u2 = %q", got)
+	}
+	if got := repo(f.u2); got != "" {
+		t.Fatalf("repo of u2 after its removal = %q", got)
+	}
+}

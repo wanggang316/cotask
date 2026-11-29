@@ -383,7 +383,7 @@ func (a *API) handleSetProjectRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID := chi.URLParam(r, "id")
 	if err := a.store.SetProjectRepo(r.Context(), models.ProjectRepo{
-		ProjectID: projectID, DaemonID: req.DaemonID, Root: req.Root, BaseBranch: req.BaseBranch,
+		ProjectID: projectID, UserID: userIDFrom(r.Context()), DaemonID: req.DaemonID, Root: req.Root, BaseBranch: req.BaseBranch,
 	}); err != nil {
 		writeRuleErr(w, err)
 		return

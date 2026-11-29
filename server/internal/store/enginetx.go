@@ -394,10 +394,14 @@ func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, er
 	return &a, err
 }
 
-func (e *engineTx) Repo(ctx context.Context, projectID, daemonID string) (*engine.Repo, error) {
+func (e *engineTx) Repo(ctx context.Context, projectID, userID, daemonID string) (*engine.Repo, error) {
 	var r engine.Repo
+	// A task context from before the user was kept has no user: it takes a
+	// path of the daemon id, as before the key had the user.
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT root, base_branch FROM project_repos WHERE project_id = ? AND daemon_id = ?`, projectID, daemonID).
+		`SELECT root, base_branch FROM project_repos
+		  WHERE project_id = ? AND daemon_id = ? AND (user_id = ? OR ? = '')
+		  ORDER BY user_id LIMIT 1`, projectID, daemonID, userID, userID).
 		Scan(&r.Root, &r.Base)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
