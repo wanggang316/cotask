@@ -144,6 +144,10 @@ func (a *API) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if req.Visibility != nil && !canShareAgent(r.Context(), agentFrom(r.Context())) {
+		writeErr(w, http.StatusForbidden, "only the owner of the agent can change who may bind it")
+		return
+	}
 	ag, err := a.store.UpdateAgent(r.Context(), teamIDFrom(r.Context()), agentFrom(r.Context()).ID, req.input())
 	if err != nil {
 		writeStoreErr(w, err)

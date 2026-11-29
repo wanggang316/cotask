@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/store"
 )
 
 func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +52,14 @@ func (a *API) handleDaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleDaemonClaim(w http.ResponseWriter, r *http.Request) {
 	task, err := a.store.ClaimTask(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	var failed *store.JobFailedError
+	if errors.As(err, &failed) {
+		// The job could not run and is failed; its run tells why.
+		slog.Warn("claim", "err", err)
+		a.reconcile(r, failed.RoomTaskID)
+		writeJSON(w, http.StatusOK, models.ClaimResponse{})
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -79,6 +79,14 @@ func canManageAgent(ctx context.Context, ag *models.Agent) bool {
 	return ag.OwnerID == userIDFrom(ctx) || canManageTeam(ctx)
 }
 
+// canShareAgent: set the visibility of an agent. Only its owner can: the
+// visibility is the consent of the owner that the team runs its work on the
+// owner's machine, so an owner or an admin of the team, who can edit the
+// agent, cannot share it in the name of its owner.
+func canShareAgent(ctx context.Context, ag *models.Agent) bool {
+	return ag.OwnerID == userIDFrom(ctx)
+}
+
 // canBindAgent: make the agent the handler of a state, a role of a workflow
 // or the owner of a project. Its owner can; when its visibility is "team",
 // an owner or an admin of the team can too. A task then runs only on the

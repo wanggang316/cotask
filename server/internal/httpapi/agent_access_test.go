@@ -262,3 +262,39 @@ func TestAnAdminCannotMoveAnAgentToItsOwnMachine(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyTheOwnerOfAnAgentSharesIt: the visibility is the consent of the
+// owner. An owner or an admin of the team, who may edit the agent, cannot
+// share a private agent of another user and then bind it.
+func TestOnlyTheOwnerOfAnAgentSharesIt(t *testing.T) {
+	f := newAccessFixture(t)
+	private := f.agents[models.RoleMember][models.AgentPrivate]
+	for _, caller := range []models.Role{models.RoleOwner, models.RoleAdmin} {
+		for _, vis := range []string{models.AgentTeam, models.AgentPrivate} {
+			if code := f.as[caller].status(http.MethodPatch, "/agents/"+private, map[string]string{"visibility": vis}); code != http.StatusForbidden {
+				t.Errorf("%s sets the visibility of a member's agent to %s: %d, want 403", caller, vis, code)
+			}
+		}
+		if got := bindings[1].bind(f, f.as[caller], private); got != http.StatusForbidden {
+			t.Errorf("%s binds the member's private agent: %d, want 403", caller, got)
+		}
+		// The other fields stay editable for an owner or an admin.
+		if code := f.as[caller].status(http.MethodPatch, "/agents/"+private, map[string]string{"description": "by " + string(caller)}); code != http.StatusOK {
+			t.Errorf("%s edits the description of a member's agent: %d, want 200", caller, code)
+		}
+	}
+	_, data := f.as[models.RoleOwner].do(http.MethodGet, "/agents/"+private, nil)
+	var ag struct{ Visibility string }
+	f.as[models.RoleOwner].mustJSON(data, &ag)
+	if ag.Visibility != models.AgentPrivate {
+		t.Fatalf("the visibility after the refused changes: %q", ag.Visibility)
+	}
+
+	// The owner of the agent shares it; then an admin binds it.
+	if code := f.as[models.RoleMember].status(http.MethodPatch, "/agents/"+private, map[string]string{"visibility": models.AgentTeam}); code != http.StatusOK {
+		t.Fatalf("the owner shares its agent: %d", code)
+	}
+	if got := bindings[1].bind(f, f.as[models.RoleAdmin], private); got != http.StatusOK {
+		t.Fatalf("the admin binds the shared agent: %d, want 200", got)
+	}
+}

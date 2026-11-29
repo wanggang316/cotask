@@ -281,3 +281,36 @@ func TestSealAgentEnvsEncryptsPlainValuesOnce(t *testing.T) {
 		t.Fatal("an encrypted env reads without the key")
 	}
 }
+
+// A job whose agent environment does not open fails with the reason; it
+// does not stay dispatched and hold the agent.
+func TestAClaimWhoseEnvDoesNotOpenFailsTheJob(t *testing.T) {
+	f := newMachineFixture(t)
+	ctx := context.Background()
+	box, _ := secrets.New(testSecretsKey)
+	f.s.UseSecrets(box)
+	if err := f.s.SetAgentEnv(ctx, f.team, f.agent1InTeam, map[string]string{"API_TOKEN": "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.enqueue(t, engine.JobSpec{Kind: engine.JobTurn, TaskID: f.task, DaemonID: "dmn-shared", AgentID: f.agent1InTeam}); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := secrets.New("ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=")
+	f.s.UseSecrets(other)
+
+	job, err := f.s.ClaimTask(ctx, f.u1, f.rt1)
+	var failed *JobFailedError
+	if job != nil || !errors.As(err, &failed) || failed.RoomTaskID != f.task {
+		t.Fatalf("claim: %+v %v; want a failed job of the task", job, err)
+	}
+	var status, reason string
+	if err := f.s.db.QueryRow(`SELECT status, failure_reason FROM agent_tasks WHERE room_task_id = ?`, f.task).Scan(&status, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || !strings.Contains(reason, "environment") {
+		t.Fatalf("job: %s %q", status, reason)
+	}
+	if job, err := f.s.ClaimTask(ctx, f.u1, f.rt1); job != nil || err != nil {
+		t.Fatalf("second claim: %+v %v", job, err)
+	}
+}
