@@ -179,7 +179,7 @@ The process on a machine that registers runtimes, claims jobs and executes them.
 _Avoid_: runner, agent
 
 **Machine**:
-A computer of the person where a daemon runs. The server knows it by the id of its daemon.
+A computer of one user where a daemon runs. The machine, its runtimes and its machine token belong to that user, not to a team: one machine works for all the teams of its user. The server knows it by the id of its daemon.
 _Avoid_: device, host, node
 
 **Connect Command**:
@@ -190,5 +190,5 @@ The token in a connect command. It works one time and for a short time. The serv
 _Avoid_: invite, access token
 
 **Machine Token**:
-The credential of one machine, which its CLI and its daemon send. It does not expire; the person revokes it when they disconnect the machine.
+The credential of one machine, which its CLI and its daemon send. It does not expire; the user revokes it when they disconnect the machine.
 _Avoid_: access token, API key
