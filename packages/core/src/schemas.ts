@@ -39,18 +39,18 @@ export const userSchema = z.object({
 });
 export type User = z.infer<typeof userSchema>;
 
-/** The role of a member in a team. See docs/adrs/0014-roles-of-a-team.md. */
-export const roleSchema = z.enum(["owner", "admin", "member"]);
-export type Role = z.infer<typeof roleSchema>;
+export const teamRoleSchema = z.enum(["owner", "admin", "member"]);
+export type TeamRole = z.infer<typeof teamRoleSchema>;
 
+/** The tenant: projects, tasks, labels, skills and integrations belong to a team. */
 export const teamSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
-  /** The role of the caller in the team. */
-  role: roleSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** The role of the caller, in the list of the caller's teams. */
+  role: teamRoleSchema.optional(),
 });
 export type Team = z.infer<typeof teamSchema>;
 
@@ -59,7 +59,7 @@ export const memberSchema = z.object({
   userId: z.string(),
   email: z.string(),
   name: z.string(),
-  role: roleSchema,
+  role: teamRoleSchema,
   createdAt: z.string(),
 });
 export type Member = z.infer<typeof memberSchema>;

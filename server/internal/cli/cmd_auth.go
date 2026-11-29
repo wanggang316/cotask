@@ -74,6 +74,8 @@ func newLoginCmd(st *appState) *cobra.Command {
 			}
 			st.cfg.Token = res.Token
 			st.cfg.APIURL = st.client.BaseURL
+			st.client.Token = res.Token
+			team := loginTeam(cmd, st)
 			if err := st.cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
@@ -82,6 +84,9 @@ func newLoginCmd(st *appState) *cobra.Command {
 				name = res.User.Name
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Logged in as %s\n", name)
+			if team != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "Using team %s\n", team)
+			}
 			return nil
 		},
 	}
@@ -164,4 +169,25 @@ func newWhoamiCmd(st *appState) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// loginTeam keeps the saved team when the user is still a member of it, and
+// else selects the only team of the user. It returns the slug of the team,
+// or "" when the user must run `cotask team use`.
+func loginTeam(cmd *cobra.Command, st *appState) string {
+	teams, err := st.client.ListTeams(cmd.Context())
+	if err != nil {
+		return ""
+	}
+	for _, t := range teams {
+		if st.cfg.Team == t.Slug || st.cfg.Team == t.ID {
+			st.cfg.Team = t.Slug
+			return t.Slug
+		}
+	}
+	st.cfg.Team = ""
+	if len(teams) == 1 {
+		st.cfg.Team = teams[0].Slug
+	}
+	return st.cfg.Team
 }

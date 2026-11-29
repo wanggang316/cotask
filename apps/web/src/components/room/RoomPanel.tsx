@@ -27,6 +27,7 @@ import { RoomPullRequests } from "./RoomPullRequests";
 import { RoomTimeline } from "./RoomTimeline";
 import { TurnDetail } from "./TurnDetail";
 import { OWNER_ROLE, roleColor } from "./roles";
+import { useTeamPath } from "@/team/TeamScope";
 
 /**
  * The room of one task, in a panel on the right of the issues view. It shows
@@ -409,12 +410,13 @@ function RoomComposer({
 }
 
 function NoWorkflow({ projectId }: { projectId: string | null }) {
+  const path = useTeamPath();
   return (
     <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
       This project has no workflow, so no agent works in this room.{" "}
       {projectId && (
         <Link
-          to={`/projects/${projectId}/workflow`}
+          to={path(`/projects/${projectId}/workflow`)}
           className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
         >
           Set up the workflow

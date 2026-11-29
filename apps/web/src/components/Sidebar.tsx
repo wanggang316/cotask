@@ -25,6 +25,8 @@ import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { Logo } from "./Logo";
 import { ResizeHandle } from "./ui/ResizeHandle";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
+import { TeamSwitcher } from "./TeamSwitcher";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -114,6 +116,7 @@ export function Sidebar() {
   const { resolved, toggle: toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
+  const path = useTeamPath();
 
   const navOpen = useUIStore((s) => s.navOpen);
   const closeNav = useUIStore((s) => s.closeNav);
@@ -124,7 +127,7 @@ export function Sidebar() {
     closeNav();
   }, [location.pathname, location.search, closeNav]);
 
-  const onIssues = location.pathname === "/";
+  const onIssues = location.pathname === path();
   const activeProjects = (projects.data ?? []).filter(
     (p) => p.status === "active",
   );
@@ -132,7 +135,7 @@ export function Sidebar() {
   function goScope(next: Scope) {
     setScope(next);
     closeNav();
-    if (!onIssues) navigate("/");
+    if (!onIssues) navigate(path());
   }
 
   return (
@@ -162,6 +165,8 @@ export function Sidebar() {
         <Logo size={22} glow />
       </div>
 
+      <TeamSwitcher />
+
       <div className="relative flex-1 overflow-y-auto px-2.5 pb-2">
         <nav className="space-y-0.5">
           <NavItem
@@ -184,10 +189,10 @@ export function Sidebar() {
             Workspace
           </div>
           <nav className="mt-0.5 space-y-0.5">
-            <RouteNavItem to="/agents" icon={<Bot size={15} />} label="Agents" />
-            <RouteNavItem to="/skills" icon={<BookOpen size={15} />} label="Skills" />
+            <RouteNavItem to={path("/agents")} icon={<Bot size={15} />} label="Agents" />
+            <RouteNavItem to={path("/skills")} icon={<BookOpen size={15} />} label="Skills" />
             <RouteNavItem
-              to="/chat"
+              to={path("/chat")}
               icon={<MessageSquare size={15} />}
               label="Chat"
             />
@@ -302,7 +307,7 @@ export function Sidebar() {
                 role="menuitem"
                 onClick={() => {
                   close();
-                  navigate("/settings");
+                  navigate(path("/settings"));
                 }}
               >
                 <span className="flex items-center gap-2">

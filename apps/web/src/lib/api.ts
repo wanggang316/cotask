@@ -1,5 +1,6 @@
 import { ApiClient } from "@cotask/core";
 import { clearToken, getToken } from "./token";
+import { getCurrentTeam } from "./team";
 
 const baseUrl = import.meta.env.VITE_API_URL ?? "http://localhost:8080/api";
 
@@ -23,6 +24,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 export const api = new ApiClient({
   baseUrl,
   getToken,
+  getTeam: getCurrentTeam,
   onUnauthorized: () => {
     clearToken();
     unauthorizedHandler?.();

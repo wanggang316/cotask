@@ -20,6 +20,9 @@ const WEBHOOK_SECRET = "web-e2e-webhook";
 export interface World {
   dir: string;
   token: string;
+  /** The team that the registration made, and the team of the setup calls. */
+  teamId: string;
+  teamSlug: string;
   projectId: string;
   agentId: string;
   agentName: string;
@@ -33,10 +36,14 @@ export function readWorld(): World {
   return JSON.parse(readFileSync(STATE_FILE, "utf8")) as World;
 }
 
-async function api<T>(token: string, method: string, path: string, body?: unknown): Promise<T> {
+async function api<T>(token: string, method: string, path: string, body?: unknown, team = ""): Promise<T> {
   const res = await fetch(API_URL + path, {
     method,
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(team ? { "X-Cotask-Team": team } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -44,9 +51,10 @@ async function api<T>(token: string, method: string, path: string, body?: unknow
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/** An API call as the person, for the setup of a test. */
-export function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  return api<T>(readWorld().token, method, path, body);
+/** An API call as the person in a team (the first team by default), for the setup of a test. */
+export function call<T>(method: string, path: string, body?: unknown, team?: string): Promise<T> {
+  const world = readWorld();
+  return api<T>(world.token, method, path, body, team ?? world.teamId);
 }
 
 async function until(what: string, ok: () => Promise<boolean>, ms = 20_000): Promise<void> {
@@ -130,29 +138,37 @@ export async function startWorld(): Promise<World> {
     ...identity,
   });
 
+  const teams = await api<{ id: string; slug: string }[]>(auth.token, "GET", "/teams");
+  const team = teams[0];
+
   let agents: { id: string; name: string; daemonId: string }[] = [];
   await until("the daemon registers its agent", async () => {
     agents = await api(auth.token, "GET", "/agents");
     return agents.length === 1;
   });
 
-  const project = await api<{ id: string }>(auth.token, "POST", "/projects", { name: "Engineering", key: "ENG" });
-  await api(auth.token, "POST", `/projects/${project.id}/repos`, {
-    daemonId: agents[0].daemonId,
-    root: repo,
-    baseBranch: "main",
-  });
+  const project = await api<{ id: string }>(auth.token, "POST", "/projects", { name: "Engineering", key: "ENG" }, team.id);
+  await api(
+    auth.token,
+    "POST",
+    `/projects/${project.id}/repos`,
+    { daemonId: agents[0].daemonId, root: repo, baseBranch: "main" },
+    team.id,
+  );
   // The standard state table: the agent handles every agent line and is the owner.
   const states = await api<{ id: string; name: string }[]>(
     auth.token,
     "POST",
     `/projects/${project.id}/table/install`,
     { agentId: agents[0].id },
+    team.id,
   );
 
   const world: World = {
     dir,
     token: auth.token,
+    teamId: team.id,
+    teamSlug: team.slug,
     projectId: project.id,
     agentId: agents[0].id,
     agentName: agents[0].name,

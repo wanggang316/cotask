@@ -22,12 +22,11 @@ async function shot(page: Page, name: string): Promise<void> {
  */
 async function addMember(): Promise<string> {
   const world = readWorld();
-  const teams = await call<{ id: string }[]>("GET", "/teams");
   const sql = `
     INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
       SELECT 'mia', '${MEMBER}', 'Mia', password_hash, created_at, updated_at FROM users WHERE email = 'e2e@example.com';
     INSERT INTO members (team_id, user_id, role, created_at)
-      VALUES ('${teams[0].id}', 'mia', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
+      VALUES ('${world.teamId}', 'mia', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
   execFileSync("sqlite3", [join(world.dir, "cotask.db"), sql]);
   const res = await fetch(API_URL + "/auth/login", {
     method: "POST",
@@ -51,7 +50,8 @@ test("a member reads the settings; an owner changes the role and removes the mem
   await expect(mia.getByLabel("Handler of In Review")).toBeDisabled();
   await shot(mia, "member-workflow.png");
 
-  await mia.goto("/settings?tab=members");
+  const members = `/t/${readWorld().teamSlug}/settings?tab=members`;
+  await mia.goto(members);
   const owner = mia.getByTestId("member-e2e@example.com");
   await expect(owner).toContainText("Owner");
   await expect(mia.getByLabel(/Role of/)).toHaveCount(0);
@@ -62,16 +62,15 @@ test("a member reads the settings; an owner changes the role and removes the mem
   await context.close();
 
   // As the owner: make the member an admin, then remove the member.
-  await page.goto("/settings?tab=members");
+  await page.goto(members);
   const row = page.getByTestId(`member-${MEMBER}`);
   await expect(row).toContainText("Mia");
   await expect(page.getByLabel("Role of e2e@example.com")).toHaveValue("owner");
   await page.getByLabel(`Role of ${MEMBER}`).selectOption("admin");
   await expect
     .poll(async () => {
-      const teams = await call<{ id: string }[]>("GET", "/teams");
-      const members = await call<{ email: string; role: string }[]>("GET", `/teams/${teams[0].id}/members`);
-      return members.find((m) => m.email === MEMBER)?.role;
+      const list = await call<{ email: string; role: string }[]>("GET", `/teams/${readWorld().teamId}/members`);
+      return list.find((m) => m.email === MEMBER)?.role;
     })
     .toBe("admin");
   await shot(page, "owner-members.png");

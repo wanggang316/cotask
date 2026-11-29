@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { LogOut, Trash2 } from "lucide-react";
-import type { Member, Role } from "@cotask/core";
+import type { Member, TeamRole } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
+import { invalidateTeams, teamPath, useTeam } from "@/team/TeamScope";
 import {
-  useCurrentTeam,
   useLeaveTeam,
   useMembers,
   usePermissions,
@@ -18,26 +19,26 @@ import { FieldLabel, Input } from "@/components/ui/Field";
 const selectClass =
   "h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-fg)] outline-none transition-[border-color] focus:border-[var(--color-accent)] disabled:opacity-60";
 
-const ROLE_LABELS: Record<Role, string> = { owner: "Owner", admin: "Admin", member: "Member" };
+const ROLE_LABELS: Record<TeamRole, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 
 /** The roles that the user can give to the member; empty when none. */
-function rolesFor(actor: Role | null, target: Member): Role[] {
+function rolesFor(actor: TeamRole | null, target: Member): TeamRole[] {
   if (actor === "owner") return ["owner", "admin", "member"];
   if (actor === "admin" && target.role !== "owner") return ["admin", "member"];
   return [];
 }
 
 function TeamName() {
-  const team = useCurrentTeam();
+  const team = useTeam();
+  const navigate = useNavigate();
   const { canManageTeam } = usePermissions();
-  const update = useUpdateTeam(team?.id ?? "");
+  const update = useUpdateTeam();
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   useEffect(() => {
-    setName(team?.name ?? "");
-    setSlug(team?.slug ?? "");
-  }, [team?.name, team?.slug]);
-  if (!team) return null;
+    setName(team.name);
+    setSlug(team.slug);
+  }, [team.name, team.slug]);
   const dirty = name.trim() !== team.name || slug.trim() !== team.slug;
 
   return (
@@ -45,7 +46,11 @@ function TeamName() {
       className="grid max-w-md grid-cols-2 gap-3"
       onSubmit={(e) => {
         e.preventDefault();
-        update.mutate({ name: name.trim(), slug: slug.trim() });
+        update.mutate(
+          { name: name.trim(), slug: slug.trim() },
+          // The pages of the team are under its slug.
+          { onSuccess: (t) => navigate(teamPath(t.slug, "/settings") + "?tab=members", { replace: true }) },
+        );
       }}
     >
       <div>
@@ -73,9 +78,8 @@ function TeamName() {
 function MemberRow({ member }: { member: Member }) {
   const { user } = useAuth();
   const { role } = usePermissions();
-  const team = useCurrentTeam();
-  const setRole = useSetMemberRole(team?.id ?? "");
-  const remove = useRemoveMember(team?.id ?? "");
+  const setRole = useSetMemberRole();
+  const remove = useRemoveMember();
   const [confirming, setConfirming] = useState(false);
   const isMe = member.userId === user?.id;
   const options = rolesFor(role, member);
@@ -100,7 +104,7 @@ function MemberRow({ member }: { member: Member }) {
             className={selectClass}
             value={member.role}
             disabled={setRole.isPending}
-            onChange={(e) => setRole.mutate({ userId: member.userId, role: e.target.value as Role })}
+            onChange={(e) => setRole.mutate({ userId: member.userId, role: e.target.value as TeamRole })}
           >
             {options.map((r) => (
               <option key={r} value={r}>
@@ -143,10 +147,10 @@ function MemberRow({ member }: { member: Member }) {
 }
 
 function LeaveTeam() {
-  const team = useCurrentTeam();
-  const leave = useLeaveTeam(team?.id ?? "");
+  const team = useTeam();
+  const navigate = useNavigate();
+  const leave = useLeaveTeam();
   const [confirming, setConfirming] = useState(false);
-  if (!team) return null;
 
   return (
     <div className="max-w-xl rounded-[var(--radius-xl)] border border-[var(--color-border)] p-4">
@@ -167,7 +171,15 @@ function LeaveTeam() {
               variant="danger"
               size="sm"
               disabled={leave.isPending}
-              onClick={() => leave.mutate(undefined, { onSuccess: () => window.location.assign("/") })}
+              onClick={() =>
+                leave.mutate(team.id, {
+                  // "/" goes to another team of the user, or to the page that creates one.
+                  onSuccess: async () => {
+                    await invalidateTeams();
+                    navigate("/", { replace: true });
+                  },
+                })
+              }
             >
               Leave
             </Button>
@@ -185,8 +197,7 @@ function LeaveTeam() {
 
 /** Settings → Members: the team, its members with their roles, and leaving. */
 export function TeamMembers() {
-  const team = useCurrentTeam();
-  const members = useMembers(team?.id);
+  const members = useMembers();
 
   return (
     <div className="space-y-6">

@@ -1,28 +1,11 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { Member, Role, Team } from "@cotask/core";
+import type { Member, TeamRole } from "@cotask/core";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
-
-export const teamKeys = {
-  teams: ["teams"] as const,
-  members: (teamId: string) => ["teams", teamId, "members"] as const,
-};
-
-export function useTeams(): UseQueryResult<Team[]> {
-  return useQuery({ queryKey: teamKeys.teams, queryFn: () => api.teams.list() });
-}
-
-/**
- * The team of the requests. The web app does not select a team yet, so the
- * server uses the only team of the user (ADR 0013); COT-10 adds the choice.
- */
-export function useCurrentTeam(): Team | null {
-  const teams = useTeams();
-  return teams.data?.[0] ?? null;
-}
+import { invalidateTeams, useTeam } from "@/team/TeamScope";
 
 export interface Permissions {
-  role: Role | null;
+  role: TeamRole | null;
   isOwner: boolean;
   /** Members, the team, its integrations and the settings of its projects. */
   canManageTeam: boolean;
@@ -30,10 +13,10 @@ export interface Permissions {
   canManageCreated: (createdBy: string | null | undefined) => boolean;
 }
 
-/** What the user can do in the current team. See ADR 0014. */
+/** What the user can do in the team of the page. See ADR 0014. */
 export function usePermissions(): Permissions {
   const { user } = useAuth();
-  const role = useCurrentTeam()?.role ?? null;
+  const role = useTeam().role ?? null;
   const canManageTeam = role === "owner" || role === "admin";
   return {
     role,
@@ -43,36 +26,40 @@ export function usePermissions(): Permissions {
   };
 }
 
-export function useMembers(teamId: string | undefined): UseQueryResult<Member[]> {
-  return useQuery({
-    queryKey: teamKeys.members(teamId ?? ""),
-    queryFn: () => api.teams.members(teamId!),
-    enabled: !!teamId,
-  });
+const membersKey = (teamId: string) => ["members", teamId] as const;
+
+export function useMembers(): UseQueryResult<Member[]> {
+  const { id } = useTeam();
+  return useQuery({ queryKey: membersKey(id), queryFn: () => api.teams.members(id) });
 }
 
-function useTeamMutation<T>(fn: (input: T) => Promise<unknown>) {
+/** A change of the team or its members. The list of teams holds the role of the user. */
+function useTeamMutation<T, R>(fn: (teamId: string, input: T) => Promise<R>) {
   const qc = useQueryClient();
+  const { id } = useTeam();
   return useMutation({
-    mutationFn: fn,
-    onSuccess: () => qc.invalidateQueries({ queryKey: teamKeys.teams }),
+    mutationFn: (input: T) => fn(id, input),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: membersKey(id) });
+      void invalidateTeams();
+    },
   });
 }
 
-export function useSetMemberRole(teamId: string) {
-  return useTeamMutation(({ userId, role }: { userId: string; role: Role }) =>
+export function useSetMemberRole() {
+  return useTeamMutation((teamId, { userId, role }: { userId: string; role: TeamRole }) =>
     api.teams.setRole(teamId, userId, role),
   );
 }
 
-export function useRemoveMember(teamId: string) {
-  return useTeamMutation((userId: string) => api.teams.removeMember(teamId, userId));
+export function useRemoveMember() {
+  return useTeamMutation((teamId, userId: string) => api.teams.removeMember(teamId, userId));
 }
 
-export function useLeaveTeam(teamId: string) {
-  return useTeamMutation(() => api.teams.leave(teamId));
+export function useLeaveTeam() {
+  return useMutation({ mutationFn: (teamId: string) => api.teams.leave(teamId) });
 }
 
-export function useUpdateTeam(teamId: string) {
-  return useTeamMutation((input: { name?: string; slug?: string }) => api.teams.update(teamId, input));
+export function useUpdateTeam() {
+  return useTeamMutation((teamId, input: { name?: string; slug?: string }) => api.teams.update(teamId, input));
 }

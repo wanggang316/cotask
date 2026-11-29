@@ -23,6 +23,7 @@ import { GitHubIntegration } from "@/components/settings/GitHubIntegration";
 import { LarkIntegration } from "@/components/settings/LarkIntegration";
 import { TeamMembers } from "@/components/settings/TeamMembers";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 type TabId =
   | "profile"
@@ -315,6 +316,7 @@ function NotificationsSection() {
 }
 
 function AgentsSection() {
+  const path = useTeamPath();
   return (
     <Section
       title="Agents"
@@ -327,7 +329,7 @@ function AgentsSection() {
             agents on the Agents page.
           </p>
           <div className="mt-3">
-            <Link to="/agents">
+            <Link to={path("/agents")}>
               <Button variant="secondary" size="sm">
                 <Bot size={14} /> Open Agents
               </Button>

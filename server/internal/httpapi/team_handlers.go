@@ -55,29 +55,9 @@ func (a *API) requestTeam(r *http.Request, userID string) (*models.Team, error) 
 		ref = strings.TrimSpace(r.URL.Query().Get("team"))
 	}
 	if ref == "" {
-		team, err := a.fallbackTeam(r, userID)
-		if err != nil {
-			return nil, err
-		}
-		ref = team
+		return nil, errNoTeam
 	}
 	return a.store.MemberTeam(ctx, userID, ref)
-}
-
-// fallbackTeam is the team of a request that names no team: the only team
-// of the user. A user of zero or several teams must name one.
-//
-// It is temporary: the web app, iOS and the CLI do not send the team yet.
-// COT-10 (S2) makes the clients send it and removes this fallback.
-func (a *API) fallbackTeam(r *http.Request, userID string) (string, error) {
-	team, err := a.store.OnlyTeam(r.Context(), userID)
-	if err != nil {
-		return "", err
-	}
-	if team == "" {
-		return "", errNoTeam
-	}
-	return team, nil
 }
 
 // writeTeamErr maps the error of requestTeam.
