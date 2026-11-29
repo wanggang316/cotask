@@ -70,8 +70,8 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - The room lists the sub-tasks that the owner created.
 - A running turn is stopped and tried again.
 - A file is added in the composer, shows in the timeline and in Files, and is deleted.
-- A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
-- The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
+- A pull request is linked by its URL; a signed webhook of an installation of the team makes it live with a failed check, and the card shows it.
+- The Settings page shows the accounts where the GitHub App is installed. The setup URL gives an installation to the team only when a fake GitHub (`e2e/fake-github.mjs`) confirms that the person can access it; otherwise the page says why.
 - On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
 - The board has a column for each state and shows the status of each room.
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
