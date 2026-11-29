@@ -24,6 +24,9 @@ interface AuthContextValue {
   googleClientId: string | null;
   /** Signs in or signs up with a Google ID token, as register for a joinCode. */
   loginWithGoogle: (idToken: string, joinCode?: string) => Promise<void>;
+  /** True after a Google sign-in that removed the password of the account. */
+  passwordRemoved: boolean;
+  dismissPasswordRemoved: () => void;
   logout: () => void;
 }
 
@@ -34,11 +37,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [signup, setSignup] = useState<SignupMode | null>(null);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [passwordRemoved, setPasswordRemoved] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const logout = useCallback(() => {
     clearToken();
     setUser(null);
+    setPasswordRemoved(false);
   }, []);
 
   // Wire the global 401 handler to clear local user state.
@@ -108,11 +113,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(res.token);
     setUser(res.user);
     setInitialized(true);
+    setPasswordRemoved(!!res.passwordRemoved);
   }, []);
 
+  const dismissPasswordRemoved = useCallback(() => setPasswordRemoved(false), []);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ user, initialized, signup, loading, login, register, googleClientId, loginWithGoogle, logout }),
-    [user, initialized, signup, loading, login, register, googleClientId, loginWithGoogle, logout],
+    () => ({
+      user,
+      initialized,
+      signup,
+      loading,
+      login,
+      register,
+      googleClientId,
+      loginWithGoogle,
+      passwordRemoved,
+      dismissPasswordRemoved,
+      logout,
+    }),
+    [
+      user,
+      initialized,
+      signup,
+      loading,
+      login,
+      register,
+      googleClientId,
+      loginWithGoogle,
+      passwordRemoved,
+      dismissPasswordRemoved,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

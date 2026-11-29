@@ -301,6 +301,11 @@ export type Task = z.infer<typeof taskSchema>;
 export const authResponseSchema = z.object({
   token: z.string(),
   user: userSchema,
+  /**
+   * True when this Google sign-in removed the password of an account that
+   * never signed in with Google: the account signs in with Google from now on.
+   */
+  passwordRemoved: z.boolean().optional(),
 });
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 

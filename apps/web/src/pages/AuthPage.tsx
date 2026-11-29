@@ -80,6 +80,7 @@ export function AuthForm({ joinCode, onAuthenticated }: { joinCode?: string; onA
   }
 
   async function handleGoogle(idToken: string) {
+    if (submitting) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -98,7 +99,12 @@ export function AuthForm({ joinCode, onAuthenticated }: { joinCode?: string; onA
     >
       {googleClientId && (
         <>
-          <GoogleButton clientId={googleClientId} onCredential={handleGoogle} onError={setError} />
+          <GoogleButton
+            clientId={googleClientId}
+            disabled={submitting}
+            onCredential={handleGoogle}
+            onError={setError}
+          />
           <div className="flex items-center gap-3 text-[11.5px] uppercase tracking-wide text-[var(--color-faint)]">
             <span className="h-px flex-1 bg-[var(--color-border)]" />
             or

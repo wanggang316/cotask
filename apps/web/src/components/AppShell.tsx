@@ -5,6 +5,7 @@ import { ModalsHost } from "./ModalsHost";
 import { Logo } from "./Logo";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { useUIStore } from "@/store/useUIStore";
+import { PasswordRemovedNotice } from "@/auth/PasswordRemovedNotice";
 
 export function AppShell() {
   useShortcuts();
@@ -37,6 +38,7 @@ export function AppShell() {
         <Outlet />
       </main>
       <ModalsHost />
+      <PasswordRemovedNotice />
     </div>
   );
 }
