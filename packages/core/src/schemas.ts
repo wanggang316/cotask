@@ -34,6 +34,8 @@ export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
   name: z.string(),
+  /** The picture of the Google account of the user. */
+  avatarUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -311,6 +313,13 @@ export const authStatusSchema = z.object({
   signup: signupModeSchema.optional(),
 });
 export type AuthStatus = z.infer<typeof authStatusSchema>;
+
+/** The Google sign-in of the server; the server has none when it is off. */
+export const googleConfigSchema = z.object({
+  /** The OAuth client ID of the web app. */
+  clientId: z.string(),
+});
+export type GoogleConfig = z.infer<typeof googleConfigSchema>;
 
 export const healthSchema = z.object({
   status: z.string(),
