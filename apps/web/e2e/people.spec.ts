@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createTask, engineering, openBoard, openRoom, room, say } from "./helpers";
-import { addMember, callAs } from "./world";
+import { addMember, callAs, readWorld } from "./world";
 
 test("the room names a second member of the team; You is only the current user", async ({ page }, testInfo) => {
   const title = "Two people in the room";
@@ -27,6 +27,8 @@ test("the room names a second member of the team; You is only the current user",
   await page.screenshot({ path: testInfo.outputPath("people-in-the-room.png"), animations: "disabled" });
 
   // The pickers of an assignee list the users of the team: its members.
-  const users = await callAs<{ name: string }[]>(ann, "GET", "/users");
-  expect(users.map((u) => u.name).sort()).toEqual(["Ann Lee", "E2E"]);
+  const users = await callAs<{ id: string; name: string }[]>(ann, "GET", "/users");
+  const members = await callAs<{ userId: string }[]>(ann, "GET", `/teams/${readWorld().teamId}/members`);
+  expect(users.map((u) => u.id).sort()).toEqual(members.map((m) => m.userId).sort());
+  expect(users.map((u) => u.name)).toEqual(expect.arrayContaining(["Ann Lee", "E2E"]));
 });
