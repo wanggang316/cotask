@@ -177,6 +177,14 @@ func TestRoomRunsATaskFromTodoToDone(t *testing.T) {
 	if turn.Env["COTASK_TASK_IDENTIFIER"] != "ENG-1" || turn.Env["COTASK_TURN_TOKEN"] == "" {
 		t.Fatalf("turn env: %v", turn.Env)
 	}
+	// The turn runs in the team of its task, so that a cotask command of the
+	// agent acts in that team.
+	var team teamView
+	_, data = c.do(http.MethodGet, "/teams/"+c.team, nil)
+	c.mustJSON(data, &team)
+	if team.Slug == "" || turn.Env["COTASK_TEAM"] != team.Slug || ws.Env["COTASK_TEAM"] != team.Slug {
+		t.Fatalf("COTASK_TEAM of the jobs: turn %q, workspace %q, team %q", turn.Env["COTASK_TEAM"], ws.Env["COTASK_TEAM"], team.Slug)
+	}
 
 	// A user token is not a turn token, and a turn token is not a user token.
 	if resp, _ := c.do(http.MethodPost, "/deliver", map[string]string{"verdict": "done", "body": testHandoff}); resp.StatusCode != http.StatusUnauthorized {
