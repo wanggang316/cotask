@@ -248,14 +248,16 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 
 // --- skills ---
 
-const skillSelect = `SELECT id, slug, name, description, content, builtin, created_at, updated_at FROM skills`
+const skillSelect = `SELECT id, slug, name, description, content, builtin, created_by, created_at, updated_at FROM skills`
 
 func scanSkill(scan func(...any) error) (*models.Skill, error) {
 	var sk models.Skill
 	var created, updated string
-	if err := scan(&sk.ID, &sk.Slug, &sk.Name, &sk.Description, &sk.Content, &sk.Builtin, &created, &updated); err != nil {
+	var createdBy sql.NullString
+	if err := scan(&sk.ID, &sk.Slug, &sk.Name, &sk.Description, &sk.Content, &sk.Builtin, &createdBy, &created, &updated); err != nil {
 		return nil, err
 	}
+	sk.CreatedBy = strPtr(createdBy)
 	sk.CreatedAt, sk.UpdatedAt = parseTime(created), parseTime(updated)
 	return &sk, nil
 }
@@ -297,9 +299,11 @@ func ensureBuiltinSkills(ctx context.Context, q dbtx, teamID string) error {
 	now := nowStr()
 	for _, sk := range list {
 		if _, err := q.ExecContext(ctx,
-			`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(team_id, slug) DO NOTHING`,
-			newID(), teamID, sk.Slug, sk.Name, sk.Description, sk.Content, now, now); err != nil {
+			`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, (SELECT user_id FROM members WHERE team_id = ? AND role = 'owner'
+			                                     ORDER BY created_at, user_id LIMIT 1))
+			 ON CONFLICT(team_id, slug) DO NOTHING`,
+			newID(), teamID, sk.Slug, sk.Name, sk.Description, sk.Content, now, now, teamID); err != nil {
 			return err
 		}
 	}
@@ -355,7 +359,8 @@ func slugOf(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-func (s *Store) CreateSkill(ctx context.Context, teamID, name, description, content string) (*models.Skill, error) {
+// CreateSkill adds a skill of the team, created by the user createdBy.
+func (s *Store) CreateSkill(ctx context.Context, teamID, createdBy, name, description, content string) (*models.Skill, error) {
 	name = strings.TrimSpace(name)
 	slug := slugOf(name)
 	if slug == "" {
@@ -370,8 +375,8 @@ func (s *Store) CreateSkill(ctx context.Context, teamID, name, description, cont
 	}
 	id, now := newID(), nowStr()
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-		id, teamID, slug, name, description, content, now, now); err != nil {
+		`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		id, teamID, slug, name, description, content, now, now, nullIfEmpty(createdBy)); err != nil {
 		return nil, err
 	}
 	return s.GetSkill(ctx, teamID, id)
