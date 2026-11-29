@@ -6,8 +6,10 @@ import { useChatSessions, useDeleteSession } from "@/hooks/chatQueries";
 import { useChatStore } from "@/store/useChatStore";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 export function SessionList({ activeId }: { activeId: string | undefined }) {
+  const path = useTeamPath();
   const sessions = useChatSessions();
   const agents = useAgents();
   const deleteSession = useDeleteSession();
@@ -23,7 +25,7 @@ export function SessionList({ activeId }: { activeId: string | undefined }) {
 
   function remove(id: string) {
     deleteSession.mutate(id);
-    if (id === activeId) navigate("/chat");
+    if (id === activeId) navigate(path("/chat"));
   }
 
   return (
@@ -67,7 +69,7 @@ export function SessionList({ activeId }: { activeId: string | undefined }) {
               return (
                 <button
                   key={s.id}
-                  onClick={() => navigate(`/chat/${s.id}`)}
+                  onClick={() => navigate(path(`/chat/${s.id}`))}
                   className={cn(
                     "group relative flex w-full items-start gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-left transition-colors focus-ring",
                     active

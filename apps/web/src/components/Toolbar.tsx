@@ -18,6 +18,7 @@ import { useFilterStore } from "@/store/useFilterStore";
 import { useUIStore } from "@/store/useUIStore";
 import { useProjects } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 const SORT_LABELS: Record<TaskSortBy, string> = {
   position: "Manual",
@@ -35,6 +36,7 @@ function scopeTitle(): string {
 }
 
 export function Toolbar() {
+  const path = useTeamPath();
   const view = useFilterStore((s) => s.view);
   const setView = useFilterStore((s) => s.setView);
   const scope = useFilterStore((s) => s.scope);
@@ -112,7 +114,7 @@ export function Toolbar() {
         <div className="flex items-center gap-2">
           {currentProject && (
             <Link
-              to={`/projects/${currentProject.id}/workflow`}
+              to={path(`/projects/${currentProject.id}/workflow`)}
               className={cn(pill, pillIdle, "text-[12px]")}
               title="The workflow of this project"
               aria-label="Workflow"

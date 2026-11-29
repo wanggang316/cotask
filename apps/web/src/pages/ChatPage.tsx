@@ -19,8 +19,10 @@ import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import { NewSessionModal } from "@/components/chat/NewSessionModal";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 function Conversation({ sessionId }: { sessionId: string }) {
+  const path = useTeamPath();
   const qc = useQueryClient();
   const sessions = useChatSessions();
   const agents = useAgents();
@@ -61,7 +63,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
       {/* Header */}
       <div className="flex items-center gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
         <Link
-          to="/chat"
+          to={path("/chat")}
           className="-ml-2 rounded-[var(--radius-md)] p-1.5 text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring md:hidden"
           aria-label="All chats"
         >
