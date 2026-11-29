@@ -43,3 +43,22 @@ type Member struct {
 	Role      Role      `json:"role"`
 	CreatedAt time.Time `json:"createdAt"`
 }
+
+// JoinLink lets a person join a team with its role. The code is the secret
+// of the link. A link is valid until it expires, is used up or is disabled.
+type JoinLink struct {
+	ID         string     `json:"id"`
+	TeamID     string     `json:"teamId"`
+	Code       string     `json:"code"`
+	Role       Role       `json:"role"`
+	CreatedBy  *string    `json:"createdBy"`
+	ExpiresAt  *time.Time `json:"expiresAt"`
+	MaxUses    *int       `json:"maxUses"`
+	UseCount   int        `json:"useCount"`
+	DisabledAt *time.Time `json:"disabledAt"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// ValidLinkRole reports whether a join link can give the role. A link never
+// makes an owner.
+func ValidLinkRole(r Role) bool { return r == RoleAdmin || r == RoleMember }

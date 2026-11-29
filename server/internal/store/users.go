@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -24,18 +26,29 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// CreateUser inserts a new user with an already-hashed password.
+// ErrEmailTaken refuses a user with the email of another user.
+var ErrEmailTaken = fmt.Errorf("%w: a user with this email exists", ErrConflict)
+
+// CreateUser inserts a new user with an already-hashed password. The user is
+// a member of no team.
 func (s *Store) CreateUser(ctx context.Context, email, name, passwordHash string) (*models.User, error) {
-	id := newID()
-	now := nowStr()
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		id, email, name, passwordHash, now, now)
+	id, err := insertUser(ctx, s.db, email, name, passwordHash)
 	if err != nil {
 		return nil, err
 	}
 	return s.GetUser(ctx, id)
+}
+
+func insertUser(ctx context.Context, q dbtx, email, name, passwordHash string) (string, error) {
+	id, now := newID(), nowStr()
+	_, err := q.ExecContext(ctx,
+		`INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		id, email, name, passwordHash, now, now)
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return "", ErrEmailTaken
+	}
+	return id, err
 }
 
 func (s *Store) GetUser(ctx context.Context, id string) (*models.User, error) {

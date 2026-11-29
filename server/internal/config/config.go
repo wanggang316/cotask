@@ -30,10 +30,19 @@ type Config struct {
 	S3PathStyle  bool
 	GitHubSecret string // secret of the webhook of the GitHub App
 	GitHubApp    string // name of the GitHub App in its URL: github.com/apps/<name>
+
+	Signup SignupPolicy // who can sign up without a join link
 }
 
-func Load() Config {
+// Load reads the configuration. It fails on a value that it cannot use.
+func Load() (Config, error) {
+	signup, err := ParseSignupPolicy(os.Getenv("COTASK_SIGNUP"),
+		os.Getenv("COTASK_ALLOWED_EMAILS"), os.Getenv("COTASK_ALLOWED_EMAIL_DOMAINS"))
+	if err != nil {
+		return Config{}, err
+	}
 	c := Config{
+		Signup:        signup,
 		Addr:          getenv("COTASK_ADDR", ":8080"),
 		DBPath:        getenv("COTASK_DB", defaultDBPath()),
 		JWTSecret:     os.Getenv("COTASK_JWT_SECRET"),
@@ -61,7 +70,7 @@ func Load() Config {
 		// fine locally. Production deployments must set COTASK_JWT_SECRET.
 		c.JWTSecret = randomHex(32)
 	}
-	return c
+	return c, nil
 }
 
 // CORSOrigins returns the configured origins as a slice.

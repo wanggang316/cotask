@@ -77,10 +77,8 @@ func (s *Store) RegisterUser(ctx context.Context, email, name, passwordHash, tea
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	userID, now := newID(), nowStr()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		userID, email, name, passwordHash, now, now); err != nil {
+	userID, err := insertUser(ctx, tx, email, name, passwordHash)
+	if err != nil {
 		return nil, nil, err
 	}
 	teamID, err := createTeam(ctx, tx, userID, teamName, "")
