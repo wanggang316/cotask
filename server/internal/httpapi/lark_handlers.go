@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -66,6 +67,12 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "region must be feishu or lark")
 		return
 	}
+	if req.AgentID != nil && *req.AgentID == "" {
+		req.AgentID = nil
+	}
+	if req.AgentID != nil && !a.mayAnswerLarkWith(w, r, *req.AgentID) {
+		return
+	}
 	if a.larkKey == nil {
 		writeErr(w, http.StatusInternalServerError, "lark secret key is not configured")
 		return
@@ -105,6 +112,28 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	binding.WebhookURL = a.larkWebhookURL()
 	writeJSON(w, http.StatusCreated, binding)
+}
+
+// mayAnswerLarkWith tells if the agent may answer the messages of a binding
+// that the user of the request creates. The messages run in a chat of that
+// user, and a chat takes only an agent that the user owns, so an agent that
+// is shared with the team is not enough. It writes the response when not:
+// 404 for an agent that is not in the team, 403 for an agent of another user.
+func (a *API) mayAnswerLarkWith(w http.ResponseWriter, r *http.Request, agentID string) bool {
+	ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), agentID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "the agent does not exist in this team")
+		return false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if ag.OwnerID != userIDFrom(r.Context()) {
+		writeErr(w, http.StatusForbidden, "a Lark binding can use only your own agent")
+		return false
+	}
+	return true
 }
 
 func (a *API) handleDeleteLarkBinding(w http.ResponseWriter, r *http.Request) {
