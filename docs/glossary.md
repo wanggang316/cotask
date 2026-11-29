@@ -157,11 +157,14 @@ A file that belongs to a task.
 ### Agents
 
 **Agent**:
-A configured persona bound to a runtime: instructions, model and limits.
+A configured persona bound to a runtime: instructions, model and limits. It belongs to one user, its owner, in one team, and it runs only on a machine of its owner.
 _Avoid_: bot, model
 
+**Agent Visibility**:
+Who can bind an agent to the work of its team: `private`, only its owner; `team`, its owner and the owners and admins of the team.
+
 **Runtime**:
-One agent CLI on one machine, such as claude on a laptop. A daemon registers its runtimes.
+One agent CLI on one machine of one user, such as claude on a laptop. A daemon registers its runtimes; two users who send the same daemon id get runtimes of their own.
 _Avoid_: backend, provider
 
 **Daemon**:

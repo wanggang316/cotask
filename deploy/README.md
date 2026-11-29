@@ -94,9 +94,16 @@ The installer creates `/opt/cotask/{releases,bin,shared/data}`, installs
 ### 4. Fill in secrets
 
 ```bash
-nano /opt/cotask/shared/.env       # set COTASK_JWT_SECRET
-openssl rand -hex 32               # generate one
+nano /opt/cotask/shared/.env       # set COTASK_JWT_SECRET and COTASK_SECRETS_KEY
+openssl rand -hex 32               # a JWT secret
+openssl rand -base64 32            # a secrets key
 ```
+
+With `COTASK_ENV=production` the server does not start without
+`COTASK_SECRETS_KEY`. The key encrypts the environment variables of agents
+(AES-256-GCM). Keep it with the backups of the database: a backup without its
+key has secrets that cannot be read. At its start the server encrypts the
+values that are still plain text.
 
 Files of tasks and the GitHub App need more variables in the same
 file. Without them the server keeps files on the disk of the VM
