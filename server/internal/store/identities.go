@@ -94,7 +94,8 @@ func (s *Store) SignInWithIdentity(ctx context.Context, id Identity) (*IdentityS
 
 // removeUnclaimedPassword removes the password of a user who has never
 // signed in with an identity, and ends the sessions, the machine tokens and
-// the connect codes of the user. It tells if the user had such a password.
+// the connect codes of the user. The runtimes of the user show offline at
+// once, as after a disconnect. It tells if the user had such a password.
 func removeUnclaimedPassword(ctx context.Context, tx *sql.Tx, userID string) (bool, error) {
 	now := nowStr()
 	res, err := tx.ExecContext(ctx,
@@ -110,6 +111,10 @@ func removeUnclaimedPassword(ctx context.Context, tx *sql.Tx, userID string) (bo
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE machine_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now, userID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE runtimes SET last_seen_at = NULL WHERE user_id = ?`, userID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx,

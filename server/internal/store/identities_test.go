@@ -43,6 +43,9 @@ func TestTheFirstLinkRemovesThePasswordAndEndsTheSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.RegisterRuntimes(ctx, owner, "daemon-1", "laptop", []models.RuntimeRegister{{Provider: "claude"}}); err != nil {
+		t.Fatal(err)
+	}
 	unused, _, err := s.CreateConnectCode(ctx, owner, time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +64,11 @@ func TestTheFirstLinkRemovesThePasswordAndEndsTheSessions(t *testing.T) {
 	}
 	if _, err := s.MachineTokenUser(ctx, machine); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the machine token: %v, want not found", err)
+	}
+	// The runtimes of the machine show offline at once.
+	runtimes, err := s.ListRuntimes(ctx, owner)
+	if err != nil || len(runtimes) != 1 || runtimes[0].LastSeenAt != nil || runtimes[0].Status != "offline" {
+		t.Fatalf("the runtimes after the link: %+v %v", runtimes, err)
 	}
 	if _, _, err := s.ConnectMachine(ctx, unused, "daemon-2", "desktop"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unused connect code: %v, want not found", err)
