@@ -170,3 +170,42 @@ func TestTeamsMigrationOnEmptyDatabase(t *testing.T) {
 		}
 	}
 }
+
+// TestRoomAuthorsMigrationGivesEventsOfAPersonToTheOwner backfills the user
+// of the events that a person made before the events named the user.
+func TestRoomAuthorsMigrationGivesEventsOfAPersonToTheOwner(t *testing.T) {
+	d := openAt(t, "0010_teams.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('team', 'Default', 'default', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('team', 'u2', 'member', ?), ('team', 'u1', 'owner', ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, position, created_at, updated_at) VALUES ('t1', 'team', 1, 'TASK-1', 'x', 1, ?, ?)`, now, now)
+	for seq, payload := range []string{
+		`{"text":"hi","by":"user"}`,
+		`{"text":"ok","by":"owner"}`,
+		`{"from":"Todo","to":"Done","by":"user"}`,
+		`{"from":"Todo","to":"Done","by":"workflow"}`,
+		`{"action":"retry"}`,
+		`{"id":"a1","name":"f.png","by":"user"}`,
+		`{"text":"agent","by":"agent"}`,
+	} {
+		typ := []string{"message", "message", "state_changed", "state_changed", "resolved", "attachment", "message"}[seq]
+		exec(t, d, `INSERT INTO room_events (task_id, seq, type, payload, created_at) VALUES ('t1', ?, ?, ?, ?)`, seq+1, typ, payload, now)
+	}
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	want := map[int][2]string{1: {"user", "u1"}, 2: {"owner", ""}, 3: {"user", "u1"}, 4: {"workflow", ""}, 5: {"user", "u1"}, 6: {"user", "u1"}, 7: {"agent", ""}}
+	for seq, w := range want {
+		var by, user string
+		if err := d.QueryRow(`SELECT COALESCE(json_extract(payload, '$.by'), ''), COALESCE(json_extract(payload, '$.userId'), '')
+		                        FROM room_events WHERE seq = ?`, seq).Scan(&by, &user); err != nil {
+			t.Fatal(err)
+		}
+		if by != w[0] || user != w[1] {
+			t.Errorf("event %d: by %q user %q, want %q %q", seq, by, user, w[0], w[1])
+		}
+	}
+}
