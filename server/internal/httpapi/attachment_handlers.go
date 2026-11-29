@@ -133,18 +133,19 @@ func (a *API) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, "a file can have 100 MB at most")
 			return
 		}
+		by := a.actor(r)
 		att, err := a.store.CreateAttachment(r.Context(), models.Attachment{
 			ID: id, TaskID: task.ID, Name: name, ContentType: contentType, Size: counter.n,
-			StorageKey: key, CreatedBy: a.actor(r),
+			StorageKey: key, CreatedBy: by.By,
 		})
 		if err != nil {
 			_ = a.files.Delete(r.Context(), key)
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ev := engine.Event{Type: engine.EventAttachment, Payload: map[string]any{
-			"id": att.ID, "name": att.Name, "contentType": att.ContentType, "size": att.Size, "by": att.CreatedBy,
-		}}
+		ev := engine.Event{Type: engine.EventAttachment, Payload: by.Stamp(map[string]any{
+			"id": att.ID, "name": att.Name, "contentType": att.ContentType, "size": att.Size,
+		})}
 		if err := a.engine.Emit(r.Context(), task.ID, ev); err != nil {
 			slog.Warn("reconcile", "task", task.ID, "err", err)
 		}

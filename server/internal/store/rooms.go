@@ -22,8 +22,9 @@ func (s *Store) AppendRoomEvent(ctx context.Context, taskID string, ev engine.Ev
 // ListRoomEvents returns the timeline of a room after the given seq.
 func (s *Store) ListRoomEvents(ctx context.Context, taskID string, after int64) ([]models.RoomEvent, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT task_id, seq, type, run_id, payload, created_at FROM room_events
-		  WHERE task_id = ? AND seq > ? ORDER BY seq`, taskID, after)
+		`SELECT e.task_id, e.seq, e.type, e.run_id, e.payload, e.created_at, u.id, u.name
+		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		  WHERE e.task_id = ? AND e.seq > ? ORDER BY e.seq`, taskID, after)
 	if err != nil {
 		return nil, err
 	}
@@ -31,10 +32,13 @@ func (s *Store) ListRoomEvents(ctx context.Context, taskID string, after int64) 
 	out := []models.RoomEvent{}
 	for rows.Next() {
 		var ev models.RoomEvent
-		var runID sql.NullString
+		var runID, authorID, authorName sql.NullString
 		var payload, created string
-		if err := rows.Scan(&ev.TaskID, &ev.Seq, &ev.Type, &runID, &payload, &created); err != nil {
+		if err := rows.Scan(&ev.TaskID, &ev.Seq, &ev.Type, &runID, &payload, &created, &authorID, &authorName); err != nil {
 			return nil, err
+		}
+		if authorID.Valid {
+			ev.Author = &models.Author{ID: authorID.String, Name: authorName.String}
 		}
 		ev.RunID = strPtr(runID)
 		ev.Payload = json.RawMessage(payload)
