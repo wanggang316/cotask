@@ -258,6 +258,39 @@ test("a file is added in the composer, shown in the timeline and in Files, and d
   expect(left.map((f) => f.name)).toEqual(["notes.txt"]);
 });
 
+test("files added to a new issue are uploaded when the issue is created", async ({ page }, testInfo) => {
+  const title = "New issue with a screenshot";
+  await openBoard(page);
+  await page.getByRole("button", { name: "New issue" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByPlaceholder("Issue title").fill(title);
+
+  await form.getByLabel("Files to attach").setInputFiles([
+    { name: "pixel.png", mimeType: "image/png", buffer: PIXEL_PNG },
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("AC1: export.csv exists.\n") },
+  ]);
+  const staged = form.getByRole("list", { name: "Files to upload" });
+  await expect(staged.getByText("pixel.png")).toBeVisible();
+  await expect(staged.getByText("notes.txt")).toBeVisible();
+  await form.screenshot({ path: testInfo.outputPath("new-issue-files.png"), animations: "disabled" });
+  // A file can be removed before the issue exists.
+  await staged.getByRole("button", { name: "Remove notes.txt" }).click();
+  await expect(staged.getByText("notes.txt")).toHaveCount(0);
+
+  await form.getByRole("button", { name: "Create issue" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await openRoom(page, title);
+  const panel = room(page);
+  await expect(panel.getByText("You added a file")).toBeVisible();
+  await expect(panel.getByRole("img", { name: "pixel.png" })).toBeVisible();
+  const tasks = await call<{ id: string; title: string }[]>("GET", "/tasks");
+  const task = tasks.find((t) => t.title === title);
+  expect(task).toBeDefined();
+  const files = await call<{ name: string }[]>("GET", `/tasks/${task!.id}/attachments`);
+  expect(files.map((f) => f.name)).toEqual(["pixel.png"]);
+});
+
 test("a pull request is linked by its URL and shown on the card; a webhook makes it live", async ({ page }) => {
   const title = "Issue with a pull request";
   const task = await createTask(title, "Backlog");
