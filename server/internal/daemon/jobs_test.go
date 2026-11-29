@@ -127,3 +127,25 @@ func TestDetectVersionReportsACLIThatDoesNotRun(t *testing.T) {
 		t.Fatalf("detectVersion: %v", err)
 	}
 }
+
+// A job acts in the team of its task: the team of the daemon's own
+// environment does not reach a job, and the team of the job does.
+func TestJobEnvHasOnlyTheTeamOfTheJob(t *testing.T) {
+	t.Setenv("COTASK_TEAM", "daemon-team")
+	d := &daemonRun{apiURL: "http://api"}
+	teams := func(env []string) []string {
+		var out []string
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "COTASK_TEAM=") {
+				out = append(out, kv)
+			}
+		}
+		return out
+	}
+	if got := teams(d.jobEnv(map[string]string{"COTASK_TEAM": "acme"})); len(got) != 1 || got[0] != "COTASK_TEAM=acme" {
+		t.Fatalf("a job of a task: %v", got)
+	}
+	if got := teams(d.jobEnv(nil)); len(got) != 0 {
+		t.Fatalf("a job without a task: %v", got)
+	}
+}
