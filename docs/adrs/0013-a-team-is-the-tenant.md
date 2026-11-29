@@ -7,7 +7,7 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 ## The model
 
 - `teams(id, name, slug)`: the slug is unique and readable, for URLs.
-- `members(team_id, user_id, role)`: a user can be a member of more than one team. The role is owner, admin or member. The roles are stored now; a later change enforces them.
+- `members(team_id, user_id, role)`: a user can be a member of more than one team. The role is owner, admin or member. ADR 0014 says what each role can do.
 - `projects`, `labels`, `skills`, `workflows`, `github_installations` and `lark_bindings` have a `team_id`. A name that was unique in the instance is unique in the team: the key of a project, the name of a label, the slug of a skill or a workflow.
 - Rows under a project (states, rooms, runs, files, pull requests, repositories) belong to the team of their project.
 - `tasks` also has a `team_id`. A task without a project (the inbox, or a task of a removed project) must stay in its team, and the identifier of a task (`ENG-12`) is unique in its team.
