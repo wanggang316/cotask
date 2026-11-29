@@ -90,7 +90,7 @@ own() {
   elif [[ "$why" == *"The sub-task"*"is now Done"* ]]; then
     cotask task move "$id" Done >/dev/null || exit 1
     echo "The sub-task is done, so this task is done." | deliver handled
-  elif [[ "$why" == *"The person wrote"* ]]; then
+  elif [[ "$why" == *"The person "*"wrote in the room."* ]]; then
     if [[ "$title" == *"[split]"* ]]; then
       cotask task create "Part of $id" --parent "$id" --state Todo --desc "AC1: export.csv exists." >/dev/null || exit 1
       echo "I made one sub-task for the work and started it." | deliver handled
