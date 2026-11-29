@@ -197,3 +197,30 @@ func TestConcurrentUseStopsAtMaxUses(t *testing.T) {
 		t.Fatalf("joined %d, use_count %d, members %d; want %d", joined, useCount, members, maxUses)
 	}
 }
+
+// A user whose machine is registered can work in the team at once after a
+// join: the join gives the user a private default agent there.
+func TestJoiningGivesTheMachinesOfTheUserAnAgentInTheTeam(t *testing.T) {
+	s, team, owner := joinFixture(t)
+	ctx := context.Background()
+	u := newUser(t, s, "u@example.com")
+	rts, err := s.RegisterRuntimes(ctx, u, "dmn-u", "Mac", []models.RuntimeRegister{{Provider: "claude"}})
+	if err != nil || len(rts) != 1 {
+		t.Fatalf("register: %v %v", rts, err)
+	}
+	link, _ := s.CreateJoinLink(ctx, team, owner, JoinLinkInput{Role: models.RoleMember})
+	if _, err := s.JoinTeam(ctx, link.Code, u); err != nil {
+		t.Fatal(err)
+	}
+	agents, err := s.ListAgents(ctx, team, u, false, false)
+	if err != nil || len(agents) != 1 || agents[0].RuntimeID != rts[0].ID || agents[0].Visibility != models.AgentPrivate {
+		t.Fatalf("agents of the user in the team: %+v %v", agents, err)
+	}
+	// A second join adds nothing.
+	if _, err := s.JoinTeam(ctx, link.Code, u); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := s.ListAgents(ctx, team, u, false, true); len(all) != 1 {
+		t.Fatalf("agents after a second join: %d", len(all))
+	}
+}
