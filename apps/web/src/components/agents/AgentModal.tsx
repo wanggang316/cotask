@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Archive, Eye, EyeOff, Plus, RotateCcw, Trash2 } from "lucide-react";
-import type { Agent, AgentJob, AgentVisibility, Runtime } from "@cotask/core";
+import type { Agent, AgentInput, AgentJob, AgentVisibility, Runtime } from "@cotask/core";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
@@ -97,10 +97,9 @@ export function AgentModal({
   const archived = !!agent?.archivedAt;
 
   function save() {
-    const input = {
+    const input: AgentInput = {
       name: form.name.trim(),
       description: form.description,
-      runtimeId: mine ? form.runtimeId : undefined,
       model: form.model.trim(),
       thinkingLevel: form.thinkingLevel.trim(),
       customArgs: form.customArgs
@@ -109,10 +108,15 @@ export function AgentModal({
         .filter(Boolean),
       maxConcurrentTasks: Number(form.maxConcurrentTasks) || 1,
       instructions: form.instructions,
-      visibility: form.visibility,
     };
+    // The runtime and the visibility belong to the owner of the agent: an
+    // owner or an admin of the team who edits it leaves them as they are.
+    if (mine) {
+      input.runtimeId = form.runtimeId;
+      input.visibility = form.visibility;
+    }
     if (agent) updateAgent.mutate({ id: agent.id, input }, { onSuccess: onClose });
-    else createAgent.mutate(input, { onSuccess: onClose });
+    else createAgent.mutate({ ...input, name: form.name.trim(), runtimeId: form.runtimeId }, { onSuccess: onClose });
   }
 
   return (
@@ -213,17 +217,25 @@ export function AgentModal({
           </div>
           <div>
             <FieldLabel>Who can bind it to the work of the team</FieldLabel>
-            <select
-              value={form.visibility}
-              onChange={(e) => patch("visibility", e.target.value as AgentVisibility)}
-              aria-label="Visibility"
-              className={selectCls}
-            >
-              <option value="private">{mine ? "Only me" : "Only its owner"}</option>
-              <option value="team">{mine ? "Me, and the owners and admins of the team" : "Its owner, and the owners and admins of the team"}</option>
-            </select>
+            {mine ? (
+              <select
+                value={form.visibility}
+                onChange={(e) => patch("visibility", e.target.value as AgentVisibility)}
+                aria-label="Visibility"
+                className={selectCls}
+              >
+                <option value="private">Only me</option>
+                <option value="team">Me, and the owners and admins of the team</option>
+              </select>
+            ) : (
+              <p className="flex h-8 items-center text-[13px] text-[var(--color-muted)]" aria-label="Visibility">
+                {form.visibility === "team" ? "Its owner, and the owners and admins of the team" : "Only its owner"}
+              </p>
+            )}
             <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-              A task always runs on the machine of the owner of the agent.
+              {mine
+                ? "A task always runs on the machine of the owner of the agent."
+                : "Only the owner of the agent changes this. A task always runs on the machine of its owner."}
             </p>
           </div>
           <div>

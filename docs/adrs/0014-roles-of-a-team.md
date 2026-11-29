@@ -30,7 +30,9 @@ A forbidden action is 403. A resource of another team stays 404 (ADR 0013): the 
 - Read access does not depend on the role. A member sees the settings of a project; the web app shows them read-only.
 - An agent belongs to one user, its owner, in one team (S6, migration 0014). A task runs only with an agent that its owner allowed for the team, on the machine of that owner. The visibility of an agent is `private` (the default) or `team`. An agent of another team is 404, also when its owner is a member of both teams.
 - A member lists its own agents; an owner or an admin lists every agent of the team, and the list tells for each one if the caller may bind it (`canBind`). A binding that keeps an agent that is already bound is not checked again, so an admin can change the rest of a state or a project that uses a private agent of someone else.
+- Only the owner of an agent sets its visibility; an owner or an admin of the team who sends it gets 403. The visibility is the consent of the owner that the team runs work on the owner's machine, so a manager of the agent cannot give it in the name of the owner.
 - An admin who edits the agent of another user cannot move it to another runtime: the runtime of an agent is a runtime of its owner.
+- A claimed job whose agent environment cannot be decrypted fails with the reason, so that it does not hold its agent.
 - A job that needs only a machine (workspace, exec) uses an agent of the task's team that belongs to the user of the task's machine. Without one, the run asks for attention; no agent of another user or team is used.
 - Each team of a user gets a private default agent for each runtime of the user: when the daemon registers, when the user makes a team and when the user is added to a team.
 - A member sees the GitHub installations of the team, but not the URL that installs the App, because the setup gives a new installation to the team of that URL.
