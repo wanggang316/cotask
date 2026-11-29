@@ -227,44 +227,13 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 // when the event names no installation that a team has.
 func (a *API) installationTeam(r *http.Request, ev *githubEvent) string {
 	if ev.Installation == nil || ev.Installation.ID == 0 {
-		return a.soleTeam(r)
+		return ""
 	}
 	team, err := a.store.InstallationTeam(r.Context(), ev.Installation.ID)
 	if err != nil {
 		slog.Warn("find the team of an installation", "id", ev.Installation.ID, "err", err)
 	}
-	if team == "" {
-		team = a.soleTeam(r)
-	}
 	return team
-}
-
-// soleTeam returns the team of an instance that has exactly one team, else
-// "". While an instance has one team, GitHub works as before teams: the
-// install URL has no state, and an installation that no team claimed or an
-// event without an installation belongs to that team.
-//
-// It is temporary, as the fallback of requestTeam: COT-10 (S2) makes the
-// clients select a team, and COT-16 verifies the installation with GitHub;
-// they remove it.
-func (a *API) soleTeam(r *http.Request) string {
-	team, err := a.store.SoleTeam(r.Context())
-	if err != nil {
-		slog.Warn("find the only team", "err", err)
-	}
-	return team
-}
-
-// adoptInstallation gives an installation that no team claimed to the only
-// team of the instance, see soleTeam.
-func (a *API) adoptInstallation(r *http.Request, id int64) {
-	team := a.soleTeam(r)
-	if team == "" {
-		return
-	}
-	if err := a.store.ClaimInstallation(r.Context(), id, team); err != nil && !errors.Is(err, store.ErrConflict) {
-		slog.Warn("give an installation to the only team", "id", id, "err", err)
-	}
 }
 
 // onInstallation keeps an installation of the App and its repositories.
@@ -293,9 +262,6 @@ func (a *API) onInstallation(r *http.Request, ev *githubEvent) {
 		input.Suspended = &suspended
 	}
 	err := a.store.UpsertInstallation(ctx, input)
-	if err == nil {
-		a.adoptInstallation(r, in.ID)
-	}
 	if err == nil && ev.Repositories != nil {
 		err = a.store.SetInstallationRepos(ctx, in.ID, repoNames(ev.Repositories))
 	}
@@ -320,7 +286,6 @@ func (a *API) learnInstallation(r *http.Request, ev *githubEvent) {
 		ID: in.ID, Account: ev.Repository.Owner.Login, AccountType: ev.Repository.Owner.Type, AvatarURL: ev.Repository.Owner.AvatarURL,
 	})
 	if err == nil {
-		a.adoptInstallation(r, in.ID)
 		err = a.store.ChangeInstallationRepos(ctx, in.ID, []string{ev.Repository.FullName}, nil)
 	}
 	if err != nil {
@@ -330,7 +295,9 @@ func (a *API) learnInstallation(r *http.Request, ev *githubEvent) {
 
 // handleGitHub tells a client how the team is connected to GitHub. The
 // install URL carries the team in its state: GitHub gives the state back to
-// the setup URL, which gives the new installation to the team.
+// the setup URL, which gives the new installation to the team. Without the
+// OAuth client of the App the server cannot verify an installation, so it
+// gives no install URL.
 func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 	team := teamIDFrom(r.Context())
 	list, err := a.store.ListInstallations(r.Context(), team)
@@ -338,17 +305,15 @@ func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	verify := a.cfg.GitHubApp != "" && a.github.Configured()
 	// Only an owner or an admin can install the App for the team.
 	installURL := ""
-	if a.cfg.GitHubApp != "" && canManageTeam(r.Context()) {
-		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
-		if a.soleTeam(r) != team {
-			installURL += "?state=" + url.QueryEscape(a.installState(team))
-		}
+	if verify && canManageTeam(r.Context()) {
+		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new?state=" + url.QueryEscape(a.installState(team))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"appSlug": a.cfg.GitHubApp, "installUrl": installURL,
-		"webhook": a.cfg.GitHubSecret != "", "installations": list,
+		"webhook": a.cfg.GitHubSecret != "", "verify": verify, "installations": list,
 	})
 }
 
@@ -370,18 +335,21 @@ func (a *API) installStateTeam(state string) string {
 }
 
 // handleGitHubSetup is the setup URL of the App: GitHub sends the browser
-// here after an installation, with the state of the install URL. A new
-// installation goes to the team of the state; the events of the App carry
-// the rest of the data. Then the person returns to the page that shows the
-// installations.
+// here after an installation, with the state of the install URL and the
+// OAuth code of the person. The server gives the installation to the team
+// of the state only when GitHub says that the person can access it, so a
+// member cannot take an installation of another account, such as the next
+// id. Then the person returns to the page that shows the installations,
+// with github_error when the server did not claim the installation.
 func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := "/settings?tab=integrations"
-	if team := a.installStateTeam(q.Get("state")); team != "" {
-		if id, err := strconv.ParseInt(q.Get("installation_id"), 10, 64); err == nil && id > 0 {
-			if err := a.store.ClaimInstallation(r.Context(), id, team); err != nil {
-				slog.Warn("give an installation to a team", "id", id, "err", err)
-			}
+	team := a.installStateTeam(q.Get("state"))
+	if team == "" {
+		page += "&github_error=state"
+	} else {
+		if reason := a.claimInstallation(r, team, q.Get("installation_id"), q.Get("code")); reason != "" {
+			page += "&github_error=" + reason
 		}
 		// The page of the team that asked for the installation. Without a
 		// team, the web app opens the page in the last team of the person.
@@ -396,6 +364,44 @@ func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Redirect(w, r, base+page, http.StatusFound)
+}
+
+// claimInstallation verifies an installation with GitHub and gives it to the
+// team. It returns "" on success, else the reason: "not_verified" when GitHub
+// did not confirm that the person can access it, "taken" when another team
+// has it, "failed" for an error of the server.
+func (a *API) claimInstallation(r *http.Request, team, rawID, code string) string {
+	ctx := r.Context()
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 {
+		return "not_verified"
+	}
+	in, err := a.github.Verify(ctx, code, id)
+	if err != nil {
+		slog.Warn("verify an installation", "id", id, "team", team, "err", err)
+		return "not_verified"
+	}
+	if err := a.store.ClaimInstallation(ctx, id, team); errors.Is(err, store.ErrConflict) {
+		slog.Warn("an installation of another team", "id", id, "team", team)
+		return "taken"
+	} else if err != nil {
+		slog.Error("give an installation to a team", "id", id, "err", err)
+		return "failed"
+	}
+	// The events of the App can come later: keep what GitHub said.
+	input := store.InstallationInput{
+		ID: id, Account: in.Account.Login, AccountType: in.Account.Type, AvatarURL: in.Account.AvatarURL,
+	}
+	if in.RepositorySelection != "" {
+		all := in.RepositorySelection == "all"
+		input.AllRepos = &all
+	}
+	suspended := in.SuspendedAt != nil
+	input.Suspended = &suspended
+	if err := a.store.UpsertInstallation(ctx, input); err != nil {
+		slog.Warn("store an installation", "id", id, "err", err)
+	}
+	return ""
 }
 
 // checkStatus maps a check run of GitHub to pending, success or failure.

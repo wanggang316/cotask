@@ -93,8 +93,9 @@ func (s *Store) InstallationTeam(ctx context.Context, id int64) (string, error) 
 }
 
 // ClaimInstallation gives an installation that has no team to the team. The
-// installation can be unknown yet: GitHub can send the browser back before
-// it sends the event. An installation of another team is ErrConflict.
+// caller must verify the installation with GitHub first: the row can be new,
+// because GitHub can send the browser back before it sends the event. An
+// installation of another team is ErrConflict.
 func (s *Store) ClaimInstallation(ctx context.Context, id int64, teamID string) error {
 	now := nowStr()
 	if _, err := s.db.ExecContext(ctx,
