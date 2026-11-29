@@ -14,6 +14,7 @@ import (
 	"github.com/gump/cotask/server/internal/auth"
 	"github.com/gump/cotask/server/internal/config"
 	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/githubapp"
 	"github.com/gump/cotask/server/internal/lark"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/secretbox"
@@ -31,10 +32,14 @@ type API struct {
 	lark    *lark.Client
 	larkKey *[32]byte // nil when COTASK_LARK_SECRET_KEY is unset/invalid
 	files   storage.Storage
+	github  *githubapp.Client
 }
 
 func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
-	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient(), files: newStorage(cfg)}
+	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient(), files: newStorage(cfg),
+		github: &githubapp.Client{
+			ClientID: cfg.GitHubClientID, ClientSecret: cfg.GitHubClientSecret, WebURL: cfg.GitHubURL, APIURL: cfg.GitHubAPIURL,
+		}}
 	a.engine = engine.New(st)
 	a.engine.OnChange = func(taskID string) {
 		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})

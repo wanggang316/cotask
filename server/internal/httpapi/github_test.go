@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -73,12 +74,16 @@ func installState(t *testing.T, c *client) string {
 }
 
 // setup sends the browser to the setup URL, as GitHub does after an
-// installation, with a state.
-func setup(t *testing.T, c *client, installation int, state string) *http.Response {
+// installation, with a state and the code of the person. It returns the
+// page of the redirect.
+func setup(t *testing.T, c *client, installation int, state, code string) string {
 	t.Helper()
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := noFollow.Get(c.base + "/github/setup?installation_id=" + strconv.Itoa(installation) +
-		"&setup_action=install&state=" + url.QueryEscape(state))
+	q := url.Values{"installation_id": {strconv.Itoa(installation)}, "setup_action": {"install"}, "state": {state}}
+	if code != "" {
+		q.Set("code", code)
+	}
+	resp, err := noFollow.Get(c.base + "/github/setup?" + q.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,17 +91,62 @@ func setup(t *testing.T, c *client, installation int, state string) *http.Respon
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("setup: %d", resp.StatusCode)
 	}
-	return resp
+	return resp.Header.Get("Location")
 }
 
-// claim gives an installation to the team of c.
+// claim gives an installation to the team of c: the person can access it on
+// GitHub.
 func claim(t *testing.T, c *client, installation int) {
 	t.Helper()
-	setup(t, c, installation, installState(t, c))
+	if page := setup(t, c, installation, installState(t, c), strconv.Itoa(installation)); strings.Contains(page, "github_error") {
+		t.Fatalf("claim %d: %s", installation, page)
+	}
 }
 
-// githubConfig is a server with the App and its webhook.
-var githubConfig = config.Config{GitHubSecret: hookSecret, GitHubApp: "cotask-test"}
+// fakeGitHub answers the OAuth and API calls of the setup URL. The code of
+// a person is the list of the installations that the person can access,
+// separated by commas; "bad" is a code that GitHub refuses.
+func fakeGitHub(t *testing.T) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		if r.Form.Get("client_id") != "client-id" || r.Form.Get("client_secret") != "client-secret" || r.Form.Get("code") == "bad" {
+			json.NewEncoder(w).Encode(map[string]string{"error": "bad_verification_code"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"access_token": "token:" + r.Form.Get("code")})
+	})
+	mux.HandleFunc("GET /user/installations", func(w http.ResponseWriter, r *http.Request) {
+		ids, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer token:")
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		list := []map[string]any{}
+		for _, id := range strings.Split(ids, ",") {
+			n, _ := strconv.Atoi(id)
+			list = append(list, map[string]any{
+				"id": n, "repository_selection": "all",
+				"account": map[string]any{"login": "acct-" + id, "type": "User"},
+			})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "installations": list})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// githubConfig is a server with the App, its webhook and its OAuth client,
+// against a fake GitHub.
+func githubConfig(t *testing.T) config.Config {
+	gh := fakeGitHub(t)
+	return config.Config{
+		GitHubSecret: hookSecret, GitHubApp: "cotask-test",
+		GitHubClientID: "client-id", GitHubClientSecret: "client-secret", GitHubURL: gh, GitHubAPIURL: gh,
+	}
+}
 
 func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 	f := newTableFixture(t)
@@ -105,7 +155,7 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 		t.Fatalf("a webhook without a secret on the server: %d", code)
 	}
 
-	f = newTableFixtureOn(t, newTestServerWith(t, githubConfig))
+	f = newTableFixtureOn(t, newTestServerWith(t, githubConfig(t)))
 	c := f.c
 	_, data := c.do(http.MethodPost, "/tasks", map[string]any{"title": "Add the export", "projectId": f.projectID, "stateId": f.states["Todo"]})
 	var task taskView
@@ -129,7 +179,21 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 	if code := hook(t, c.base, "pull_request", "wrong-secret", prEvent("opened", "open", false, "sha1")); code != http.StatusUnauthorized {
 		t.Fatalf("a wrong signature: %d", code)
 	}
-	// The webhook gives the live state.
+	// An event of an installation that no team claimed, or an event
+	// without an installation, changes nothing.
+	unnamed := prEvent("opened", "open", false, "sha1")
+	delete(unnamed, "installation")
+	for _, ev := range []map[string]any{prEvent("opened", "open", false, "sha1"), unnamed} {
+		if code := hook(t, c.base, "pull_request", hookSecret, ev); code != 200 {
+			t.Fatalf("webhook: %d", code)
+		}
+		if got := prs(); len(got) != 1 || got[0].Live {
+			t.Fatalf("an event of no team: %+v", got)
+		}
+	}
+
+	// The webhook of the installation of the team gives the live state.
+	claim(t, c, 900)
 	if code := hook(t, c.base, "pull_request", hookSecret, prEvent("opened", "open", false, "sha1")); code != 200 {
 		t.Fatalf("webhook: %d", code)
 	}
@@ -199,8 +263,9 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 }
 
 func TestPullRequestOfNoTaskIsIgnoredAndALinkCanBeMadeByHand(t *testing.T) {
-	f := newTableFixtureOn(t, newTestServerWith(t, githubConfig))
+	f := newTableFixtureOn(t, newTestServerWith(t, githubConfig(t)))
 	c := f.c
+	claim(t, c, 900)
 	ev := prEvent("opened", "open", false, "sha1")
 	ev["pull_request"].(map[string]any)["head"] = map[string]any{"ref": "feature/other", "sha": "sha1"}
 	if code := hook(t, c.base, "pull_request", hookSecret, ev); code != 200 {
@@ -248,7 +313,7 @@ type installationView struct {
 
 type githubView struct {
 	AppSlug, InstallURL string
-	Webhook             bool
+	Webhook, Verify     bool
 	Installations       []installationView
 }
 
@@ -258,13 +323,21 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 	var none githubView
 	_, data := bare.c.do(http.MethodGet, "/github", nil)
 	bare.c.mustJSON(data, &none)
-	if none.AppSlug != "" || none.InstallURL != "" || none.Webhook || len(none.Installations) != 0 {
+	if none.AppSlug != "" || none.InstallURL != "" || none.Webhook || none.Verify || len(none.Installations) != 0 {
 		t.Fatalf("a server without the App: %s", data)
 	}
+	// A server without the OAuth client of the App cannot verify an
+	// installation: it gives no install URL.
+	noClient := newTableFixtureOn(t, newTestServerWith(t, config.Config{GitHubSecret: hookSecret, GitHubApp: "cotask-test"}))
+	_, data = noClient.c.do(http.MethodGet, "/github", nil)
+	noClient.c.mustJSON(data, &none)
+	if none.AppSlug != "cotask-test" || none.InstallURL != "" || none.Verify {
+		t.Fatalf("a server without the OAuth client: %s", data)
+	}
 
-	f := newTableFixtureOn(t, newTestServerWith(t, config.Config{
-		GitHubSecret: hookSecret, GitHubApp: "cotask-test", AppURL: "https://cotask.example",
-	}))
+	cfg := githubConfig(t)
+	cfg.AppURL = "https://cotask.example"
+	f := newTableFixtureOn(t, newTestServerWith(t, cfg))
 	c := f.c
 	view := func() githubView {
 		t.Helper()
@@ -282,14 +355,13 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 			t.Fatalf("%s webhook: %d", event, code)
 		}
 	}
-	// An instance with one team works as before teams (until COT-10 and
-	// COT-16): the install URL has no state, and an installation goes to
-	// the only team.
-	if v := view(); v.AppSlug != "cotask-test" || v.InstallURL != "https://github.com/apps/cotask-test/installations/new" ||
-		!v.Webhook || len(v.Installations) != 0 {
+	// Also an instance with one team signs the team in the install URL.
+	if v := view(); v.AppSlug != "cotask-test" || !strings.HasPrefix(v.InstallURL, "https://github.com/apps/cotask-test/installations/new?state=") ||
+		!v.Webhook || !v.Verify || len(v.Installations) != 0 {
 		t.Fatalf("before an installation: %+v", v)
 	}
 
+	// The event of an installation comes first: no team has it yet.
 	acme := map[string]any{
 		"id": 501, "repository_selection": "selected",
 		"account": map[string]any{"login": "acme", "type": "Organization", "avatar_url": "https://avatars.example/acme"},
@@ -298,10 +370,21 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 		"action": "created", "installation": acme,
 		"repositories": []map[string]any{{"full_name": "acme/app"}},
 	})
-	v := view()
-	if len(v.Installations) != 1 {
-		t.Fatalf("after the installation: %+v", v)
+	if v := view(); len(v.Installations) != 0 {
+		t.Fatalf("an installation that no team claimed: %+v", v)
 	}
+	// GitHub sends the browser to the setup URL; the server verifies the
+	// installation and gives it to the team.
+	if page := setup(t, c, 501, installState(t, c), "501"); page != "https://cotask.example/t/default/settings?tab=integrations" {
+		t.Fatalf("setup: %s", page)
+	}
+	v := view()
+	if len(v.Installations) != 1 || v.Installations[0].Account != "acct-501" || strings.Join(v.Installations[0].Repos, ",") != "acme/app" {
+		t.Fatalf("after the setup, the account that GitHub gave and the repositories of the event: %+v", v)
+	}
+	// The next event of the installation keeps it current.
+	send("installation", map[string]any{"action": "new_permissions_accepted", "installation": acme})
+	v = view()
 	in := v.Installations[0]
 	if in.ID != 501 || in.Account != "acme" || in.AccountType != "Organization" || in.AllRepos || in.Suspended ||
 		strings.Join(in.Repos, ",") != "acme/app" || in.ManageURL != "https://github.com/organizations/acme/settings/installations/501" {
@@ -329,49 +412,96 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 		t.Fatalf("after unsuspend: %+v", in)
 	}
 
-	// An event of a repository names its installation: the server learns an
-	// installation whose first event it did not get.
+	// An event of a repository names its installation: the server learns a
+	// repository whose event it did not get.
 	ev := prEvent("opened", "open", false, "sha1")
-	ev["installation"] = map[string]any{"id": 777}
-	ev["repository"] = map[string]any{"full_name": "gump/tool", "owner": map[string]any{"login": "gump", "type": "User"}}
+	ev["installation"] = map[string]any{"id": 501}
+	ev["repository"] = map[string]any{"full_name": "acme/tool", "owner": map[string]any{"login": "acme", "type": "Organization"}}
 	send("pull_request", ev)
-	v = view()
-	if len(v.Installations) != 2 {
-		t.Fatalf("an installation from an event of a repository: %+v", v)
+	if in := view().Installations[0]; strings.Join(in.Repos, ",") != "acme/tool,acme/web" {
+		t.Fatalf("a repository from an event of a repository: %+v", in)
 	}
-	if in := v.Installations[1]; in.ID != 777 || in.Account != "gump" || strings.Join(in.Repos, ",") != "gump/tool" ||
-		in.ManageURL != "https://github.com/settings/installations/777" {
-		t.Fatalf("the learned installation: %+v", in)
+
+	// The setup URL can come before the event of the installation: the
+	// account is what GitHub said to the server.
+	claim(t, c, 777)
+	v = view() // by account: acct-777, acme
+	if len(v.Installations) != 2 || v.Installations[0].ID != 777 || v.Installations[0].Account != "acct-777" || !v.Installations[0].AllRepos ||
+		v.Installations[0].ManageURL != "https://github.com/settings/installations/777" {
+		t.Fatalf("an installation before its event: %+v", v)
 	}
 
 	send("installation", map[string]any{"action": "deleted", "installation": acme})
 	if v := view(); len(v.Installations) != 1 || v.Installations[0].ID != 777 {
 		t.Fatalf("after the removal: %+v", v)
 	}
+}
 
-	// With a second team, an installation needs the team in the state of
-	// the install URL. GitHub sends the browser to the setup URL with it;
-	// it can come before the event of the installation.
-	c.createTeam("Second", "second")
-	if v := view(); !strings.HasPrefix(v.InstallURL, "https://github.com/apps/cotask-test/installations/new?state=") {
-		t.Fatalf("the install URL of an instance with two teams: %s", v.InstallURL)
+// TestSetupClaimsOnlyAnInstallationThatGitHubVerifies: a member with a valid
+// state cannot take an installation that the member cannot access on GitHub,
+// such as the next id, or one of another team.
+func TestSetupClaimsOnlyAnInstallationThatGitHubVerifies(t *testing.T) {
+	srv, st := newTestServerAndStore(t, githubConfig(t))
+	base := srv.URL + "/api"
+	a := &client{t: t, base: base}
+	_, data := a.do(http.MethodPost, "/auth/register", map[string]string{"email": "a@example.com", "password": "secret123", "name": "A"})
+	var reg struct{ Token string }
+	a.mustJSON(data, &reg)
+	a.token = reg.Token
+	a.useFirstTeam()
+	b := addUser(t, st, base, "b@example.com")
+	b.team = b.createTeam("B Team", "b-team").ID
+
+	rows := func(id int) int {
+		t.Helper()
+		var n int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM github_installations WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	resp := setup(t, c, 502, installState(t, c))
-	if resp.Header.Get("Location") != "https://cotask.example/t/default/settings?tab=integrations" {
-		t.Fatalf("setup: %s", resp.Header.Get("Location"))
+	refused := func(what string, page string) {
+		t.Helper()
+		if !strings.Contains(page, "github_error=") {
+			t.Fatalf("%s: the setup did not refuse: %s", what, page)
+		}
 	}
-	send("installation", map[string]any{"action": "created", "installation": map[string]any{"id": 502, "account": map[string]any{"login": "beta"}}})
-	if v := view(); len(v.Installations) != 2 {
-		t.Fatalf("an installation with the state of the team: %+v", v)
+	installs := func(c *client) []installationView {
+		t.Helper()
+		_, data := c.do(http.MethodGet, "/github", nil)
+		var v githubView
+		c.mustJSON(data, &v)
+		return v.Installations
+	}
+	stateA := installState(t, a)
+
+	// A future id: the person of A cannot access it on GitHub.
+	refused("an unknown id", setup(t, a, 1001, stateA, "1000"))
+	// No code (the App does not ask for the authorization of the person),
+	// a code that GitHub refuses, or a state that the server did not sign.
+	refused("no code", setup(t, a, 1001, stateA, ""))
+	refused("a bad code", setup(t, a, 1001, stateA, "bad"))
+	team, _, _ := strings.Cut(stateA, ".")
+	refused("a forged state", setup(t, a, 1001, team+".forged", "1001"))
+	refused("no state", setup(t, a, 1001, "", "1001"))
+	if n := rows(1001); n != 0 {
+		t.Fatalf("a refused claim made %d rows", n)
 	}
 
-	// An installation that no team claimed, or of a state that the server
-	// did not sign, is not shown.
-	team, _, _ := strings.Cut(installState(t, c), ".")
-	setup(t, c, 888, team+".forged")
-	setup(t, c, 888, "")
-	send("installation", map[string]any{"action": "created", "installation": map[string]any{"id": 888, "account": map[string]any{"login": "evil"}}})
-	if v := view(); len(v.Installations) != 2 {
-		t.Fatalf("an installation of no team: %+v", v)
+	// B installs the App as 1001: the installation goes to B, and its
+	// events go to B.
+	claim(t, b, 1001)
+	if got := installs(b); len(got) != 1 || got[0].ID != 1001 {
+		t.Fatalf("the installation of B: %+v", got)
 	}
+	// A cannot take it, also when the person of A can access it.
+	refused("an id of another team", setup(t, a, 1001, stateA, "1001"))
+	if got := installs(a); len(got) != 0 {
+		t.Fatalf("A has an installation of B: %+v", got)
+	}
+	if got := installs(b); len(got) != 1 {
+		t.Fatalf("B lost its installation: %+v", got)
+	}
+	// A claim of its own installation again (an update) works.
+	claim(t, b, 1001)
 }

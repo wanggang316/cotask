@@ -146,7 +146,7 @@ func TestTeamsAreCreatedListedAndHaveTheBuiltInSkills(t *testing.T) {
 // TestTeamIsolation: a user of one team gets 404 for each kind of resource of
 // another team, through the lists and the id routes.
 func TestTeamIsolation(t *testing.T) {
-	srv, st := newTestServerAndStore(t, config.Config{GitHubSecret: hookSecret, GitHubApp: "cotask-test"})
+	srv, st := newTestServerAndStore(t, githubConfig(t))
 	base := srv.URL + "/api"
 
 	a := &client{t: t, base: base}

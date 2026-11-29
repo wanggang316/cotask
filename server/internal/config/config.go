@@ -30,6 +30,12 @@ type Config struct {
 	S3PathStyle  bool
 	GitHubSecret string // secret of the webhook of the GitHub App
 	GitHubApp    string // name of the GitHub App in its URL: github.com/apps/<name>
+	// The OAuth client of the GitHub App. The setup URL uses it to verify
+	// that the person who installed the App can access the installation.
+	GitHubClientID     string
+	GitHubClientSecret string
+	GitHubURL          string // base URL of the web of GitHub; empty is https://github.com
+	GitHubAPIURL       string // base URL of the REST API of GitHub; empty is https://api.github.com
 
 	Signup SignupPolicy // who can sign up without a join link
 }
@@ -61,6 +67,11 @@ func Load() (Config, error) {
 		S3PathStyle:  os.Getenv("S3_USE_PATH_STYLE") == "true",
 		GitHubSecret: os.Getenv("COTASK_GITHUB_WEBHOOK_SECRET"),
 		GitHubApp:    os.Getenv("COTASK_GITHUB_APP_SLUG"),
+
+		GitHubClientID:     os.Getenv("COTASK_GITHUB_CLIENT_ID"),
+		GitHubClientSecret: os.Getenv("COTASK_GITHUB_CLIENT_SECRET"),
+		GitHubURL:          os.Getenv("COTASK_GITHUB_URL"),
+		GitHubAPIURL:       os.Getenv("COTASK_GITHUB_API_URL"),
 	}
 	if c.UploadDir == "" {
 		c.UploadDir = filepath.Join(filepath.Dir(c.DBPath), "uploads")

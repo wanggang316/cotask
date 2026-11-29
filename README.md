@@ -201,8 +201,8 @@ GET    /tasks/{id}/attachments POST /tasks/{id}/attachments (multipart, field "f
 GET    /attachments/{id}/content?token=   DELETE /attachments/{id}
 GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull-requests/{id}
 POST   /github/webhook         (events of the GitHub App, signed with COTASK_GITHUB_WEBHOOK_SECRET)
-GET    /github                 -> { appSlug, installUrl, webhook, installations }
-GET    /github/setup           (the setup URL of the GitHub App; redirects to Settings)
+GET    /github                 -> { appSlug, installUrl, webhook, verify, installations }
+GET    /github/setup           (the callback URL of the GitHub App; verifies the installation, redirects to Settings)
 POST   /daemon/connect-codes   -> { code, expiresAt }  (the code of a connect command)
 POST   /daemon/connect         { code, daemonId, deviceName } -> { token, user }  (no bearer; the code authorizes)
 DELETE /machines/{daemonId}    (revoke the token of a machine)
