@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUp, Paperclip, Pencil, X } from "lucide-react";
+import { ArrowUp, ChevronRight, Paperclip, Pencil, X } from "lucide-react";
 import type { ProjectState, Room, Task } from "@cotask/core";
 import { api } from "@/lib/api";
 import { queryKeys, useTasks, useUpdateTask } from "@/hooks/queries";
@@ -264,35 +264,52 @@ function ParentLink({ parentId }: { parentId: string }) {
   );
 }
 
-/** The sub-tasks of the task, if it has any. A click opens the room of one. */
+/**
+ * The sub-tasks of the task, if it has any. The list is folded at first, so
+ * that it does not push the timeline down, most of all on a phone. A click on
+ * the summary unfolds it; a click on a sub-task opens its room.
+ */
 function SubTasks({ taskId }: { taskId: string }) {
   const openRoom = useUIStore((s) => s.openRoom);
   const subs = useTasks({ parentId: taskId });
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [taskId]);
   const list: Task[] = subs.data ?? [];
   if (list.length === 0) return null;
+  const done = list.filter((sub) => sub.status === "done").length;
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--color-faint)]">
-        Sub-tasks
-      </span>
-      <ul className="max-h-[132px] divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
-        {list.map((sub) => (
-          <li key={sub.id}>
-            <button
-              onClick={() => openRoom(sub.id)}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
-            >
-              <span className="shrink-0 font-mono text-[11px] tracking-tight text-[var(--color-muted)]">
-                {sub.identifier}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-[var(--color-fg)]">{sub.title}</span>
-              <span className="shrink-0 text-[11px] text-[var(--color-faint)]">{sub.state}</span>
-              <RoomStatus status={sub.roomStatus} detail={sub.roomDetail} />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <section aria-label="Sub-tasks" className="flex flex-col gap-1">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 self-start rounded-[var(--radius-sm)] text-[var(--color-faint)] transition-colors hover:text-[var(--color-fg)] focus-ring"
+      >
+        <ChevronRight size={12} className={cn("transition-transform", open && "rotate-90")} />
+        <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em]">Sub-tasks</span>
+        <span className="font-mono text-[11px] tracking-tight text-[var(--color-muted)]">
+          {done}/{list.length} done
+        </span>
+      </button>
+      {open && (
+        <ul className="max-h-[132px] divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
+          {list.map((sub) => (
+            <li key={sub.id}>
+              <button
+                onClick={() => openRoom(sub.id)}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
+              >
+                <span className="shrink-0 font-mono text-[11px] tracking-tight text-[var(--color-muted)]">
+                  {sub.identifier}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[var(--color-fg)]">{sub.title}</span>
+                <span className="shrink-0 text-[11px] text-[var(--color-faint)]">{sub.state}</span>
+                <RoomStatus status={sub.roomStatus} detail={sub.roomDetail} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
