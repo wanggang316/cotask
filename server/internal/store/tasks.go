@@ -23,6 +23,7 @@ type TaskInput struct {
 	Estimate    *int
 	DueDate     *string
 	LabelIDs    []string
+	CreatedBy   string // the user who creates the task
 }
 
 // TaskFilter expresses the list/board query. Empty slices/nil mean "no
@@ -110,11 +111,11 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 		completedAt = now
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, team_id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, team_id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, teamID, number, identifier, in.Title, in.Description, string(in.Status), stateID, int(in.Priority),
 		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
-		pos, now, now, completedAt, nullStr(in.ParentID))
+		pos, now, now, completedAt, nullStr(in.ParentID), nullIfEmpty(in.CreatedBy))
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +317,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 // --- helpers ---
 
 const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
-       t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id
+       t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id, t.created_by
   FROM tasks t
   LEFT JOIN project_states ps ON ps.id = t.state_id
   LEFT JOIN task_contexts tc ON tc.task_id = t.id`
@@ -421,16 +422,17 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var t models.Task
 	var status string
 	var priority int
-	var projectID, assigneeID, dueDate, completedAt, stateID, parentID sql.NullString
+	var projectID, assigneeID, dueDate, completedAt, stateID, parentID, createdBy sql.NullString
 	var estimate sql.NullInt64
 	var created, updated string
 	if err := scan(&t.ID, &t.TeamID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
 		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
-		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID); err != nil {
+		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID, &createdBy); err != nil {
 		return nil, err
 	}
 	t.StateID = strPtr(stateID)
 	t.ParentID = strPtr(parentID)
+	t.CreatedBy = strPtr(createdBy)
 	// A task without a task context has an idle room, or a done one.
 	if t.RoomStatus == "" {
 		t.RoomStatus = "idle"

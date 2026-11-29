@@ -15,8 +15,12 @@ The tenant of cotask. A team holds projects (and through them tasks, states, roo
 _Avoid_: workspace (a workspace is the worktree of a task), organization, tenant
 
 **Member**:
-A user in a team, with a role: owner, admin or member.
+A user in a team, with a team role: owner, admin or member.
 _Avoid_: seat, collaborator
+
+**Team Role**:
+What a member can do in a team. An owner can do everything, and only an owner deletes the team or makes, changes or removes an owner. An admin also manages members, the team, its integrations and the settings of its projects. A member works on tasks, creates projects and skills, and deletes what the member created. A team always has an owner. The matrix is in ADR 0014. In the API the field is `role`.
+_Avoid_: permission level, guest
 
 ### Tasks and states
 
@@ -73,7 +77,7 @@ One node in the step tree of a workflow version. Each step has a stable id and o
 _Avoid_: stage, phase, action
 
 **Role**:
-A named agent participant in a workflow, such as `implementer` or `reviewer`. A project binds each role to an agent.
+A named agent participant in a workflow, such as `implementer` or `reviewer`. A project binds each role to an agent. It is not the team role of a member.
 _Avoid_: seat, worker
 
 ### Execution

@@ -74,6 +74,12 @@ export type Label = z.infer<typeof labelSchema>;
 
 export const projectSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   key: z.string(),
   name: z.string(),
   description: z
@@ -204,6 +210,12 @@ export type Attachment = z.infer<typeof attachmentSchema>;
 
 export const taskSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   number: z.number(),
   identifier: z.string(),
   title: z.string(),
@@ -585,6 +597,12 @@ export type StateHandler = (typeof STATE_HANDLERS)[number];
 /** Instructions in Markdown that a handler or the owner follows. */
 export const skillSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   slug: z.string(),
   name: z.string(),
   description: z

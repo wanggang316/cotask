@@ -11,6 +11,7 @@ import {
   chatSessionSchema,
   labelSchema,
   larkBindingSchema,
+  memberSchema,
   pendingTaskSchema,
   pullRequestSchema,
   projectRepoSchema,
@@ -28,7 +29,6 @@ import {
   taskMessageSchema,
   taskSchema,
   teamSchema,
-  memberSchema,
   userSchema,
   workflowSchema,
   workflowValidationSchema,
@@ -42,6 +42,7 @@ import {
   type ChatSession,
   type Label,
   type LarkBinding,
+  type Member,
   type PendingTask,
   type Priority,
   type Project,
@@ -59,15 +60,15 @@ import {
   type Skill,
   type GitHubConnection,
   type Task,
+  type Team,
   type TaskMessage,
   type TaskStatus,
-  type Team,
-  type Member,
   type Theme,
   type User,
   type Workflow,
   type WorkflowDefinition,
   type WorkflowValidation,
+  type TeamRole,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -365,8 +366,23 @@ export class ApiClient {
       this.request("POST", "/teams", teamSchema, input),
     get: (idOrSlug: string): Promise<Team> =>
       this.request("GET", `/teams/${encodeURIComponent(idOrSlug)}`, teamSchema),
+    update: (id: string, input: { name?: string; slug?: string }): Promise<Team> =>
+      this.request("PATCH", `/teams/${encodeURIComponent(id)}`, teamSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/teams/${encodeURIComponent(id)}`, null),
     members: (idOrSlug: string): Promise<Member[]> =>
       this.request("GET", `/teams/${encodeURIComponent(idOrSlug)}/members`, z.array(memberSchema)),
+    setRole: (id: string, userId: string, role: TeamRole): Promise<Member> =>
+      this.request(
+        "PATCH",
+        `/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`,
+        memberSchema,
+        { role },
+      ),
+    removeMember: (id: string, userId: string): Promise<void> =>
+      this.request("DELETE", `/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, null),
+    leave: (id: string): Promise<void> =>
+      this.request("POST", `/teams/${encodeURIComponent(id)}/leave`, null),
   };
 
   // ---- users ----

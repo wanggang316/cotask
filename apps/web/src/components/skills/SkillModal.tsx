@@ -4,6 +4,7 @@ import { OWNER_SKILL_SLUG, type Skill } from "@cotask/core";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
+import { usePermissions } from "@/hooks/teamQueries";
 import { useCreateSkill, useDeleteSkill, useUpdateSkill } from "@/hooks/roomQueries";
 
 interface Form {
@@ -40,6 +41,9 @@ export function SkillModal({
   const createSkill = useCreateSkill();
   const updateSkill = useUpdateSkill();
   const deleteSkill = useDeleteSkill();
+  // A member changes only the skills that the member created.
+  const { canManageCreated } = usePermissions();
+  const readOnly = !!skill && !canManageCreated(skill.createdBy);
 
   function patch<K extends keyof Form>(key: K, value: Form[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -63,7 +67,7 @@ export function SkillModal({
       footer={
         <div className="flex w-full items-center justify-between">
           <div>
-            {skill && !skill.builtin && (
+            {skill && !skill.builtin && !readOnly && (
               <Button
                 variant="danger"
                 size="sm"
@@ -79,14 +83,21 @@ export function SkillModal({
             <Button variant="ghost" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={save} disabled={busy || !form.name.trim()}>
-              {skill ? "Save changes" : "Create skill"}
-            </Button>
+            {!readOnly && (
+              <Button variant="primary" onClick={save} disabled={busy || !form.name.trim()}>
+                {skill ? "Save changes" : "Create skill"}
+              </Button>
+            )}
           </div>
         </div>
       }
     >
-      <div className="space-y-3">
+      <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-3 border-0 p-0">
+        {readOnly && (
+          <p className="text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+            Only its creator, an owner or an admin of the team changes this skill.
+          </p>
+        )}
         {skill?.slug === OWNER_SKILL_SLUG && (
           <p className="text-[12.5px] leading-relaxed text-[var(--color-muted)]">
             The owner follows this skill in every task. It is not a skill for a state.
@@ -125,7 +136,7 @@ export function SkillModal({
             {error.message}
           </div>
         )}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

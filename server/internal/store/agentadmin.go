@@ -196,6 +196,15 @@ func (s *Store) endJobs(ctx context.Context, status, reason, where string, args 
 		return nil, err
 	}
 	defer tx.Rollback()
+	tasks, err := endJobsTx(ctx, tx, status, reason, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	return tasks, tx.Commit()
+}
+
+// endJobsTx is endJobs in a transaction of the caller.
+func endJobsTx(ctx context.Context, tx *sql.Tx, status, reason, where string, args ...any) ([]string, error) {
 	active := ` AND status NOT IN ('completed', 'failed', 'cancelled')`
 	rows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT room_task_id FROM agent_tasks WHERE `+where+active+` AND room_task_id IS NOT NULL`, args...)
@@ -220,7 +229,7 @@ func (s *Store) endJobs(ctx context.Context, status, reason, where string, args 
 		`UPDATE agent_tasks SET status = ?, error = ?, failure_reason = ?, completed_at = ? WHERE `+where+active, params...); err != nil {
 		return nil, err
 	}
-	return tasks, tx.Commit()
+	return tasks, nil
 }
 
 // envKeys returns the sorted names of a stored environment.

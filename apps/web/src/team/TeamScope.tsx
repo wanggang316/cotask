@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Navigate, useLocation, useParams } from "react-router-dom";
 import type { Team } from "@cotask/core";
@@ -32,6 +32,13 @@ export function useTeams(): UseQueryResult<Team[]> {
 
 export function invalidateTeams(): Promise<void> {
   return rootQueryClient.invalidateQueries({ queryKey: ["teams"] });
+}
+
+/** Writes a changed team into the cached lists of teams. */
+export function putTeam(team: Team): void {
+  rootQueryClient.setQueriesData<Team[]>({ queryKey: ["teams"] }, (list) =>
+    list?.map((t) => (t.id === team.id ? { ...t, ...team } : t)),
+  );
 }
 
 /** The team that the user used last, or the first team. */
@@ -88,21 +95,26 @@ export function TeamRedirect() {
 
 /**
  * The route `/t/:teamSlug/*`: it finds the team of the slug and gives its
- * pages the team. An unknown slug goes to the default team.
+ * pages the team. A team that gets a new slug keeps its pages under the new
+ * slug. Another unknown slug goes to the default team.
  */
 export function TeamScope({ children }: { children: ReactNode }) {
   const { teamSlug = "" } = useParams();
   const teams = useTeams();
   const location = useLocation();
+  // The team that the scope showed last, with its slug at that time.
+  const shown = useRef<{ id: string; slug: string } | null>(null);
   if (teams.isPending) return <TeamLoading />;
   if (teams.isError) return <TeamsError error={teams.error} />;
   const team = teams.data.find((t) => t.slug === teamSlug);
   if (!team) {
-    const fallback = defaultTeam(teams.data);
-    if (!fallback) return <Navigate to={NEW_TEAM_PATH} replace />;
     const rest = location.pathname.replace(/^\/t\/[^/]+/, "") || "/";
+    const renamed = teams.data.find((t) => t.id === shown.current?.id && t.slug !== shown.current?.slug);
+    const fallback = renamed ?? defaultTeam(teams.data);
+    if (!fallback) return <Navigate to={NEW_TEAM_PATH} replace />;
     return <Navigate to={teamPath(fallback.slug, rest) + location.search} replace />;
   }
+  shown.current = { id: team.id, slug: team.slug };
   // A new key for each team: the pages of the old team unmount, and nothing
   // of their state reaches the new team.
   return (

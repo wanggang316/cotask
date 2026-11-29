@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
 
@@ -35,10 +36,11 @@ func taskIDFrom(r *http.Request) string {
 // errNoTeam is the error of a team-scoped request that selects no team.
 var errNoTeam = errors.New("select a team with the header " + teamHeader)
 
-// requestTeam returns the id of the team of a request by the user. The team
-// of the task of a turn token wins over the header: an agent works in the
-// team of its task. A team that the user is not a member of is not found.
-func (a *API) requestTeam(r *http.Request, userID string) (string, error) {
+// requestTeam returns the team of a request by the user, with the role of
+// the user. The team of the task of a turn token wins over the header: an
+// agent works in the team of its task. A team that the user is not a member
+// of is not found.
+func (a *API) requestTeam(r *http.Request, userID string) (*models.Team, error) {
 	ctx := r.Context()
 	ref := ""
 	if _, taskID, ok := a.store.TurnActor(ctx, r.Header.Get("X-Cotask-Turn-Token")); ok && taskID != "" {
@@ -53,13 +55,9 @@ func (a *API) requestTeam(r *http.Request, userID string) (string, error) {
 		ref = strings.TrimSpace(r.URL.Query().Get("team"))
 	}
 	if ref == "" {
-		return "", errNoTeam
+		return nil, errNoTeam
 	}
-	team, err := a.store.MemberTeam(ctx, userID, ref)
-	if err != nil {
-		return "", err
-	}
-	return team.ID, nil
+	return a.store.MemberTeam(ctx, userID, ref)
 }
 
 // writeTeamErr maps the error of requestTeam.
@@ -83,7 +81,7 @@ func (a *API) requireTeam(next http.Handler) http.Handler {
 			writeTeamErr(w, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), teamIDKey, team)))
+		next.ServeHTTP(w, withTeam(r, team))
 	})
 }
 
@@ -148,25 +146,134 @@ func (a *API) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, team)
 }
 
-func (a *API) handleGetTeam(w http.ResponseWriter, r *http.Request) {
-	team, err := a.store.MemberTeam(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"))
+// pathTeam selects the team of a /teams/{id} route, by id or slug, for a
+// member of it. Another team is not found.
+func (a *API) pathTeam(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		team, err := a.store.MemberTeam(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"))
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		next.ServeHTTP(w, withTeam(r, team))
+	})
+}
+
+func (a *API) writeTeam(w http.ResponseWriter, r *http.Request, status int) {
+	team, err := a.store.MemberTeam(r.Context(), userIDFrom(r.Context()), teamIDFrom(r.Context()))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, team)
+	writeJSON(w, status, team)
+}
+
+func (a *API) handleGetTeam(w http.ResponseWriter, r *http.Request) {
+	a.writeTeam(w, r, http.StatusOK)
+}
+
+type teamUpdateRequest struct {
+	Name *string `json:"name"`
+	Slug *string `json:"slug"`
+}
+
+// handleUpdateTeam changes the name or the slug of the team.
+func (a *API) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
+	var req teamUpdateRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Slug != nil {
+		slug := strings.ToLower(strings.TrimSpace(*req.Slug))
+		req.Slug = &slug
+	}
+	if err := a.store.UpdateTeam(r.Context(), teamIDFrom(r.Context()), req.Name, req.Slug); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	a.writeTeam(w, r, http.StatusOK)
+}
+
+// handleDeleteTeam removes the team and all its data.
+func (a *API) handleDeleteTeam(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.DeleteTeam(r.Context(), teamIDFrom(r.Context())); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *API) handleListMembers(w http.ResponseWriter, r *http.Request) {
-	team, err := a.store.MemberTeam(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"))
-	if err != nil {
-		writeStoreErr(w, err)
-		return
-	}
-	members, err := a.store.ListMembers(r.Context(), team.ID)
+	members, err := a.store.ListMembers(r.Context(), teamIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, members)
+}
+
+type memberUpdateRequest struct {
+	Role models.Role `json:"role"`
+}
+
+// handleUpdateMember gives a member another role.
+func (a *API) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
+	var req memberUpdateRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !req.Role.Valid() {
+		writeErr(w, http.StatusBadRequest, "role must be owner, admin or member")
+		return
+	}
+	ctx, team, user := r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "userId")
+	current, err := a.store.MemberRole(ctx, team, user)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if !canChangeMember(ctx, current, req.Role) {
+		writeForbidden(w)
+		return
+	}
+	m, err := a.store.SetMemberRole(ctx, team, user, req.Role)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+// handleRemoveMember removes a member from the team.
+func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
+	ctx, team, user := r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "userId")
+	current, err := a.store.MemberRole(ctx, team, user)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if user != userIDFrom(ctx) && !canChangeMember(ctx, current, "") {
+		writeForbidden(w)
+		return
+	}
+	a.removeMember(w, r, user)
+}
+
+// handleLeaveTeam removes the caller from the team.
+func (a *API) handleLeaveTeam(w http.ResponseWriter, r *http.Request) {
+	a.removeMember(w, r, userIDFrom(r.Context()))
+}
+
+func (a *API) removeMember(w http.ResponseWriter, r *http.Request, userID string) {
+	tasks, err := a.store.RemoveMember(r.Context(), teamIDFrom(r.Context()), userID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	for _, taskID := range tasks {
+		a.reconcile(r, taskID)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

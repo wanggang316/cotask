@@ -11,6 +11,16 @@ const (
 	RoleMember Role = "member"
 )
 
+// roleRank orders the roles: a higher role can do all that a lower one can.
+var roleRank = map[Role]int{RoleMember: 1, RoleAdmin: 2, RoleOwner: 3}
+
+// Valid reports whether r is a known role.
+func (r Role) Valid() bool { return roleRank[r] > 0 }
+
+// AtLeast reports whether r is min or a higher role. An unknown role is
+// below every role.
+func (r Role) AtLeast(min Role) bool { return roleRank[r] > 0 && roleRank[r] >= roleRank[min] }
+
 // Team is the tenant: it holds projects, labels, skills, workflows and
 // integrations. A user sees the data of the teams that the user is a member
 // of.

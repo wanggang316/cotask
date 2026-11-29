@@ -86,15 +86,23 @@ export function GitHubIntegration() {
       )}
 
       <div className="flex items-center gap-3">
-        <a href={data.installUrl} target="_blank" rel="noreferrer">
-          <Button variant="secondary" size="sm">
-            <Github size={14} />
-            {data.installations.length > 0 ? "Add an account" : "Install the GitHub App"}
-          </Button>
-        </a>
+        {/* The server gives the install URL only to an owner or an admin. */}
+        {data.installUrl && (
+          <a href={data.installUrl} target="_blank" rel="noreferrer">
+            <Button variant="secondary" size="sm">
+              <Github size={14} />
+              {data.installations.length > 0 ? "Add an account" : "Install the GitHub App"}
+            </Button>
+          </a>
+        )}
         {data.installations.length === 0 && (
           <span className="text-[12px] text-[var(--color-muted)]">
             No account is connected.
+          </span>
+        )}
+        {!data.installUrl && (
+          <span className="text-[12px] text-[var(--color-muted)]">
+            An owner or an admin of the team installs the App.
           </span>
         )}
       </div>

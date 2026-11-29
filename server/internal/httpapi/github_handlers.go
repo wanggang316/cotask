@@ -338,8 +338,9 @@ func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Only an owner or an admin can install the App for the team.
 	installURL := ""
-	if a.cfg.GitHubApp != "" {
+	if a.cfg.GitHubApp != "" && canManageTeam(r.Context()) {
 		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
 		if a.soleTeam(r) != team {
 			installURL += "?state=" + url.QueryEscape(a.installState(team))
