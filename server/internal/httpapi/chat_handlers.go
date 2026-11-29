@@ -191,7 +191,7 @@ func (a *API) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := a.authenticate(r.Context(), token)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
+		writeAuthErr(w, err)
 		return
 	}
 	sessionID := chi.URLParam(r, "id")
