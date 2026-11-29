@@ -86,6 +86,23 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 			ct.Env = merged
 		}
 	}
+	// A job of a task runs in the team of the task: a cotask command of the
+	// agent acts in that team. It wins over a variable of the agent.
+	var team sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		`SELECT tm.slug FROM agent_tasks j
+		   JOIN tasks t ON t.id = j.room_task_id
+		   JOIN teams tm ON tm.id = t.team_id
+		  WHERE j.id = ?`, taskID).Scan(&team)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if team.Valid {
+		if ct.Env == nil {
+			ct.Env = map[string]string{}
+		}
+		ct.Env["COTASK_TEAM"] = team.String
+	}
 	ct.CustomArgs = []string{}
 	if customArgs != "" {
 		_ = json.Unmarshal([]byte(customArgs), &ct.CustomArgs)

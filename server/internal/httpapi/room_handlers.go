@@ -152,7 +152,7 @@ func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
 		writeTeamErr(w, err)
 		return
 	}
-	task, err := a.store.TeamTask(r.Context(), team, chi.URLParam(r, "id"))
+	task, err := a.store.TeamTask(r.Context(), team.ID, chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return

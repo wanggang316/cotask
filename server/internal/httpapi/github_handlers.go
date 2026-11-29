@@ -338,8 +338,9 @@ func (a *API) handleGitHub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Only an owner or an admin can install the App for the team.
 	installURL := ""
-	if a.cfg.GitHubApp != "" {
+	if a.cfg.GitHubApp != "" && canManageTeam(r.Context()) {
 		installURL = "https://github.com/apps/" + a.cfg.GitHubApp + "/installations/new"
 		if a.soleTeam(r) != team {
 			installURL += "?state=" + url.QueryEscape(a.installState(team))
@@ -375,11 +376,17 @@ func (a *API) installStateTeam(state string) string {
 // installations.
 func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	page := "/settings?tab=integrations"
 	if team := a.installStateTeam(q.Get("state")); team != "" {
 		if id, err := strconv.ParseInt(q.Get("installation_id"), 10, 64); err == nil && id > 0 {
 			if err := a.store.ClaimInstallation(r.Context(), id, team); err != nil {
 				slog.Warn("give an installation to a team", "id", id, "err", err)
 			}
+		}
+		// The page of the team that asked for the installation. Without a
+		// team, the web app opens the page in the last team of the person.
+		if t, err := a.store.Team(r.Context(), team); err == nil {
+			page = "/t/" + t.Slug + page
 		}
 	}
 	base := a.cfg.AppURL
@@ -388,7 +395,7 @@ func (a *API) handleGitHubSetup(w http.ResponseWriter, r *http.Request) {
 			base = strings.TrimRight(origins[0], "/")
 		}
 	}
-	http.Redirect(w, r, base+"/settings?tab=integrations", http.StatusFound)
+	http.Redirect(w, r, base+page, http.StatusFound)
 }
 
 // checkStatus maps a check run of GitHub to pending, success or failure.

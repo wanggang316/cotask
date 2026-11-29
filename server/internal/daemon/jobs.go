@@ -32,8 +32,15 @@ func workspaceBase() (string, error) {
 // jobEnv builds the environment of a job's process: the daemon's own
 // environment, the variables of the job, the API address, and a PATH that
 // finds this cotask binary, so that an agent can run `cotask deliver`.
+// COTASK_TEAM comes only from the job, the team of its task: a cotask
+// command of the agent acts in that team, not in a team of the daemon.
 func (d *daemonRun) jobEnv(job map[string]string, extra ...string) []string {
-	env := os.Environ()
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "COTASK_TEAM=") {
+			env = append(env, kv)
+		}
+	}
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		env = append(env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))

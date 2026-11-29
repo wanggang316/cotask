@@ -83,6 +83,31 @@ struct User: Codable, Identifiable, Hashable {
     let updatedAt: String
 }
 
+/// The role of a member in a team.
+enum TeamRole: String, Codable, Hashable {
+    case owner, admin, member
+
+    var title: String {
+        switch self {
+        case .owner: return "Owner"
+        case .admin: return "Admin"
+        case .member: return "Member"
+        }
+    }
+}
+
+/// A team is the tenant: it holds projects, labels and tasks. The user sees
+/// the data of the selected team only.
+struct Team: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let slug: String
+    let createdAt: String
+    let updatedAt: String
+    /// The role of the caller. Set in the list of the caller's teams.
+    let role: TeamRole?
+}
+
 struct Project: Codable, Identifiable, Hashable {
     let id: String
     let key: String

@@ -171,10 +171,44 @@ func TestTeamsMigrationOnEmptyDatabase(t *testing.T) {
 	}
 }
 
+// TestCreatedByMigrationGivesRowsTheFirstOwner gives each existing task,
+// project and skill the first owner of its team as its creator.
+func TestCreatedByMigrationGivesRowsTheFirstOwner(t *testing.T) {
+	d := openAt(t, "0010_teams.sql")
+
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('ta', 'A', 'a', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('tb', 'B', 'b', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('ta', 'u1', 'owner', ?)`, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('ta', 'u2', 'member', ?)`, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('tb', 'u2', 'owner', ?)`, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 'ta', 'ENG', 'Eng', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, position, created_at, updated_at) VALUES ('t1', 'tb', 1, 'TASK-1', 'x', 1, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO skills (id, team_id, slug, name, created_at, updated_at) VALUES ('k1', 'ta', 'mine', 'Mine', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for q, want := range map[string]string{
+		`SELECT created_by FROM projects WHERE id = 'p1'`: "u1",
+		`SELECT created_by FROM tasks WHERE id = 't1'`:    "u2",
+		`SELECT created_by FROM skills WHERE id = 'k1'`:   "u1",
+	} {
+		var got string
+		if err := d.QueryRow(q).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}
+
 // TestRoomAuthorsMigrationGivesEventsOfAPersonToTheOwner backfills the user
 // of the events that a person made before the events named the user.
 func TestRoomAuthorsMigrationGivesEventsOfAPersonToTheOwner(t *testing.T) {
-	d := openAt(t, "0010_teams.sql")
+	d := openAt(t, "0011_created_by.sql")
 	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
 	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', 'h', ?, ?)`, now, now)
 	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('team', 'Default', 'default', ?, ?)`, now, now)

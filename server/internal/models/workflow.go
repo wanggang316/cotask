@@ -68,6 +68,7 @@ type Skill struct {
 	Description string    `json:"description"`
 	Content     string    `json:"content"`
 	Builtin     bool      `json:"builtin"`
+	CreatedBy   *string   `json:"createdBy"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }

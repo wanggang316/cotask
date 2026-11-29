@@ -82,8 +82,7 @@ func TestAttachmentIsStoredServedAndShownInTheRoom(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return resp, body
 	}
-	// Until COT-10, a request without a team uses the only team of the user.
-	if resp, _ := get("/attachments/"+att.ID+"/content?token="+c.token, false); resp.StatusCode != http.StatusOK {
+	if resp, _ := get("/attachments/"+att.ID+"/content?token="+c.token, false); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("content without a team, one team: %d", resp.StatusCode)
 	}
 	resp, body := get("/attachments/"+att.ID+"/content?token="+c.token+"&team="+c.team, false)

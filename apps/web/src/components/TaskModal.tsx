@@ -41,6 +41,7 @@ import {
   stateLineHint,
   triggersByState,
 } from "@/lib/workflow";
+import { usePermissions } from "@/hooks/teamQueries";
 import { fromDateInputValue, toDateInputValue } from "@/lib/format";
 
 interface TaskModalProps {
@@ -117,6 +118,7 @@ export function TaskModal({
   const createTask = useCreateTask();
   const updateTask = useUpdateTask();
   const deleteTask = useDeleteTask();
+  const { canManageCreated } = usePermissions();
 
   const [form, setForm] = useState<FormState>(
     emptyState(defaultStatus ?? "todo", defaultProjectId, defaultStateId),
@@ -239,7 +241,7 @@ export function TaskModal({
       footer={
         <div className="flex w-full items-center justify-between">
           <div>
-            {isEdit && (
+            {isEdit && canManageCreated(task?.createdBy) && (
               <Button
                 variant="danger"
                 size="sm"

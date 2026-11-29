@@ -12,6 +12,7 @@ import {
   Plug,
   Sun,
   User as UserIcon,
+  Users,
 } from "lucide-react";
 import type { Theme } from "@cotask/core";
 import { useSettings, useUpdateSettings } from "@/hooks/queries";
@@ -20,10 +21,13 @@ import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
 import { GitHubIntegration } from "@/components/settings/GitHubIntegration";
 import { LarkIntegration } from "@/components/settings/LarkIntegration";
+import { TeamMembers } from "@/components/settings/TeamMembers";
 import { cn } from "@/lib/cn";
+import { useTeamPath } from "@/team/TeamScope";
 
 type TabId =
   | "profile"
+  | "members"
   | "appearance"
   | "notifications"
   | "agents"
@@ -33,6 +37,7 @@ type TabId =
 
 const TABS: { id: TabId; label: string; icon: ReactNode }[] = [
   { id: "profile", label: "Profile", icon: <UserIcon size={15} /> },
+  { id: "members", label: "Members", icon: <Users size={15} /> },
   { id: "appearance", label: "Appearance", icon: <Palette size={15} /> },
   { id: "notifications", label: "Notifications", icon: <Bell size={15} /> },
   { id: "agents", label: "Agents", icon: <Bot size={15} /> },
@@ -311,6 +316,7 @@ function NotificationsSection() {
 }
 
 function AgentsSection() {
+  const path = useTeamPath();
   return (
     <Section
       title="Agents"
@@ -323,7 +329,7 @@ function AgentsSection() {
             agents on the Agents page.
           </p>
           <div className="mt-3">
-            <Link to="/agents">
+            <Link to={path("/agents")}>
               <Button variant="secondary" size="sm">
                 <Bot size={14} /> Open Agents
               </Button>
@@ -373,6 +379,17 @@ function ChatSection() {
           }
         />
       </div>
+    </Section>
+  );
+}
+
+function MembersSection() {
+  return (
+    <Section
+      title="Members"
+      description="The people of your team and their roles. Owners and admins change roles and remove members; only an owner makes or changes an owner."
+    >
+      <TeamMembers />
     </Section>
   );
 }
@@ -476,7 +493,7 @@ export function SettingsPage() {
             Settings
           </h1>
           <p className="mt-1 text-[13px] text-[var(--color-muted)]">
-            Manage your profile, appearance, agents and integrations.
+            Manage your profile, team, appearance, agents and integrations.
           </p>
         </header>
 
@@ -513,6 +530,7 @@ export function SettingsPage() {
 
           <div className="min-w-0 flex-1 pb-10">
             {active === "profile" && <ProfileSection />}
+            {active === "members" && <MembersSection />}
             {active === "appearance" && <AppearanceSection />}
             {active === "notifications" && <NotificationsSection />}
             {active === "agents" && <AgentsSection />}

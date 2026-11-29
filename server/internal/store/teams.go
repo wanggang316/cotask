@@ -160,28 +160,6 @@ func (s *Store) SoleTeam(ctx context.Context) (string, error) {
 	return ids[0], nil
 }
 
-// OnlyTeam returns the id of the team of a user who is a member of exactly
-// one team, else "".
-func (s *Store) OnlyTeam(ctx context.Context, userID string) (string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT team_id FROM members WHERE user_id = ? LIMIT 2`, userID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil || len(ids) != 1 {
-		return "", err
-	}
-	return ids[0], nil
-}
-
 // freeTeamSlug returns base, or base with a number, that no team has.
 func freeTeamSlug(ctx context.Context, q dbtx, base string) (string, error) {
 	if len(base) < 2 {
@@ -244,6 +222,11 @@ func (s *Store) MemberTeam(ctx context.Context, userID, idOrSlug string) (*model
 	}
 	t.Role = models.Role(role)
 	return t, nil
+}
+
+// Team finds a team by id.
+func (s *Store) Team(ctx context.Context, id string) (*models.Team, error) {
+	return scanTeam(s.db.QueryRowContext(ctx, teamSelect+` WHERE t.id = ?`, id).Scan)
 }
 
 // ListMembers returns the members of a team, oldest first.

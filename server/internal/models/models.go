@@ -73,10 +73,12 @@ type Project struct {
 	// OwnerAgentID is the agent that owns the tasks of the project.
 	OwnerAgentID *string `json:"ownerAgentId"`
 	// OwnerMayMerge lets the owner move a task out of a state it handles.
-	OwnerMayMerge bool      `json:"ownerMayMerge"`
-	Position      float64   `json:"position"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	OwnerMayMerge bool `json:"ownerMayMerge"`
+	// CreatedBy is the user who created the project.
+	CreatedBy *string   `json:"createdBy"`
+	Position  float64   `json:"position"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 type Label struct {
@@ -102,6 +104,7 @@ type Task struct {
 	ProjectID   *string    `json:"projectId"`
 	ParentID    *string    `json:"parentId"`
 	AssigneeID  *string    `json:"assigneeId"`
+	CreatedBy   *string    `json:"createdBy"`
 	Estimate    *int       `json:"estimate"`
 	DueDate     *string    `json:"dueDate"`
 	Position    float64    `json:"position"`

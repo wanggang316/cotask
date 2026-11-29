@@ -132,6 +132,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Estimate:    req.Estimate,
 		DueDate:     emptyToNil(req.DueDate),
 		LabelIDs:    req.LabelIDs,
+		CreatedBy:   userIDFrom(r.Context()),
 	})
 	if err != nil {
 		writeTaskErr(w, err)
@@ -294,6 +295,15 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	t, err := a.store.GetTask(r.Context(), taskIDFrom(r))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if !canManageCreated(r.Context(), t.CreatedBy) {
+		writeForbidden(w)
+		return
+	}
 	if err := a.store.DeleteTask(r.Context(), taskIDFrom(r)); err != nil {
 		writeStoreErr(w, err)
 		return
