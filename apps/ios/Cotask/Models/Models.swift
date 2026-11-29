@@ -79,6 +79,8 @@ struct User: Codable, Identifiable, Hashable {
     let id: String
     let email: String
     let name: String
+    /// The picture of the Google account of the user.
+    let avatarUrl: String?
     let createdAt: String
     let updatedAt: String
 }
@@ -216,7 +218,16 @@ struct AuthStatus: Codable {
     let initialized: Bool
 }
 
+/// The Google sign-in of the server. The server has none when it is off.
+struct GoogleConfig: Codable {
+    let clientId: String
+}
+
 // MARK: - Request payloads
+
+struct GoogleSignInRequest: Encodable {
+    let idToken: String
+}
 
 struct RegisterRequest: Encodable {
     let email: String

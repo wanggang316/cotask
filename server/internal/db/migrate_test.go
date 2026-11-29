@@ -243,3 +243,45 @@ func TestRoomAuthorsMigrationGivesEventsOfAPersonToTheOwner(t *testing.T) {
 		}
 	}
 }
+
+// TestIdentitiesMigrationKeepsUsers runs the migration of identities on a
+// database with users and rows that refer to them.
+func TestIdentitiesMigrationKeepsUsers(t *testing.T) {
+	d := openAt(t, "0013_join_links.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'T', 'tt', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t1', 'u1', 'owner', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	var hash, avatar string
+	if err := d.QueryRow(`SELECT password_hash, avatar_url FROM users WHERE id = 'u1'`).Scan(&hash, &avatar); err != nil {
+		t.Fatal(err)
+	}
+	if hash != "h" || avatar != "" {
+		t.Errorf("user = %q %q, want the old hash and no avatar", hash, avatar)
+	}
+	// A user can have no password.
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO user_identities (provider, subject, user_id, email, created_at) VALUES ('google', 's1', 'u2', 'b@x.io', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO user_identities (provider, subject, user_id, created_at) VALUES ('google', 's1', 'u1', ?)`, now); err == nil {
+		t.Error("a second user with the same identity was accepted")
+	}
+
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Errorf("foreign key check: %d rows", n)
+	}
+	if on := count(t, d, `PRAGMA foreign_keys`); on != 1 {
+		t.Errorf("foreign keys are off after the migration")
+	}
+	// The cascades to the copied table still work.
+	exec(t, d, `DELETE FROM users WHERE id = 'u1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM members`); n != 0 {
+		t.Errorf("members of a removed user = %d, want 0", n)
+	}
+	exec(t, d, `DELETE FROM users WHERE id = 'u2'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM user_identities`); n != 0 {
+		t.Errorf("identities of a removed user = %d, want 0", n)
+	}
+}

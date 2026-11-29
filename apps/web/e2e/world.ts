@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
+import { startGoogle, GOOGLE_CLIENT_ID } from "./google";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -142,7 +143,10 @@ export async function startWorld(): Promise<World> {
   };
 
   run(process.execPath, [join(here, "fake-github.mjs")], { PORT: String(GITHUB_PORT) });
+  const google = await startGoogle(dir);
   run(join(bin, "cotask-server"), [], {
+    COTASK_GOOGLE_CLIENT_IDS: `${GOOGLE_CLIENT_ID},ios.apps.googleusercontent.com`,
+    COTASK_GOOGLE_JWKS_URL: google.jwksURL,
     COTASK_ADDR: `127.0.0.1:${API_PORT}`,
     COTASK_DB: join(dir, "cotask.db"),
     COTASK_JWT_SECRET: "web-e2e",

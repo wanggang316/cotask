@@ -6,6 +6,11 @@ options:
   createIntermediateGroups: true
   groupSortPosition: top
 
+packages:
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    from: "8.0.0"
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -22,6 +27,14 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Cotask
+    dependencies:
+      - package: GoogleSignIn
+        product: GoogleSignIn
+      - package: GoogleSignIn
+        product: GoogleSignInSwift
+    configFiles:
+      Debug: Config/Cotask.xcconfig
+      Release: Config/Cotask.xcconfig
     info:
       path: Cotask/Info.plist
       properties:
@@ -39,6 +52,12 @@ targets:
         UIUserInterfaceStyle: Dark
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Google sign-in; the values come from Config/Cotask.xcconfig.
+        GIDClientID: $(GOOGLE_IOS_CLIENT_ID)
+        CFBundleURLTypes:
+          - CFBundleURLName: google
+            CFBundleURLSchemes:
+              - $(GOOGLE_IOS_URL_SCHEME)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cotask.app

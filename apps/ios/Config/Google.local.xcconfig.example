@@ -1,0 +1,5 @@
+// Copy to Config/Google.local.xcconfig and set the values of the iOS OAuth
+// client of the Google Cloud project. The server must accept the same
+// client ID: add it to COTASK_GOOGLE_CLIENT_IDS.
+GOOGLE_IOS_CLIENT_ID = 1234567890-abcdef.apps.googleusercontent.com
+GOOGLE_IOS_URL_SCHEME = com.googleusercontent.apps.1234567890-abcdef

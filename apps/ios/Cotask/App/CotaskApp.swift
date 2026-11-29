@@ -10,6 +10,7 @@ struct CotaskApp: App {
                 .environment(store)
                 .tint(Theme.accent)
                 .preferredColorScheme(.dark)
+                .onOpenURL { GoogleAuth.handle($0) }
         }
     }
 }

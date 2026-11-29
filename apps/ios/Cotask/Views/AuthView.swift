@@ -1,3 +1,4 @@
+import GoogleSignInSwift
 import SwiftUI
 
 /// Login / first-run register screen.
@@ -56,6 +57,10 @@ struct AuthView: View {
 
                 submitButton
 
+                if store.googleEnabled {
+                    googleButton
+                }
+
                 if mode == .register {
                     Text("This is the first account on this instance and becomes the owner.")
                         .font(.caption)
@@ -69,6 +74,24 @@ struct AuthView: View {
         }
         .background(Theme.background)
         .scrollDismissesKeyboard(.interactively)
+        .task { await store.loadGoogleConfig() }
+    }
+
+    private var googleButton: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Rectangle().fill(Theme.border).frame(height: 1)
+                Text("or")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                Rectangle().fill(Theme.border).frame(height: 1)
+            }
+            GoogleSignInButton(scheme: .dark, style: .wide, state: store.isSubmitting ? .disabled : .normal) {
+                focus = nil
+                _Concurrency.Task { await store.signInWithGoogle() }
+            }
+            .accessibilityLabel("Sign in with Google")
+        }
     }
 
     private var header: some View {

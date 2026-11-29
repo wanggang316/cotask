@@ -29,6 +29,8 @@ final class AppStore {
     var teams: [Team] = []
     var authError: String?
     var isSubmitting = false
+    /// Whether to offer Google sign-in: the build and the server have it.
+    var googleEnabled = false
 
     let api: APIClient
     let data: TaskStore
@@ -87,6 +89,30 @@ final class AppStore {
         do {
             let resp = try await api.register(email: email, password: password, name: name)
             phase = .authenticated(resp.user)
+        } catch {
+            authError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// Asks the server whether it has Google sign-in, when the build has it.
+    func loadGoogleConfig() async {
+        guard GoogleAuth.clientID != nil else {
+            googleEnabled = false
+            return
+        }
+        googleEnabled = ((try? await api.googleConfig()) ?? nil) != nil
+    }
+
+    func signInWithGoogle() async {
+        authError = nil
+        do {
+            guard let idToken = try await GoogleAuth.idToken() else { return }
+            isSubmitting = true
+            defer { isSubmitting = false }
+            let resp = try await api.googleSignIn(idToken: idToken)
+            phase = .authenticated(resp.user)
+        } catch APIError.unauthorized {
+            authError = "The server did not accept the Google account."
         } catch {
             authError = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
