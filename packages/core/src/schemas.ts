@@ -34,6 +34,8 @@ export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
   name: z.string(),
+  /** The picture of the Google account of the user. */
+  avatarUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -299,6 +301,11 @@ export type Task = z.infer<typeof taskSchema>;
 export const authResponseSchema = z.object({
   token: z.string(),
   user: userSchema,
+  /**
+   * True when this Google sign-in removed the password of an account that
+   * never signed in with Google: the account signs in with Google from now on.
+   */
+  passwordRemoved: z.boolean().optional(),
 });
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 
@@ -311,6 +318,13 @@ export const authStatusSchema = z.object({
   signup: signupModeSchema.optional(),
 });
 export type AuthStatus = z.infer<typeof authStatusSchema>;
+
+/** The Google sign-in of the server; the server has none when it is off. */
+export const googleConfigSchema = z.object({
+  /** The OAuth client ID of the web app. */
+  clientId: z.string(),
+});
+export type GoogleConfig = z.infer<typeof googleConfigSchema>;
 
 export const healthSchema = z.object({
   status: z.string(),
@@ -1000,6 +1014,8 @@ export const githubConnectionSchema = z.object({
   appSlug: z.string(),
   installUrl: z.string(),
   webhook: z.boolean(),
+  /** The server has the OAuth client of the App, so it can verify an installation. */
+  verify: z.boolean().optional().default(false),
   installations: z
     .array(githubInstallationSchema)
     .nullable()

@@ -107,7 +107,9 @@ Env: `COTASK_ADDR` (`:8080`), `COTASK_DB` (default `~/Library/Application Suppor
 `COTASK_ENV` (`production` refuses to start without `COTASK_SECRETS_KEY`),
 `COTASK_SIGNUP` (`open`, `allowlist` (default) or `closed`) with
 `COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS` (comma-separated).
-The first user and a person with a valid join link can always sign up. See
+The first user and a person with a valid join link can always sign up.
+`COTASK_GOOGLE_CLIENT_IDS` (comma-separated, the web client first, then the
+iOS client) turns on sign-in with Google. See
 [`deploy/README.md`](deploy/README.md).
 
 ### 2. Web
@@ -148,6 +150,12 @@ only team of the user, else run `cotask team use <slug>`. Task identifiers
 such as `ENG-12` resolve inside the team. In an agent turn, the daemon sets
 `COTASK_TEAM` to the team of the task.
 
+A user who signed up with Google has no password, so `cotask login` does not
+work for that user. Use a connect command: sign in on the web, open the
+Agents page, copy the connect command and run it
+(`cotask connect <server> --token <code>`). The code works one time, and the
+CLI then has a machine token of its own.
+
 ### 4. iOS
 
 ```bash
@@ -155,6 +163,12 @@ cd apps/ios
 xcodegen generate
 open Cotask.xcodeproj    # pick an iPhone simulator and Run
 ```
+
+Sign-in with Google needs the iOS OAuth client ID: copy
+`Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
+(git ignores it) and set `GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_URL_SCHEME`.
+Without it, or when the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app
+hides the Google button.
 
 The simulator reaches the host's `localhost:8080` directly
 (`NSAllowsLocalNetworking` is enabled for dev).
@@ -168,7 +182,11 @@ GET    /health
 GET    /auth/status            -> { initialized, signup }
 POST   /auth/register          { email, password, name, joinCode? } -> { token, user }
                                (403 when the policy refuses the email and there is no join code)
-POST   /auth/login             -> { token, user }
+POST   /auth/login             -> { token, user }   (401 for a user without a password)
+POST   /auth/google            { idToken, joinCode? } -> { token, user, passwordRemoved? }
+                               (passwordRemoved: the first link removed the password of the user and ended its sessions)
+                               (401 for a token that is not valid; 403 as for register; 404 when Google sign-in is off)
+GET    /auth/google/config     -> { clientId }   (the web client ID; 404 when Google sign-in is off)
 GET    /auth/me                -> User
 GET    /users                  -> User[]
 GET    /join/{code}            -> { teamName, role }   (public; 404 when not valid)
@@ -203,8 +221,8 @@ GET    /tasks/{id}/attachments POST /tasks/{id}/attachments (multipart, field "f
 GET    /attachments/{id}/content?token=   DELETE /attachments/{id}
 GET    /tasks/{id}/pull-requests   POST /tasks/{id}/pull-requests   DELETE /pull-requests/{id}
 POST   /github/webhook         (events of the GitHub App, signed with COTASK_GITHUB_WEBHOOK_SECRET)
-GET    /github                 -> { appSlug, installUrl, webhook, installations }
-GET    /github/setup           (the setup URL of the GitHub App; redirects to Settings)
+GET    /github                 -> { appSlug, installUrl, webhook, verify, installations }
+GET    /github/setup           (the callback URL of the GitHub App; verifies the installation, redirects to Settings)
 POST   /daemon/connect-codes   -> { code, expiresAt }  (the code of a connect command)
 POST   /daemon/connect         { code, daemonId, deviceName } -> { token, user }  (no bearer; the code authorizes)
 DELETE /machines/{daemonId}    (revoke the token of a machine)

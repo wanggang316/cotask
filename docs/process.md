@@ -107,21 +107,22 @@ A task shows its pull requests on its card and in its room.
 
 ### Connect GitHub
 
-Open Settings, Integrations, and select "Install the GitHub App". GitHub asks for the account and the repositories. Do this one time for each account; a repository that you add to the installation later needs no more configuration. The page lists the accounts and the repositories that are connected.
+Open Settings, Integrations, and select "Install the GitHub App". GitHub asks for the account and the repositories, and asks you to authorize the App. Do this one time for each account; a repository that you add to the installation later needs no more configuration. The page lists the accounts and the repositories that are connected. The installation goes to the team of the page only when GitHub confirms that you can access it; otherwise the page says why it did not connect the installation.
 
 The operator of the server registers the App one time (GitHub, Settings, Developer settings, GitHub Apps):
 
 | Field | Value |
 |---|---|
+| Callback URL | `https://<your server>/api/github/setup` |
+| Request user authorization (OAuth) during installation | on. GitHub then sends the browser to the callback URL after an installation, with the code that the server uses to verify the installation. The Setup URL is not used. |
 | Webhook URL | `https://<your server>/api/github/webhook` |
 | Webhook secret | a random text; the server gets the same text in `COTASK_GITHUB_WEBHOOK_SECRET` |
-| Setup URL | `https://<your server>/api/github/setup`, with "Redirect on update" |
 | Repository permissions | Pull requests: read. Checks: read. Commit statuses: read. Metadata: read. |
 | Events | Pull request, Check run, Status |
 
-The server gets the name of the App (the last part of `https://github.com/apps/<name>`) in `COTASK_GITHUB_APP_SLUG`. A server without the secret refuses the events.
+The server gets the name of the App (the last part of `https://github.com/apps/<name>`) in `COTASK_GITHUB_APP_SLUG`, and the client ID and a client secret of the App in `COTASK_GITHUB_CLIENT_ID` and `COTASK_GITHUB_CLIENT_SECRET`. A server without the webhook secret refuses the events. A server without the client ID or the client secret cannot verify an installation, so it shows no install link.
 
-A webhook on one repository, with the same URL, secret and events, also works. Use it for a repository where you cannot install the App.
+An event of a repository webhook names no installation, so it changes nothing. Install the App instead.
 
 ## Sub-tasks
 

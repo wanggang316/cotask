@@ -20,6 +20,13 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   /** A valid joinCode signs up when the policy does not, and joins its team. */
   register: (email: string, password: string, name: string, joinCode?: string) => Promise<void>;
+  /** The web client ID of Google sign-in; null when the server has it off. */
+  googleClientId: string | null;
+  /** Signs in or signs up with a Google ID token, as register for a joinCode. */
+  loginWithGoogle: (idToken: string, joinCode?: string) => Promise<void>;
+  /** True after a Google sign-in that removed the password of the account. */
+  passwordRemoved: boolean;
+  dismissPasswordRemoved: () => void;
   logout: () => void;
 }
 
@@ -29,11 +36,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [signup, setSignup] = useState<SignupMode | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [passwordRemoved, setPasswordRemoved] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const logout = useCallback(() => {
     clearToken();
     setUser(null);
+    setPasswordRemoved(false);
   }, []);
 
   // Wire the global 401 handler to clear local user state.
@@ -46,10 +56,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     async function boot() {
       try {
-        const status = await api.auth.status();
+        // Google sign-in is optional: a failure only hides its button.
+        const [status, google] = await Promise.all([
+          api.auth.status(),
+          api.auth.googleConfig().catch(() => null),
+        ]);
         if (cancelled) return;
         setInitialized(status.initialized);
         setSignup(status.signup ?? "allowlist");
+        setGoogleClientId(google?.clientId || null);
 
         const token = getToken();
         if (token) {
@@ -93,9 +108,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const loginWithGoogle = useCallback(async (idToken: string, joinCode?: string) => {
+    const res = await api.auth.google({ idToken, joinCode });
+    setToken(res.token);
+    setUser(res.user);
+    setInitialized(true);
+    setPasswordRemoved(!!res.passwordRemoved);
+  }, []);
+
+  const dismissPasswordRemoved = useCallback(() => setPasswordRemoved(false), []);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ user, initialized, signup, loading, login, register, logout }),
-    [user, initialized, signup, loading, login, register, logout],
+    () => ({
+      user,
+      initialized,
+      signup,
+      loading,
+      login,
+      register,
+      googleClientId,
+      loginWithGoogle,
+      passwordRemoved,
+      dismissPasswordRemoved,
+      logout,
+    }),
+    [
+      user,
+      initialized,
+      signup,
+      loading,
+      login,
+      register,
+      googleClientId,
+      loginWithGoogle,
+      passwordRemoved,
+      dismissPasswordRemoved,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

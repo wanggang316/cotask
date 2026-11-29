@@ -139,28 +139,6 @@ func createTeam(ctx context.Context, tx *sql.Tx, ownerID, name, slug string) (st
 	return id, nil
 }
 
-// SoleTeam returns the id of the team of an instance that has exactly one
-// team, else "".
-func (s *Store) SoleTeam(ctx context.Context) (string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM teams LIMIT 2`)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil || len(ids) != 1 {
-		return "", err
-	}
-	return ids[0], nil
-}
-
 // freeTeamSlug returns base, or base with a number, that no team has.
 func freeTeamSlug(ctx context.Context, q dbtx, base string) (string, error) {
 	if len(base) < 2 {

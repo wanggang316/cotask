@@ -24,8 +24,8 @@ cotask was an instance for one user: every project, label, skill, workflow and i
 
 ## Integrations
 
-- An installation of the GitHub App belongs to the team that asked for it. The install URL carries the team in a signed `state`; GitHub gives it back to the setup URL, which gives the new installation to that team. An event of the App finds the team from its installation. An installation that no team claimed changes no task.
-- Temporary, until COT-10 and COT-16 (which verifies an installation with GitHub): while the instance has exactly one team, GitHub works as before teams. The install URL has no state, and an installation that no team claimed, or an event without an installation, belongs to that team.
+- An installation of the GitHub App belongs to the team that asked for it. The install URL always carries the team in a signed `state`. GitHub gives the state back to the setup URL, with the OAuth code of the person who installed the App. The server changes the code for a user token and gives the installation to the team only when `GET /user/installations` lists it: the person can access the installation. A state that the server did not sign, a missing or refused code, an installation that the person cannot access (such as the next id), and an installation of another team are refused and make no row. Without the OAuth client of the App (`COTASK_GITHUB_CLIENT_ID`, `COTASK_GITHUB_CLIENT_SECRET`) the server gives no install URL.
+- An event of the App finds the team from its installation. An installation that no team claimed, and an event without an installation, change no task. The server never gives an installation to a team without the setup URL, also when the instance has one team.
 - A Lark binding belongs to a team. The inbound route finds the binding, and with it the team.
 
 ## Migration
@@ -36,4 +36,6 @@ The migration makes one team for the data of an existing instance, makes the fir
 
 - A `team_id` on every table. The rows under a project have one team through the project; a second copy can disagree with it. Tasks are the exception, see above.
 - A team from the URL path only (`/api/teams/{id}/projects`). Every client and every route would change, and a turn token still needs to select the team. The header keeps the routes and lets the turn token win.
+- A claim of the installation id of the setup URL without a check with GitHub. A member with a valid state could claim the next id before another team installs the App, and get the events of that team. Until COT-16 the server did this, and an instance with one team also adopted each installation that no team claimed.
+- A check with the JWT of the App only (`GET /app/installations/{id}`). It proves that the installation exists, not that the person can access it: a member could claim an installation of another account in the short time before its own setup URL comes.
 - A default team when the header is missing. It hides a missing header in a client until the user joins a second team. It existed until COT-10, while the clients did not send the team.

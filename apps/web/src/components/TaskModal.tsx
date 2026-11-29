@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Paperclip, Trash2, X } from "lucide-react";
 import type {
   CreateTaskInput,
   Priority,
@@ -20,6 +20,7 @@ import {
   StatusPicker,
 } from "./pickers";
 import { LabelChip } from "./LabelChip";
+import { FileKindIcon, formatSize } from "./room/RoomFiles";
 import {
   useAgents,
   useCreateTask,
@@ -33,6 +34,7 @@ import {
   useProjectStates,
   useProjectWorkflows,
   useSkills,
+  useUploadTaskFiles,
   useWorkflows,
 } from "@/hooks/roomQueries";
 import {
@@ -118,6 +120,7 @@ export function TaskModal({
   const createTask = useCreateTask();
   const updateTask = useUpdateTask();
   const deleteTask = useDeleteTask();
+  const uploadFiles = useUploadTaskFiles();
   const { canManageCreated } = usePermissions();
 
   const [form, setForm] = useState<FormState>(
@@ -144,10 +147,17 @@ export function TaskModal({
     setForm((f) => (f.status === status && f.stateId === null ? f : { ...f, status, stateId: null }));
   }, [open, isEdit, stateChosen, form.projectId, hasWorkflow]);
   const [error, setError] = useState<string | null>(null);
+  // The files of a new issue wait until the issue exists.
+  const [files, setFiles] = useState<File[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Set when the issue exists but a file failed; a retry uploads only the rest.
+  const [created, setCreated] = useState<Task | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setFiles([]);
+    setCreated(null);
     setStateChosen(defaultStatus !== undefined || !!defaultStateId);
     setForm(
       task
@@ -160,8 +170,16 @@ export function TaskModal({
     setForm((f) => ({ ...f, [key]: value }));
   }
 
+  function attach(list: FileList | null | undefined) {
+    const picked = Array.from(list ?? []);
+    if (picked.length > 0) setFiles((fs) => [...fs, ...picked]);
+  }
+
   const submitting =
-    createTask.isPending || updateTask.isPending || deleteTask.isPending;
+    createTask.isPending ||
+    updateTask.isPending ||
+    deleteTask.isPending ||
+    uploadFiles.isPending;
 
   async function handleSubmit() {
     if (!form.title.trim()) {
@@ -173,6 +191,7 @@ export function TaskModal({
       form.estimate.trim() === "" ? null : Number(form.estimate.trim());
     const dueDate = fromDateInputValue(form.dueDate);
 
+    let target = created;
     try {
       if (isEdit && task) {
         const input: UpdateTaskInput = {
@@ -201,11 +220,26 @@ export function TaskModal({
           dueDate,
           labelIds: form.labelIds,
         };
-        await createTask.mutateAsync(input);
+        if (!target) {
+          target = await createTask.mutateAsync(input);
+          setCreated(target);
+        }
+        if (files.length > 0) {
+          await uploadFiles.mutateAsync({
+            taskId: target.id,
+            files,
+            onUploaded: (file) => setFiles((fs) => fs.filter((f) => f !== file)),
+          });
+        }
       }
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong");
+      const message = e instanceof Error ? e.message : "Something went wrong";
+      setError(
+        target
+          ? `${target.identifier} is created, but a file failed to upload: ${message}. Try again to upload the remaining files.`
+          : message,
+      );
     }
   }
 
@@ -258,13 +292,30 @@ export function TaskModal({
               Cancel
             </Button>
             <Button variant="primary" onClick={handleSubmit} disabled={submitting}>
-              {isEdit ? "Save changes" : "Create issue"}
+              {isEdit ? "Save changes" : created ? "Upload files" : "Create issue"}
             </Button>
           </div>
         </div>
       }
     >
-      <div className="space-y-3">
+      <div
+        className="space-y-3"
+        onPaste={(e) => {
+          // Pasted text stays with the field that has the focus.
+          if (isEdit || e.clipboardData.files.length === 0) return;
+          e.preventDefault();
+          attach(e.clipboardData.files);
+        }}
+        onDragOver={(e) => {
+          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          attach(e.dataTransfer.files);
+        }}
+      >
         <input
           autoFocus
           value={form.title}
@@ -329,7 +380,57 @@ export function TaskModal({
               )
             }
           />
+          {!isEdit && (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                aria-label="Files to attach"
+                onChange={(e) => {
+                  attach(e.target.files);
+                  // The same file can be chosen again.
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                title="Attach files, or paste or drop them in the form"
+                aria-label="Attach files"
+                className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[13px] text-[var(--color-muted)] transition-colors hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+              >
+                <Paperclip size={13} />
+              </button>
+            </>
+          )}
         </div>
+
+        {files.length > 0 && (
+          <ul aria-label="Files to upload" className="flex flex-wrap gap-1.5">
+            {files.map((f, i) => (
+              <li
+                key={`${i}-${f.name}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 py-0.5 pl-2 pr-1 text-[11.5px]"
+              >
+                <FileKindIcon contentType={f.type} />
+                <span className="max-w-[180px] truncate text-[var(--color-fg)]">{f.name}</span>
+                <span className="shrink-0 text-[10.5px] text-[var(--color-faint)]">{formatSize(f.size)}</span>
+                <button
+                  type="button"
+                  onClick={() => setFiles((fs) => fs.filter((x) => x !== f))}
+                  disabled={uploadFiles.isPending}
+                  aria-label={`Remove ${f.name}`}
+                  title="Remove"
+                  className="rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <X size={11} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {!isEdit && form.projectId && hasWorkflow && (
           <TriggerHint

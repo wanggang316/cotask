@@ -4,16 +4,28 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/gump/cotask/server/internal/auth"
 	"github.com/gump/cotask/server/internal/store"
 )
 
 // authenticate returns the user of a bearer: the token of a machine, or the
-// JWT of a login.
+// JWT of a login of the current session epoch of the user.
 func (a *API) authenticate(ctx context.Context, token string) (string, error) {
 	if store.IsMachineToken(token) {
 		return a.store.MachineTokenUser(ctx, token)
 	}
-	return a.issuer.Verify(token)
+	userID, epoch, err := a.issuer.Verify(token)
+	if err != nil {
+		return "", err
+	}
+	current, err := a.store.SessionEpoch(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if epoch != current {
+		return "", auth.ErrInvalidToken
+	}
+	return userID, nil
 }
 
 // requireAuth validates the bearer token and injects the user id into context.

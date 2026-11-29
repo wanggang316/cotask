@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
 import { LogoMark } from "@/components/Logo";
 import { useAuth } from "@/auth/AuthContext";
+import { GoogleButton } from "@/auth/GoogleButton";
 
 /** The frame of a page for a signed-out visitor: the logo, a title and the content. */
 export function AuthFrame({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
@@ -27,10 +28,12 @@ export function AuthFrame({ title, subtitle, children }: { title: string; subtit
 /**
  * Signs in or signs up. The first user of an empty instance only signs up. A
  * later visitor can sign up when the policy of the server is not closed, or
- * with a join code, which passes the policy and joins its team.
+ * with a join code, which passes the policy and joins its team. When the
+ * server has Google sign-in, "Continue with Google" signs in or signs up in
+ * one step, under the same rules.
  */
 export function AuthForm({ joinCode, onAuthenticated }: { joinCode?: string; onAuthenticated?: () => void }) {
-  const { initialized, signup, login, register } = useAuth();
+  const { initialized, signup, login, register, googleClientId, loginWithGoogle } = useAuth();
   const first = initialized === false;
   const canSignUp = first || !!joinCode || (signup !== null && signup !== "closed");
   const [mode, setMode] = useState<"signin" | "signup">(first ? "signup" : "signin");
@@ -76,11 +79,39 @@ export function AuthForm({ joinCode, onAuthenticated }: { joinCode?: string; onA
     }
   }
 
+  async function handleGoogle(idToken: string) {
+    if (submitting) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      onAuthenticated?.();
+      await loginWithGoogle(idToken, joinCode);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google sign-in failed");
+      setSubmitting(false);
+    }
+  }
+
   return (
     <form
       onSubmit={handleSubmit}
       className="panel-raised space-y-3.5 rounded-[var(--radius-xl)] border border-[var(--color-border)] p-6 shadow-[var(--shadow-lg)]"
     >
+      {googleClientId && (
+        <>
+          <GoogleButton
+            clientId={googleClientId}
+            disabled={submitting}
+            onCredential={handleGoogle}
+            onError={setError}
+          />
+          <div className="flex items-center gap-3 text-[11.5px] uppercase tracking-wide text-[var(--color-faint)]">
+            <span className="h-px flex-1 bg-[var(--color-border)]" />
+            or
+            <span className="h-px flex-1 bg-[var(--color-border)]" />
+          </div>
+        </>
+      )}
       {isRegister && (
         <div>
           <FieldLabel>Name</FieldLabel>

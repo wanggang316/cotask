@@ -120,6 +120,24 @@ export function useUploadAttachments(taskId: string) {
   });
 }
 
+/**
+ * Uploads files to a task that is known only when the upload starts, such
+ * as a new task. It stops at the first file that fails; `onUploaded` names
+ * each file that the server has, so a retry sends only the rest.
+ */
+export function useUploadTaskFiles() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { taskId: string; files: File[]; onUploaded: (file: File) => void }) => {
+      for (const file of v.files) {
+        await api.attachments.upload(v.taskId, file);
+        v.onUploaded(file);
+      }
+    },
+    onSettled: (_data, _error, v) => invalidateRoom(qc, v.taskId),
+  });
+}
+
 export function useDeleteAttachment(taskId: string) {
   const qc = useQueryClient();
   return useMutation({

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/gump/cotask/server/internal/config"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -38,7 +37,7 @@ func userID(c *client) string {
 
 func newRoleFixture(t *testing.T) *roleFixture {
 	t.Helper()
-	srv, st := newTestServerAndStore(t, config.Config{GitHubApp: "cotask-test"})
+	srv, st := newTestServerAndStore(t, githubConfig(t))
 	base := srv.URL + "/api"
 	owner := &client{t: t, base: base}
 	_, data := owner.do(http.MethodPost, "/auth/register", map[string]string{"email": "o@example.com", "password": "secret123", "name": "O"})

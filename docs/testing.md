@@ -71,8 +71,8 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A running turn is stopped and tried again.
 - A message and a move of a second member of the team show the name and the avatar of that member; "You" is only the current user.
 - A file is added in the composer, shows in the timeline and in Files, and is deleted.
-- A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
-- The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
+- A pull request is linked by its URL; a signed webhook of an installation of the team makes it live with a failed check, and the card shows it.
+- The Settings page shows the accounts where the GitHub App is installed. The setup URL gives an installation to the team only when a fake GitHub (`e2e/fake-github.mjs`) confirms that the person can access it; otherwise the page says why.
 - On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
 - The board has a column for each state and shows the status of each room.
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
@@ -81,6 +81,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - The pickers of the Workflow page offer the agents that the person may bind: a private agent of an admin is missing until the admin shares it on the Agents page; the owner of the team sees its visibility but cannot change it.
 - A job of a task of another team opens its room in that team from the activity of the agent.
 - An owner makes a join link on the Members page and disables another; a visitor sees the team and the role, signs up on the page of the link, which passes the sign-up policy, and enters the team; the visitor signs in on the link of another team and joins; a signed-in user joins with one click.
+- "Continue with Google" with a fake Google (a local JWKS and a stub of Google Identity Services): it signs in to the user with the same email, removes the password of that user and ends its sessions, and tells the person; the button loads the script again after a failure and takes no clicks while the request runs; the sign-up policy refuses a new email; on the page of a join link a new person signs up and enters the team.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 
