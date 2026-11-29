@@ -142,6 +142,25 @@ COTASK_ALLOWED_EMAIL_DOMAINS=
 A user who signs up without a join link is a member of no team, and creates
 one on the first visit.
 
+Sign-in with Google. The server accepts the Google ID tokens of the listed
+OAuth clients (Google Cloud → Google Auth Platform → Clients):
+
+| Variable | Value |
+|---|---|
+| `COTASK_GOOGLE_CLIENT_IDS` | Comma-separated OAuth client IDs: the **web** client first, then the iOS client. The web app uses the first one. Empty (default) turns Google sign-in off: `/api/auth/google` and `/api/auth/google/config` return 404 and the clients hide the Google button. |
+
+```bash
+COTASK_GOOGLE_CLIENT_IDS=<web client id>.apps.googleusercontent.com,<ios client id>.apps.googleusercontent.com
+```
+
+The web client needs `https://cotask.gumpw.com` as an authorized JavaScript
+origin. The server gets the keys of Google from
+`https://www.googleapis.com/oauth2/v3/certs` and keeps them in a cache, so the
+VM needs outbound HTTPS. A Google account signs in to the user with the same
+email (the account is then linked to that user). A new email signs up under
+the policy above, or with a join link. A user who signs up with Google has no
+password; see the README for how such a user connects the CLI.
+
 ### 5. Point DNS at the VM
 
 Add an A record for `cotask.gumpw.com` → the VM's IP. Caddy requests a
