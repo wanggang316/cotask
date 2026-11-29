@@ -34,7 +34,7 @@ A forbidden action is 403. A resource of another team stays 404 (ADR 0013): the 
 - An admin who edits the agent of another user cannot move it to another runtime: the runtime of an agent is a runtime of its owner.
 - A claimed job whose agent environment cannot be decrypted fails with the reason, so that it does not hold its agent.
 - A job that needs only a machine (workspace, exec) uses an agent of the task's team that belongs to the user of the task's machine. Without one, the run asks for attention; no agent of another user or team is used.
-- Each team of a user gets a private default agent for each runtime of the user: when the daemon registers, when the user makes a team and when the user is added to a team.
+- Each team of a user gets a private default agent for each runtime of the user: when the daemon registers, when the user makes a team, and when the user is added to a team or joins it with a join link.
 - A member sees the GitHub installations of the team, but not the URL that installs the App, because the setup gives a new installation to the team of that URL.
 
 ## Removing a member
