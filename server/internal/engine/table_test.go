@@ -85,7 +85,7 @@ func TestTableBackLimitAsksForAttention(t *testing.T) {
 	h.wantAttention(AttentionLoop)
 
 	// A retry by a person gives the loop a new start.
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRetry, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.wantState("In Progress")
@@ -174,10 +174,10 @@ func TestOwnerTakesOverAnAttentionOnceThenThePersonGetsIt(t *testing.T) {
 	h.wantStatus(StatusWorking)
 
 	// The owner answers in the room and starts the state again.
-	if err := h.e.PostMessageBy(h.ctx, taskID, OwnerRole, "The format is CSV."); err != nil {
+	if err := h.e.PostMessageBy(h.ctx, taskID, Actor{By: OwnerRole}, "The format is CSV."); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRestart, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Actor{By: OwnerRole}, ResolveRestart, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.deliver(turn, OwnerHandled, "I answered the question and started the work again.")
@@ -247,5 +247,20 @@ func TestSubtaskEventWakesTheOwnerOfTheParent(t *testing.T) {
 	}
 	if turn := h.ownerJob(); !strings.Contains(turn.Spec.Prompt, "ENG-43") {
 		t.Fatalf("the owner needs the sub-task:\n%s", turn.Spec.Prompt)
+	}
+}
+
+func TestOwnerPromptNamesThePersonWhoWrote(t *testing.T) {
+	h := newTableHarness(t, "Backlog", "boss")
+	h.s.users["u-ann"] = "Ann Lee"
+	h.reconcile()
+	if err := h.e.PostMessageBy(h.ctx, taskID, Person("u-ann"), "I need an export of the board."); err != nil {
+		t.Fatal(err)
+	}
+	turn := h.ownerJob()
+	for _, want := range []string{"The person Ann Lee wrote in the room.", "- The person Ann Lee wrote:"} {
+		if !strings.Contains(turn.Spec.Prompt, want) {
+			t.Fatalf("the owner prompt needs %q:\n%s", want, turn.Spec.Prompt)
+		}
 	}
 }

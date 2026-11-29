@@ -18,6 +18,13 @@ _Avoid_: workspace (a workspace is the worktree of a task), organization, tenant
 A user in a team, with a team role: owner, admin or member.
 _Avoid_: seat, collaborator
 
+**Join Link**:
+A link that lets a person join a team with the role of the link, admin or member; never owner. Owners and admins make and disable it. It is valid until it expires, is used up or is disabled. A valid link also lets a person sign up when the sign-up policy refuses the email. Its code is the secret of the link.
+_Avoid_: invite, invitation (an invitation goes to one email)
+
+**Sign-up Policy**:
+Who can make an account without a join link: `open`, `allowlist` (default; the listed emails and domains) or `closed`. The first user of an empty instance can always sign up. Set by `COTASK_SIGNUP`, `COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS`.
+
 **Team Role**:
 What a member can do in a team. An owner can do everything, and only an owner deletes the team or makes, changes or removes an owner. An admin also manages members, the team, its integrations and the settings of its projects. A member works on tasks, creates projects and skills, and deletes what the member created. A team always has an owner. The matrix is in ADR 0014. In the API the field is `role`.
 _Avoid_: permission level, guest

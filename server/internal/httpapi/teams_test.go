@@ -16,8 +16,8 @@ type teamView struct {
 	ID, Name, Slug, Role string
 }
 
-// addUser makes a user in the store (registration is closed after the
-// first user) and returns a client logged in as that user.
+// addUser makes a user in the store (the default sign-up policy refuses a
+// second user) and returns a client logged in as that user.
 func addUser(t *testing.T, st *store.Store, base, email string) *client {
 	t.Helper()
 	hash, err := auth.HashPassword("secret123")

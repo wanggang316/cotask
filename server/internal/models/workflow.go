@@ -114,6 +114,16 @@ type RoomEvent struct {
 	RunID     *string         `json:"runId"`
 	Payload   json.RawMessage `json:"payload"`
 	CreatedAt time.Time       `json:"createdAt"`
+	// Author is the person who made the event; nil for an event of an agent,
+	// of the workflow or of an integration.
+	Author *Author `json:"author,omitempty"`
+}
+
+// Author is a person who made a room event. Name is the email of a user
+// without a name. A client draws the avatar from the id and the name.
+type Author struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // RoomRun is the active run of a room, as a client needs it.

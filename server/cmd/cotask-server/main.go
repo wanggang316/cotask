@@ -24,7 +24,11 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("load the configuration", "err", err)
+		os.Exit(1)
+	}
 
 	if dir := filepath.Dir(cfg.DBPath); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -56,6 +56,37 @@ async function api<T>(token: string, method: string, path: string, body?: unknow
 export function call<T>(method: string, path: string, body?: unknown, team?: string): Promise<T> {
   const world = readWorld();
   return api<T>(world.token, method, path, body, team ?? world.teamId);
+}
+
+/** A second member of the team of the person. */
+export interface Member {
+  id: string;
+  name: string;
+  token: string;
+}
+
+/**
+ * Adds a user with the password of the person to the first team as a member,
+ * and logs the user in. The API cannot add a member until join links exist
+ * (S4), so the user and the membership go into the database of the server.
+ */
+export async function addMember(name: string, email: string): Promise<Member> {
+  const world = readWorld();
+  const id = randomBytes(16).toString("hex");
+  const quote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+  const sql = `
+    INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
+      SELECT '${id}', ${quote(email)}, ${quote(name)}, password_hash, created_at, updated_at FROM users WHERE email = 'e2e@example.com';
+    INSERT INTO members (team_id, user_id, role, created_at)
+      VALUES ('${world.teamId}', '${id}', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
+  execFileSync("sqlite3", [join(world.dir, "cotask.db"), sql]);
+  const auth = await api<{ token: string }>("", "POST", "/auth/login", { email, password: "secret123" });
+  return { id, name, token: auth.token };
+}
+
+/** An API call as a member, for the setup of a test. */
+export function callAs<T>(member: Member, method: string, path: string, body?: unknown): Promise<T> {
+  return api<T>(member.token, method, path, body, readWorld().teamId);
 }
 
 async function until(what: string, ok: () => Promise<boolean>, ms = 20_000): Promise<void> {

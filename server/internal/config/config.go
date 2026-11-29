@@ -36,10 +36,19 @@ type Config struct {
 	GitHubClientSecret string
 	GitHubURL          string // base URL of the web of GitHub; empty is https://github.com
 	GitHubAPIURL       string // base URL of the REST API of GitHub; empty is https://api.github.com
+
+	Signup SignupPolicy // who can sign up without a join link
 }
 
-func Load() Config {
+// Load reads the configuration. It fails on a value that it cannot use.
+func Load() (Config, error) {
+	signup, err := ParseSignupPolicy(os.Getenv("COTASK_SIGNUP"),
+		os.Getenv("COTASK_ALLOWED_EMAILS"), os.Getenv("COTASK_ALLOWED_EMAIL_DOMAINS"))
+	if err != nil {
+		return Config{}, err
+	}
 	c := Config{
+		Signup:        signup,
 		Addr:          getenv("COTASK_ADDR", ":8080"),
 		DBPath:        getenv("COTASK_DB", defaultDBPath()),
 		JWTSecret:     os.Getenv("COTASK_JWT_SECRET"),
@@ -72,7 +81,7 @@ func Load() Config {
 		// fine locally. Production deployments must set COTASK_JWT_SECRET.
 		c.JWTSecret = randomHex(32)
 	}
-	return c
+	return c, nil
 }
 
 // CORSOrigins returns the configured origins as a slice.

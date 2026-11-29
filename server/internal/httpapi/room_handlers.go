@@ -63,18 +63,19 @@ func writeEngineErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// actor names who makes a request: "user" for a person, "owner" for the
-// owner of a task during its turn, "agent" for a handler during its turn.
-// The CLI sends the token of the turn when an agent runs it.
-func (a *API) actor(r *http.Request) string {
+// actor names who makes a request: "user" for a person, with the id of the
+// user, "owner" for the owner of a task during its turn, "agent" for a
+// handler during its turn. The CLI sends the token of the turn when an agent
+// runs it.
+func (a *API) actor(r *http.Request) engine.Actor {
 	role, _, ok := a.store.TurnActor(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 	switch {
 	case !ok:
-		return "user"
+		return engine.Person(userIDFrom(r.Context()))
 	case role == engine.OwnerRole:
-		return engine.OwnerRole
+		return engine.Actor{By: engine.OwnerRole}
 	default:
-		return "agent"
+		return engine.Actor{By: "agent"}
 	}
 }
 
@@ -125,7 +126,7 @@ func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := a.engine.Resolve(r.Context(), taskIDFrom(r), req.Action, req.Verdict); err != nil {
+	if err := a.engine.Resolve(r.Context(), taskIDFrom(r), a.actor(r), req.Action, req.Verdict); err != nil {
 		writeEngineErr(w, err)
 		return
 	}

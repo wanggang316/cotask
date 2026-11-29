@@ -136,7 +136,7 @@ func TestFullFlow(t *testing.T) {
 	c.token = authResp.Token
 	c.useFirstTeam()
 
-	// second register is forbidden
+	// the default policy (allowlist, empty) refuses a second user
 	if resp, _ = c.do(http.MethodPost, "/auth/register", map[string]string{"email": "x@y.z", "password": "secret123"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 on second register, got %d", resp.StatusCode)
 	}

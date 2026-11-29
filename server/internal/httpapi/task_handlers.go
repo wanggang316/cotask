@@ -104,6 +104,10 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 	// A sub-task names its parent by id or by identifier.
 	team := teamIDFrom(r.Context())
+	if !a.assignable(r, team, emptyToNil(req.AssigneeID)) {
+		writeErr(w, http.StatusBadRequest, errNotAMember)
+		return
+	}
 	parentID := emptyToNil(req.ParentID)
 	if parentID != nil {
 		parent, err := a.store.TeamTask(r.Context(), team, *parentID)
@@ -134,7 +138,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeTaskErr(w, err)
 		return
 	}
-	if by := a.actor(r); by != "user" && parentID != nil {
+	if by := a.actor(r).By; by != "user" && parentID != nil {
 		// The room of the parent shows the sub-task that an agent created.
 		_ = a.store.AppendRoomEvent(r.Context(), *parentID, engine.Event{Type: engine.EventSubtask, Payload: map[string]any{
 			"identifier": t.Identifier, "title": t.Title, "state": t.State, "created": true, "by": by,
@@ -227,7 +231,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		case "projectId":
 			fields["project_id"] = nullableString(msg)
 		case "assigneeId":
-			fields["assignee_id"] = nullableString(msg)
+			v := nullableString(msg)
+			if id, ok := v.(string); ok && !a.assignable(r, teamIDFrom(r.Context()), &id) {
+				writeErr(w, http.StatusBadRequest, errNotAMember)
+				return
+			}
+			fields["assignee_id"] = v
 		case "estimate":
 			fields["estimate"] = nullableInt(msg)
 		case "dueDate":
@@ -256,7 +265,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	by := a.actor(r)
-	if by == engine.OwnerRole {
+	if by.By == engine.OwnerRole {
 		if msg := a.ownerMoveRefused(r, before, fields); msg != "" {
 			writeErr(w, http.StatusForbidden, msg)
 			return
@@ -270,9 +279,9 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	// A move by a person is part of the room's history, and it can start or
 	// interrupt a workflow.
 	if t.State != before.State && t.ProjectID != nil {
-		ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
-			"from": before.State, "to": t.State, "by": by,
-		}}
+		ev := engine.Event{Type: engine.EventStateChanged, Payload: by.Stamp(map[string]any{
+			"from": before.State, "to": t.State,
+		})}
 		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
 			slog.Warn("reconcile", "task", id, "err", err)
 		}
@@ -323,6 +332,18 @@ func emptyToNil(p *string) *string {
 		return nil
 	}
 	return p
+}
+
+const errNotAMember = "the assignee is not a member of the team"
+
+// assignable reports whether a user can be the assignee of a task of the
+// team: no assignee, or a member of the team.
+func (a *API) assignable(r *http.Request, team string, userID *string) bool {
+	if userID == nil {
+		return true
+	}
+	_, err := a.store.MemberTeam(r.Context(), *userID, team)
+	return err == nil
 }
 
 // nullableString returns nil for JSON null/empty, else the string value.

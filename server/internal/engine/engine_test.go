@@ -109,7 +109,7 @@ func TestTurnWithoutDeliveryIsRetriedThenNeedsAttention(t *testing.T) {
 		t.Fatal("no job may be queued during attention")
 	}
 
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRetry, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.wantStatus(StatusWorking)
@@ -132,7 +132,7 @@ func TestIncompleteDeliveryWaitsForAccept(t *testing.T) {
 	}
 	h.wantState("In Progress")
 
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, "nope"); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRetry, "nope"); err != nil {
 		t.Fatal(err)
 	}
 	// Retry starts a new turn; the old token no longer delivers.
@@ -144,10 +144,10 @@ func TestIncompleteDeliveryWaitsForAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.wantAttention(AttentionIncomplete)
-	if err := h.e.Resolve(h.ctx, taskID, ResolveAccept, ""); !errors.Is(err, ErrInvalidAction) {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveAccept, ""); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("accept needs a valid verdict, got %v", err)
 	}
-	if err := h.e.Resolve(h.ctx, taskID, ResolveAccept, "done"); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveAccept, "done"); err != nil {
 		t.Fatal(err)
 	}
 	h.wantState("In Review")
@@ -160,7 +160,7 @@ func TestBlockedVerdictAsksForAttentionAndRetryIsRefused(t *testing.T) {
 	h.deliver(h.theJob(JobTurn), "blocked", handoff)
 
 	h.wantAttention(AttentionStep)
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, ""); !errors.Is(err, ErrInvalidAction) {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRetry, ""); !errors.Is(err, ErrInvalidAction) {
 		t.Fatalf("retry of an attention step: got %v", err)
 	}
 
@@ -172,7 +172,7 @@ func TestBlockedVerdictAsksForAttentionAndRetryIsRefused(t *testing.T) {
 	if len(h.queued()) != 0 {
 		t.Fatal("a message during attention must not start a turn")
 	}
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRestart, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRestart, ""); err != nil {
 		t.Fatal(err)
 	}
 	again := h.theJob(JobTurn)
@@ -322,7 +322,7 @@ steps:
 	h.complete(second, `{"outcome":"red"}`)
 	h.wantAttention(AttentionLoop)
 
-	if err := h.e.Resolve(h.ctx, taskID, ResolveSkip, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveSkip, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.wantState("In Review")
@@ -351,7 +351,7 @@ steps:
 	if len(h.queued()) != 0 {
 		t.Fatal("a failed run must not start again by itself")
 	}
-	if err := h.e.Resolve(h.ctx, taskID, ResolveRetry, ""); err != nil {
+	if err := h.e.Resolve(h.ctx, taskID, Person("u1"), ResolveRetry, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.theJob(JobTurn)
@@ -456,5 +456,34 @@ func TestRepositoryOnAnotherMachineNeedsAttention(t *testing.T) {
 	}
 	if len(h.queued()) != 0 {
 		t.Fatal("no workspace job may be queued without the repository path")
+	}
+}
+
+func TestHandlerPromptNamesThePersonWhoWrote(t *testing.T) {
+	h := newHarness(t, "Todo", templates(t, "implement")...)
+	h.s.users["u-bob"] = "Bob Ray"
+	h.reconcile()
+	h.workspace()
+	h.deliver(h.theJob(JobTurn), "blocked", handoff)
+	h.wantAttention(AttentionStep)
+
+	if err := h.e.PostMessageBy(h.ctx, taskID, Person("u-bob"), "Use CSV."); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Resolve(h.ctx, taskID, Person("u-bob"), ResolveRestart, ""); err != nil {
+		t.Fatal(err)
+	}
+	again := h.theJob(JobTurn)
+	if !strings.Contains(again.Spec.Prompt, "The person Bob Ray:\nUse CSV.") {
+		t.Fatalf("the handler needs the name of the person:\n%s", again.Spec.Prompt)
+	}
+	var resolved Event
+	for _, ev := range h.s.events[taskID] {
+		if ev.Type == EventResolved {
+			resolved = ev
+		}
+	}
+	if resolved.Payload["by"] != "user" || resolved.Payload["userId"] != "u-bob" {
+		t.Fatalf("the choice names its person: %v", resolved.Payload)
 	}
 }
