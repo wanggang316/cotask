@@ -7,6 +7,7 @@ import {
   attachmentSchema,
   authResponseSchema,
   authStatusSchema,
+  googleConfigSchema,
   chatMessageSchema,
   chatSessionSchema,
   labelSchema,
@@ -40,6 +41,7 @@ import {
   type Attachment,
   type AuthResponse,
   type AuthStatus,
+  type GoogleConfig,
   type ChatMessage,
   type ChatSession,
   type Label,
@@ -368,6 +370,21 @@ export class ApiClient {
     login: (input: { email: string; password: string }): Promise<AuthResponse> =>
       this.request("POST", "/auth/login", authResponseSchema, input),
     me: (): Promise<User> => this.request("GET", "/auth/me", userSchema),
+    /** Null when Google sign-in is off on the server. */
+    googleConfig: async (): Promise<GoogleConfig | null> => {
+      try {
+        return await this.request("GET", "/auth/google/config", googleConfigSchema);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+    /**
+     * Signs in with a Google ID token. A new person signs up under the
+     * policy, or with a valid joinCode, as for register.
+     */
+    google: (input: { idToken: string; joinCode?: string }): Promise<AuthResponse> =>
+      this.request("POST", "/auth/google", authResponseSchema, input),
   };
 
   // ---- teams ----
