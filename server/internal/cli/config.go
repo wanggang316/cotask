@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config is the persisted CLI configuration. It is stored as JSON under
@@ -16,6 +17,8 @@ import (
 type Config struct {
 	APIURL string `json:"apiUrl"`
 	Token  string `json:"token"`
+	// Team is the slug of the team of team-scoped commands.
+	Team string `json:"team,omitempty"`
 
 	// path is the file the config was loaded from; not serialized.
 	path string `json:"-"`
@@ -101,6 +104,24 @@ func resolveToken(cfg *Config) string {
 	}
 	if cfg != nil {
 		return cfg.Token
+	}
+	return ""
+}
+
+// teamHeader selects the team of a request on the server.
+const teamHeader = "X-Cotask-Team"
+
+// resolveTeam applies precedence: explicit flag > COTASK_TEAM env > config
+// file. The daemon sets COTASK_TEAM for a turn to the team of its task.
+func resolveTeam(flagVal string, cfg *Config) string {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("COTASK_TEAM")); v != "" {
+		return v
+	}
+	if cfg != nil {
+		return cfg.Team
 	}
 	return ""
 }

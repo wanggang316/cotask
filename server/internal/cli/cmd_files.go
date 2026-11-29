@@ -83,10 +83,7 @@ func (c *Client) upload(cmd *cobra.Command, task, path string) (*models.Attachme
 		return nil, err
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	if turn := os.Getenv("COTASK_TURN_TOKEN"); turn != "" {
-		req.Header.Set("X-Cotask-Turn-Token", turn)
-	}
+	c.authorize(req)
 	// No client timeout: an upload can take minutes.
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
@@ -161,7 +158,7 @@ func newFilesCmd(st *appState) *cobra.Command {
 			}
 			// Go drops the header on the redirect to the storage, which
 			// would refuse a second form of authorization.
-			req.Header.Set("Authorization", "Bearer "+st.client.Token)
+			st.client.authorize(req)
 			resp, err := (&http.Client{}).Do(req)
 			if err != nil {
 				return err

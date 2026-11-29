@@ -9,9 +9,10 @@ import (
 // appState carries the resolved config and client built once in
 // PersistentPreRunE and shared by all subcommands.
 type appState struct {
-	apiFlag string
-	cfg     *Config
-	client  *Client
+	apiFlag  string
+	teamFlag string
+	cfg      *Config
+	client   *Client
 }
 
 // NewRootCmd builds the full cobra command tree. version is injected from main
@@ -37,11 +38,13 @@ func NewRootCmd(version string) *cobra.Command {
 			apiURL := resolveAPIURL(st.apiFlag, cfg)
 			token := resolveToken(cfg)
 			st.client = NewClient(apiURL, token)
+			st.client.Team = resolveTeam(st.teamFlag, cfg)
 			return nil
 		},
 	}
 
 	root.PersistentFlags().StringVar(&st.apiFlag, "api", "", "API base URL (overrides COTASK_API and config)")
+	root.PersistentFlags().StringVar(&st.teamFlag, "team", "", "team slug or id (overrides COTASK_TEAM and config)")
 	root.SetVersionTemplate("cotask {{.Version}}\n")
 
 	root.AddCommand(
@@ -50,6 +53,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newLogoutCmd(st),
 		newConnectCmd(st),
 		newWhoamiCmd(st),
+		newTeamCmd(st),
 		newProjectCmd(st),
 		newTaskCmd(st),
 		newLabelCmd(st),
