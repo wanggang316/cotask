@@ -77,6 +77,8 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
 - A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
 - A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
+- The pickers of the Workflow page offer the agents that the person may bind: a private agent of an admin is missing until the owner shares it with the team on the Agents page.
+- A job of a task of another team opens its room in that team from the activity of the agent.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 

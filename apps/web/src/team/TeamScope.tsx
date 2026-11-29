@@ -135,16 +135,18 @@ function TeamProvider({ team, children }: { team: Team; children: ReactNode }) {
   setCurrentTeam(team.id);
   const [client] = useState(newQueryClient);
   const navigate = useNavigate();
+  // A link from a page of another team names the room to open, as
+  // ?room=<task id>. It is read once: the effect can run again (strict
+  // mode) after the parameter is gone from the URL.
+  const [linkedRoom] = useState(() => new URLSearchParams(window.location.search).get("room"));
   useEffect(() => {
     setLastTeam(team.slug);
     // Back and forward can change the team without the switcher.
     resetTeamSelections();
-    // A link from a page of another team names the room to open, as
-    // ?room=<task id>. It opens after the reset, which would close it.
+    // The linked room opens after the reset, which would close it.
+    if (linkedRoom) useUIStore.getState().openRoom(linkedRoom);
     const params = new URLSearchParams(window.location.search);
-    const room = params.get("room");
-    if (room) {
-      useUIStore.getState().openRoom(room);
+    if (params.has("room")) {
       params.delete("room");
       const search = params.toString();
       navigate({ search: search ? `?${search}` : "" }, { replace: true });
