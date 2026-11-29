@@ -21,6 +21,7 @@ import (
 type Client struct {
 	BaseURL string // e.g. http://localhost:8080/api
 	Token   string // bearer token, may be empty for public endpoints
+	Team    string // id or slug of the team of team-scoped requests
 	HTTP    *http.Client
 }
 
@@ -68,14 +69,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	// A command that an agent runs during a turn is an action of that agent,
-	// not of the person whose login the CLI uses.
-	if turn := os.Getenv("COTASK_TURN_TOKEN"); turn != "" {
-		req.Header.Set("X-Cotask-Turn-Token", turn)
-	}
+	c.authorize(req)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -93,7 +87,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if json.Unmarshal(data, &env) == nil {
 			msg = env.Error
 		}
-		return &APIError{StatusCode: resp.StatusCode, Message: msg}
+		return c.apiError(resp.StatusCode, msg)
 	}
 
 	if out != nil && len(data) > 0 {
@@ -102,6 +96,46 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 	}
 	return nil
+}
+
+// authorize sets the headers that select the user, the turn and the team of
+// a request.
+func (c *Client) authorize(req *http.Request) {
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	// A command that an agent runs during a turn is an action of that agent,
+	// not of the person whose login the CLI uses.
+	if turn := os.Getenv("COTASK_TURN_TOKEN"); turn != "" {
+		req.Header.Set("X-Cotask-Turn-Token", turn)
+	}
+	if c.Team != "" {
+		req.Header.Set(teamHeader, c.Team)
+	}
+}
+
+// apiError builds the error of a failed response. A team-scoped request
+// without a team tells how to select one.
+func (c *Client) apiError(status int, msg string) *APIError {
+	if status == http.StatusBadRequest && c.Team == "" && strings.Contains(msg, teamHeader) {
+		msg = "no team selected: run `cotask team list` and `cotask team use <slug>`, or pass --team (or set COTASK_TEAM)"
+	}
+	return &APIError{StatusCode: status, Message: msg}
+}
+
+// --- Teams ---
+
+func (c *Client) ListTeams(ctx context.Context) ([]models.Team, error) {
+	var out []models.Team
+	err := c.do(ctx, http.MethodGet, "/teams", nil, &out)
+	return out, err
+}
+
+// GetTeam finds a team of the user by id or slug.
+func (c *Client) GetTeam(ctx context.Context, ref string) (*models.Team, error) {
+	var t models.Team
+	err := c.do(ctx, http.MethodGet, "/teams/"+url.PathEscape(ref), nil, &t)
+	return &t, err
 }
 
 // --- Auth ---
