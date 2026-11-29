@@ -34,6 +34,7 @@ type fakeStore struct {
 	skills   map[string]*Skill
 	settings Settings
 	files    []File
+	users    map[string]string // user id -> name
 }
 
 type fakeJob struct {
@@ -54,6 +55,7 @@ func newFakeStore(t *testing.T) *fakeStore {
 		agents:   map[string]*Agent{},
 		repos:    map[string]*Repo{},
 		skills:   map[string]*Skill{},
+		users:    map[string]string{},
 	}
 	for _, st := range workflow.TemplateStates {
 		s.states[strings.ToLower(st.Name)] = st.Category
@@ -113,7 +115,7 @@ func (s *fakeStore) EventsAfter(_ context.Context, taskID string, seq int64) ([]
 			if payload == nil {
 				payload = map[string]any{}
 			}
-			out = append(out, RoomEvent{Seq: int64(i + 1), Type: ev.Type, Payload: payload, At: time.Now()})
+			out = append(out, RoomEvent{Seq: int64(i + 1), Type: ev.Type, Payload: payload, At: time.Now(), Author: s.author(payload)})
 		}
 	}
 	return out, nil
@@ -289,10 +291,16 @@ func (s *fakeStore) MessagesAfter(_ context.Context, taskID string, seq int64) (
 		if ev.Type == EventMessage && int64(i+1) > seq {
 			text, _ := ev.Payload["text"].(string)
 			by, _ := ev.Payload["by"].(string)
-			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by})
+			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by, Author: s.author(ev.Payload)})
 		}
 	}
 	return out, nil
+}
+
+// author is the name of the user of an event, as the store joins it.
+func (s *fakeStore) author(payload map[string]any) string {
+	id, _ := payload["userId"].(string)
+	return s.users[id]
 }
 
 func (s *fakeStore) SweepTaskIDs(context.Context) ([]string, error) {

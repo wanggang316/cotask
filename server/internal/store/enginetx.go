@@ -472,7 +472,9 @@ func (e *engineTx) Files(ctx context.Context, taskID string) ([]engine.File, err
 
 func (e *engineTx) EventsAfter(ctx context.Context, taskID string, seq int64) ([]engine.RoomEvent, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT seq, type, payload, created_at FROM room_events WHERE task_id = ? AND seq > ? ORDER BY seq`, taskID, seq)
+		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		  WHERE e.task_id = ? AND e.seq > ? ORDER BY e.seq`, taskID, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +483,7 @@ func (e *engineTx) EventsAfter(ctx context.Context, taskID string, seq int64) ([
 	for rows.Next() {
 		var ev engine.RoomEvent
 		var payload, created string
-		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created); err != nil {
+		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author); err != nil {
 			return nil, err
 		}
 		ev.Payload = map[string]any{}
@@ -557,8 +559,9 @@ func (e *engineTx) MessagesAfter(ctx context.Context, taskID string, seq int64) 
 
 func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit int) ([]engine.Message, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT seq, payload FROM room_events
-		  WHERE task_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?`,
+		`SELECT e.seq, e.payload, COALESCE(NULLIF(u.name, ''), u.email, '')
+		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		  WHERE e.task_id = ? AND e.type = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
 		taskID, engine.EventMessage, seq, limit)
 	if err != nil {
 		return nil, err
@@ -568,7 +571,7 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 	for rows.Next() {
 		var m engine.Message
 		var payload string
-		if err := rows.Scan(&m.Seq, &payload); err != nil {
+		if err := rows.Scan(&m.Seq, &payload, &m.Author); err != nil {
 			return nil, err
 		}
 		var p struct {

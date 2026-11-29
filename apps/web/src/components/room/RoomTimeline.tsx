@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
-import type { Attachment, Room, RoomEvent, Task } from "@cotask/core";
+import type { Attachment, Room, RoomAuthor, RoomEvent, Task } from "@cotask/core";
+import { useAuth } from "@/auth/AuthContext";
+import { Avatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -44,6 +46,7 @@ export function RoomTimeline({
   }, [count]);
 
   const roles = roleInfo(room?.roles ?? []);
+  const me = useAuth().user?.id;
   const liveJobId = room?.run?.waitKind === "turn" ? room.run.jobId : "";
   const ownerJobId = room?.owner?.working ? room.owner.jobId : "";
 
@@ -62,6 +65,7 @@ export function RoomTimeline({
             <li key={ev.seq}>
               <TimelineEvent
                 ev={ev}
+                me={me}
                 roles={roles}
                 fileGone={
                   ev.type === "attachment" && !!files && !files.some((f) => f.id === str(ev.payload.id))
@@ -83,12 +87,15 @@ export function RoomTimeline({
 
 function TimelineEvent({
   ev,
+  me,
   roles,
   fileGone,
   live,
   onOpenTurn,
 }: {
   ev: RoomEvent;
+  /** The id of the current user. */
+  me: string | undefined;
   roles: Map<string, RoleInfo>;
   /** The file of an attachment event was deleted. */
   fileGone: boolean;
@@ -100,6 +107,9 @@ function TimelineEvent({
     case "message":
       if (str(p.by) === OWNER_ROLE || str(p.by) === "agent") {
         return <AgentMessage ev={ev} owner={str(p.by) === OWNER_ROLE ? roles.get(OWNER_ROLE) : undefined} />;
+      }
+      if (ev.author && ev.author.id !== me) {
+        return <PersonMessage ev={ev} author={ev.author} />;
       }
       return (
         <div className="flex justify-end">
@@ -135,7 +145,13 @@ function TimelineEvent({
         <div className="flex flex-col gap-1">
           {to && (
             <Line time={ev.createdAt}>
-              {MOVED_BY[str(p.by)] ?? "Moved"}
+              {str(p.by) === "user" ? (
+                <>
+                  <Who author={ev.author} me={me} /> moved the issue
+                </>
+              ) : (
+                (MOVED_BY[str(p.by)] ?? "Moved")
+              )}
               {from ? ` from ${from}` : ""}
               <ArrowRight size={11} className="mx-1 inline text-[var(--color-faint)]" />
               <span className="font-medium text-[var(--color-fg)]">{to}</span>
@@ -204,7 +220,7 @@ function TimelineEvent({
       return <Delivery ev={ev} role={roles.get(str(p.role))} />;
 
     case "attachment":
-      return <AttachmentEvent ev={ev} gone={fileGone} />;
+      return <AttachmentEvent ev={ev} me={me} gone={fileGone} />;
 
     case "pull_request": {
       const number = (
@@ -262,7 +278,12 @@ function TimelineEvent({
       );
 
     case "resolved":
-      return <Line time={ev.createdAt}>You chose: {str(p.action)}</Line>;
+      return (
+        <Line time={ev.createdAt}>
+          {str(p.by) === "user" ? <Who author={ev.author} me={me} /> : (ADDED_BY[str(p.by)] ?? "A person")} chose:{" "}
+          {str(p.action)}
+        </Line>
+      );
 
     case "input_requested":
       if (!str(p.text)) return null;
@@ -290,22 +311,37 @@ function TimelineEvent({
   }
 }
 
+/** Who moved the issue, for an actor that is not a person. */
 const MOVED_BY: Record<string, string> = {
-  user: "You moved the issue",
   owner: "The owner moved the issue",
   agent: "An agent moved the issue",
   workflow: "The workflow moved the issue",
   github: "A merged pull request moved the issue",
 };
 
+/** An actor that is not a person, at the start of a line. */
 const ADDED_BY: Record<string, string> = {
-  user: "You",
   owner: "The owner",
   agent: "An agent",
 };
 
+/**
+ * The person of an event, with the avatar: "You" for the current user, the
+ * name for another member.
+ */
+function Who({ author, me }: { author: RoomAuthor | null; me: string | undefined }) {
+  if (!author) return <>A person</>;
+  const self = author.id === me;
+  return (
+    <span className="inline-flex items-center gap-1 align-middle">
+      <Avatar name={author.name} id={author.id} size={14} />
+      <span className={self ? undefined : "font-medium text-[var(--color-fg)]"}>{self ? "You" : author.name}</span>
+    </span>
+  );
+}
+
 /** A file that was added to the task: the image, the video, or a file row. */
-function AttachmentEvent({ ev, gone }: { ev: RoomEvent; gone: boolean }) {
+function AttachmentEvent({ ev, me, gone }: { ev: RoomEvent; me: string | undefined; gone: boolean }) {
   const p = ev.payload;
   const name = str(p.name);
   const kind = fileKind(str(p.contentType));
@@ -315,7 +351,8 @@ function AttachmentEvent({ ev, gone }: { ev: RoomEvent; gone: boolean }) {
   return (
     <div className="flex flex-col gap-1.5">
       <Line time={ev.createdAt}>
-        {ADDED_BY[str(p.by)] ?? "An agent"} added a file
+        {str(p.by) === "user" ? <Who author={ev.author} me={me} /> : (ADDED_BY[str(p.by)] ?? "An agent")} added a
+        file
         {gone && <span className="text-[var(--color-faint)]">: {name} (deleted)</span>}
       </Line>
       {gone ? null : kind === "image" ? (
@@ -385,6 +422,27 @@ function AgentMessage({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefine
         </div>
         <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
           <Markdown content={str(p.text)} />
+        </div>
+        <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A message of another member of the team. It is on the left, with the avatar
+ * and the name; the message of the current user is on the right.
+ */
+function PersonMessage({ ev, author }: { ev: RoomEvent; author: RoomAuthor }) {
+  return (
+    <div className="flex justify-start">
+      <div className="max-w-[82%]">
+        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
+          <Avatar name={author.name} id={author.id} size={16} />
+          <span className="font-medium text-[var(--color-fg)]">{author.name}</span>
+        </div>
+        <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
+          <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
         </div>
         <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
       </div>

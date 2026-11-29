@@ -69,6 +69,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A project that keeps the approval for the person shows "Move to Merging".
 - The room lists the sub-tasks that the owner created.
 - A running turn is stopped and tried again.
+- A message and a move of a second member of the team show the name and the avatar of that member; "You" is only the current user.
 - A file is added in the composer, shows in the timeline and in Files, and is deleted.
 - A pull request is linked by its URL; a signed webhook makes it live with a failed check, and the card shows it.
 - The Settings page shows the accounts where the GitHub App is installed, from the events of the App.
