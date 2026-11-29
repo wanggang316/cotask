@@ -118,8 +118,8 @@ type RoomEvent struct {
 	Author *Author `json:"author,omitempty"`
 }
 
-// Author is a person who made a room event. A client draws the avatar from
-// the id and the name.
+// Author is a person who made a room event. Name is the email of a user
+// without a name. A client draws the avatar from the id and the name.
 type Author struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`

@@ -22,7 +22,7 @@ func (s *Store) AppendRoomEvent(ctx context.Context, taskID string, ev engine.Ev
 // ListRoomEvents returns the timeline of a room after the given seq.
 func (s *Store) ListRoomEvents(ctx context.Context, taskID string, after int64) ([]models.RoomEvent, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT e.task_id, e.seq, e.type, e.run_id, e.payload, e.created_at, u.id, u.name
+		`SELECT e.task_id, e.seq, e.type, e.run_id, e.payload, e.created_at, u.id, COALESCE(NULLIF(u.name, ''), u.email)
 		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 		  WHERE e.task_id = ? AND e.seq > ? ORDER BY e.seq`, taskID, after)
 	if err != nil {

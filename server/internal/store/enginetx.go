@@ -443,7 +443,7 @@ func (e *engineTx) Files(ctx context.Context, taskID string) ([]engine.File, err
 
 func (e *engineTx) EventsAfter(ctx context.Context, taskID string, seq int64) ([]engine.RoomEvent, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(u.name, '')
+		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 		  WHERE e.task_id = ? AND e.seq > ? ORDER BY e.seq`, taskID, seq)
 	if err != nil {
@@ -530,7 +530,7 @@ func (e *engineTx) MessagesAfter(ctx context.Context, taskID string, seq int64) 
 
 func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit int) ([]engine.Message, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT e.seq, e.payload, COALESCE(u.name, '')
+		`SELECT e.seq, e.payload, COALESCE(NULLIF(u.name, ''), u.email, '')
 		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 		  WHERE e.task_id = ? AND e.type = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
 		taskID, engine.EventMessage, seq, limit)
