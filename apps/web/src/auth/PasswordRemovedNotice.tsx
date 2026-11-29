@@ -3,7 +3,7 @@ import { useAuth } from "./AuthContext";
 
 /**
  * Tells the person that the first Google sign-in removed the password of the
- * account. Password sign-up does not verify the email, so the server does not
+ * account, ended the other sessions and revoked the tokens of the machines. Password sign-up does not verify the email, so the server does not
  * trust a password that was set before the owner of the email signed in.
  */
 export function PasswordRemovedNotice() {
@@ -18,7 +18,9 @@ export function PasswordRemovedNotice() {
       >
         <p className="flex-1 text-[var(--color-muted)]">
           <span className="font-medium text-[var(--color-fg)]">Your account now signs in with Google.</span> Its
-          password was removed and its other sessions ended. Use Continue with Google to sign in.
+          password was removed. Your other sessions ended. On your machines, connect the CLI and the daemons again
+          with <code className="font-mono text-[12px] text-[var(--color-fg)]">cotask connect</code>. Use Continue with
+          Google to sign in.
         </p>
         <button
           type="button"
