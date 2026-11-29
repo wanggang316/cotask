@@ -17,6 +17,7 @@ import {
 } from "@/hooks/roomQueries";
 import { useUIStore } from "@/store/useUIStore";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
+import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { RoomStatus } from "@/components/RoomStatus";
 import { StatePicker } from "@/components/pickers";
@@ -58,6 +59,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
     // The board keeps more than a third of the window.
     max: Math.min(960, Math.round(window.innerWidth * 0.62)),
   });
+  const viewport = useVisualViewport();
   useRoomStream(taskId);
 
   function attach(list: FileList | File[] | null | undefined) {
@@ -92,8 +94,18 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   return (
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="fixed inset-0 z-40 flex h-dvh w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[var(--room-w)] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
-      style={{ "--room-w": `${resizable.width}px` } as CSSProperties}
+      className="fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[var(--room-w)] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
+      style={
+        {
+          "--room-w": `${resizable.width}px`,
+          // On a phone the room fills the visible part of the page, so the
+          // on-screen keyboard does not cover the composer.
+          ...(viewport && {
+            "--room-h": `${viewport.height}px`,
+            "--room-top": `${viewport.offsetTop}px`,
+          }),
+        } as CSSProperties
+      }
       onPaste={(e) => {
         // Pasted text stays with the field that has the focus.
         if (e.clipboardData.files.length === 0) return;
@@ -121,7 +133,9 @@ export function RoomPanel({ taskId }: { taskId: string }) {
           Drop the files to add them to this issue
         </div>
       )}
-      <header className="flex flex-col gap-2.5 border-b border-[var(--color-border)] px-4 py-3">
+      {/* The header and the footer each take at most 30% of the room, so the
+          timeline always keeps the rest. Their content scrolls inside. */}
+      <header className="flex max-h-[30%] shrink-0 flex-col gap-2.5 border-b border-[var(--color-border)] px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tracking-tight text-[var(--color-muted)]">
             {t?.identifier ?? "…"}
@@ -154,19 +168,21 @@ export function RoomPanel({ taskId }: { taskId: string }) {
             </button>
           </div>
         </div>
-        <h2 className="text-[16px] font-semibold leading-snug tracking-tight text-[var(--color-fg-strong)]">
-          {t?.title ?? ""}
-        </h2>
-        {t?.parentId && <ParentLink parentId={t.parentId} />}
-        {r && r.roles.length > 0 && <Roles room={r} />}
-        {t && <SubTasks taskId={t.id} />}
-        <RoomFiles taskId={taskId} files={files.data ?? []} />
-        {t?.projectId && <RoomPullRequests taskId={taskId} pullRequests={t.pullRequests} />}
-        {r?.run?.waiting && (
-          <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
-            {r.run.waiting}
-          </p>
-        )}
+        <div className="-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4">
+          <h2 className="text-[16px] font-semibold leading-snug tracking-tight text-[var(--color-fg-strong)]">
+            {t?.title ?? ""}
+          </h2>
+          {t?.parentId && <ParentLink parentId={t.parentId} />}
+          {r && r.roles.length > 0 && <Roles room={r} />}
+          {t && <SubTasks taskId={t.id} />}
+          <RoomFiles taskId={taskId} files={files.data ?? []} />
+          {t?.projectId && <RoomPullRequests taskId={taskId} pullRequests={t.pullRequests} />}
+          {r?.run?.waiting && (
+            <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
+              {r.run.waiting}
+            </p>
+          )}
+        </div>
       </header>
 
       {turnJobId ? (
@@ -189,9 +205,11 @@ export function RoomPanel({ taskId }: { taskId: string }) {
             files={files.data}
             onOpenTurn={setTurnJobId}
           />
-          <footer className="flex flex-col gap-2.5 border-t border-[var(--color-border)] px-4 py-3">
+          <footer className="flex max-h-[30%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3">
             {r && t && (
-              <RoomDecision room={r} task={t} states={states.data ?? []} onMove={moveTo} />
+              <div className="-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 empty:hidden">
+                <RoomDecision room={r} task={t} states={states.data ?? []} onMove={moveTo} />
+              </div>
             )}
             <RoomComposer
               taskId={taskId}
@@ -355,7 +373,7 @@ function RoomComposer({
   }
 
   return (
-    <div>
+    <div className="shrink-0">
       <div className="flex items-end gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 shadow-[inset_0_1px_2px_#00000026] focus-within:border-[var(--color-accent)] focus-within:shadow-[inset_0_1px_2px_#00000026,0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]">
         <textarea
           ref={ref}
@@ -370,7 +388,7 @@ function RoomComposer({
           rows={1}
           aria-label="Message the room"
           placeholder={waitsForReply ? "Reply…" : "Write to the room…"}
-          className="max-h-[160px] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+          className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
         />
         <input
           ref={fileInput}
@@ -429,7 +447,7 @@ function RoomComposer({
 function NoWorkflow({ projectId }: { projectId: string | null }) {
   const path = useTeamPath();
   return (
-    <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+    <div className="shrink-0 rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
       This project has no workflow, so no agent works in this room.{" "}
       {projectId && (
         <Link

@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   PIXEL_PNG,
   createProject,
   createTask,
+  engineering,
   openBoard,
   openRoom,
   room,
@@ -287,7 +288,7 @@ test("a pull request is linked by its URL and shown on the card; a webhook makes
   await expect(panel.getByText(/Pull request #12 linked/)).toBeVisible();
 
   // The chip on the card: only the link is known, so it has no state.
-  const card = page.locator("div").filter({ hasText: title }).last().locator("xpath=ancestor-or-self::div[contains(@class,'cursor-grab')]");
+  const card = page.locator("div.cursor-grab").filter({ hasText: title });
   const chip = card.getByRole("link", { name: "#12" });
   await expect(chip).toHaveAttribute("href", url);
   await expect(chip).toHaveAttribute("target", "_blank");
@@ -480,4 +481,129 @@ test.describe("on a phone", () => {
       await fits();
     }
   });
+});
+
+/**
+ * A room with everything that takes room in the header and the footer: a long
+ * title, sub-tasks, files, pull requests, a long decision of the owner and a
+ * long timeline. The room and its events come from the server, with the
+ * decision and the events added in the response.
+ */
+async function openCrowdedRoom(page: Page, name: string): Promise<{ last: string }> {
+  const title = `Sign in with Google, and link an account by its mail address, for the web, the app and the command line (${name})`;
+  const task = await createTask(title, "Backlog");
+  const project = engineering();
+  for (let i = 1; i <= 6; i++) {
+    await call("POST", "/tasks", {
+      title: `Part ${i} of the sign-in work`,
+      projectId: project.id,
+      stateId: project.states["Backlog"],
+      parentId: task.id,
+    });
+  }
+  for (let i = 1; i <= 3; i++) {
+    await call("POST", `/tasks/${task.id}/pull-requests`, { url: `https://github.com/acme/crowded/pull/${task.identifier.split("-")[1]}${i}` });
+  }
+  const decision = Array.from(
+    { length: 12 },
+    (_, i) => `Point ${i + 1}: the review found a risk in the merge of the accounts, and the fix needs your approval.`,
+  ).join(" ");
+  const last = "The last entry of the timeline.";
+  await page.route(`**/tasks/${task.id}/room`, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.owner = body.owner && { ...body.owner, ask: { status: "escalate", text: decision } };
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route(`**/tasks/${task.id}/room/events*`, async (route) => {
+    const res = await route.fetch();
+    const events = Array.from({ length: 30 }, (_, i) => ({
+      taskId: task.id,
+      seq: 1000 + i,
+      type: "message",
+      payload: { text: i === 29 ? last : `Message ${i + 1} of a long talk in the room.` },
+      createdAt: new Date(Date.UTC(2026, 10, 29, 10, i)).toISOString(),
+      author: null,
+    }));
+    await route.fulfill({ response: res, json: events });
+  });
+
+  await page.goto("/");
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "Open the navigation" }).click();
+    await page.getByRole("complementary", { name: "Navigation" }).getByRole("button", { name: /Engineering/ }).click();
+  } else {
+    await page.getByRole("button", { name: /Engineering/ }).first().click();
+  }
+  await page.getByTitle("List view").click();
+  await page.getByText(title, { exact: true }).click();
+  const panel = room(page);
+  await panel.getByLabel("Files to attach").setInputFiles(
+    Array.from({ length: 6 }, (_, i) => ({
+      name: `design-draft-of-the-sign-in-part-${i + 1}.png`,
+      mimeType: "image/png",
+      buffer: PIXEL_PNG,
+    })),
+  );
+  await expect(panel.getByRole("region", { name: "Files" }).getByRole("listitem")).toHaveCount(6);
+  await expect(panel.getByRole("region", { name: "Decision" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Sub-tasks/ })).toContainText("0/6 done");
+  return { last };
+}
+
+/**
+ * The timeline keeps at least 40% of the height of the room, and the last
+ * entry can be seen above the composer.
+ */
+async function expectTimelineUsable(page: Page, last: string): Promise<void> {
+  const panel = room(page);
+  const timeline = panel.getByRole("log", { name: "Timeline" });
+  const composer = panel.getByRole("textbox", { name: "Message the room" });
+  const viewport = page.viewportSize()!;
+  await expect(composer).toBeInViewport();
+  const tl = (await timeline.boundingBox())!;
+  expect(tl.height).toBeGreaterThanOrEqual(viewport.height * 0.4);
+
+  const entry = timeline.getByText(last);
+  await entry.scrollIntoViewIfNeeded();
+  await expect(entry).toBeInViewport();
+  const box = (await entry.boundingBox())!;
+  const footer = (await panel.locator("footer").boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(footer.y + 1);
+}
+
+for (const size of [
+  { width: 375, height: 667 },
+  { width: 390, height: 844 },
+]) {
+  test.describe(`a crowded room on a phone of ${size.width}x${size.height}`, () => {
+    test.use({ viewport: size });
+
+    test("the header and the footer leave the timeline a usable height", async ({ page }, testInfo) => {
+      const { last } = await openCrowdedRoom(page, `${size.width}x${size.height}`);
+      await page.screenshot({ path: testInfo.outputPath("room.png"), animations: "disabled" });
+      await expectTimelineUsable(page, last);
+
+      // The header keeps its content: it scrolls inside its own area.
+      const panel = room(page);
+      await panel.getByRole("button", { name: /Sub-tasks/ }).click();
+      await expectTimelineUsable(page, last);
+      await panel.getByText("Part 6 of the sign-in work").scrollIntoViewIfNeeded();
+      await expect(panel.getByText("Part 6 of the sign-in work")).toBeInViewport();
+      await page.screenshot({ path: testInfo.outputPath("room-sub-tasks-open.png"), animations: "disabled" });
+
+      // The on-screen keyboard makes the visible height small; the composer
+      // and the last entry stay in view.
+      await page.setViewportSize({ width: size.width, height: Math.round(size.height * 0.55) });
+      await panel.getByRole("textbox", { name: "Message the room" }).focus();
+      await expectTimelineUsable(page, last);
+      await page.screenshot({ path: testInfo.outputPath("room-keyboard.png"), animations: "disabled" });
+    });
+  });
+}
+
+test("a crowded room on a desktop leaves the timeline a usable height", async ({ page }, testInfo) => {
+  const { last } = await openCrowdedRoom(page, "desktop");
+  await page.screenshot({ path: testInfo.outputPath("room.png"), animations: "disabled" });
+  await expectTimelineUsable(page, last);
 });
