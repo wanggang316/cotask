@@ -199,6 +199,24 @@ actor APIClient {
         return resp
     }
 
+    /// Nil when Google sign-in is off on the server.
+    func googleConfig() async throws -> GoogleConfig? {
+        do {
+            return try await send(.GET, "/auth/google/config", as: GoogleConfig.self)
+        } catch APIError.server(404, _) {
+            return nil
+        }
+    }
+
+    /// Signs in with a Google ID token. A new person signs up under the
+    /// sign-up policy of the server.
+    func googleSignIn(idToken: String) async throws -> AuthResponse {
+        let body = GoogleSignInRequest(idToken: idToken)
+        let resp = try await send(.POST, "/auth/google", body: body, as: AuthResponse.self)
+        setToken(resp.token)
+        return resp
+    }
+
     func me() async throws -> User {
         try await send(.GET, "/auth/me", as: User.self)
     }
