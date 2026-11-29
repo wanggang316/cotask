@@ -17,6 +17,7 @@ var ErrNotFound = errors.New("not found")
 type userRow struct {
 	models.User
 	PasswordHash string
+	SessionEpoch int64 // the epoch that a new session token of the user carries
 }
 
 // CountUsers returns how many users exist (used to gate single-user bootstrap).
@@ -73,10 +74,11 @@ func (s *Store) GetUser(ctx context.Context, id string) (*models.User, error) {
 // hash of a user without a password is empty.
 func (s *Store) GetUserByEmailWithHash(ctx context.Context, email string) (*userRow, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, email, name, avatar_url, COALESCE(password_hash, ''), created_at, updated_at FROM users WHERE email = ?`, email)
+		`SELECT id, email, name, avatar_url, COALESCE(password_hash, ''), session_epoch, created_at, updated_at
+		   FROM users WHERE email = ?`, email)
 	var u userRow
 	var created, updated string
-	if err := row.Scan(&u.ID, &u.Email, &u.Name, &u.AvatarURL, &u.PasswordHash, &created, &updated); err != nil {
+	if err := row.Scan(&u.ID, &u.Email, &u.Name, &u.AvatarURL, &u.PasswordHash, &u.SessionEpoch, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -85,6 +87,18 @@ func (s *Store) GetUserByEmailWithHash(ctx context.Context, email string) (*user
 	u.CreatedAt = parseTime(created)
 	u.UpdatedAt = parseTime(updated)
 	return &u, nil
+}
+
+// SessionEpoch returns the epoch of the sessions of the user. A session
+// token of another epoch is not valid. ErrNotFound means that there is no
+// such user.
+func (s *Store) SessionEpoch(ctx context.Context, userID string) (int64, error) {
+	var epoch int64
+	err := s.db.QueryRowContext(ctx, `SELECT session_epoch FROM users WHERE id = ?`, userID).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return epoch, err
 }
 
 // ListUsers returns the users that are members of the team (clients use

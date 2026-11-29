@@ -55,10 +55,7 @@ func (a *API) handleGoogleSignIn(w http.ResponseWriter, r *http.Request) {
 		AvatarURL: claims.Picture,
 	}
 
-	user, err := a.store.SignInWithIdentity(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		user, err = a.registerWithIdentity(r, id, strings.TrimSpace(req.JoinCode))
-	}
+	res, err := a.signInWithIdentity(r, id, strings.TrimSpace(req.JoinCode))
 	if errors.Is(err, errSignupRefused) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
@@ -71,7 +68,31 @@ func (a *API) handleGoogleSignIn(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	a.issueAndRespond(w, user)
+	a.issueAndRespond(w, authResponse{User: res.User, PasswordRemoved: res.PasswordRemoved}, res.SessionEpoch)
+}
+
+// signInWithIdentity finds or makes the user of the identity. Two first
+// sign-ins of a person at the same time both find no user, and the second
+// one to make the user gets a conflict. That one then finds the user that
+// the first one made.
+func (a *API) signInWithIdentity(r *http.Request, id store.Identity, joinCode string) (*store.IdentitySignIn, error) {
+	res, err := a.signInOrRegister(r, id, joinCode)
+	if errors.Is(err, store.ErrEmailTaken) || errors.Is(err, store.ErrIdentityTaken) {
+		res, err = a.store.SignInWithIdentity(r.Context(), id)
+	}
+	return res, err
+}
+
+func (a *API) signInOrRegister(r *http.Request, id store.Identity, joinCode string) (*store.IdentitySignIn, error) {
+	res, err := a.store.SignInWithIdentity(r.Context(), id)
+	if !errors.Is(err, store.ErrNotFound) {
+		return res, err
+	}
+	user, err := a.registerWithIdentity(r, id, joinCode)
+	if err != nil {
+		return nil, err
+	}
+	return &store.IdentitySignIn{User: user}, nil
 }
 
 // registerWithIdentity makes the user of a new identity under the rules of

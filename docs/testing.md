@@ -79,7 +79,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
 - A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
 - An owner makes a join link on the Members page and disables another; a visitor sees the team and the role, signs up on the page of the link, which passes the sign-up policy, and enters the team; the visitor signs in on the link of another team and joins; a signed-in user joins with one click.
-- "Continue with Google" with a fake Google (a local JWKS and a stub of Google Identity Services): it signs in to the user with the same email; the sign-up policy refuses a new email; on the page of a join link a new person signs up and enters the team.
+- "Continue with Google" with a fake Google (a local JWKS and a stub of Google Identity Services): it signs in to the user with the same email, removes the password of that user and ends its sessions, and tells the person; the button loads the script again after a failure and takes no clicks while the request runs; the sign-up policy refuses a new email; on the page of a join link a new person signs up and enters the team.
 
 `COTASK_SHOTS=<directory> pnpm --filter @cotask/web e2e` also saves screenshots of the main pages. With `COTASK_SHOTS_VIEWPORT=390x844` the screenshots have the size of a phone.
 

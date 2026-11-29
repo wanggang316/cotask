@@ -26,7 +26,7 @@ _Avoid_: invite, invitation (an invitation goes to one email)
 Who can make an account without a join link: `open`, `allowlist` (default; the listed emails and domains) or `closed`. The first user of an empty instance can always sign up. Set by `COTASK_SIGNUP`, `COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS`.
 
 **Identity**:
-The account of a person at a sign-in provider (only Google now), linked to one user by the provider and the subject (the stable id of the account). A Google sign-in finds the user by the identity, else links the identity to the user with the same email, else signs up a new user without a password under the sign-up policy.
+The account of a person at a sign-in provider (only Google now), linked to one user by the provider and the subject (the stable id of the account). A Google sign-in finds the user by the identity, else links the identity to the user with the same email, else signs up a new user without a password under the sign-up policy. The first link to a user who has a password removes the password and ends the sessions of the user, because password sign-up does not verify the email.
 
 **Team Role**:
 What a member can do in a team. An owner can do everything, and only an owner deletes the team or makes, changes or removes an owner. An admin also manages members, the team, its integrations and the settings of its projects. A member works on tasks, creates projects and skills, and deletes what the member created. A team always has an owner. The matrix is in ADR 0014. In the API the field is `role`.

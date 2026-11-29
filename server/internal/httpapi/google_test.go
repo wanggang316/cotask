@@ -1,8 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,8 +58,9 @@ func (f *googleFixture) register(email, joinCode string) *client {
 }
 
 type googleResult struct {
-	Token string
-	User  struct{ ID, Email, Name, AvatarURL string }
+	Token           string
+	User            struct{ ID, Email, Name, AvatarURL string }
+	PasswordRemoved bool
 }
 
 // google posts a token of the claims and returns the status and the result.
@@ -97,10 +103,14 @@ func TestGoogleSignInRefusesTokensThatAreNotValid(t *testing.T) {
 func TestGoogleSignInLinksTheUserWithTheEmail(t *testing.T) {
 	// A closed policy: linking does not make a user.
 	f := newGoogleFixture(t, config.SignupPolicy{Mode: config.SignupClosed})
-	for _, aud := range []string{googleWebID, googleIOSID} {
+	for i, aud := range []string{googleWebID, googleIOSID} {
 		status, res := f.google(googletest.Claims(aud, "sub-o", "O@Example.com"), "")
 		if status != http.StatusOK || res.Token == "" || res.User.Email != "o@example.com" {
 			t.Fatalf("aud %s: %d %+v", aud, status, res)
+		}
+		// Only the first link removes the password.
+		if res.PasswordRemoved != (i == 0) {
+			t.Fatalf("aud %s: passwordRemoved = %v", aud, res.PasswordRemoved)
 		}
 		// The name of the user stays; the avatar comes from Google.
 		if res.User.Name != "O" || res.User.AvatarURL != "https://lh3.example/sub-o" {
@@ -115,10 +125,120 @@ func TestGoogleSignInLinksTheUserWithTheEmail(t *testing.T) {
 			t.Fatalf("me: %d %s", resp.StatusCode, data)
 		}
 	}
-	// The password of the user still works.
-	resp, _ := f.public.do(http.MethodPost, "/auth/login", map[string]string{"email": "o@example.com", "password": "secret123"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("password login: %d", resp.StatusCode)
+}
+
+// An attacker signs up with the email of the victim and a password before
+// the victim signs in with Google. The sign-in of the victim removes the
+// password and ends the sessions that the password gave.
+func TestGoogleSignInStopsThePreHijackOfAnAccount(t *testing.T) {
+	f := newGoogleFixture(t, config.SignupPolicy{Mode: config.SignupOpen})
+	attacker := f.register("victim@example.com", "")
+	if resp, _ := attacker.do(http.MethodGet, "/auth/me", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the session of the attacker before: %d", resp.StatusCode)
+	}
+
+	status, res := f.google(googletest.Claims(googleWebID, "sub-v", "victim@example.com"), "")
+	if status != http.StatusOK || !res.PasswordRemoved || res.User.Email != "victim@example.com" {
+		t.Fatalf("the Google sign-in of the victim: %d %+v", status, res)
+	}
+
+	login := func() int {
+		resp, _ := f.public.do(http.MethodPost, "/auth/login", map[string]string{"email": "victim@example.com", "password": "secret123"})
+		return resp.StatusCode
+	}
+	if got := login(); got != http.StatusUnauthorized {
+		t.Fatalf("the password login of the attacker: %d, want 401", got)
+	}
+	if resp, _ := attacker.do(http.MethodGet, "/auth/me", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the session of the attacker after: %d, want 401", resp.StatusCode)
+	}
+	victim := &client{t: t, base: f.base, token: res.Token}
+	resp, data := victim.do(http.MethodGet, "/auth/me", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), "victim@example.com") {
+		t.Fatalf("the session of the victim: %d %s", resp.StatusCode, data)
+	}
+
+	// A later sign-in with Google keeps the sessions of the victim.
+	status, again := f.google(googletest.Claims(googleIOSID, "sub-v", "victim@example.com"), "")
+	if status != http.StatusOK || again.PasswordRemoved {
+		t.Fatalf("a later sign-in: %d %+v", status, again)
+	}
+	if resp, _ := victim.do(http.MethodGet, "/auth/me", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the first session of the victim after a later sign-in: %d", resp.StatusCode)
+	}
+}
+
+// Two first sign-ins of a new person at the same time, as from two tabs,
+// make one user, and both succeed.
+func TestConcurrentFirstGoogleSignInsMakeOneUser(t *testing.T) {
+	f := newGoogleFixture(t, config.SignupPolicy{Mode: config.SignupOpen})
+	const n = 8
+	tokens := make([]string, n)
+	for i := range tokens {
+		tokens[i] = f.iss.Sign(t, googletest.Claims(googleWebID, "sub-twin", "twin@example.com"))
+	}
+	type result struct {
+		status int
+		body   string
+	}
+	results := make([]result, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			body, _ := json.Marshal(map[string]string{"idToken": tokens[i]})
+			resp, err := http.Post(f.base+"/auth/google", "application/json", bytes.NewReader(body))
+			if err != nil {
+				results[i] = result{body: err.Error()}
+				return
+			}
+			defer resp.Body.Close()
+			data, _ := io.ReadAll(resp.Body)
+			results[i] = result{resp.StatusCode, string(data)}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	ids := map[string]bool{}
+	for i, r := range results {
+		if r.status != http.StatusOK {
+			t.Fatalf("request %d: %d %s", i, r.status, r.body)
+		}
+		var res googleResult
+		f.public.mustJSON([]byte(r.body), &res)
+		ids[res.User.ID] = true
+	}
+	if len(ids) != 1 {
+		t.Fatalf("users: %v, want one", ids)
+	}
+}
+
+// When the server cannot get the keys of Google, the sign-in is 503 and
+// not 401: the token can be valid.
+func TestGoogleSignInWithoutTheKeysIsUnavailable(t *testing.T) {
+	iss := googletest.New(t)
+	keys := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	t.Cleanup(keys.Close)
+	srv := newTestServerWith(t, config.Config{GoogleClientIDs: []string{googleWebID}, GoogleJWKSURL: keys.URL})
+	c := &client{t: t, base: srv.URL + "/api"}
+	resp, data := c.do(http.MethodPost, "/auth/google",
+		map[string]string{"idToken": iss.Sign(t, googletest.Claims(googleWebID, "s", "a@example.com"))})
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d %s, want 503", resp.StatusCode, data)
+	}
+
+	// A server that does not answer at all is the same.
+	keys.Close()
+	resp, data = c.do(http.MethodPost, "/auth/google",
+		map[string]string{"idToken": iss.Sign(t, googletest.Claims(googleWebID, "s", "a@example.com"))})
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("closed: status = %d %s, want 503", resp.StatusCode, data)
 	}
 }
 

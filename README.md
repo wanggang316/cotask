@@ -181,7 +181,8 @@ GET    /auth/status            -> { initialized, signup }
 POST   /auth/register          { email, password, name, joinCode? } -> { token, user }
                                (403 when the policy refuses the email and there is no join code)
 POST   /auth/login             -> { token, user }   (401 for a user without a password)
-POST   /auth/google            { idToken, joinCode? } -> { token, user }
+POST   /auth/google            { idToken, joinCode? } -> { token, user, passwordRemoved? }
+                               (passwordRemoved: the first link removed the password of the user and ended its sessions)
                                (401 for a token that is not valid; 403 as for register; 404 when Google sign-in is off)
 GET    /auth/google/config     -> { clientId }   (the web client ID; 404 when Google sign-in is off)
 GET    /auth/me                -> User

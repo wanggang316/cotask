@@ -11,6 +11,8 @@ import { readWorld } from "./world";
  * whose button gives the token that the test signed.
  */
 export const GOOGLE_CLIENT_ID = "web-e2e.apps.googleusercontent.com";
+/** The script of Google Identity Services, as the app loads it. */
+export const GIS_URL = "https://accounts.google.com/gsi/client";
 const JWKS_PORT = 18097;
 const KEY_ID = "e2e-key";
 
@@ -56,7 +58,7 @@ export function googleToken(sub: string, email: string, name: string): string {
 
 /** Makes the page load a stub of Google Identity Services that signs in with the token. */
 export async function stubGoogle(page: Page, token: string): Promise<void> {
-  await page.route("https://accounts.google.com/gsi/client", (route) =>
+  await page.route(GIS_URL, (route) =>
     route.fulfill({
       contentType: "text/javascript",
       body: `(() => {

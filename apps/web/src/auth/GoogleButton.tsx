@@ -33,23 +33,28 @@ declare global {
 
 let loading: Promise<GoogleIdentity> | null = null;
 
-/** Loads the script once for the page. */
+/**
+ * Loads the script once for the page. After a failure it removes the script,
+ * so that the next call loads it again.
+ */
 function loadGoogleIdentity(): Promise<GoogleIdentity> {
   const ready = window.google?.accounts?.id;
   if (ready) return Promise.resolve(ready);
   loading ??= new Promise<GoogleIdentity>((resolve, reject) => {
     const script = document.createElement("script");
+    const fail = (message: string) => {
+      script.remove();
+      loading = null;
+      reject(new Error(message));
+    };
     script.src = GIS_SCRIPT;
     script.async = true;
     script.onload = () => {
       const id = window.google?.accounts?.id;
       if (id) resolve(id);
-      else reject(new Error("Google sign-in did not load"));
+      else fail("Google sign-in did not load");
     };
-    script.onerror = () => {
-      loading = null;
-      reject(new Error("Could not load Google sign-in"));
-    };
+    script.onerror = () => fail("Could not load Google sign-in");
     document.head.appendChild(script);
   });
   return loading;
@@ -61,15 +66,20 @@ function loadGoogleIdentity(): Promise<GoogleIdentity> {
  */
 export function GoogleButton({
   clientId,
+  disabled = false,
   onCredential,
   onError,
 }: {
   clientId: string;
+  /** True while a sign-in request runs: the button takes no clicks. */
+  disabled?: boolean;
   onCredential: (idToken: string) => void;
   onError: (message: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
+  // A retry after a failure loads the script again.
+  const [attempt, setAttempt] = useState(0);
   // The script keeps the first callback; a ref lets it call the current one.
   const handlers = useRef({ onCredential, onError });
   handlers.current = { onCredential, onError };
@@ -106,8 +116,32 @@ export function GoogleButton({
     return () => {
       cancelled = true;
     };
-  }, [clientId]);
+  }, [clientId, attempt]);
 
-  if (failed) return null;
-  return <div ref={ref} data-testid="google-button" className="flex min-h-[40px] w-full justify-center" />;
+  if (failed) {
+    return (
+      <p className="text-center text-[12.5px] text-[var(--color-muted)]">
+        Google sign-in did not load.{" "}
+        <button
+          type="button"
+          className="font-medium text-[var(--color-accent)] hover:underline"
+          onClick={() => {
+            setFailed(false);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Try again
+        </button>
+      </p>
+    );
+  }
+  // The script renders the button in an iframe, so the wrapper blocks the clicks.
+  return (
+    <div
+      ref={ref}
+      data-testid="google-button"
+      aria-disabled={disabled || undefined}
+      className={`flex min-h-[40px] w-full justify-center transition-opacity ${disabled ? "pointer-events-none opacity-50" : ""}`}
+    />
+  );
 }
