@@ -22,9 +22,24 @@ type Runtime struct {
 	UpdatedAt  time.Time  `json:"updatedAt"`
 }
 
-// Agent is a configured persona bound to a runtime.
+// The visibility of an agent decides who can bind it to the work of a team.
+const (
+	// AgentPrivate: only the owner of the agent binds it.
+	AgentPrivate = "private"
+	// AgentTeam: the owners and admins of the team bind it too.
+	AgentTeam = "team"
+)
+
+// Agent is a configured persona bound to a runtime. It belongs to a user (its
+// owner, whose machine runs it) in one team.
 type Agent struct {
-	ID                 string    `json:"id"`
+	ID         string `json:"id"`
+	TeamID     string `json:"teamId"`
+	OwnerID    string `json:"ownerId"`
+	Visibility string `json:"visibility"` // private | team
+	// CanBind tells the user of the request if the user may bind the agent
+	// to the work of the team.
+	CanBind            bool      `json:"canBind"`
 	RuntimeID          string    `json:"runtimeId"`
 	Name               string    `json:"name"`
 	Description        string    `json:"description"`
@@ -61,6 +76,7 @@ type AgentJob struct {
 	TaskID         *string    `json:"taskId"`         // the task whose room it belongs to
 	TaskIdentifier string     `json:"taskIdentifier"` // e.g. ENG-12
 	TaskTitle      string     `json:"taskTitle"`
+	Team           *JobTeam   `json:"team"` // the team of the task; nil for a chat
 	ChatSessionID  *string    `json:"chatSessionId"`
 	FailureReason  string     `json:"failureReason"`
 	InputTokens    int        `json:"inputTokens"`
@@ -68,6 +84,12 @@ type AgentJob struct {
 	CreatedAt      time.Time  `json:"createdAt"`
 	StartedAt      *time.Time `json:"startedAt"`
 	CompletedAt    *time.Time `json:"completedAt"`
+}
+
+// JobTeam names the team of the task of a job, for a link to its room.
+type JobTeam struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
 }
 
 // AgentUsage sums the work of an agent over a period.

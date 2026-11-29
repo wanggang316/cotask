@@ -40,9 +40,11 @@ func defaultAgentName(provider string) string {
 	}
 }
 
-// RegisterRuntimes upserts the daemon's runtimes by (daemon_id, provider),
-// marks them online, and auto-creates one default agent per runtime the user
-// does not yet have an agent for. It returns the registered runtimes.
+// RegisterRuntimes upserts the daemon's runtimes by (user, daemon_id,
+// provider) and marks them online. The key has the user: another user who
+// sends the same daemon id gets runtimes of its own and cannot take over
+// these. Each team of the user gets a default agent for each runtime that
+// the user has no agent for in that team. It returns the registered runtimes.
 func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceName string, runtimes []models.RuntimeRegister) ([]models.Runtime, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -59,7 +61,7 @@ func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceNa
 		}
 		var id string
 		err := tx.QueryRowContext(ctx,
-			`SELECT id FROM runtimes WHERE daemon_id = ? AND provider = ?`, daemonID, provider).Scan(&id)
+			`SELECT id FROM runtimes WHERE user_id = ? AND daemon_id = ? AND provider = ?`, userID, daemonID, provider).Scan(&id)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			id = newID()
@@ -79,20 +81,9 @@ func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceNa
 			}
 		}
 		ids = append(ids, id)
-
-		var n int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM agents WHERE user_id = ? AND runtime_id = ?`, userID, id).Scan(&n); err != nil {
-			return nil, err
-		}
-		if n == 0 {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO agents (id, user_id, runtime_id, name, description, instructions, model, thinking_level, custom_args, max_concurrent_tasks, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, '', '', '', '', '[]', 1, ?, ?)`,
-				newID(), userID, id, defaultAgentName(provider), now, now); err != nil {
-				return nil, err
-			}
-		}
+	}
+	if err := ensureDefaultAgents(ctx, tx, userID, ""); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -101,6 +92,45 @@ func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceNa
 		return []models.Runtime{}, nil
 	}
 	return s.runtimesByIDs(ctx, userID, ids)
+}
+
+// ensureDefaultAgents gives the user a private default agent for each
+// runtime of the user that the user has no agent for in the team. An empty
+// teamID means every team of the user.
+func ensureDefaultAgents(ctx context.Context, tx *sql.Tx, userID, teamID string) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT m.team_id, r.id, r.provider FROM members m JOIN runtimes r ON r.user_id = m.user_id
+		  WHERE m.user_id = ? AND (? = '' OR m.team_id = ?)
+		    AND NOT EXISTS (SELECT 1 FROM agents a
+		                     WHERE a.user_id = m.user_id AND a.team_id = m.team_id AND a.runtime_id = r.id)
+		  ORDER BY m.team_id, r.created_at, r.id`, userID, teamID, teamID)
+	if err != nil {
+		return err
+	}
+	type missing struct{ team, runtime, provider string }
+	var add []missing
+	for rows.Next() {
+		var m missing
+		if err := rows.Scan(&m.team, &m.runtime, &m.provider); err != nil {
+			rows.Close()
+			return err
+		}
+		add = append(add, m)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := nowStr()
+	for _, m := range add {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO agents (id, user_id, team_id, visibility, runtime_id, name, description, instructions, model, thinking_level, custom_args, max_concurrent_tasks, created_at, updated_at)
+			 VALUES (?, ?, ?, 'private', ?, ?, '', '', '', '', '[]', 1, ?, ?)`,
+			newID(), userID, m.team, m.runtime, defaultAgentName(m.provider), now, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HeartbeatRuntimes refreshes last_seen for the given runtimes owned by the
@@ -185,7 +215,7 @@ func (s *Store) runtimesByIDs(ctx context.Context, userID string, ids []string) 
 	return out, rows.Err()
 }
 
-const agentSelect = `SELECT a.id, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at,
+const agentSelect = `SELECT a.id, COALESCE(a.team_id, ''), a.user_id, a.visibility, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at,
 	       a.archived_at, a.custom_env, r.name, r.daemon_id,
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status IN ('dispatched', 'running')),
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status = 'queued')
@@ -196,7 +226,7 @@ func scanAgent(scan func(...any) error) (models.Agent, error) {
 	var customArgs string
 	var created, updated, customEnv string
 	var lastSeen, archived sql.NullString
-	if err := scan(&ag.ID, &ag.RuntimeID, &ag.Name, &ag.Description, &ag.Instructions, &ag.Model,
+	if err := scan(&ag.ID, &ag.TeamID, &ag.OwnerID, &ag.Visibility, &ag.RuntimeID, &ag.Name, &ag.Description, &ag.Instructions, &ag.Model,
 		&ag.ThinkingLevel, &customArgs, &ag.MaxConcurrentTasks, &created, &updated, &ag.Provider, &lastSeen,
 		&archived, &customEnv, &ag.RuntimeName, &ag.DaemonID, &ag.RunningTasks, &ag.QueuedTasks); err != nil {
 		return models.Agent{}, err
@@ -226,14 +256,15 @@ func scanAgent(scan func(...any) error) (models.Agent, error) {
 	return ag, nil
 }
 
-// ListAgents returns the user's agents joined with their runtime's provider and
-// presence. Archived agents are included only on request.
-func (s *Store) ListAgents(ctx context.Context, userID string, includeArchived bool) ([]models.Agent, error) {
-	q := agentSelect + ` WHERE a.user_id = ?`
+// ListAgents returns the agents of the team joined with their runtime's
+// provider and presence: the agents of the user, or with everyone, the
+// agents of every member. Archived agents are included only on request.
+func (s *Store) ListAgents(ctx context.Context, teamID, userID string, everyone, includeArchived bool) ([]models.Agent, error) {
+	q := agentSelect + ` WHERE a.team_id = ? AND (? OR a.user_id = ?)`
 	if !includeArchived {
 		q += ` AND a.archived_at IS NULL`
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY a.created_at, a.id`, userID)
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY a.created_at, a.id`, teamID, everyone, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -249,9 +280,10 @@ func (s *Store) ListAgents(ctx context.Context, userID string, includeArchived b
 	return out, rows.Err()
 }
 
-// GetAgent returns a single agent owned by the user.
-func (s *Store) GetAgent(ctx context.Context, userID, id string) (*models.Agent, error) {
-	ag, err := scanAgent(s.db.QueryRowContext(ctx, agentSelect+` WHERE a.user_id = ? AND a.id = ?`, userID, id).Scan)
+// GetAgent returns an agent of the team. An agent of another team is not
+// found.
+func (s *Store) GetAgent(ctx context.Context, teamID, id string) (*models.Agent, error) {
+	ag, err := scanAgent(s.db.QueryRowContext(ctx, agentSelect+` WHERE a.team_id = ? AND a.id = ?`, teamID, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

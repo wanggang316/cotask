@@ -113,12 +113,26 @@ func (a *API) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid name or category")
 		return
 	}
+	line, hasLine := req.line()
+	if hasLine && line.AgentID != nil && *line.AgentID != "" {
+		cur, err := a.store.GetState(r.Context(), chi.URLParam(r, "id"))
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		// The agent that handles the state already stays without a check.
+		if cur.AgentID == nil || *cur.AgentID != *line.AgentID {
+			if !a.mayBindAgents(w, r, *line.AgentID) {
+				return
+			}
+		}
+	}
 	st, err := a.store.UpdateState(r.Context(), chi.URLParam(r, "id"), req.Name, category, req.Position)
 	if err != nil {
 		writeRuleErr(w, err)
 		return
 	}
-	if line, ok := req.line(); ok {
+	if hasLine {
 		if st, err = a.store.SetStateLine(r.Context(), st.ID, line); err != nil {
 			writeRuleErr(w, err)
 			return
@@ -274,12 +288,38 @@ func (a *API) handleSetProjectWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
+	if !a.mayBindAgents(w, r, a.newRoleAgents(r, projectID, chi.URLParam(r, "wid"), req.RoleAgents)...) {
+		return
+	}
 	if err := a.store.SetProjectWorkflow(r.Context(), projectID, chi.URLParam(r, "wid"), req.RoleAgents, req.Inputs); err != nil {
 		writeRuleErr(w, err)
 		return
 	}
 	a.sweepSoon(r)
 	a.handleListProjectWorkflows(w, r)
+}
+
+// newRoleAgents returns the agents of the roles that the workflow of the
+// project does not have yet. An agent that a role has already stays
+// without a check.
+func (a *API) newRoleAgents(r *http.Request, projectID, workflowID string, roles map[string]string) []string {
+	bound := map[string]bool{}
+	if list, err := a.store.ListProjectWorkflows(r.Context(), projectID); err == nil {
+		for _, pw := range list {
+			if pw.WorkflowID == workflowID {
+				for _, id := range pw.RoleAgents {
+					bound[id] = true
+				}
+			}
+		}
+	}
+	var ids []string
+	for _, id := range roles {
+		if !bound[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (a *API) handleRemoveProjectWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +340,9 @@ func (a *API) handleInstallTemplates(w http.ResponseWriter, r *http.Request) {
 	var req installTemplatesRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !a.mayBindAgents(w, r, req.AgentID) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
@@ -357,6 +400,9 @@ func (a *API) handleInstallTable(w http.ResponseWriter, r *http.Request) {
 	var req installTemplatesRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !a.mayBindAgents(w, r, req.AgentID) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")

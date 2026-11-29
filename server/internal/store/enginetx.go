@@ -303,8 +303,9 @@ type jobPayload struct {
 }
 
 // Enqueue adds a job to the queue of a runtime on the task's daemon. A turn
-// goes to the runtime of its agent. A job without an agent goes to any
-// runtime of the daemon, because only the machine matters for it.
+// goes to the runtime of its agent. A job without an agent needs only the
+// machine: it goes to an agent of the task's team that belongs to the user
+// of that machine. Without such an agent it fails with engine.ErrNoAgent.
 func (e *engineTx) Enqueue(ctx context.Context, spec engine.JobSpec) (string, error) {
 	var agentID, runtimeID, userID string
 	var err error
@@ -312,14 +313,28 @@ func (e *engineTx) Enqueue(ctx context.Context, spec engine.JobSpec) (string, er
 		agentID = spec.AgentID
 		err = e.tx.QueryRowContext(ctx,
 			`SELECT runtime_id, user_id FROM agents WHERE id = ?`, agentID).Scan(&runtimeID, &userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("the agent %s of the %s job: %w", agentID, spec.Kind, engine.ErrNotFound)
+		}
 	} else {
+		owner := spec.UserID
+		if owner == "" {
+			// A task context from before the user was kept: the user of
+			// the last job of the task on the machine.
+			if owner, err = e.machineUser(ctx, spec.TaskID, spec.DaemonID); err != nil {
+				return "", err
+			}
+		}
 		err = e.tx.QueryRowContext(ctx,
 			`SELECT a.id, a.runtime_id, a.user_id FROM agents a JOIN runtimes r ON r.id = a.runtime_id
-			  WHERE r.daemon_id = ? ORDER BY a.archived_at IS NOT NULL, a.created_at, a.id LIMIT 1`, spec.DaemonID).
+			  WHERE r.daemon_id = ? AND r.user_id = ? AND a.user_id = r.user_id
+			    AND a.team_id = (SELECT team_id FROM tasks WHERE id = ?)
+			  ORDER BY a.archived_at IS NOT NULL, a.created_at, a.id LIMIT 1`, spec.DaemonID, owner, spec.TaskID).
 			Scan(&agentID, &runtimeID, &userID)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("no agent can take a %s job on daemon %q: %w", spec.Kind, spec.DaemonID, engine.ErrNotFound)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("%w: the %s job needs an agent of the task's team on the machine %q of its user; add one on the Agents page",
+				engine.ErrNoAgent, spec.Kind, spec.DaemonID)
+		}
 	}
 	if err != nil {
 		return "", err
@@ -339,6 +354,20 @@ func (e *engineTx) Enqueue(ctx context.Context, spec engine.JobSpec) (string, er
 	return id, err
 }
 
+// machineUser returns the user of the last job of the task on the daemon,
+// or "" when the task has no job there.
+func (e *engineTx) machineUser(ctx context.Context, taskID, daemonID string) (string, error) {
+	var user string
+	err := e.tx.QueryRowContext(ctx,
+		`SELECT j.user_id FROM agent_tasks j JOIN runtimes r ON r.id = j.runtime_id
+		  WHERE j.room_task_id = ? AND r.daemon_id = ?
+		  ORDER BY j.created_at DESC, j.id DESC LIMIT 1`, taskID, daemonID).Scan(&user)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return user, err
+}
+
 func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil
@@ -356,9 +385,9 @@ func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, error) {
 	var a engine.Agent
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT a.id, a.name, r.daemon_id, a.archived_at IS NOT NULL
+		`SELECT a.id, a.name, r.daemon_id, a.user_id, a.archived_at IS NOT NULL
 		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id WHERE a.id = ?`, agentID).
-		Scan(&a.ID, &a.Name, &a.DaemonID, &a.Archived)
+		Scan(&a.ID, &a.Name, &a.DaemonID, &a.UserID, &a.Archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}

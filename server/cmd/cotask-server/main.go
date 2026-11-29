@@ -25,6 +25,15 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	// Production refuses to start without the key of the secrets.
+	box, err := cfg.Secrets()
+	if err != nil {
+		slog.Error("secrets", "err", err)
+		os.Exit(1)
+	}
+	if box == nil {
+		slog.Warn("COTASK_SECRETS_KEY is not set: agent environments are stored as plain text")
+	}
 
 	if dir := filepath.Dir(cfg.DBPath); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -41,6 +50,14 @@ func main() {
 	defer database.Close()
 
 	st := store.New(database)
+	st.UseSecrets(box)
+	// The values stored before the key are encrypted once the key is set.
+	if n, err := st.SealAgentEnvs(context.Background()); err != nil {
+		slog.Error("encrypt the agent environments", "err", err)
+		os.Exit(1)
+	} else if n > 0 {
+		slog.Info("encrypted the agent environments", "agents", n)
+	}
 	if err := st.EnsureBuiltinSkills(context.Background()); err != nil {
 		slog.Error("add the built-in skills", "err", err)
 		os.Exit(1)

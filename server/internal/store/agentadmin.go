@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/secrets"
 )
 
 // ErrInvalid reports input that breaks a rule of the store. Its message is
@@ -34,14 +35,20 @@ type AgentInput struct {
 	ThinkingLevel      *string
 	CustomArgs         *[]string
 	MaxConcurrentTasks *int
+	Visibility         *string
 }
 
+// validate checks the input for an agent of the user: a runtime must be a
+// runtime of that user, so the agent runs on the user's machine.
 func (in AgentInput) validate(ctx context.Context, q dbtx, userID string) error {
 	if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
 		return fmt.Errorf("%w: the agent needs a name", ErrInvalid)
 	}
 	if in.MaxConcurrentTasks != nil && (*in.MaxConcurrentTasks < 1 || *in.MaxConcurrentTasks > MaxAgentConcurrency) {
 		return fmt.Errorf("%w: concurrency must be 1 to %d", ErrInvalid, MaxAgentConcurrency)
+	}
+	if in.Visibility != nil && *in.Visibility != models.AgentPrivate && *in.Visibility != models.AgentTeam {
+		return fmt.Errorf("%w: the visibility is private or team", ErrInvalid)
 	}
 	if in.RuntimeID != nil {
 		var n int
@@ -56,9 +63,10 @@ func (in AgentInput) validate(ctx context.Context, q dbtx, userID string) error 
 	return nil
 }
 
-// CreateAgent adds an agent on a runtime. One runtime can carry several
-// agents: the same CLI with different instructions.
-func (s *Store) CreateAgent(ctx context.Context, userID string, in AgentInput) (*models.Agent, error) {
+// CreateAgent adds an agent of the user in the team on a runtime of the
+// user. One runtime can carry several agents: the same CLI with different
+// instructions.
+func (s *Store) CreateAgent(ctx context.Context, teamID, userID string, in AgentInput) (*models.Agent, error) {
 	if in.Name == nil || in.RuntimeID == nil {
 		return nil, fmt.Errorf("%w: name and runtime are required", ErrInvalid)
 	}
@@ -74,15 +82,19 @@ func (s *Store) CreateAgent(ctx context.Context, userID string, in AgentInput) (
 	if in.MaxConcurrentTasks != nil {
 		concurrency = *in.MaxConcurrentTasks
 	}
+	visibility := models.AgentPrivate
+	if in.Visibility != nil {
+		visibility = *in.Visibility
+	}
 	id, now := newID(), nowStr()
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO agents (id, user_id, runtime_id, name, description, instructions, model, thinking_level, custom_args, max_concurrent_tasks, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, userID, *in.RuntimeID, strings.TrimSpace(*in.Name), deref(in.Description), deref(in.Instructions),
+		`INSERT INTO agents (id, user_id, team_id, visibility, runtime_id, name, description, instructions, model, thinking_level, custom_args, max_concurrent_tasks, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, teamID, visibility, *in.RuntimeID, strings.TrimSpace(*in.Name), deref(in.Description), deref(in.Instructions),
 		strings.TrimSpace(deref(in.Model)), strings.TrimSpace(deref(in.ThinkingLevel)), string(argsJSON), concurrency, now, now); err != nil {
 		return nil, err
 	}
-	return s.GetAgent(ctx, userID, id)
+	return s.GetAgent(ctx, teamID, id)
 }
 
 func deref(p *string) string {
@@ -92,10 +104,16 @@ func deref(p *string) string {
 	return *p
 }
 
-// UpdateAgent changes the fields that are set in the input. A new runtime
-// takes effect for the next job; the sessions of the old runtime stay there.
-func (s *Store) UpdateAgent(ctx context.Context, userID, id string, in AgentInput) (*models.Agent, error) {
-	if err := in.validate(ctx, s.db, userID); err != nil {
+// UpdateAgent changes the fields of an agent of the team that are set in
+// the input. A new runtime must be a runtime of the owner of the agent, also
+// when an admin makes the change. It takes effect for the next job; the
+// sessions of the old runtime stay there.
+func (s *Store) UpdateAgent(ctx context.Context, teamID, id string, in AgentInput) (*models.Agent, error) {
+	cur, err := s.GetAgent(ctx, teamID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := in.validate(ctx, s.db, cur.OwnerID); err != nil {
 		return nil, err
 	}
 	var set []string
@@ -129,41 +147,44 @@ func (s *Store) UpdateAgent(ctx context.Context, userID, id string, in AgentInpu
 	if in.MaxConcurrentTasks != nil {
 		add("max_concurrent_tasks", *in.MaxConcurrentTasks)
 	}
+	if in.Visibility != nil {
+		add("visibility", *in.Visibility)
+	}
 	if len(set) == 0 {
-		return s.GetAgent(ctx, userID, id)
+		return cur, nil
 	}
 	add("updated_at", nowStr())
-	args = append(args, id, userID)
+	args = append(args, id, teamID)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET `+strings.Join(set, ", ")+` WHERE id = ? AND user_id = ?`, args...)
+		`UPDATE agents SET `+strings.Join(set, ", ")+` WHERE id = ? AND team_id = ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.GetAgent(ctx, userID, id)
+	return s.GetAgent(ctx, teamID, id)
 }
 
 // ArchiveAgent stops an agent from taking work and cancels its jobs. It
 // returns the tasks whose rooms had such a job, for the engine to reconcile.
-func (s *Store) ArchiveAgent(ctx context.Context, userID, id string) ([]string, error) {
+func (s *Store) ArchiveAgent(ctx context.Context, teamID, id string) ([]string, error) {
 	now := nowStr()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND user_id = ?`,
-		now, now, id, userID)
+		`UPDATE agents SET archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND team_id = ?`,
+		now, now, id, teamID)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.CancelAgentJobs(ctx, userID, id)
+	return s.CancelAgentJobs(ctx, id)
 }
 
-func (s *Store) RestoreAgent(ctx context.Context, userID, id string) error {
+func (s *Store) RestoreAgent(ctx context.Context, teamID, id string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET archived_at = NULL, updated_at = ? WHERE id = ? AND user_id = ?`, nowStr(), id, userID)
+		`UPDATE agents SET archived_at = NULL, updated_at = ? WHERE id = ? AND team_id = ?`, nowStr(), id, teamID)
 	if err != nil {
 		return err
 	}
@@ -175,8 +196,8 @@ func (s *Store) RestoreAgent(ctx context.Context, userID, id string) error {
 
 // CancelAgentJobs cancels every job of the agent that has not ended. It
 // returns the tasks whose rooms had such a job.
-func (s *Store) CancelAgentJobs(ctx context.Context, userID, agentID string) ([]string, error) {
-	return s.endJobs(ctx, "cancelled", "", `agent_id = ? AND user_id = ?`, agentID, userID)
+func (s *Store) CancelAgentJobs(ctx context.Context, agentID string) ([]string, error) {
+	return s.endJobs(ctx, "cancelled", "", `agent_id = ?`, agentID)
 }
 
 // FailOrphanJobs fails the jobs that a daemon had claimed before it
@@ -232,7 +253,8 @@ func endJobsTx(ctx context.Context, tx *sql.Tx, status, reason, where string, ar
 	return tasks, nil
 }
 
-// envKeys returns the sorted names of a stored environment.
+// envKeys returns the sorted names of a stored environment. The names are
+// not secret; only the values are sealed.
 func envKeys(stored string) []string {
 	env := map[string]string{}
 	_ = json.Unmarshal([]byte(stored), &env)
@@ -244,26 +266,135 @@ func envKeys(stored string) []string {
 	return keys
 }
 
-// GetAgentEnv returns the environment variables of an agent with their
-// values. Only this call returns values.
-func (s *Store) GetAgentEnv(ctx context.Context, userID, id string) (map[string]string, error) {
+// envContext binds a sealed value to its agent and name, so that a value
+// copied to another agent or name does not open.
+func envContext(agentID, name string) string { return agentID + "/" + name }
+
+// sealEnv makes the stored form of an environment: each value is sealed
+// when the store has a key.
+func (s *Store) sealEnv(agentID string, env map[string]string) (string, error) {
+	out := make(map[string]string, len(env))
+	for name, val := range env {
+		if s.secrets != nil {
+			sealed, err := s.secrets.Seal(val, envContext(agentID, name))
+			if err != nil {
+				return "", err
+			}
+			val = sealed
+		}
+		out[name] = val
+	}
+	body, err := json.Marshal(out)
+	return string(body), err
+}
+
+// openEnv reads a stored environment with its plain values. A value that is
+// not sealed (stored before the key was set) is read as it is.
+func (s *Store) openEnv(agentID, stored string) (map[string]string, error) {
+	env := map[string]string{}
+	if stored != "" {
+		if err := json.Unmarshal([]byte(stored), &env); err != nil {
+			return nil, fmt.Errorf("the environment of agent %s: %w", agentID, err)
+		}
+	}
+	for name, val := range env {
+		if !secrets.IsSealed(val) {
+			continue
+		}
+		if s.secrets == nil {
+			return nil, errors.New("the environment of the agent is encrypted; set COTASK_SECRETS_KEY")
+		}
+		plain, err := s.secrets.Open(val, envContext(agentID, name))
+		if err != nil {
+			return nil, fmt.Errorf("the variable %s of agent %s: %w", name, agentID, err)
+		}
+		env[name] = plain
+	}
+	return env, nil
+}
+
+// SealAgentEnvs encrypts the values of the environments of the agents that
+// are still plain text. The server runs it at each start, so the values of
+// a database from before the key are encrypted once the key is set. Without
+// a key it refuses a database that has encrypted values. It returns how many
+// agents it changed.
+func (s *Store) SealAgentEnvs(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, custom_env FROM agents WHERE custom_env NOT IN ('', '{}')`)
+	if err != nil {
+		return 0, err
+	}
+	stored := map[string]string{}
+	for rows.Next() {
+		var id, env string
+		if err := rows.Scan(&id, &env); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stored[id] = env
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	changed := 0
+	for id, body := range stored {
+		raw := map[string]string{}
+		if err := json.Unmarshal([]byte(body), &raw); err != nil {
+			return 0, fmt.Errorf("the environment of agent %s: %w", id, err)
+		}
+		plain := false
+		for _, val := range raw {
+			if secrets.IsSealed(val) {
+				if s.secrets == nil {
+					return 0, errors.New("the database has encrypted agent environments; set COTASK_SECRETS_KEY")
+				}
+			} else {
+				plain = true
+			}
+		}
+		if !plain || s.secrets == nil {
+			continue
+		}
+		env, err := s.openEnv(id, body)
+		if err != nil {
+			return 0, err
+		}
+		sealed, err := s.sealEnv(id, env)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agents SET custom_env = ? WHERE id = ?`, sealed, id); err != nil {
+			return 0, err
+		}
+		changed++
+	}
+	return changed, tx.Commit()
+}
+
+// GetAgentEnv returns the environment variables of an agent of the team
+// with their values. Only this call returns values.
+func (s *Store) GetAgentEnv(ctx context.Context, teamID, id string) (map[string]string, error) {
 	var stored string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT custom_env FROM agents WHERE id = ? AND user_id = ?`, id, userID).Scan(&stored)
+		`SELECT custom_env FROM agents WHERE id = ? AND team_id = ?`, id, teamID).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	env := map[string]string{}
-	_ = json.Unmarshal([]byte(stored), &env)
-	return env, nil
+	return s.openEnv(id, stored)
 }
 
-// SetAgentEnv replaces the environment variables of an agent. The names that
-// cotask sets for a job are reserved.
-func (s *Store) SetAgentEnv(ctx context.Context, userID, id string, env map[string]string) error {
+// SetAgentEnv replaces the environment variables of an agent of the team.
+// The names that cotask sets for a job are reserved.
+func (s *Store) SetAgentEnv(ctx context.Context, teamID, id string, env map[string]string) error {
 	for name := range env {
 		if !envNamePattern.MatchString(name) {
 			return fmt.Errorf("%w: %q is not a valid variable name", ErrInvalid, name)
@@ -272,12 +403,12 @@ func (s *Store) SetAgentEnv(ctx context.Context, userID, id string, env map[stri
 			return fmt.Errorf("%w: %s is reserved", ErrInvalid, name)
 		}
 	}
-	if env == nil {
-		env = map[string]string{}
+	body, err := s.sealEnv(id, env)
+	if err != nil {
+		return err
 	}
-	body, _ := json.Marshal(env)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE agents SET custom_env = ?, updated_at = ? WHERE id = ? AND user_id = ?`, string(body), nowStr(), id, userID)
+		`UPDATE agents SET custom_env = ?, updated_at = ? WHERE id = ? AND team_id = ?`, body, nowStr(), id, teamID)
 	if err != nil {
 		return err
 	}
@@ -287,19 +418,21 @@ func (s *Store) SetAgentEnv(ctx context.Context, userID, id string, env map[stri
 	return nil
 }
 
-// ListAgentJobs returns the latest jobs of an agent, newest first.
-func (s *Store) ListAgentJobs(ctx context.Context, userID, agentID string, limit int) ([]models.AgentJob, error) {
+// ListAgentJobs returns the latest jobs of an agent, newest first. A job of a
+// task names the team of the task, so that a link opens its room there.
+func (s *Store) ListAgentJobs(ctx context.Context, agentID string, limit int) ([]models.AgentJob, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT j.id, j.kind, j.status, COALESCE(j.role, ''), j.room_task_id, COALESCE(t.identifier, ''), COALESCE(t.title, ''),
 		        j.chat_session_id, j.failure_reason, j.created_at, j.started_at, j.completed_at,
+		        tm.id, tm.slug,
 		        COALESCE((SELECT SUM(u.input_tokens) FROM task_usage u WHERE u.task_id = j.id), 0),
 		        COALESCE((SELECT SUM(u.output_tokens) FROM task_usage u WHERE u.task_id = j.id), 0)
-		   FROM agent_tasks j LEFT JOIN tasks t ON t.id = j.room_task_id
-		  WHERE j.agent_id = ? AND j.user_id = ? AND j.kind = 'turn'
-		  ORDER BY j.created_at DESC, j.id DESC LIMIT ?`, agentID, userID, limit)
+		   FROM agent_tasks j LEFT JOIN tasks t ON t.id = j.room_task_id LEFT JOIN teams tm ON tm.id = t.team_id
+		  WHERE j.agent_id = ? AND j.kind = 'turn'
+		  ORDER BY j.created_at DESC, j.id DESC LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -307,13 +440,16 @@ func (s *Store) ListAgentJobs(ctx context.Context, userID, agentID string, limit
 	out := []models.AgentJob{}
 	for rows.Next() {
 		var j models.AgentJob
-		var taskID, chatID, started, completed sql.NullString
+		var taskID, chatID, started, completed, teamID, teamSlug sql.NullString
 		var created string
 		if err := rows.Scan(&j.ID, &j.Kind, &j.Status, &j.Role, &taskID, &j.TaskIdentifier, &j.TaskTitle,
-			&chatID, &j.FailureReason, &created, &started, &completed, &j.InputTokens, &j.OutputTokens); err != nil {
+			&chatID, &j.FailureReason, &created, &started, &completed, &teamID, &teamSlug, &j.InputTokens, &j.OutputTokens); err != nil {
 			return nil, err
 		}
 		j.TaskID, j.ChatSessionID = strPtr(taskID), strPtr(chatID)
+		if teamID.Valid {
+			j.Team = &models.JobTeam{ID: teamID.String, Slug: teamSlug.String}
+		}
 		j.CreatedAt = parseTime(created)
 		j.StartedAt, j.CompletedAt = parseTimePtr(started), parseTimePtr(completed)
 		out = append(out, j)
@@ -322,7 +458,7 @@ func (s *Store) ListAgentJobs(ctx context.Context, userID, agentID string, limit
 }
 
 // AgentUsage sums the turns and the tokens of an agent over the last days.
-func (s *Store) AgentUsage(ctx context.Context, userID, agentID string, days int) (*models.AgentUsage, error) {
+func (s *Store) AgentUsage(ctx context.Context, agentID string, days int) (*models.AgentUsage, error) {
 	if days <= 0 || days > 365 {
 		days = 30
 	}
@@ -332,15 +468,15 @@ func (s *Store) AgentUsage(ctx context.Context, userID, agentID string, days int
 		`SELECT COUNT(*),
 		        COALESCE(SUM(status = 'completed'), 0),
 		        COALESCE(SUM(status = 'failed'), 0)
-		   FROM agent_tasks WHERE agent_id = ? AND user_id = ? AND kind = 'turn' AND created_at >= ?`,
-		agentID, userID, since).Scan(&u.Turns, &u.Completed, &u.Failed); err != nil {
+		   FROM agent_tasks WHERE agent_id = ? AND kind = 'turn' AND created_at >= ?`,
+		agentID, since).Scan(&u.Turns, &u.Completed, &u.Failed); err != nil {
 		return nil, err
 	}
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0),
 		        COALESCE(SUM(u.cache_read_tokens), 0), COALESCE(SUM(u.cache_write_tokens), 0)
 		   FROM task_usage u JOIN agent_tasks j ON j.id = u.task_id
-		  WHERE j.agent_id = ? AND j.user_id = ? AND j.created_at >= ?`,
-		agentID, userID, since).Scan(&u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens)
+		  WHERE j.agent_id = ? AND j.created_at >= ?`,
+		agentID, since).Scan(&u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens)
 	return u, err
 }

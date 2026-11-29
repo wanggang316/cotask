@@ -135,6 +135,9 @@ func createTeam(ctx context.Context, tx *sql.Tx, ownerID, name, slug string) (st
 	if err := ensureBuiltinSkills(ctx, tx, id); err != nil {
 		return "", err
 	}
+	if err := ensureDefaultAgents(ctx, tx, ownerID, id); err != nil {
+		return "", err
+	}
 	return id, nil
 }
 

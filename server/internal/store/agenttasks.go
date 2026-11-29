@@ -73,8 +73,10 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 	}
 	// The agent's own variables go to its turns. A variable of the job wins.
 	if kind == "turn" || kind == "" {
-		agentEnv := map[string]string{}
-		_ = json.Unmarshal([]byte(customEnv), &agentEnv)
+		agentEnv, err := s.openEnv(agentID, customEnv)
+		if err != nil {
+			return nil, err
+		}
 		if len(agentEnv) > 0 {
 			merged := make(map[string]string, len(agentEnv)+len(ct.Env))
 			for k, v := range agentEnv {

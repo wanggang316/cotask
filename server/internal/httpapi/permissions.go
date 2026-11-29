@@ -71,3 +71,21 @@ func canChangeMember(ctx context.Context, target, to models.Role) bool {
 	}
 	return actor == models.RoleAdmin && target != models.RoleOwner && to != models.RoleOwner
 }
+
+// canManageAgent: change, archive or restore an agent, see and set its
+// environment, see and cancel its jobs. Its owner can, and an owner or an
+// admin of the team.
+func canManageAgent(ctx context.Context, ag *models.Agent) bool {
+	return ag.OwnerID == userIDFrom(ctx) || canManageTeam(ctx)
+}
+
+// canBindAgent: make the agent the handler of a state, a role of a workflow
+// or the owner of a project. Its owner can; when its visibility is "team",
+// an owner or an admin of the team can too. A task then runs only on the
+// machine of the owner of the agent.
+func canBindAgent(ctx context.Context, ag *models.Agent) bool {
+	if ag.OwnerID == userIDFrom(ctx) {
+		return true
+	}
+	return ag.Visibility == models.AgentTeam && canManageTeam(ctx)
+}
