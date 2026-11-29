@@ -32,6 +32,20 @@ type Config struct {
 	GitHubApp    string // name of the GitHub App in its URL: github.com/apps/<name>
 
 	Signup SignupPolicy // who can sign up without a join link
+
+	// GoogleClientIDs are the OAuth client IDs whose Google ID tokens the
+	// server accepts: the web client first, then the iOS client. Empty turns
+	// Google sign-in off.
+	GoogleClientIDs []string
+	GoogleJWKSURL   string // the keys of Google; empty is the URL of Google
+}
+
+// GoogleWebClientID is the client ID that the web app uses: the first one.
+func (c Config) GoogleWebClientID() string {
+	if len(c.GoogleClientIDs) == 0 {
+		return ""
+	}
+	return c.GoogleClientIDs[0]
 }
 
 // Load reads the configuration. It fails on a value that it cannot use.
@@ -61,6 +75,9 @@ func Load() (Config, error) {
 		S3PathStyle:  os.Getenv("S3_USE_PATH_STYLE") == "true",
 		GitHubSecret: os.Getenv("COTASK_GITHUB_WEBHOOK_SECRET"),
 		GitHubApp:    os.Getenv("COTASK_GITHUB_APP_SLUG"),
+
+		GoogleClientIDs: splitList(os.Getenv("COTASK_GOOGLE_CLIENT_IDS")),
+		GoogleJWKSURL:   os.Getenv("COTASK_GOOGLE_JWKS_URL"),
 	}
 	if c.UploadDir == "" {
 		c.UploadDir = filepath.Join(filepath.Dir(c.DBPath), "uploads")
@@ -75,15 +92,20 @@ func Load() (Config, error) {
 
 // CORSOrigins returns the configured origins as a slice.
 func (c Config) CORSOrigins() []string {
-	parts := strings.Split(c.CORSOrigin, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
+	out := splitList(c.CORSOrigin)
+	if len(out) == 0 {
+		out = []string{"*"}
+	}
+	return out
+}
+
+// splitList returns the non-empty parts of a comma-separated list.
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
-	}
-	if len(out) == 0 {
-		out = []string{"*"}
 	}
 	return out
 }

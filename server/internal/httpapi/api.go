@@ -31,10 +31,14 @@ type API struct {
 	lark    *lark.Client
 	larkKey *[32]byte // nil when COTASK_LARK_SECRET_KEY is unset/invalid
 	files   storage.Storage
+	google  *auth.GoogleVerifier // nil when Google sign-in is off
 }
 
 func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 	a := &API{store: st, issuer: issuer, cfg: cfg, hub: NewHub(), lark: lark.NewClient(), files: newStorage(cfg)}
+	if len(cfg.GoogleClientIDs) > 0 {
+		a.google = auth.NewGoogleVerifier(cfg.GoogleClientIDs, cfg.GoogleJWKSURL)
+	}
 	a.engine = engine.New(st)
 	a.engine.OnChange = func(taskID string) {
 		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})
@@ -89,6 +93,8 @@ func (a *API) Router() http.Handler {
 			r.Post("/auth/register", a.handleRegister)
 			r.Post("/auth/login", a.handleLogin)
 			r.Get("/auth/status", a.handleAuthStatus)
+			r.Post("/auth/google", a.handleGoogleSignIn)
+			r.Get("/auth/google/config", a.handleGoogleConfig)
 			// Public: the code is the secret of the link.
 			r.Get("/join/{code}", a.handleGetJoinLink)
 
