@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, MoreHorizontal, Pencil, Plus, Trash2 } from "lu
 import { StatusIcon } from "@/components/StatusIcon";
 import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
 import { useDeleteState, useUpdateState } from "@/hooks/roomQueries";
-import { agentLabel } from "@/lib/agents";
+import { agentLabel, bindableAgents } from "@/lib/agents";
 import { positionBetween } from "@/lib/position";
 import { cn } from "@/lib/cn";
 import { AddState } from "./StateLane";
@@ -217,7 +217,7 @@ export function StateTable({
                         <option value="">Nobody — a person decides</option>
                         <option value="owner">Owner</option>
                         {!knownAgent && <option value={`agent:${state.agentId}`}>An agent that is not available</option>}
-                        {agents.map((a) => (
+                        {bindableAgents(agents, state.agentId).map((a) => (
                           <option key={a.id} value={`agent:${a.id}`}>
                             {agentLabel(a)}
                           </option>

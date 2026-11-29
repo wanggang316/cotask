@@ -343,8 +343,31 @@ export type ConnectCode = z.infer<typeof connectCodeSchema>;
 export const AGENT_STATUSES = ["archived", "offline", "working", "idle"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
+/** Who can bind an agent: its owner only, or the owners and admins too. */
+export const AGENT_VISIBILITIES = ["private", "team"] as const;
+export type AgentVisibility = (typeof AGENT_VISIBILITIES)[number];
+
 export const agentSchema = z.object({
   id: z.string(),
+  teamId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** The user who owns the agent; its jobs run on the machine of this user. */
+  ownerId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  visibility: z
+    .enum(AGENT_VISIBILITIES)
+    .optional()
+    .catch("private")
+    .transform((v) => v ?? "private"),
+  /** The caller may bind the agent to the work of the team. */
+  canBind: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
   runtimeId: z.string(),
   name: z.string(),
   description: z
@@ -435,6 +458,12 @@ export const agentJobSchema = z.object({
     .string()
     .optional()
     .transform((v) => v ?? ""),
+  /** The team of the task; its room opens there. */
+  team: z
+    .object({ id: z.string(), slug: z.string() })
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   chatSessionId: z
     .string()
     .nullable()

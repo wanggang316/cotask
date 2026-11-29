@@ -34,6 +34,7 @@ import {
   workflowValidationSchema,
   type Agent,
   type AgentJob,
+  type AgentVisibility,
   type AgentUsage,
   type Attachment,
   type AuthResponse,
@@ -239,6 +240,7 @@ export interface AgentInput {
   thinkingLevel?: string;
   customArgs?: string[];
   maxConcurrentTasks?: number;
+  visibility?: AgentVisibility;
 }
 
 export interface CreateLabelInput {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { Navigate, useLocation, useParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import type { Team } from "@cotask/core";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
@@ -134,10 +134,22 @@ function TeamProvider({ team, children }: { team: Team; children: ReactNode }) {
   // so this runs in the render, before the effects of the children.
   setCurrentTeam(team.id);
   const [client] = useState(newQueryClient);
+  const navigate = useNavigate();
   useEffect(() => {
     setLastTeam(team.slug);
     // Back and forward can change the team without the switcher.
     resetTeamSelections();
+    // A link from a page of another team names the room to open, as
+    // ?room=<task id>. It opens after the reset, which would close it.
+    const params = new URLSearchParams(window.location.search);
+    const room = params.get("room");
+    if (room) {
+      useUIStore.getState().openRoom(room);
+      params.delete("room");
+      const search = params.toString();
+      navigate({ search: search ? `?${search}` : "" }, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [team.slug]);
   return (
     <TeamContext.Provider value={team}>

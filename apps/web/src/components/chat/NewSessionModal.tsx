@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
+import { useAuth } from "@/auth/AuthContext";
+import { ownAgents } from "@/lib/agents";
 
 export function NewSessionModal({
   open,
@@ -17,6 +19,7 @@ export function NewSessionModal({
   onClose: () => void;
 }) {
   const agents = useAgents();
+  const { user } = useAuth();
   const createSession = useCreateSession();
   const navigate = useNavigate();
   const path = useTeamPath();
@@ -24,7 +27,9 @@ export function NewSessionModal({
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const agentList = agents.data ?? [];
+  // An owner or an admin lists every agent of the team; a chat is with an
+  // agent of the user.
+  const agentList = ownAgents(agents.data ?? [], user?.id);
 
   useEffect(() => {
     if (!open) return;

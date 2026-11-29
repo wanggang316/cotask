@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Archive, Eye, EyeOff, Plus, RotateCcw, Trash2 } from "lucide-react";
-import type { Agent, AgentJob, Runtime } from "@cotask/core";
+import type { Agent, AgentJob, AgentVisibility, Runtime } from "@cotask/core";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
@@ -18,7 +18,8 @@ import {
 import { useUIStore } from "@/store/useUIStore";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
-import { useTeamPath } from "@/team/TeamScope";
+import { teamPath, useTeam, useTeamPath } from "@/team/TeamScope";
+import { useAuth } from "@/auth/AuthContext";
 
 type Tab = "settings" | "environment" | "activity";
 
@@ -34,6 +35,7 @@ interface Form {
   customArgs: string;
   maxConcurrentTasks: string;
   instructions: string;
+  visibility: AgentVisibility;
 }
 
 function formOf(agent: Agent | null, runtimes: Runtime[]): Form {
@@ -46,6 +48,7 @@ function formOf(agent: Agent | null, runtimes: Runtime[]): Form {
     customArgs: (agent?.customArgs ?? []).join("\n"),
     maxConcurrentTasks: String(agent?.maxConcurrentTasks ?? 1),
     instructions: agent?.instructions ?? "",
+    visibility: agent?.visibility ?? "private",
   };
 }
 
@@ -71,6 +74,10 @@ export function AgentModal({
   const createAgent = useCreateAgent();
   const updateAgent = useUpdateAgent();
   const setArchived = useSetAgentArchived();
+  const { user } = useAuth();
+  // An owner or an admin edits the agents of other members too. Such an
+  // agent stays on the machine of its owner.
+  const mine = !agent || agent.ownerId === user?.id;
 
   // The form follows the agent that the modal opens for, not its refreshes.
   const agentId = agent?.id ?? null;
@@ -93,7 +100,7 @@ export function AgentModal({
     const input = {
       name: form.name.trim(),
       description: form.description,
-      runtimeId: form.runtimeId,
+      runtimeId: mine ? form.runtimeId : undefined,
       model: form.model.trim(),
       thinkingLevel: form.thinkingLevel.trim(),
       customArgs: form.customArgs
@@ -102,6 +109,7 @@ export function AgentModal({
         .filter(Boolean),
       maxConcurrentTasks: Number(form.maxConcurrentTasks) || 1,
       instructions: form.instructions,
+      visibility: form.visibility,
     };
     if (agent) updateAgent.mutate({ id: agent.id, input }, { onSuccess: onClose });
     else createAgent.mutate(input, { onSuccess: onClose });
@@ -182,20 +190,41 @@ export function AgentModal({
             </div>
             <div>
               <FieldLabel>Runtime</FieldLabel>
-              <select
-                value={form.runtimeId}
-                onChange={(e) => patch("runtimeId", e.target.value)}
-                className={selectCls}
-              >
-                {runtimes.length === 0 && <option value="">No runtime is connected</option>}
-                {runtimes.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.provider} on {r.name || r.daemonId}
-                    {r.status === "online" ? "" : " (offline)"}
-                  </option>
-                ))}
-              </select>
+              {mine ? (
+                <select
+                  value={form.runtimeId}
+                  onChange={(e) => patch("runtimeId", e.target.value)}
+                  className={selectCls}
+                >
+                  {runtimes.length === 0 && <option value="">No runtime is connected</option>}
+                  {runtimes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.provider} on {r.name || r.daemonId}
+                      {r.status === "online" ? "" : " (offline)"}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="flex h-8 items-center text-[13px] text-[var(--color-muted)]">
+                  {agent?.provider} on {agent?.runtimeName || agent?.daemonId}, the machine of its owner
+                </p>
+              )}
             </div>
+          </div>
+          <div>
+            <FieldLabel>Who can bind it to the work of the team</FieldLabel>
+            <select
+              value={form.visibility}
+              onChange={(e) => patch("visibility", e.target.value as AgentVisibility)}
+              aria-label="Visibility"
+              className={selectCls}
+            >
+              <option value="private">{mine ? "Only me" : "Only its owner"}</option>
+              <option value="team">{mine ? "Me, and the owners and admins of the team" : "Its owner, and the owners and admins of the team"}</option>
+            </select>
+            <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+              A task always runs on the machine of the owner of the agent.
+            </p>
           </div>
           <div>
             <FieldLabel>Description</FieldLabel>
@@ -387,6 +416,7 @@ const JOB_COLOR: Record<string, string> = {
 
 function ActivityTab({ agent, onNavigate }: { agent: Agent; onNavigate: () => void }) {
   const path = useTeamPath();
+  const currentSlug = useTeam().slug;
   const jobs = useAgentJobs(agent.id);
   const usage = useAgentUsage(agent.id);
   const cancel = useCancelAgentJobs(agent.id);
@@ -396,7 +426,10 @@ function ActivityTab({ agent, onNavigate }: { agent: Agent; onNavigate: () => vo
   const u = usage.data;
 
   function open(job: AgentJob) {
-    if (job.taskId) {
+    if (job.taskId && job.team && job.team.slug !== currentSlug) {
+      // The room of a task of another team opens in that team.
+      navigate(`${teamPath(job.team.slug)}?room=${encodeURIComponent(job.taskId)}`);
+    } else if (job.taskId) {
       openRoom(job.taskId);
       navigate(path());
     } else if (job.chatSessionId) {
