@@ -11,6 +11,7 @@ import {
   chatSessionSchema,
   labelSchema,
   larkBindingSchema,
+  memberSchema,
   pendingTaskSchema,
   pullRequestSchema,
   projectRepoSchema,
@@ -27,6 +28,7 @@ import {
   githubConnectionSchema,
   taskMessageSchema,
   taskSchema,
+  teamSchema,
   userSchema,
   workflowSchema,
   workflowValidationSchema,
@@ -40,6 +42,7 @@ import {
   type ChatSession,
   type Label,
   type LarkBinding,
+  type Member,
   type PendingTask,
   type Priority,
   type Project,
@@ -47,6 +50,7 @@ import {
   type ProjectState,
   type ProjectWorkflow,
   type PullRequest,
+  type Role,
   type Room,
   type RoomEvent,
   type RoomResolveAction,
@@ -57,6 +61,7 @@ import {
   type Skill,
   type GitHubConnection,
   type Task,
+  type Team,
   type TaskMessage,
   type TaskStatus,
   type Theme,
@@ -334,6 +339,30 @@ export class ApiClient {
     login: (input: { email: string; password: string }): Promise<AuthResponse> =>
       this.request("POST", "/auth/login", authResponseSchema, input),
     me: (): Promise<User> => this.request("GET", "/auth/me", userSchema),
+  };
+
+  // ---- teams ----
+  readonly teams = {
+    list: (): Promise<Team[]> => this.request("GET", "/teams", z.array(teamSchema)),
+    get: (id: string): Promise<Team> =>
+      this.request("GET", `/teams/${encodeURIComponent(id)}`, teamSchema),
+    update: (id: string, input: { name?: string; slug?: string }): Promise<Team> =>
+      this.request("PATCH", `/teams/${encodeURIComponent(id)}`, teamSchema, input),
+    delete: (id: string): Promise<void> =>
+      this.request("DELETE", `/teams/${encodeURIComponent(id)}`, null),
+    members: (id: string): Promise<Member[]> =>
+      this.request("GET", `/teams/${encodeURIComponent(id)}/members`, z.array(memberSchema)),
+    setRole: (id: string, userId: string, role: Role): Promise<Member> =>
+      this.request(
+        "PATCH",
+        `/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`,
+        memberSchema,
+        { role },
+      ),
+    removeMember: (id: string, userId: string): Promise<void> =>
+      this.request("DELETE", `/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, null),
+    leave: (id: string): Promise<void> =>
+      this.request("POST", `/teams/${encodeURIComponent(id)}/leave`, null),
   };
 
   // ---- users ----

@@ -39,6 +39,31 @@ export const userSchema = z.object({
 });
 export type User = z.infer<typeof userSchema>;
 
+/** The role of a member in a team. See docs/adrs/0014-roles-of-a-team.md. */
+export const roleSchema = z.enum(["owner", "admin", "member"]);
+export type Role = z.infer<typeof roleSchema>;
+
+export const teamSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  slug: z.string(),
+  /** The role of the caller in the team. */
+  role: roleSchema.optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Team = z.infer<typeof teamSchema>;
+
+export const memberSchema = z.object({
+  teamId: z.string(),
+  userId: z.string(),
+  email: z.string(),
+  name: z.string(),
+  role: roleSchema,
+  createdAt: z.string(),
+});
+export type Member = z.infer<typeof memberSchema>;
+
 export const labelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -49,6 +74,12 @@ export type Label = z.infer<typeof labelSchema>;
 
 export const projectSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   key: z.string(),
   name: z.string(),
   description: z
@@ -179,6 +210,12 @@ export type Attachment = z.infer<typeof attachmentSchema>;
 
 export const taskSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   number: z.number(),
   identifier: z.string(),
   title: z.string(),
@@ -560,6 +597,12 @@ export type StateHandler = (typeof STATE_HANDLERS)[number];
 /** Instructions in Markdown that a handler or the owner follows. */
 export const skillSchema = z.object({
   id: z.string(),
+  /** The user who created it; only an owner, an admin or the creator deletes it. */
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   slug: z.string(),
   name: z.string(),
   description: z
