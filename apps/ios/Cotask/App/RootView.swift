@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Auth gate. Routes between the loading splash, login, register and the
-/// authenticated tab shell based on `AppStore.phase`.
+/// team gate of the authenticated session based on `AppStore.phase`.
 struct RootView: View {
     @Environment(AppStore.self) private var store
 
@@ -17,7 +17,7 @@ struct RootView: View {
             case .register:
                 AuthView(mode: .register)
             case .authenticated(let user):
-                MainTabView(user: user)
+                TeamGateView(user: user)
             }
         }
         .task {

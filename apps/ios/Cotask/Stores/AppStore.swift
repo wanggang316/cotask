@@ -14,7 +14,19 @@ final class AppStore {
         case authenticated(User)
     }
 
+    /// The team gate inside `.authenticated`. Team-scoped data loads only
+    /// in `.selected`.
+    enum TeamPhase: Equatable {
+        case loading
+        case failed(String)
+        case noTeam             // the user is a member of no team
+        case picking            // the user must choose one of `teams`
+        case selected(Team)
+    }
+
     var phase: Phase = .loading
+    var teamPhase: TeamPhase = .loading
+    var teams: [Team] = []
     var authError: String?
     var isSubmitting = false
 
@@ -80,8 +92,68 @@ final class AppStore {
         }
     }
 
+    // MARK: - Team
+
+    var currentTeam: Team? {
+        if case .selected(let team) = teamPhase { return team }
+        return nil
+    }
+
+    /// Fetches the teams of the user and selects one without asking when the
+    /// remembered team is still in the list, or when there is only one team.
+    func loadTeams() async {
+        guard case .authenticated(let user) = phase else { return }
+        teamPhase = .loading
+        do {
+            let teams = try await api.teams()
+            self.teams = teams
+            let remembered = UserDefaults.standard.string(forKey: Self.teamKey(user))
+            if let team = teams.first(where: { $0.id == remembered }) ?? (teams.count == 1 ? teams.first : nil) {
+                await selectTeam(team)
+            } else {
+                teamPhase = teams.isEmpty ? .noTeam : .picking
+            }
+        } catch APIError.unauthorized {
+            await handleUnauthorized()
+        } catch {
+            teamPhase = .failed((error as? APIError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// Refreshes the team list for the picker. Keeps the current selection.
+    func refreshTeams() async {
+        do {
+            teams = try await api.teams()
+        } catch APIError.unauthorized {
+            await handleUnauthorized()
+        } catch {
+            // Keep the last list; the picker still works with it.
+        }
+    }
+
+    /// Selects a team, remembers it, and drops the data of the previous team.
+    func selectTeam(_ team: Team) async {
+        guard case .authenticated(let user) = phase else { return }
+        if currentTeam?.id == team.id { return }
+        await api.setTeam(team.id)
+        UserDefaults.standard.set(team.id, forKey: Self.teamKey(user))
+        data.reset()
+        teamPhase = .selected(team)
+    }
+
+    private static func teamKey(_ user: User) -> String {
+        "selectedTeamID.\(user.id)"
+    }
+
+    private func clearTeam() async {
+        await api.setTeam(nil)
+        teams = []
+        teamPhase = .loading
+    }
+
     func logout() async {
         await api.setToken(nil)
+        await clearTeam()
         data.reset()
         // Re-evaluate route (will land on login since instance is initialized).
         await bootstrap()
@@ -90,6 +162,7 @@ final class AppStore {
     /// Central handler for 401s bubbled up from data calls.
     func handleUnauthorized() async {
         await api.setToken(nil)
+        await clearTeam()
         data.reset()
         phase = .login
         authError = "Your session expired. Please sign in again."

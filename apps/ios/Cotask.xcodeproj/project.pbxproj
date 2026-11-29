@@ -12,6 +12,7 @@
 		11F362EE20F354935D05FEB0 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82BCD87A2EB2D7108F993B3D /* RootView.swift */; };
 		2FD8EFBED5526E1F96A3F368 /* CotaskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755EF42D2432B40EFA794F9F /* CotaskApp.swift */; };
 		4502F3C25A830D4944CAA34C /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC2AE3DDA5CE620234D0107 /* TaskDetailView.swift */; };
+		528AA31AE390FE678E6C4E91 /* TeamViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6EB98DB9AFC0F3AF2FCF004 /* TeamViews.swift */; };
 		641D7A3CEE91E6CFCA3699C3 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = A904056879D72CE0127CC845 /* Components.swift */; };
 		7817E3494E0A5085A198B1F8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67BCEF57199B8E9998BF30DD /* Theme.swift */; };
 		832268767EEE8DB7EF0F52A1 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8641D42837D61BEE61BBDB /* AuthView.swift */; };
@@ -38,6 +39,7 @@
 		7BC2AE3DDA5CE620234D0107 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		82BCD87A2EB2D7108F993B3D /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		92419233BA95B970FFA91412 /* CreateTaskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateTaskView.swift; sourceTree = "<group>"; };
+		A6EB98DB9AFC0F3AF2FCF004 /* TeamViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamViews.swift; sourceTree = "<group>"; };
 		A904056879D72CE0127CC845 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		B67D96BF8C300CC0CC0525F8 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
 		BD8641D42837D61BEE61BBDB /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
@@ -58,6 +60,7 @@
 				279998A979C57345D61306E8 /* MeView.swift */,
 				44A4CBE2127729003EE12AC7 /* ProjectsView.swift */,
 				7BC2AE3DDA5CE620234D0107 /* TaskDetailView.swift */,
+				A6EB98DB9AFC0F3AF2FCF004 /* TeamViews.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -207,6 +210,7 @@
 				11F362EE20F354935D05FEB0 /* RootView.swift in Sources */,
 				4502F3C25A830D4944CAA34C /* TaskDetailView.swift in Sources */,
 				D36BA77DF9240C1973B0540E /* TaskStore.swift in Sources */,
+				528AA31AE390FE678E6C4E91 /* TeamViews.swift in Sources */,
 				7817E3494E0A5085A198B1F8 /* Theme.swift in Sources */,
 				B814B200BB1A934FE9DD80B7 /* TokenStore.swift in Sources */,
 			);
