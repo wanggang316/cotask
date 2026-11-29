@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { openWorkflow } from "./helpers";
-import { API_URL, WEB_URL, call, readWorld } from "./world";
+import { WEB_URL, addMember, call, readWorld } from "./world";
 
 const MEMBER = "mia@example.com";
 
@@ -15,29 +14,8 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(dir, name), fullPage: true, animations: "disabled" });
 }
 
-/**
- * Adds a user with the password of the person to the team as a member. The
- * API cannot add a member until join links exist (S4), so the test writes
- * the rows into the database of the server.
- */
-async function addMember(): Promise<string> {
-  const world = readWorld();
-  const sql = `
-    INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
-      SELECT 'mia', '${MEMBER}', 'Mia', password_hash, created_at, updated_at FROM users WHERE email = 'e2e@example.com';
-    INSERT INTO members (team_id, user_id, role, created_at)
-      VALUES ('${world.teamId}', 'mia', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
-  execFileSync("sqlite3", [join(world.dir, "cotask.db"), sql]);
-  const res = await fetch(API_URL + "/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: MEMBER, password: "secret123" }),
-  });
-  return ((await res.json()) as { token: string }).token;
-}
-
 test("a member reads the settings; an owner changes the role and removes the member", async ({ page, browser }) => {
-  const token = await addMember();
+  const { token } = await addMember("Mia", MEMBER);
 
   // As the member: the workflow is read-only, and the roles cannot be changed.
   const context = await browser.newContext({

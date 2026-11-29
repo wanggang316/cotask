@@ -105,9 +105,14 @@ func eventLine(ev models.RoomEvent) string {
 		s, _ := p[key].(string)
 		return s
 	}
+	// who names the person of an event, or its role.
+	who := str("by")
+	if ev.Author != nil {
+		who = ev.Author.Name
+	}
 	switch ev.Type {
 	case "message":
-		return colorize(ansiBold, "you: ") + str("text")
+		return colorize(ansiBold, who+": ") + str("text")
 	case "run_started":
 		return colorize(ansiDim, "-- "+str("workflow")+" started")
 	case "run_finished":
@@ -118,7 +123,7 @@ func eventLine(ev models.RoomEvent) string {
 	case "state_changed":
 		line := ""
 		if str("to") != "" {
-			line = fmt.Sprintf("moved %s -> %s (%s)", str("from"), str("to"), str("by"))
+			line = fmt.Sprintf("moved %s -> %s (%s)", str("from"), str("to"), who)
 		}
 		if c := str("comment"); c != "" {
 			line = strings.TrimSpace(line + "  " + c)

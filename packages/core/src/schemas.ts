@@ -810,8 +810,15 @@ export const roomEventSchema = z.object({
     .optional()
     .transform((v) => v ?? {}),
   createdAt: z.string(),
+  /** The person who made the event; absent for an agent, the workflow or an integration. */
+  author: z
+    .object({ id: z.string(), name: z.string() })
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
 });
 export type RoomEvent = z.infer<typeof roomEventSchema>;
+export type RoomAuthor = NonNullable<RoomEvent["author"]>;
 
 export const ROOM_RESOLVE_ACTIONS = ["retry", "accept", "skip", "cancel", "restart"] as const;
 export type RoomResolveAction = (typeof ROOM_RESOLVE_ACTIONS)[number];

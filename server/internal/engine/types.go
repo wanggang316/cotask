@@ -308,6 +308,9 @@ type RoomEvent struct {
 	Type    string
 	Payload map[string]any
 	At      time.Time
+	// Author is the name of the person who made the event, when a person
+	// made it.
+	Author string
 }
 
 // Repo is the repository of a project on one daemon.
@@ -422,6 +425,32 @@ type Message struct {
 	Seq  int64
 	Text string
 	By   string // user | owner
+	// Author is the name of the person who wrote a message of a user.
+	Author string
+}
+
+// Actor is who acts in a room: "user" for a person, with the id of that
+// user, or "owner" or "agent" during a turn.
+type Actor struct {
+	By     string
+	UserID string
+}
+
+// Person is the actor for a user.
+func Person(userID string) Actor { return Actor{By: "user", UserID: userID} }
+
+// Stamp adds the actor to the payload of an event.
+func (a Actor) Stamp(payload map[string]any) map[string]any {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	if a.By != "" {
+		payload["by"] = a.By
+	}
+	if a.UserID != "" {
+		payload["userId"] = a.UserID
+	}
+	return payload
 }
 
 // Tx is the port of the engine. An implementation runs every call of one

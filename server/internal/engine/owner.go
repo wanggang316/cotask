@@ -165,7 +165,7 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 			case "agent":
 				out = append(out, wake{text: "A handler wrote in the room."})
 			default:
-				out = append(out, wake{text: "The person wrote in the room."})
+				out = append(out, wake{text: personName(ev.Author) + " wrote in the room."})
 			}
 		case EventStateChanged:
 			// Entry into a backlog state costs no turn: the first message of
@@ -403,6 +403,15 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	return b.String(), nil
 }
 
+// personName names a person in a prompt: the name of the user, or "The
+// person" for an event that has no user.
+func personName(author string) string {
+	if author == "" {
+		return "The person"
+	}
+	return "The person " + author
+}
+
 func dash(s string) string {
 	if s == "" {
 		return "-"
@@ -420,7 +429,7 @@ func (o *op) digest(events []RoomEvent) string {
 	for _, ev := range events {
 		switch ev.Type {
 		case EventMessage:
-			who := "The person"
+			who := personName(ev.Author)
 			switch str(ev, "by") {
 			case OwnerRole:
 				who = "You"
@@ -432,7 +441,11 @@ func (o *op) digest(events []RoomEvent) string {
 			fmt.Fprintf(&b, "- %s delivered a result with the verdict `%s`:\n\n%s\n\n", o.roleName(str(ev, "role")), str(ev, "verdict"), indent(clip(str(ev, "body"))))
 		case EventStateChanged:
 			if to := str(ev, "to"); to != "" {
-				fmt.Fprintf(&b, "- The task moved from %s to %s (by %s).\n", dash(str(ev, "from")), to, str(ev, "by"))
+				by := str(ev, "by")
+				if ev.Author != "" {
+					by = ev.Author
+				}
+				fmt.Fprintf(&b, "- The task moved from %s to %s (by %s).\n", dash(str(ev, "from")), to, by)
 			}
 		case EventAttention:
 			fmt.Fprintf(&b, "- A run needs help: %s\n", str(ev, "reason"))
@@ -445,7 +458,11 @@ func (o *op) digest(events []RoomEvent) string {
 				fmt.Fprintf(&b, "- A run ended: %s %s\n", status, str(ev, "detail"))
 			}
 		case EventResolved:
-			fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
+			if ev.Author != "" {
+				fmt.Fprintf(&b, "- %s made a decision on the run: %s.\n", ev.Author, str(ev, "action"))
+			} else {
+				fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
+			}
 		case EventPullRequest:
 			fmt.Fprintf(&b, "- Pull request %s: %s.\n", str(ev, "url"), strings.ReplaceAll(str(ev, "action"), "_", " "))
 		case EventAttachment:

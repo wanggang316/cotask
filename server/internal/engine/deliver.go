@@ -129,13 +129,13 @@ const (
 
 // Resolve applies a person's decision to a run that needs attention, or to a
 // task that is parked after a failed or finished run.
-func (e *Engine) Resolve(ctx context.Context, taskID, action, verdict string) error {
+func (e *Engine) Resolve(ctx context.Context, taskID string, by Actor, action, verdict string) error {
 	err := e.store.EngineTx(ctx, func(tx Tx) error {
 		o, err := e.load(ctx, tx, taskID)
 		if err != nil {
 			return err
 		}
-		if err := o.resolve(action, verdict); err != nil {
+		if err := o.resolve(by, action, verdict); err != nil {
 			return err
 		}
 		return o.finishOp()
@@ -146,7 +146,8 @@ func (e *Engine) Resolve(ctx context.Context, taskID, action, verdict string) er
 	return err
 }
 
-func (o *op) resolve(action, verdict string) error {
+func (o *op) resolve(by Actor, action, verdict string) error {
+	resolved := func() error { return o.event(EventResolved, by.Stamp(map[string]any{"action": action})) }
 	// A decision on the run answers what the owner asked.
 	if o.tc != nil && o.tc.Owner != nil {
 		o.tc.Owner.Ask = nil
@@ -155,13 +156,13 @@ func (o *op) resolve(action, verdict string) error {
 		// A parked task: retry starts the workflow again.
 		if action == ResolveRetry && o.tc != nil && o.tc.ParkedState != "" {
 			o.tc.ParkedState, o.tc.ParkedReason = "", ""
-			return o.event(EventResolved, map[string]any{"action": action})
+			return resolved()
 		}
 		return ErrNoActiveRun
 	}
 
 	if action == ResolveRestart {
-		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+		if err := resolved(); err != nil {
 			return err
 		}
 		if o.tc != nil {
@@ -173,7 +174,7 @@ func (o *op) resolve(action, verdict string) error {
 	}
 
 	if action == ResolveCancel {
-		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+		if err := resolved(); err != nil {
 			return err
 		}
 		if err := o.cancelRun("cancelled by a person"); err != nil {
@@ -249,7 +250,7 @@ func (o *op) resolve(action, verdict string) error {
 		}
 		o.record(step, "skipped", nil)
 		o.run.Status, o.run.State.Attention = RunRunning, nil
-		if err := o.event(EventResolved, map[string]any{"action": action}); err != nil {
+		if err := resolved(); err != nil {
 			return err
 		}
 		return o.next(c, step)
@@ -257,18 +258,18 @@ func (o *op) resolve(action, verdict string) error {
 		return ErrInvalidAction
 	}
 	o.run.Status, o.run.State.Attention = RunRunning, nil
-	return o.event(EventResolved, map[string]any{"action": action})
+	return resolved()
 }
 
 // PostMessage records a message that a person wrote in the room, then
 // reconciles, because a step can wait for it.
 func (e *Engine) PostMessage(ctx context.Context, taskID, text string) error {
-	return e.PostMessageBy(ctx, taskID, "user", text)
+	return e.PostMessageBy(ctx, taskID, Actor{By: "user"}, text)
 }
 
-// PostMessageBy records a message of a person ("user") or of the owner.
-func (e *Engine) PostMessageBy(ctx context.Context, taskID, by, text string) error {
-	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: map[string]any{"text": text, "by": by}})
+// PostMessageBy records a message of a person or of the owner.
+func (e *Engine) PostMessageBy(ctx context.Context, taskID string, by Actor, text string) error {
+	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: by.Stamp(map[string]any{"text": text})})
 }
 
 // Emit appends an event to the room of a task and reconciles the task.

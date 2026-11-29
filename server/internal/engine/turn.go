@@ -185,7 +185,7 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	if len(msgs) > 0 {
 		b.WriteString("\n\n## New messages in the room\n")
 		for _, m := range msgs {
-			who := "The person"
+			who := personName(m.Author)
 			switch m.By {
 			case OwnerRole:
 				who = "The owner of the task"
