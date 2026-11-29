@@ -34,6 +34,8 @@ test("a person signs in with Google; the account links to the user with the same
   // The first link removed the password, which nobody verified, and ended its sessions.
   const notice = page.getByRole("status").filter({ hasText: "Your account now signs in with Google" });
   await expect(notice).toBeVisible();
+  await expect(notice).toContainText("Your other sessions ended.");
+  await expect(notice).toContainText("connect the CLI and the daemons again with cotask connect");
   await shot(page, "google-password-removed.png");
   await notice.getByRole("button", { name: "Dismiss" }).click();
   await expect(notice).toBeHidden();
