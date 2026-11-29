@@ -224,6 +224,11 @@ func (s *Store) MemberTeam(ctx context.Context, userID, idOrSlug string) (*model
 	return t, nil
 }
 
+// Team finds a team by id.
+func (s *Store) Team(ctx context.Context, id string) (*models.Team, error) {
+	return scanTeam(s.db.QueryRowContext(ctx, teamSelect+` WHERE t.id = ?`, id).Scan)
+}
+
 // ListMembers returns the members of a team, oldest first.
 func (s *Store) ListMembers(ctx context.Context, teamID string) ([]models.Member, error) {
 	rows, err := s.db.QueryContext(ctx,
