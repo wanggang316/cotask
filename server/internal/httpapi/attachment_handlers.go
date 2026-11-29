@@ -65,7 +65,7 @@ func (a *API) authAny(next http.Handler) http.Handler {
 		}
 		userID, err := a.authenticate(r.Context(), token)
 		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "invalid or expired token")
+			writeAuthErr(w, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userIDKey, userID)))

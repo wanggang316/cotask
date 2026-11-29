@@ -144,7 +144,7 @@ func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := a.authenticate(r.Context(), token)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "invalid or expired token")
+		writeAuthErr(w, err)
 		return
 	}
 	team, err := a.requestTeam(r, userID)
