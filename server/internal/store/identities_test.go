@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -20,19 +21,72 @@ func TestSignInWithIdentityLinksTheUserWithTheEmail(t *testing.T) {
 		t.Fatalf("an unknown email: %v, want not found", err)
 	}
 	// The email matches without regard to case; the name of the user stays.
-	u, err := s.SignInWithIdentity(ctx, googleID("s1", "O@Example.com"))
-	if err != nil || u.ID != owner || u.Name != "O" || u.AvatarURL != "https://img.example/s1" {
-		t.Fatalf("link: %+v %v", u, err)
+	res, err := s.SignInWithIdentity(ctx, googleID("s1", "O@Example.com"))
+	if err != nil || res.User.ID != owner || res.User.Name != "O" || res.User.AvatarURL != "https://img.example/s1" {
+		t.Fatalf("link: %+v %v", res, err)
 	}
 	// The subject finds the user, also when the email at Google changed.
-	u, err = s.SignInWithIdentity(ctx, googleID("s1", "new@example.com"))
-	if err != nil || u.ID != owner {
-		t.Fatalf("by subject: %+v %v", u, err)
+	res, err = s.SignInWithIdentity(ctx, googleID("s1", "new@example.com"))
+	if err != nil || res.User.ID != owner {
+		t.Fatalf("by subject: %+v %v", res, err)
 	}
-	// A user with a password keeps it.
+}
+
+func TestTheFirstLinkRemovesThePasswordAndEndsTheSessions(t *testing.T) {
+	s, _, owner := joinFixture(t)
+	ctx := context.Background()
+	code, _, err := s.CreateConnectCode(ctx, owner, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := s.ConnectMachine(ctx, code, "daemon-1", "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused, _, err := s.CreateConnectCode(ctx, owner, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.SignInWithIdentity(ctx, googleID("s1", "o@example.com"))
+	if err != nil || !res.PasswordRemoved || res.SessionEpoch != 1 {
+		t.Fatalf("link: %+v %v", res, err)
+	}
 	row, err := s.GetUserByEmailWithHash(ctx, "o@example.com")
-	if err != nil || row.PasswordHash != "hash" {
-		t.Fatalf("hash: %+v %v", row, err)
+	if err != nil || row.PasswordHash != "" || row.SessionEpoch != 1 {
+		t.Fatalf("the user after the link: %+v %v", row, err)
+	}
+	if epoch, err := s.SessionEpoch(ctx, owner); err != nil || epoch != 1 {
+		t.Fatalf("epoch: %d %v", epoch, err)
+	}
+	if _, err := s.MachineTokenUser(ctx, machine); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the machine token: %v, want not found", err)
+	}
+	if _, _, err := s.ConnectMachine(ctx, unused, "daemon-2", "desktop"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unused connect code: %v, want not found", err)
+	}
+
+	// The user has an identity now: a later sign-in or link ends nothing.
+	res, err = s.SignInWithIdentity(ctx, googleID("s1", "o@example.com"))
+	if err != nil || res.PasswordRemoved || res.SessionEpoch != 1 {
+		t.Fatalf("a later sign-in: %+v %v", res, err)
+	}
+	res, err = s.SignInWithIdentity(ctx, googleID("s9", "o@example.com"))
+	if err != nil || res.PasswordRemoved || res.SessionEpoch != 1 {
+		t.Fatalf("a second identity: %+v %v", res, err)
+	}
+}
+
+func TestTheLinkOfAUserWithoutAPasswordEndsNothing(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, "nopw@example.com", "N", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SignInWithIdentity(ctx, googleID("s1", "nopw@example.com"))
+	if err != nil || res.User.ID != u.ID || res.PasswordRemoved || res.SessionEpoch != 0 {
+		t.Fatalf("link: %+v %v", res, err)
 	}
 }
 
@@ -55,7 +109,7 @@ func TestRegisterWithIdentityMakesAUserWithoutAPassword(t *testing.T) {
 	if err != nil || row.PasswordHash != "" {
 		t.Fatalf("a user without a password: %+v %v", row, err)
 	}
-	if again, err := s.SignInWithIdentity(ctx, googleID("s2", "x@example.com")); err != nil || again.ID != u.ID {
+	if again, err := s.SignInWithIdentity(ctx, googleID("s2", "x@example.com")); err != nil || again.User.ID != u.ID {
 		t.Fatalf("sign in: %+v %v", again, err)
 	}
 

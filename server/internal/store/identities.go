@@ -26,17 +26,35 @@ type Identity struct {
 // ErrIdentityTaken refuses an identity that is linked to another user.
 var ErrIdentityTaken = fmt.Errorf("%w: the identity is linked to a user", ErrConflict)
 
+// IdentitySignIn is the result of a sign-in with an identity.
+type IdentitySignIn struct {
+	User *models.User
+	// SessionEpoch is the epoch that the session token of the sign-in
+	// carries.
+	SessionEpoch int64
+	// PasswordRemoved tells that the link of the identity removed the
+	// password of the user.
+	PasswordRemoved bool
+}
+
 // SignInWithIdentity returns the user of the identity. When no user has the
 // identity, it links the identity to the user with the email of the
 // identity (case-insensitive). It returns ErrNotFound when there is no such
 // user. It sets the avatar of the user, and the name of a user without one.
-func (s *Store) SignInWithIdentity(ctx context.Context, id Identity) (*models.User, error) {
+//
+// Password sign-up does not verify the email, so a person who signed up
+// with the email of another person could own the account before its real
+// owner signs in with the provider. Thus the first link to a user who has a
+// password and no identity removes the password and ends the sessions and
+// the machine tokens of the user, in the same transaction.
+func (s *Store) SignInWithIdentity(ctx context.Context, id Identity) (*IdentitySignIn, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var userID string
+	removed := false
 	err = tx.QueryRowContext(ctx,
 		`SELECT user_id FROM user_identities WHERE provider = ? AND subject = ?`, id.Provider, id.Subject).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -49,6 +67,9 @@ func (s *Store) SignInWithIdentity(ctx context.Context, id Identity) (*models.Us
 		if err != nil {
 			return nil, err
 		}
+		if removed, err = removeUnclaimedPassword(ctx, tx, userID); err != nil {
+			return nil, err
+		}
 		err = insertIdentity(ctx, tx, userID, id)
 	}
 	if err != nil {
@@ -57,10 +78,45 @@ func (s *Store) SignInWithIdentity(ctx context.Context, id Identity) (*models.Us
 	if err := updateProfile(ctx, tx, userID, id); err != nil {
 		return nil, err
 	}
+	var epoch int64
+	if err := tx.QueryRowContext(ctx, `SELECT session_epoch FROM users WHERE id = ?`, userID).Scan(&epoch); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.GetUser(ctx, userID)
+	user, err := s.GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return &IdentitySignIn{User: user, SessionEpoch: epoch, PasswordRemoved: removed}, nil
+}
+
+// removeUnclaimedPassword removes the password of a user who has never
+// signed in with an identity, and ends the sessions, the machine tokens and
+// the connect codes of the user. It tells if the user had such a password.
+func removeUnclaimedPassword(ctx context.Context, tx *sql.Tx, userID string) (bool, error) {
+	now := nowStr()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = NULL, session_epoch = session_epoch + 1, updated_at = ?
+		  WHERE id = ? AND password_hash IS NOT NULL
+		    AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id = users.id)`,
+		now, userID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE machine_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now, userID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM connect_codes WHERE user_id = ? AND used_at IS NULL`, userID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RegisterWithIdentity makes a user without a password who has the

@@ -30,9 +30,13 @@ func CheckPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 
-// Claims is the JWT payload: just the subject (user id) plus registered claims.
+// Claims is the JWT payload: the subject (user id), the session epoch of the
+// user, and the registered claims.
 type Claims struct {
 	jwt.RegisteredClaims
+	// Epoch is the session epoch of the user at the sign-in. A token of an
+	// older epoch is not valid. A token without it has epoch 0.
+	Epoch int64 `json:"sep,omitempty"`
 }
 
 // Issuer signs and verifies session tokens with a shared HMAC secret.
@@ -42,8 +46,8 @@ type Issuer struct {
 
 func NewIssuer(secret string) *Issuer { return &Issuer{secret: []byte(secret)} }
 
-// Issue returns a signed token for the given user id.
-func (i *Issuer) Issue(userID string) (string, time.Time, error) {
+// Issue returns a signed token for the given user id and session epoch.
+func (i *Issuer) Issue(userID string, epoch int64) (string, time.Time, error) {
 	exp := time.Now().Add(TokenTTL)
 	claims := Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -51,6 +55,7 @@ func (i *Issuer) Issue(userID string) (string, time.Time, error) {
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
+		Epoch: epoch,
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := tok.SignedString(i.secret)
@@ -60,8 +65,9 @@ func (i *Issuer) Issue(userID string) (string, time.Time, error) {
 	return signed, exp, nil
 }
 
-// Verify parses a token and returns the user id it was issued for.
-func (i *Issuer) Verify(token string) (string, error) {
+// Verify parses a token and returns the user id and the session epoch it
+// was issued for. The caller compares the epoch with the one of the user.
+func (i *Issuer) Verify(token string) (string, int64, error) {
 	claims := &Claims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -70,7 +76,7 @@ func (i *Issuer) Verify(token string) (string, error) {
 		return i.secret, nil
 	})
 	if err != nil || !parsed.Valid || claims.Subject == "" {
-		return "", ErrInvalidToken
+		return "", 0, ErrInvalidToken
 	}
-	return claims.Subject, nil
+	return claims.Subject, claims.Epoch, nil
 }

@@ -13,6 +13,10 @@ import (
 type authResponse struct {
 	Token string       `json:"token"`
 	User  *models.User `json:"user"`
+	// PasswordRemoved tells that this sign-in with an identity removed the
+	// password of the account, which never had an identity before. The
+	// person signs in with the identity from now on.
+	PasswordRemoved bool `json:"passwordRemoved,omitempty"`
 }
 
 type registerRequest struct {
@@ -77,7 +81,8 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	a.issueAndRespond(w, user)
+	// A new user has the first epoch.
+	a.issueAndRespond(w, authResponse{User: user}, 0)
 }
 
 type loginRequest struct {
@@ -106,8 +111,10 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
+	// The epoch comes from the row of the password, so that a password that
+	// a link removes at the same time gives a token of the old epoch.
 	user := row.User
-	a.issueAndRespond(w, &user)
+	a.issueAndRespond(w, authResponse{User: &user}, row.SessionEpoch)
 }
 
 // handleAuthStatus reports whether the instance has been initialized, so
@@ -140,13 +147,16 @@ func (a *API) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, users)
 }
 
-func (a *API) issueAndRespond(w http.ResponseWriter, user *models.User) {
-	token, _, err := a.issuer.Issue(user.ID)
+// issueAndRespond writes the response with a new session token of the user
+// for the epoch.
+func (a *API) issueAndRespond(w http.ResponseWriter, resp authResponse, epoch int64) {
+	token, _, err := a.issuer.Issue(resp.User.ID, epoch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
-	writeJSON(w, http.StatusOK, authResponse{Token: token, User: user})
+	resp.Token = token
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
