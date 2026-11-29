@@ -160,7 +160,10 @@ The web client needs `https://cotask.gumpw.com` as an authorized JavaScript
 origin. The server gets the keys of Google from
 `https://www.googleapis.com/oauth2/v3/certs` and keeps them in a cache, so the
 VM needs outbound HTTPS. A Google account signs in to the user with the same
-email (the account is then linked to that user). A new email signs up under
+email (the account is then linked to that user). Password sign-up does not
+verify the email, so the first link to a user who has a password and no
+linked identity removes the password and ends the sessions and machine tokens
+of the user: the person signs in with Google from now on. A new email signs up under
 the policy above, or with a join link. A user who signs up with Google has no
 password; see the README for how such a user connects the CLI.
 
