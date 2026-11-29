@@ -357,7 +357,7 @@ func TestInstallationsOfTheAppAreKeptFromItsEvents(t *testing.T) {
 		t.Fatalf("the install URL of an instance with two teams: %s", v.InstallURL)
 	}
 	resp := setup(t, c, 502, installState(t, c))
-	if resp.Header.Get("Location") != "https://cotask.example/settings?tab=integrations" {
+	if resp.Header.Get("Location") != "https://cotask.example/t/default/settings?tab=integrations" {
 		t.Fatalf("setup: %s", resp.Header.Get("Location"))
 	}
 	send("installation", map[string]any{"action": "created", "installation": map[string]any{"id": 502, "account": map[string]any{"login": "beta"}}})
