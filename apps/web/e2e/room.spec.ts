@@ -167,13 +167,20 @@ test("the owner splits an issue; the room lists the sub-task and links back to t
 
   await say(page, "Split this work.");
   await expect(panel.getByText("I made one sub-task for the work and started it.")).toBeVisible();
+  // The list of sub-tasks is folded: it does not take the room from the timeline.
+  const toggle = panel.getByRole("button", { name: /Sub-tasks/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const sub = panel.getByRole("button", { name: new RegExp(`Part of ${parent.identifier}`) });
+  await expect(sub).toBeHidden();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(sub).toBeVisible();
   await expect(panel.getByText(/Sub-task [A-Z]+-\d+ created/)).toBeVisible();
 
   await waitForTask(parent.id, "Done", "done");
   await expect(panel.getByText(/Sub-task [A-Z]+-\d+ is Done/)).toBeVisible();
   await expect(sub).toContainText("Done");
+  await expect(toggle).toContainText("1/1 done");
 
   // The sub-task has its own room, with a link to the parent.
   await sub.click();
