@@ -11,6 +11,7 @@ import {
   BookOpen,
   MessageSquare,
   Settings,
+  CalendarClock,
 } from "lucide-react";
 import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -191,6 +192,7 @@ export function Sidebar() {
           <nav className="mt-0.5 space-y-0.5">
             <RouteNavItem to={path("/agents")} icon={<Bot size={15} />} label="Agents" />
             <RouteNavItem to={path("/skills")} icon={<BookOpen size={15} />} label="Skills" />
+            <RouteNavItem to={path("/schedules")} icon={<CalendarClock size={15} />} label="Schedules" />
             <RouteNavItem
               to={path("/chat")}
               icon={<MessageSquare size={15} />}

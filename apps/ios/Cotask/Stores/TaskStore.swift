@@ -12,6 +12,10 @@ final class TaskStore {
     var tasks: [Task] = []
     var projects: [Project] = []
     var labels: [Label] = []
+    /// The members of the team, for the assignee of a task.
+    var users: [User] = []
+    /// The states of each project, in order, as they were read last.
+    var statesByProject: [String: [ProjectState]] = [:]
 
     // Filter state
     var query = TaskQuery()
@@ -31,6 +35,8 @@ final class TaskStore {
         tasks = []
         projects = []
         labels = []
+        users = []
+        statesByProject = [:]
         query = TaskQuery()
         errorMessage = nil
         sessionExpired = false
@@ -64,6 +70,7 @@ final class TaskStore {
             self.labels = try await labels
             self.tasks = try await tasks
         }
+        users = (try? await api.users()) ?? []
     }
 
     /// Re-fetches tasks for the current filter (used by pull-to-refresh and
@@ -87,6 +94,37 @@ final class TaskStore {
         await withTaskErrorHandling {
             self.projects = try await self.api.projects(includeArchived: true)
         }
+    }
+
+    // MARK: - States, people and sub-tasks
+
+    func states(for projectId: String?) -> [ProjectState] {
+        guard let projectId else { return [] }
+        return statesByProject[projectId] ?? []
+    }
+
+    /// Reads the states of a project again.
+    func loadStates(projectId: String?) async {
+        guard let projectId else { return }
+        if let states = try? await api.projectStates(projectId: projectId) {
+            statesByProject[projectId] = states.sorted { $0.position < $1.position }
+        }
+    }
+
+    func user(for id: String?) -> User? {
+        guard let id else { return nil }
+        return users.first { $0.id == id }
+    }
+
+    /// The sub-tasks of a task; empty when they cannot be read.
+    func subTasks(of id: String) async -> [Task] {
+        (try? await api.subTasks(parentId: id)) ?? []
+    }
+
+    /// The task with this id, from the list or from the server.
+    func fetchTask(id: String) async -> Task? {
+        if let task = tasks.first(where: { $0.id == id }) { return task }
+        return try? await api.task(id: id)
     }
 
     // MARK: - Mutations
@@ -117,6 +155,16 @@ final class TaskStore {
 
     func setStatus(_ task: Task, to status: TaskStatus) async {
         await updateTask(id: task.id, fields: ["status": AnyEncodable(status.rawValue)])
+    }
+
+    /// Moves a task to a state of its project.
+    func setState(_ task: Task, to state: ProjectState) async {
+        await updateTask(id: task.id, fields: ["stateId": AnyEncodable(state.id)])
+    }
+
+    /// Assigns the task to a member; nil removes the assignee.
+    func setAssignee(_ task: Task, to userId: String?) async {
+        await updateTask(id: task.id, fields: ["assigneeId": AnyEncodable(userId)])
     }
 
     func setPriority(_ task: Task, to priority: Priority) async {
@@ -163,6 +211,11 @@ final class TaskStore {
     }
 
     // MARK: - Helpers
+
+    /// Shows a task that was read elsewhere, such as in its room, in the list.
+    func taskChanged(_ task: Task) {
+        replace(task)
+    }
 
     private func replace(_ task: Task) {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {

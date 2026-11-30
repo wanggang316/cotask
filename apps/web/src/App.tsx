@@ -6,6 +6,7 @@ import { IssuesPage } from "@/pages/IssuesPage";
 import { AgentsPage } from "@/pages/AgentsPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { SkillsPage } from "@/pages/SkillsPage";
+import { SchedulesPage } from "@/pages/SchedulesPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { WorkflowPage } from "@/pages/WorkflowPage";
 import { ChannelPage } from "@/pages/ChannelPage";
@@ -68,6 +69,7 @@ function TeamRoutes() {
         <Route index element={<IssuesPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="skills" element={<SkillsPage />} />
+        <Route path="schedules" element={<SchedulesPage />} />
         <Route path="chat" element={<ChatPage />} />
         <Route path="chat/:sessionId" element={<ChatPage />} />
         <Route path="projects/:projectId/workflow" element={<WorkflowPage />} />

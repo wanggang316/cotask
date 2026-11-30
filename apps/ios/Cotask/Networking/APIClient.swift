@@ -1,8 +1,19 @@
 import Foundation
 
-/// Default backend base URL. The iOS simulator can reach the host's localhost
-/// directly, so this works for local development against the Go server.
-let apiBaseURL = "http://localhost:8080/api"
+/// The backend base URL of the build: `CotaskAPIBaseURL` in Info.plist, which
+/// `COTASK_API_BASE_URL` of Config/Cotask.xcconfig sets. A Debug build uses
+/// the Go server on the host; a Release build uses production.
+let apiBaseURL: String = {
+    if let url = Bundle.main.object(forInfoDictionaryKey: "CotaskAPIBaseURL") as? String,
+       !url.isEmpty, !url.contains("$(") {
+        return url.hasSuffix("/") ? String(url.dropLast()) : url
+    }
+    #if DEBUG
+    return "http://localhost:8080/api"
+    #else
+    return "https://cotask.gumpw.com/api"
+    #endif
+}()
 
 /// Typed transport / API errors surfaced to the UI.
 enum APIError: Error, LocalizedError, Equatable {
@@ -81,7 +92,7 @@ actor APIClient {
 
     // MARK: - Request building
 
-    private enum Method: String { case GET, POST, PATCH, DELETE }
+    enum Method: String { case GET, POST, PATCH, PUT, DELETE }
 
     private func makeRequest(
         _ method: Method,
@@ -151,7 +162,7 @@ actor APIClient {
         }
     }
 
-    private func send<T: Decodable>(
+    func send<T: Decodable>(
         _ method: Method,
         _ path: String,
         query: [URLQueryItem]? = nil,
@@ -162,7 +173,7 @@ actor APIClient {
         return try decode(T.self, from: data)
     }
 
-    private func sendNoContent(
+    func sendNoContent(
         _ method: Method,
         _ path: String,
         body: Encodable? = nil
@@ -281,6 +292,205 @@ actor APIClient {
     func labels() async throws -> [Label] {
         try await send(.GET, "/labels", as: [Label].self)
     }
+
+    // MARK: - Project states
+
+    func projectStates(projectId: String) async throws -> [ProjectState] {
+        try await send(.GET, "/projects/\(projectId)/states", as: [ProjectState].self)
+    }
+
+    /// Moves a task to a state of its project.
+    func moveTask(id: String, stateId: String) async throws -> Task {
+        try await send(.PATCH, "/tasks/\(id)", body: ["stateId": stateId], as: Task.self)
+    }
+
+    /// The sub-tasks of a task.
+    func subTasks(parentId: String) async throws -> [Task] {
+        try await send(.GET, "/tasks", query: [URLQueryItem(name: "parentId", value: parentId)], as: [Task].self)
+    }
+
+    // MARK: - Rooms
+
+    func room(taskId: String) async throws -> Room {
+        try await send(.GET, "/tasks/\(taskId)/room", as: Room.self)
+    }
+
+    func roomEvents(taskId: String, after: Int = 0) async throws -> [RoomEvent] {
+        try await send(
+            .GET, "/tasks/\(taskId)/room/events",
+            query: [URLQueryItem(name: "after", value: String(after))],
+            as: [RoomEvent].self
+        )
+    }
+
+    func postRoomMessage(taskId: String, text: String) async throws {
+        try await sendNoContent(.POST, "/tasks/\(taskId)/room/messages", body: ["text": text])
+    }
+
+    func resolveRoom(taskId: String, action: RoomResolveAction, verdict: String = "") async throws {
+        try await sendNoContent(
+            .POST, "/tasks/\(taskId)/room/resolve",
+            body: ["action": action.rawValue, "verdict": verdict]
+        )
+    }
+
+    /// The request of the change notifications of a room (server-sent events).
+    func roomStreamRequest(taskId: String) throws -> URLRequest {
+        var request = try makeRequest(.GET, "/tasks/\(taskId)/room/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 3600
+        return request
+    }
+
+    /// The output of one agent turn.
+    func turnMessages(jobId: String) async throws -> [TaskMessage] {
+        try await send(.GET, "/tasks/\(jobId)/messages", as: [TaskMessage].self)
+    }
+
+    /// Stops a running agent turn.
+    func cancelTurn(jobId: String) async throws {
+        try await sendNoContent(.POST, "/tasks/\(jobId)/cancel")
+    }
+
+    // MARK: - Files and pull requests of a task
+
+    func attachments(taskId: String) async throws -> [Attachment] {
+        try await send(.GET, "/tasks/\(taskId)/attachments", as: [Attachment].self)
+    }
+
+    func uploadAttachment(taskId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
+        let boundary = "cotask-\(UUID().uuidString)"
+        var request = try makeRequest(.POST, "/tasks/\(taskId)/attachments")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 300
+        let safeName = name.replacingOccurrences(of: "\"", with: "_")
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(contentType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+        return try decode(Attachment.self, from: try await perform(request))
+    }
+
+    func deleteAttachment(id: String) async throws {
+        try await sendNoContent(.DELETE, "/attachments/\(id)")
+    }
+
+    /// The content of a file, for a thumbnail or a download.
+    func attachmentContent(id: String) async throws -> Data {
+        try await perform(makeRequest(.GET, "/attachments/\(id)/content"))
+    }
+
+    func linkPullRequest(taskId: String, url: String) async throws -> PullRequest {
+        try await send(.POST, "/tasks/\(taskId)/pull-requests", body: ["url": url], as: PullRequest.self)
+    }
+
+    func unlinkPullRequest(id: String) async throws {
+        try await sendNoContent(.DELETE, "/pull-requests/\(id)")
+    }
+
+    // MARK: - Agents
+
+    func agents(includeArchived: Bool = false) async throws -> [Agent] {
+        let query = includeArchived ? [URLQueryItem(name: "includeArchived", value: "true")] : nil
+        return try await send(.GET, "/agents", query: query, as: [Agent].self)
+    }
+
+    func agent(id: String) async throws -> Agent {
+        try await send(.GET, "/agents/\(id)", as: Agent.self)
+    }
+
+    func createAgent(_ input: AgentInput) async throws -> Agent {
+        try await send(.POST, "/agents", body: input, as: Agent.self)
+    }
+
+    func updateAgent(id: String, _ input: AgentInput) async throws -> Agent {
+        try await send(.PATCH, "/agents/\(id)", body: input, as: Agent.self)
+    }
+
+    /// Stops the agent from taking work and cancels its jobs.
+    func archiveAgent(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/archive", as: Agent.self)
+    }
+
+    func restoreAgent(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/restore", as: Agent.self)
+    }
+
+    func agentJobs(id: String, limit: Int = 30) async throws -> [AgentJob] {
+        try await send(.GET, "/agents/\(id)/jobs", query: [URLQueryItem(name: "limit", value: String(limit))], as: [AgentJob].self)
+    }
+
+    func cancelAgentJobs(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/cancel-jobs", as: Agent.self)
+    }
+
+    func agentUsage(id: String, days: Int = 30) async throws -> AgentUsage {
+        try await send(.GET, "/agents/\(id)/usage", query: [URLQueryItem(name: "days", value: String(days))], as: AgentUsage.self)
+    }
+
+    // MARK: - Machines
+
+    func runtimes() async throws -> [Runtime] {
+        try await send(.GET, "/runtimes", as: [Runtime].self)
+    }
+
+    /// The code for the connect command of one machine.
+    func connectCode() async throws -> ConnectCode {
+        try await send(.POST, "/daemon/connect-codes", as: ConnectCode.self)
+    }
+
+    /// Revokes the token of a machine; its daemon stops working.
+    func disconnectMachine(daemonId: String) async throws {
+        try await sendNoContent(.DELETE, "/machines/\(daemonId)")
+    }
+
+    // MARK: - Chat
+
+    func chatSessions() async throws -> [ChatSession] {
+        try await send(.GET, "/chat/sessions", as: [ChatSession].self)
+    }
+
+    func createChatSession(agentId: String, title: String) async throws -> ChatSession {
+        try await send(.POST, "/chat/sessions", body: ["agentId": agentId, "title": title], as: ChatSession.self)
+    }
+
+    func renameChatSession(id: String, title: String) async throws -> ChatSession {
+        try await send(.PATCH, "/chat/sessions/\(id)", body: ["title": title], as: ChatSession.self)
+    }
+
+    func deleteChatSession(id: String) async throws {
+        try await sendNoContent(.DELETE, "/chat/sessions/\(id)")
+    }
+
+    func chatMessages(sessionId: String) async throws -> [ChatMessage] {
+        try await send(.GET, "/chat/sessions/\(sessionId)/messages", as: [ChatMessage].self)
+    }
+
+    func sendChatMessage(sessionId: String, content: String) async throws -> SendChatMessageResponse {
+        try await send(
+            .POST, "/chat/sessions/\(sessionId)/messages",
+            body: ["content": content], as: SendChatMessageResponse.self
+        )
+    }
+
+    func pendingTask(sessionId: String) async throws -> PendingTask {
+        try await send(.GET, "/chat/sessions/\(sessionId)/pending-task", as: PendingTask.self)
+    }
+
+    func markChatRead(sessionId: String) async throws {
+        try await sendNoContent(.POST, "/chat/sessions/\(sessionId)/read")
+    }
+
+    /// The request of the live stream of a session (server-sent events).
+    func chatStreamRequest(sessionId: String) throws -> URLRequest {
+        var request = try makeRequest(.GET, "/chat/sessions/\(sessionId)/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 3600
+        return request
+    }
 }
 
 // MARK: - Task query
@@ -295,20 +505,21 @@ struct TaskQuery: Equatable {
     var sortBy: SortBy = .updated
     var sortDir: SortDir = .desc
 
+    /// The orders of the server: position, created, updated, priority, title.
     enum SortBy: String, CaseIterable, Identifiable {
-        case updated = "updatedAt"
-        case created = "createdAt"
+        case updated
+        case created
         case priority
-        case status
         case title
+        case position
         var id: String { rawValue }
         var title: String {
             switch self {
             case .updated: return "Updated"
             case .created: return "Created"
             case .priority: return "Priority"
-            case .status: return "Status"
             case .title: return "Title"
+            case .position: return "Manual"
             }
         }
     }

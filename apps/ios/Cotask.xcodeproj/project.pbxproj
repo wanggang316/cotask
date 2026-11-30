@@ -27,6 +27,20 @@
 		E7EE168720E0595469ED0053 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B67D96BF8C300CC0CC0525F8 /* MainTabView.swift */; };
 		E9E59A9D8DF96BD25E0E90F5 /* MeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 279998A979C57345D61306E8 /* MeView.swift */; };
 		FFB1486E1E882D15468A6725 /* IssuesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */; };
+		919468569AA45CCD37C0313F /* RoomModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */; };
+		D0668A34F2F1B36AFD976266 /* RoomStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 199E6E67B277727CC1BEDB0F /* RoomStore.swift */; };
+		E5D655CDE53559D8D82B321A /* RoomView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 205D08C60A96CE99E95E6E11 /* RoomView.swift */; };
+		4EAD451A3F8EC244394A03DA /* RoomTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */; };
+		4FDBACB3F1BE1F4216AD0F58 /* RoomDecisionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */; };
+		4C22038C044C91BE1D61D62E /* TurnDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C543C4C623031334817A54B0 /* TurnDetailView.swift */; };
+		9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */; };
+		8847611710EF2712163876B9 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DBA20DABAAAC37C27580B16 /* ChatStore.swift */; };
+		22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F23766A762B17CE441785D /* ChatViews.swift */; };
+		1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9CA35B814E983BF8C4A0611 /* AgentModels.swift */; };
+		8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */; };
+		27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */; };
+		C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */; };
+		0AFBE0DE062320AC2A1050F4 /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 053331FE86B0A91AD2548D74 /* SettingsViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -51,6 +65,20 @@
 		E5880CF6A15895111687D6AC /* TokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenStore.swift; sourceTree = "<group>"; };
 		E5C2A4C78C99F2A80678ACD6 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
 		FA9A52B92A5AE7C5855ECCF1 /* Cotask.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cotask.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomModels.swift; sourceTree = "<group>"; };
+		199E6E67B277727CC1BEDB0F /* RoomStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomStore.swift; sourceTree = "<group>"; };
+		205D08C60A96CE99E95E6E11 /* RoomView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomView.swift; sourceTree = "<group>"; };
+		4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomTimeline.swift; sourceTree = "<group>"; };
+		403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomDecisionView.swift; sourceTree = "<group>"; };
+		C543C4C623031334817A54B0 /* TurnDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnDetailView.swift; sourceTree = "<group>"; };
+		5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
+		6DBA20DABAAAC37C27580B16 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		F9F23766A762B17CE441785D /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
+		E9CA35B814E983BF8C4A0611 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
+		F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsViews.swift; sourceTree = "<group>"; };
+		89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsViews.swift; sourceTree = "<group>"; };
+		017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowViews.swift; sourceTree = "<group>"; };
+		053331FE86B0A91AD2548D74 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -69,6 +97,15 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				053331FE86B0A91AD2548D74 /* SettingsViews.swift */,
+				017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */,
+				89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */,
+				F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */,
+				F9F23766A762B17CE441785D /* ChatViews.swift */,
+				C543C4C623031334817A54B0 /* TurnDetailView.swift */,
+				403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */,
+				4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */,
+				205D08C60A96CE99E95E6E11 /* RoomView.swift */,
 				BD8641D42837D61BEE61BBDB /* AuthView.swift */,
 				A904056879D72CE0127CC845 /* Components.swift */,
 				92419233BA95B970FFA91412 /* CreateTaskView.swift */,
@@ -95,6 +132,8 @@
 		735354DC868214E0C8FE4CB3 /* Stores */ = {
 			isa = PBXGroup;
 			children = (
+				6DBA20DABAAAC37C27580B16 /* ChatStore.swift */,
+				199E6E67B277727CC1BEDB0F /* RoomStore.swift */,
 				E5C2A4C78C99F2A80678ACD6 /* AppStore.swift */,
 				10CC73FD71327485F8E7600E /* TaskStore.swift */,
 			);
@@ -151,6 +190,9 @@
 		EB7BD6DC945CE1718B068C8F /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				E9CA35B814E983BF8C4A0611 /* AgentModels.swift */,
+				5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */,
+				AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */,
 				5F70758DF209A0B38FA5D182 /* Models.swift */,
 			);
 			path = Models;
@@ -229,6 +271,20 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0AFBE0DE062320AC2A1050F4 /* SettingsViews.swift in Sources */,
+				C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */,
+				27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */,
+				8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */,
+				1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */,
+				22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */,
+				8847611710EF2712163876B9 /* ChatStore.swift in Sources */,
+				9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */,
+				4C22038C044C91BE1D61D62E /* TurnDetailView.swift in Sources */,
+				4FDBACB3F1BE1F4216AD0F58 /* RoomDecisionView.swift in Sources */,
+				4EAD451A3F8EC244394A03DA /* RoomTimeline.swift in Sources */,
+				E5D655CDE53559D8D82B321A /* RoomView.swift in Sources */,
+				D0668A34F2F1B36AFD976266 /* RoomStore.swift in Sources */,
+				919468569AA45CCD37C0313F /* RoomModels.swift in Sources */,
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
 				08D126DA48B7ED2A9B860D40 /* AppStore.swift in Sources */,
 				832268767EEE8DB7EF0F52A1 /* AuthView.swift in Sources */,

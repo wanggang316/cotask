@@ -1,0 +1,39 @@
+name: iOS
+
+# Compiles the iOS app. It signs nothing and uploads nothing: the release to
+# TestFlight is separate.
+on:
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches-ignore: [main]
+    paths:
+      - "apps/ios/**"
+      - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode
+        run: xcodebuild -version
+      - name: Build for the simulator (Debug and Release)
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          for config in Debug Release; do
+            xcodebuild -project Cotask.xcodeproj -scheme Cotask -configuration "$config" \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGNING_ALLOWED=NO build | tail -n 60
+            plutil -extract CotaskAPIBaseURL raw \
+              "build/DerivedData/Build/Products/$config-iphonesimulator/Cotask.app/Info.plist"
+          done

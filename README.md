@@ -178,8 +178,13 @@ copy `Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
 When the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app hides the Google
 button.
 
-The simulator reaches the host's `localhost:8080` directly
-(`NSAllowsLocalNetworking` is enabled for dev).
+A Debug build talks to `http://localhost:8080/api`: the simulator reaches the
+host's `localhost:8080` directly (`NSAllowsLocalNetworking` is enabled for
+dev). A Release build, such as a TestFlight build, talks to
+`https://cotask.gumpw.com/api`. `COTASK_API_BASE_URL` in
+`Config/Cotask.xcconfig` sets both; to use another server, for example the LAN
+address of the host from a phone, set it in `Config/Google.local.xcconfig`.
+The Me tab shows the address in use.
 
 ## API surface
 

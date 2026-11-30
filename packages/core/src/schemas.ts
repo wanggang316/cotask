@@ -1101,3 +1101,79 @@ export const projectBotSchema = z.object({
     .transform((v) => v ?? null),
 });
 export type ProjectBot = z.infer<typeof projectBotSchema>;
+// ── Schedules ───────────────────────────────────────────────────────────────
+/** What a run of a schedule does. Only create_task is available now. */
+export const SCHEDULE_MODES = ["create_task", "run_only"] as const;
+export type ScheduleMode = (typeof SCHEDULE_MODES)[number];
+
+export const SCHEDULE_STATUSES = ["active", "paused", "archived"] as const;
+export type ScheduleStatus = (typeof SCHEDULE_STATUSES)[number];
+
+export const SCHEDULE_RUN_STATUSES = ["pending", "running", "completed", "canceled", "skipped", "failed"] as const;
+export type ScheduleRunStatus = (typeof SCHEDULE_RUN_STATUSES)[number];
+
+/** A cron expression in an IANA time zone. */
+export const scheduleTriggerSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  cron: z.string(),
+  timezone: z.string(),
+  enabled: z.boolean(),
+  nextRunAt: z.string().nullable(),
+  lastFiredAt: z.string().nullable(),
+});
+export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>;
+
+/** One start of a schedule, from a trigger or by hand. */
+export const scheduleRunSchema = z.object({
+  id: z.string(),
+  scheduleId: z.string(),
+  triggerId: z.string().nullable(),
+  source: z.enum(["schedule", "manual"]),
+  /** The run time of the trigger; null for a run by hand. */
+  plannedAt: z.string().nullable(),
+  status: z.enum(SCHEDULE_RUN_STATUSES),
+  taskId: z.string().nullable(),
+  /** The identifier of the task of the run, e.g. ENG-12. */
+  taskIdentifier: z.string(),
+  /** Why a run was skipped or failed. */
+  reason: z.string(),
+  startedBy: z.string().nullable(),
+  createdAt: z.string(),
+  completedAt: z.string().nullable(),
+});
+export type ScheduleRun = z.infer<typeof scheduleRunSchema>;
+
+/** Work of a project that starts at the times of its triggers: each run creates a task. */
+export const scheduleSchema = z.object({
+  id: z.string(),
+  teamId: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  instructions: z.string(),
+  agentId: z.string().nullable(),
+  mode: z.enum(SCHEDULE_MODES),
+  /** The state of a created task; null is the first todo state of the project. */
+  initialStateId: z.string().nullable(),
+  /** The title of a created task; can use {{name}}, {{date}} and {{time}}. */
+  titleTemplate: z.string(),
+  status: z.enum(SCHEDULE_STATUSES),
+  /** Why the server paused the schedule; empty when a person paused it. */
+  pausedReason: z.string(),
+  failureStreak: z.number().int(),
+  createdBy: z.string().nullable(),
+  lastRunAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  triggers: z
+    .array(scheduleTriggerSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  /** The earliest next run of the enabled triggers of an active schedule. */
+  nextRunAt: z.string().nullable(),
+  lastRun: scheduleRunSchema.nullable(),
+});
+export type Schedule = z.infer<typeof scheduleSchema>;
+
+/** The default title of a task of a schedule. */
+export const DEFAULT_SCHEDULE_TITLE = "{{name}} · {{date}}";
