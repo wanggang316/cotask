@@ -12,6 +12,9 @@ on:
     paths:
       - "apps/ios/**"
       - ".github/workflows/ios.yml"
+  # Builds a branch on demand, such as main after a merge, which the
+  # triggers above leave out.
+  workflow_dispatch:
 
 concurrency:
   group: ios-${{ github.ref }}
