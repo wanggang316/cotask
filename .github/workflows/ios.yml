@@ -33,7 +33,9 @@ jobs:
             xcodebuild -project Cotask.xcodeproj -scheme Cotask -configuration "$config" \
               -destination 'generic/platform=iOS Simulator' \
               -derivedDataPath build/DerivedData \
-              CODE_SIGNING_ALLOWED=NO build | tail -n 60
+              CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
+              || { grep -E ': (error|fatal error):' build.log | sort -u; tail -n 40 build.log; exit 1; }
+            tail -n 5 build.log
             plutil -extract CotaskAPIBaseURL raw \
               "build/DerivedData/Build/Products/$config-iphonesimulator/Cotask.app/Info.plist"
           done

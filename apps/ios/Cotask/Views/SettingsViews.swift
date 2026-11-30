@@ -449,7 +449,7 @@ struct SettingsView: View {
         Section {
             Picker("Appearance", selection: $appearance) {
                 ForEach(Appearance.allCases) { option in
-                    Label(option.label, systemImage: option.icon).tag(option)
+                    SwiftUI.Label(option.label, systemImage: option.icon).tag(option)
                 }
             }
             .pickerStyle(.inline)
