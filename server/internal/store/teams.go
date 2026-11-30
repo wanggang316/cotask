@@ -257,6 +257,7 @@ const (
 	KindState       = "state"
 	KindAttachment  = "attachment"
 	KindPullRequest = "pull request"
+	KindSchedule    = "schedule"
 )
 
 // teamOfQueries find the team of a resource by its id.
@@ -265,6 +266,7 @@ var teamOfQueries = map[string]string{
 	KindState:       `SELECT p.team_id FROM project_states s JOIN projects p ON p.id = s.project_id WHERE s.id = ?`,
 	KindAttachment:  `SELECT t.team_id FROM attachments a JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`,
 	KindPullRequest: `SELECT t.team_id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id WHERE pr.id = ?`,
+	KindSchedule:    `SELECT team_id FROM schedules WHERE id = ?`,
 }
 
 // InTeam returns ErrNotFound unless the resource of the kind with the id
