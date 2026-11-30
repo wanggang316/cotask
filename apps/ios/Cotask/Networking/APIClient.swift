@@ -292,6 +292,104 @@ actor APIClient {
     func labels() async throws -> [Label] {
         try await send(.GET, "/labels", as: [Label].self)
     }
+
+    // MARK: - Project states
+
+    func projectStates(projectId: String) async throws -> [ProjectState] {
+        try await send(.GET, "/projects/\(projectId)/states", as: [ProjectState].self)
+    }
+
+    /// Moves a task to a state of its project.
+    func moveTask(id: String, stateId: String) async throws -> Task {
+        try await send(.PATCH, "/tasks/\(id)", body: ["stateId": stateId], as: Task.self)
+    }
+
+    /// The sub-tasks of a task.
+    func subTasks(parentId: String) async throws -> [Task] {
+        try await send(.GET, "/tasks", query: [URLQueryItem(name: "parentId", value: parentId)], as: [Task].self)
+    }
+
+    // MARK: - Rooms
+
+    func room(taskId: String) async throws -> Room {
+        try await send(.GET, "/tasks/\(taskId)/room", as: Room.self)
+    }
+
+    func roomEvents(taskId: String, after: Int = 0) async throws -> [RoomEvent] {
+        try await send(
+            .GET, "/tasks/\(taskId)/room/events",
+            query: [URLQueryItem(name: "after", value: String(after))],
+            as: [RoomEvent].self
+        )
+    }
+
+    func postRoomMessage(taskId: String, text: String) async throws {
+        try await sendNoContent(.POST, "/tasks/\(taskId)/room/messages", body: ["text": text])
+    }
+
+    func resolveRoom(taskId: String, action: RoomResolveAction, verdict: String = "") async throws {
+        try await sendNoContent(
+            .POST, "/tasks/\(taskId)/room/resolve",
+            body: ["action": action.rawValue, "verdict": verdict]
+        )
+    }
+
+    /// The request of the change notifications of a room (server-sent events).
+    func roomStreamRequest(taskId: String) throws -> URLRequest {
+        var request = try makeRequest(.GET, "/tasks/\(taskId)/room/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 3600
+        return request
+    }
+
+    /// The output of one agent turn.
+    func turnMessages(jobId: String) async throws -> [TaskMessage] {
+        try await send(.GET, "/tasks/\(jobId)/messages", as: [TaskMessage].self)
+    }
+
+    /// Stops a running agent turn.
+    func cancelTurn(jobId: String) async throws {
+        try await sendNoContent(.POST, "/tasks/\(jobId)/cancel")
+    }
+
+    // MARK: - Files and pull requests of a task
+
+    func attachments(taskId: String) async throws -> [Attachment] {
+        try await send(.GET, "/tasks/\(taskId)/attachments", as: [Attachment].self)
+    }
+
+    func uploadAttachment(taskId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
+        let boundary = "cotask-\(UUID().uuidString)"
+        var request = try makeRequest(.POST, "/tasks/\(taskId)/attachments")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 300
+        let safeName = name.replacingOccurrences(of: "\"", with: "_")
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(contentType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+        return try decode(Attachment.self, from: try await perform(request))
+    }
+
+    func deleteAttachment(id: String) async throws {
+        try await sendNoContent(.DELETE, "/attachments/\(id)")
+    }
+
+    /// The content of a file, for a thumbnail or a download.
+    func attachmentContent(id: String) async throws -> Data {
+        try await perform(makeRequest(.GET, "/attachments/\(id)/content"))
+    }
+
+    func linkPullRequest(taskId: String, url: String) async throws -> PullRequest {
+        try await send(.POST, "/tasks/\(taskId)/pull-requests", body: ["url": url], as: PullRequest.self)
+    }
+
+    func unlinkPullRequest(id: String) async throws {
+        try await sendNoContent(.DELETE, "/pull-requests/\(id)")
+    }
 }
 
 // MARK: - Task query

@@ -149,7 +149,7 @@ enum RoomStatus: String, Codable, Hashable {
     }
 }
 
-struct Task: Codable, Identifiable, Hashable {
+struct Task: Decodable, Identifiable, Hashable {
     let id: String
     let number: Int
     let identifier: String
@@ -157,8 +157,12 @@ struct Task: Codable, Identifiable, Hashable {
     let description: String
     /// The category of the task's state.
     let status: TaskStatus
+    /// The state of the task in its project; nil without a project.
+    let stateId: String?
     /// The name of the state in the task's project; empty without a project.
     let state: String
+    /// The parent task of a sub-task.
+    let parentId: String?
     /// What a person must know about the task's room.
     let roomStatus: RoomStatus
     let roomDetail: String
@@ -169,6 +173,8 @@ struct Task: Codable, Identifiable, Hashable {
     let dueDate: String?
     let position: Double
     let labels: [Label]
+    /// The pull requests of the task, the newest first.
+    let pullRequests: [PullRequest]
     let createdAt: String
     let updatedAt: String
     let completedAt: String?
@@ -177,8 +183,8 @@ struct Task: Codable, Identifiable, Hashable {
     /// so a new backend status never crashes the client.
     enum CodingKeys: String, CodingKey {
         case id, number, identifier, title, description, status, priority
-        case state, roomStatus, roomDetail
-        case projectId, assigneeId, estimate, dueDate, position, labels
+        case stateId, state, parentId, roomStatus, roomDetail
+        case projectId, assigneeId, estimate, dueDate, position, labels, pullRequests
         case createdAt, updatedAt, completedAt
     }
 
@@ -192,6 +198,8 @@ struct Task: Codable, Identifiable, Hashable {
         status = (try? c.decode(TaskStatus.self, forKey: .status)) ?? .backlog
         // Absent on an older server; unknown values fall back to idle.
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
+        stateId = (try? c.decodeIfPresent(String.self, forKey: .stateId)) ?? nil
+        parentId = (try? c.decodeIfPresent(String.self, forKey: .parentId)) ?? nil
         roomStatus = (try? c.decode(RoomStatus.self, forKey: .roomStatus)) ?? .idle
         roomDetail = (try? c.decodeIfPresent(String.self, forKey: .roomDetail)) ?? ""
         priority = (try? c.decode(Priority.self, forKey: .priority)) ?? .none
@@ -201,6 +209,7 @@ struct Task: Codable, Identifiable, Hashable {
         dueDate = try c.decodeIfPresent(String.self, forKey: .dueDate)
         position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
         labels = try c.decodeIfPresent([Label].self, forKey: .labels) ?? []
+        pullRequests = ((try? c.decodeIfPresent([PullRequest].self, forKey: .pullRequests)) ?? nil) ?? []
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
         completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)
