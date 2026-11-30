@@ -39,6 +39,7 @@
 		1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9CA35B814E983BF8C4A0611 /* AgentModels.swift */; };
 		8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */; };
 		27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */; };
+		C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -75,6 +76,7 @@
 		E9CA35B814E983BF8C4A0611 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
 		F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsViews.swift; sourceTree = "<group>"; };
 		89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsViews.swift; sourceTree = "<group>"; };
+		017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -93,6 +95,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */,
 				89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */,
 				F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */,
 				F9F23766A762B17CE441785D /* ChatViews.swift */,
@@ -265,6 +268,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */,
 				27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */,
 				8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */,
 				1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */,

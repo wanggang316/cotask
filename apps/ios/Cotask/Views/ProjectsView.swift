@@ -7,6 +7,8 @@ struct ProjectsView: View {
     var onSelectProject: () -> Void
 
     @State private var showCreate = false
+    /// The project whose workflow is open.
+    @State private var workflowProject: Project?
 
     private var data: TaskStore { store.data }
 
@@ -27,6 +29,9 @@ struct ProjectsView: View {
             }
             .sheet(isPresented: $showCreate) {
                 CreateProjectView()
+            }
+            .navigationDestination(item: $workflowProject) { project in
+                WorkflowView(projectId: project.id)
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }
@@ -104,6 +109,21 @@ struct ProjectsView: View {
             .contentShape(Rectangle())
         }
         .listRowBackground(Theme.panel)
+        .contextMenu {
+            Button {
+                workflowProject = project
+            } label: {
+                SwiftUI.Label("Workflow", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                workflowProject = project
+            } label: {
+                SwiftUI.Label("Workflow", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .tint(Theme.accent)
+        }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
                 _Concurrency.Task { await data.deleteProject(project) }

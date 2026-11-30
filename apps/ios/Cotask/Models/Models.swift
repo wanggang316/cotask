@@ -119,6 +119,10 @@ struct Project: Codable, Identifiable, Hashable {
     let icon: String
     let status: ProjectStatus
     let taskCounter: Int
+    /// The agent that owns the tasks of the project.
+    let ownerAgentId: String?
+    /// Whether the owner can move a task out of a state that it handles.
+    let ownerMayMerge: Bool?
     let position: Double
     let createdAt: String
     let updatedAt: String
