@@ -86,6 +86,12 @@ struct MeView: View {
             } label: {
                 linkRow(icon: "book.pages", title: "Skills")
             }
+            Divider().overlay(Theme.border).padding(.leading, 44)
+            NavigationLink {
+                SettingsView()
+            } label: {
+                linkRow(icon: "gearshape", title: "Settings")
+            }
         }
         .panel()
     }
