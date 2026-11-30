@@ -16,7 +16,8 @@ func newProjectCmd(st *appState) *cobra.Command {
 		Aliases: []string{"projects"},
 		Short:   "Manage projects",
 	}
-	cmd.AddCommand(newProjectListCmd(st), newProjectCreateCmd(st))
+	cmd.AddCommand(newProjectListCmd(st), newProjectCreateCmd(st), newProjectViewCmd(st),
+		newProjectStateCmd(st), newProjectSetCmd(st))
 	return cmd
 }
 

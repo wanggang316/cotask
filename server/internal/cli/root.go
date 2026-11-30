@@ -62,6 +62,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newAttachCmd(st),
 		newFilesCmd(st),
 		newRoomCmd(st),
+		newScheduleCmd(st),
 	)
 	return root
 }

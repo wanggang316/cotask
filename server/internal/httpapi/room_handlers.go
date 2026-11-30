@@ -45,6 +45,9 @@ func (a *API) RunSweeper(ctx context.Context, interval time.Duration) {
 			if err := a.engine.Sweep(ctx); err != nil {
 				slog.Warn("sweep", "err", err)
 			}
+			if err := a.engine.SweepBots(ctx); err != nil {
+				slog.Warn("sweep bots", "err", err)
+			}
 		}
 	}
 }
@@ -74,6 +77,8 @@ func (a *API) actor(r *http.Request) engine.Actor {
 		return engine.Person(userIDFrom(r.Context()))
 	case role == engine.OwnerRole:
 		return engine.Actor{By: engine.OwnerRole}
+	case role == engine.BotRole:
+		return engine.Actor{By: engine.BotRole}
 	default:
 		return engine.Actor{By: "agent"}
 	}
@@ -193,6 +198,9 @@ func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
 type deliverRequest struct {
 	Verdict string `json:"verdict"`
 	Body    string `json:"body"`
+	// The answers that a person can pick, for a question of the bot.
+	Options     []string `json:"options"`
+	Recommended int      `json:"recommended"`
 }
 
 // handleDeliver accepts the delivery of a turn. The bearer token is the turn
@@ -207,6 +215,17 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 	var req deliverRequest
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if bt, err := a.store.BotTurnOf(r.Context(), token); err == nil && bt != nil {
+		_, err := a.engine.DeliverBot(r.Context(), token, engine.BotDelivery{
+			Verdict: strings.TrimSpace(req.Verdict), Body: req.Body, Options: req.Options, Recommended: req.Recommended,
+		})
+		if err != nil {
+			writeEngineErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 		return
 	}
 	taskID, err := a.engine.Deliver(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body)
