@@ -80,6 +80,12 @@ struct MeView: View {
             } label: {
                 linkRow(icon: "cpu", title: "Agents")
             }
+            Divider().overlay(Theme.border).padding(.leading, 44)
+            NavigationLink {
+                SkillsView()
+            } label: {
+                linkRow(icon: "book.pages", title: "Skills")
+            }
         }
         .panel()
     }
