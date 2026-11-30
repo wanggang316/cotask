@@ -87,7 +87,7 @@ People talk to the bot in the channel of the project: the Bot link of a project 
 | A task that the bot created reaches done or canceled | Checks if the goal needs more work, and tells the person who asked |
 | A person applies or dismisses a proposal of the bot | Continues |
 
-The bot acts with the same commands as a person: `cotask task create`, `cotask task update`, `cotask task move`, `cotask room say`, `cotask project view`. The server keeps it to its project. A change of the settings (`cotask project state`, `cotask project set`) becomes a proposal in the channel; an owner or an admin applies it, with the role of that person. The bot cannot delete, cannot change members, integrations or agents, and cannot move a task out of a state that the owner handles, except out of Backlog.
+The bot acts with the same commands as a person: `cotask task create`, `cotask task update`, `cotask task move`, `cotask room say`, `cotask project view`, `cotask task wakeup`, `cotask schedule run`. The server keeps it to its project. A change of the settings (`cotask project state`, `cotask project set`, `cotask schedule create|update|pause|resume`) becomes a proposal in the channel; an owner or an admin applies it, with the role of that person. The bot cannot delete, cannot change members, integrations or agents, and cannot move a task out of a state that the owner handles, except out of Backlog.
 
 It ends each turn with a reply and a status: `handled`, `waiting`, `escalate`, or `quiet` when the event needs nothing. A question can offer 2 to 4 answers to pick.
 
