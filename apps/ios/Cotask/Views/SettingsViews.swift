@@ -147,6 +147,7 @@ struct SettingsView: View {
     @State private var creatingLink = false
     @State private var confirmingLeave = false
     @State private var removing: Member?
+    @AppStorage(Appearance.storageKey) private var appearance = Appearance.dark
 
     private let api = APIClient.shared
     private var team: Team? { app.currentTeam }
@@ -165,6 +166,7 @@ struct SettingsView: View {
                         .listRowInsets(EdgeInsets())
                 }
                 profileSection
+                appearanceSection
                 membersSection
                 if app.canManageTeam { joinLinksSection }
                 githubSection
@@ -412,6 +414,23 @@ struct SettingsView: View {
             }
             .listRowBackground(Theme.panel)
         }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(Appearance.allCases) { option in
+                    SwiftUI.Label(option.label, systemImage: option.icon).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            Text("Appearance")
+        } footer: {
+            Text("System follows the appearance of this device.")
+        }
+        .listRowBackground(Theme.panel)
     }
 
     private var larkSection: some View {
