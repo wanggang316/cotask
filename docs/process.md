@@ -1,6 +1,6 @@
 # The process of a project: state table, owner, skills, files, pull requests
 
-Terms: [`glossary.md`](glossary.md). Decisions: ADR 0008 to 0011 in [`adrs/`](adrs/).
+Terms: [`glossary.md`](glossary.md). Decisions: ADR 0008 to 0011 and 0015 in [`adrs/`](adrs/).
 
 A task is the one place where a person and agents work together. Each task has a room. A project says, with one line for each state, who works on a task in that state. An owner agent stands between the person and the agents that do the work.
 
@@ -72,9 +72,30 @@ By default the owner can approve a merge: it moves the task out of Reviewed when
 
 The owner works in its own directory. It can read the workspace of the task and it does not change it.
 
+## The bot of a project
+
+The bot is an agent that manages the project for the people of the team (ADR 0015). It turns what people ask into tasks, starts them, follows them, reports, and proposes changes of the settings. It does not do the work of a task: the handlers do, and the owner of each task accepts it.
+
+The install of the standard table makes its agent the bot. Change or remove the bot in the settings of the project (`PATCH /projects/{id}` with `botAgentId`, or `cotask project set <key> --bot <agent>`).
+
+People talk to the bot in the channel of the project. One channel for the team shows the messages, what the bot did, the events that woke it, and its proposals.
+
+| Event | What the bot does |
+|---|---|
+| A person writes in the channel | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
+| The owner of a task escalates or cannot work | Decides what the person must know, and tells them |
+| A task that the bot created reaches done or canceled | Checks if the goal needs more work, and tells the person who asked |
+| A person applies or dismisses a proposal of the bot | Continues |
+
+The bot acts with the same commands as a person: `cotask task create`, `cotask task update`, `cotask task move`, `cotask room say`, `cotask project view`. The server keeps it to its project. A change of the settings (`cotask project state`, `cotask project set`) becomes a proposal in the channel; an owner or an admin applies it, with the role of that person. The bot cannot delete, cannot change members, integrations or agents, and cannot move a task out of a state that the owner handles, except out of Backlog.
+
+It ends each turn with a reply and a status: `handled`, `waiting`, `escalate`, or `quiet` when the event needs nothing. A question can offer 2 to 4 answers to pick.
+
+The bot takes at most 12 turns in an hour and 50 in a day. After 5 turns in a row that no person asked for, it pauses until a person writes in the channel. The skill `bot` holds the notes of the team for the bot; cotask ships its rules.
+
 ## Skills
 
-A skill is a text of instructions in Markdown. cotask ships six: Implement, Review, Land, Clarify, Accept and Owner. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
+A skill is a text of instructions in Markdown. cotask ships seven: Implement, Review, Land, Clarify, Accept, Owner and Project bot. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
 
 The engine writes the prompt around the skill: the task, the files of the task, the skill, the last result, the workspace, the new messages of the room, and how to deliver with the meaning of each verdict. A skill says only how to do the work.
 

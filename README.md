@@ -10,7 +10,9 @@ for each state, which agent works on a task in that state and which skill it
 follows. An **owner** agent stands between the person and those agents: it
 makes a request clear, answers questions, accepts the work, and takes over
 when something fails. The room shows what happened, the files and the pull
-requests of the task. See [`docs/process.md`](docs/process.md).
+requests of the task. A **bot** manages each project: in the channel of the
+project, the team asks it for work, and it creates, starts and follows the
+tasks without doing them. See [`docs/process.md`](docs/process.md).
 
 > Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
 > architecture. Theme: Linear-primary (dark, compact, purple accent) with
@@ -69,6 +71,7 @@ mirror it.
   table: handler (nobody, an agent, the owner), skill, next state, back state.
 - **Skill**: instructions in Markdown that a handler or the owner follows.
 - **Owner**: the agent of a project that is responsible for its tasks.
+- **Bot**: the agent that manages a project; the people talk with it in the channel of the project.
 - **Attachment**: a file of a task, on the local disk or in S3.
 - **Pull request**: a pull request of a task, kept current by the GitHub App of the server.
 - **Workflow**: a versioned step tree that triggers on states, for a project
