@@ -7,7 +7,7 @@ import Security
 /// it out of plaintext preferences and survives reinstalls per the system policy.
 /// The API is intentionally tiny (get/set/clear) and synchronous.
 enum TokenStore {
-    private static let service = "com.cotask.app"
+    private static let service = "com.gumpw.cotask"
     private static let account = "auth-token"
 
     static func save(_ token: String) {

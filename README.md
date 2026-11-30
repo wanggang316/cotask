@@ -164,11 +164,13 @@ xcodegen generate
 open Cotask.xcodeproj    # pick an iPhone simulator and Run
 ```
 
-Sign-in with Google needs the iOS OAuth client ID: copy
-`Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
+The bundle id is `com.gumpw.cotask`. `Config/Cotask.xcconfig` sets the iOS
+OAuth client of the Google Cloud project `cotask-gumpw` (see
+[docs/external-setup.md](docs/external-setup.md)). To use a different client,
+copy `Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
 (git ignores it) and set `GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_URL_SCHEME`.
-Without it, or when the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app
-hides the Google button.
+When the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app hides the Google
+button.
 
 The simulator reaches the host's `localhost:8080` directly
 (`NSAllowsLocalNetworking` is enabled for dev).
