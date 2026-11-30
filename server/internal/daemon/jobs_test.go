@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -125,6 +126,70 @@ func TestDetectVersionReportsACLIThatDoesNotRun(t *testing.T) {
 	}
 	if _, err := detectVersion(bin); err == nil || !strings.Contains(err.Error(), "Missing optional dependency") {
 		t.Fatalf("detectVersion: %v", err)
+	}
+}
+
+// A CLI that starts slowly, for example a Node.js CLI on a cold machine or a
+// new binary that macOS scans on its first run, is not broken. The daemon
+// waits for it longer than the 5 seconds that skipped Codex before (COT-30).
+func TestDetectVersionWaitsForASlowCLI(t *testing.T) {
+	if versionTimeout < 30*time.Second {
+		t.Fatalf("versionTimeout = %s, want at least 30s", versionTimeout)
+	}
+	bin := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n/bin/sleep 1\necho 'codex-cli 0.172.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := detectVersion(bin); err != nil || v != "0.172.0" {
+		t.Fatalf("detectVersion = %q, %v", v, err)
+	}
+}
+
+// A CLI that does not answer in time is reported as such, not as "signal:
+// killed". A child process that keeps the output open does not block the
+// daemon.
+func TestDetectVersionReportsATimeout(t *testing.T) {
+	old := versionTimeout
+	versionTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { versionTimeout = old })
+	bin := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n/bin/sleep 10\necho 'codex-cli 0.172.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := detectVersion(bin)
+	if err == nil || !strings.Contains(err.Error(), "did not answer in 200ms") {
+		t.Fatalf("detectVersion: %v", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("detectVersion took %s", took)
+	}
+}
+
+// The daemon probes the CLIs at the same time, so the longer wait for one
+// slow CLI does not add up over all of them.
+func TestDiscoverAgentsProbesTheCLIsInParallel(t *testing.T) {
+	dir := t.TempDir()
+	for _, bin := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+		script := "#!/bin/sh\n/bin/sleep 1\necho '" + bin + " 1.2.3'\n"
+		if err := os.WriteFile(filepath.Join(dir, bin), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	start := time.Now()
+	found, broken := discoverAgents()
+	took := time.Since(start)
+	if len(found) != 4 || len(broken) != 0 {
+		t.Fatalf("found %v, broken %v", found, broken)
+	}
+	for i, a := range agentBinaries {
+		if found[i].Provider != a.provider || found[i].Version != "1.2.3" {
+			t.Fatalf("found[%d] = %+v", i, found[i])
+		}
+	}
+	if took > 3*time.Second {
+		t.Fatalf("discoverAgents took %s; the probes ran one after the other", took)
 	}
 }
 
