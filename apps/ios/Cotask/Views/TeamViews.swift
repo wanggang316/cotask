@@ -96,8 +96,6 @@ private struct TeamPickerScreen: View {
             }
             .navigationTitle("Teams")
             .navigationBarTitleDisplayMode(.large)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
         }
     }
 }
