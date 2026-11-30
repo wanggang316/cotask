@@ -334,6 +334,39 @@ actor APIClient {
         )
     }
 
+    // MARK: - The bot and the channel of a project
+
+    func projectBot(projectId: String) async throws -> ProjectBot {
+        try await send(.GET, "/projects/\(projectId)/bot", as: ProjectBot.self)
+    }
+
+    /// The newest events of the channel of a project, oldest first.
+    func channelEvents(projectId: String) async throws -> [ChannelEvent] {
+        try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
+    }
+
+    /// Writes in the channel and wakes the bot.
+    func postChannelMessage(projectId: String, text: String) async throws {
+        try await sendNoContent(.POST, "/projects/\(projectId)/channel/messages", body: ["text": text])
+    }
+
+    /// Applies a proposal of the bot with the role of the caller, an owner or an admin.
+    func applyProposal(projectId: String, seq: Int) async throws {
+        try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/apply")
+    }
+
+    func dismissProposal(projectId: String, seq: Int) async throws {
+        try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/dismiss")
+    }
+
+    /// The request of the change notifications of a channel (server-sent events).
+    func channelStreamRequest(projectId: String) throws -> URLRequest {
+        var request = try makeRequest(.GET, "/projects/\(projectId)/channel/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 3600
+        return request
+    }
+
     /// The request of the change notifications of a room (server-sent events).
     func roomStreamRequest(taskId: String) throws -> URLRequest {
         var request = try makeRequest(.GET, "/tasks/\(taskId)/room/stream")

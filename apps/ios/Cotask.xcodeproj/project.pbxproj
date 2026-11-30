@@ -42,6 +42,9 @@
 		C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */; };
 		0AFBE0DE062320AC2A1050F4 /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 053331FE86B0A91AD2548D74 /* SettingsViews.swift */; };
 		2059576CEC0E59FBE1F93D8F /* WorkflowLibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17D60367AD84AF9506335F8 /* WorkflowLibraryViews.swift */; };
+		4674688873710C576E5C4C05 /* ChannelModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A99874EF9E0B914E66D4548 /* ChannelModels.swift */; };
+		AFE8DE40D846D273866F222B /* ChannelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E051BCC3E1E6980099195B /* ChannelStore.swift */; };
+		5CE345B724E2029D1374A99D /* ChannelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28235230D61D71FFAE963293 /* ChannelView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -81,6 +84,9 @@
 		017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowViews.swift; sourceTree = "<group>"; };
 		053331FE86B0A91AD2548D74 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
 		F17D60367AD84AF9506335F8 /* WorkflowLibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowLibraryViews.swift; sourceTree = "<group>"; };
+		0A99874EF9E0B914E66D4548 /* ChannelModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelModels.swift; sourceTree = "<group>"; };
+		C7E051BCC3E1E6980099195B /* ChannelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelStore.swift; sourceTree = "<group>"; };
+		28235230D61D71FFAE963293 /* ChannelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -99,6 +105,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				28235230D61D71FFAE963293 /* ChannelView.swift */,
 				F17D60367AD84AF9506335F8 /* WorkflowLibraryViews.swift */,
 				053331FE86B0A91AD2548D74 /* SettingsViews.swift */,
 				017E0225D671CCCEE7EFE029 /* WorkflowViews.swift */,
@@ -135,6 +142,7 @@
 		735354DC868214E0C8FE4CB3 /* Stores */ = {
 			isa = PBXGroup;
 			children = (
+				C7E051BCC3E1E6980099195B /* ChannelStore.swift */,
 				6DBA20DABAAAC37C27580B16 /* ChatStore.swift */,
 				199E6E67B277727CC1BEDB0F /* RoomStore.swift */,
 				E5C2A4C78C99F2A80678ACD6 /* AppStore.swift */,
@@ -193,6 +201,7 @@
 		EB7BD6DC945CE1718B068C8F /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				0A99874EF9E0B914E66D4548 /* ChannelModels.swift */,
 				E9CA35B814E983BF8C4A0611 /* AgentModels.swift */,
 				5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */,
 				AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */,
@@ -274,6 +283,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5CE345B724E2029D1374A99D /* ChannelView.swift in Sources */,
+				AFE8DE40D846D273866F222B /* ChannelStore.swift in Sources */,
+				4674688873710C576E5C4C05 /* ChannelModels.swift in Sources */,
 				2059576CEC0E59FBE1F93D8F /* WorkflowLibraryViews.swift in Sources */,
 				0AFBE0DE062320AC2A1050F4 /* SettingsViews.swift in Sources */,
 				C0020E8614991FB97F3B62B7 /* WorkflowViews.swift in Sources */,

@@ -1,0 +1,422 @@
+import SwiftUI
+
+/// The channel of a project (ADR 0015): the people of the team talk to the
+/// bot of the project, see what it did and what woke it, answer its
+/// questions, and apply or dismiss the changes of the settings that it
+/// proposes.
+struct ChannelView: View {
+    @Environment(AppStore.self) private var app
+    @State private var store: ChannelStore
+    let project: Project
+
+    @State private var draft = ""
+    @FocusState private var composerFocused: Bool
+
+    init(project: Project) {
+        self.project = project
+        _store = State(initialValue: ChannelStore(projectId: project.id))
+    }
+
+    private var meId: String? {
+        if case .authenticated(let user) = app.phase { return user.id }
+        return nil
+    }
+
+    private var botName: String { store.bot?.name ?? "Bot" }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if store.isLoading && store.events.isEmpty {
+                ProgressView().tint(Theme.textSecondary)
+            } else {
+                timeline
+            }
+        }
+        .safeAreaInset(edge: .bottom) { footer }
+        .navigationTitle(project.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Theme.surface, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(project.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(statusText)
+                        .font(.caption2)
+                        .foregroundStyle(statusColor)
+                }
+            }
+        }
+        .task { await store.load() }
+        .task { await store.listen() }
+        .refreshable { await store.load() }
+        .onChange(of: store.sessionExpired) { _, expired in
+            if expired { _Concurrency.Task { await app.handleUnauthorized() } }
+        }
+    }
+
+    // MARK: - Status of the bot
+
+    private var statusText: String {
+        guard let bot = store.bot else { return "" }
+        if bot.agentId == nil { return "No bot" }
+        if bot.working { return "\(bot.name) is working" }
+        if !bot.paused.isEmpty { return "\(bot.name) paused: \(bot.paused)" }
+        if bot.limited { return "\(bot.name) reached its limit of turns" }
+        if bot.ask != nil { return "\(bot.name) waits for you" }
+        return "\(bot.name) is idle"
+    }
+
+    private var statusColor: Color {
+        guard let bot = store.bot else { return Theme.textSecondary }
+        if bot.working { return Theme.accent }
+        if bot.ask != nil || bot.limited || !bot.paused.isEmpty { return Theme.warmAccent }
+        return Theme.textSecondary
+    }
+
+    // MARK: - Timeline
+
+    private var timeline: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if store.events.isEmpty {
+                        Text("Nothing happened in this channel yet. Ask the bot to plan the work, create issues, or report on the project.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    ForEach(store.events) { event in
+                        row(event).id(event.seq)
+                    }
+                }
+                .padding(16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onAppear { scrollToEnd(proxy, animated: false) }
+            .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
+        }
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let last = store.events.last?.seq else { return }
+        if animated {
+            withAnimation { proxy.scrollTo(last, anchor: .bottom) }
+        } else {
+            proxy.scrollTo(last, anchor: .bottom)
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ event: ChannelEvent) -> some View {
+        let p = event.payload
+        switch event.type {
+        case "message":
+            if p.str("by") == "bot" {
+                botMessage(event)
+            } else if p.str("userId") == meId {
+                myMessage(event)
+            } else {
+                personMessage(event)
+            }
+        case "notice":
+            ChannelLine(icon: "exclamationmark.circle", text: p.str("text"), time: event.createdAt)
+        case "schedule":
+            ChannelLine(icon: "clock", text: "Schedule: \(p.str("text"))", time: event.createdAt)
+        case "action":
+            ChannelLine(icon: "wrench.and.screwdriver", text: "\(botName) \(p.str("text"))", time: event.createdAt)
+        case "quiet":
+            ChannelLine(icon: "checkmark", text: "\(botName) had nothing to do.", time: event.createdAt)
+        case "turn_started":
+            ChannelLine(icon: "sparkles", text: "\(botName) started a turn", time: event.createdAt)
+        case "bot_status":
+            ChannelLine(
+                icon: p.str("status") == "failed" ? "exclamationmark.triangle" : "pause.circle",
+                text: p.str("text").isEmpty ? "The bot is \(p.str("status"))." : p.str("text"),
+                time: event.createdAt,
+                danger: p.str("status") == "failed"
+            )
+        case "proposal":
+            ProposalCard(event: event, botName: botName, canDecide: app.canManageTeam, store: store)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func botMessage(_ event: ChannelEvent) -> some View {
+        let p = event.payload
+        let ask: String? = switch p.str("status") {
+        case "waiting": "asks you"
+        case "escalate": "needs you"
+        default: nil
+        }
+        let options = p.strings("options")
+        let recommended = p.int("recommended")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Text(botName).foregroundStyle(Theme.textPrimary)
+                Text("Bot").foregroundStyle(Theme.textSecondary)
+                if let ask {
+                    Text(ask).foregroundStyle(Theme.warmAccent)
+                }
+            }
+            .font(.caption2.weight(.medium))
+            .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownText(content: p.str("text"))
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    HStack(spacing: 6) {
+                        Text("\(index + 1). \(option)")
+                            .foregroundStyle(Theme.textSecondary)
+                        if index == recommended {
+                            Text("recommended").foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .font(.footnote)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .panel()
+            ChannelTime(event.createdAt).padding(.leading, 4)
+        }
+        .padding(.trailing, 24)
+    }
+
+    private func myMessage(_ event: ChannelEvent) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(event.payload.str("text"))
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Theme.accent.opacity(0.25))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            ChannelTime(event.createdAt).padding(.trailing, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+    }
+
+    private func personMessage(_ event: ChannelEvent) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(event.author.isEmpty ? "A person" : event.author)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.leading, 4)
+            Text(event.payload.str("text"))
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .panel()
+            ChannelTime(event.createdAt).padding(.leading, 4)
+        }
+        .padding(.trailing, 48)
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        VStack(spacing: 10) {
+            if let message = store.errorMessage {
+                ErrorBanner(message: message) { store.errorMessage = nil }
+            }
+            if let ask = store.bot?.ask {
+                askCard(ask)
+            }
+            if let bot = store.bot, bot.agentId == nil {
+                Text("This project has no bot. Choose one in the workflow of the project.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                    )
+            } else {
+                composer
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(Theme.surface)
+        .overlay(alignment: .top) { Divider().overlay(Theme.border) }
+    }
+
+    /// The question that the bot waits on. An option answers it as a message.
+    private func askCard(_ ask: ProjectBotAsk) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(ask.status == "escalate" ? "The bot needs your decision" : "The bot asks you")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.warmAccent)
+            if ask.options.isEmpty {
+                Text("Reply in the box below.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
+                            optionButton(option, recommended: index == ask.recommended)
+                        }
+                    }
+                }
+                .disabled(store.isPosting)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .panel()
+    }
+
+    @ViewBuilder
+    private func optionButton(_ option: String, recommended: Bool) -> some View {
+        if recommended {
+            Button(option) { answer(option) }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .font(.footnote.weight(.medium))
+        } else {
+            Button(option) { answer(option) }
+                .buttonStyle(.bordered)
+                .tint(Theme.textSecondary)
+                .font(.footnote.weight(.medium))
+        }
+    }
+
+    private func answer(_ option: String) {
+        _Concurrency.Task { _ = await store.post(option) }
+    }
+
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isPosting
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Write to the bot…", text: $draft, axis: .vertical)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.textPrimary)
+                .focused($composerFocused)
+                .padding(.vertical, 6)
+            Button {
+                let text = draft
+                _Concurrency.Task {
+                    if await store.post(text) { draft = "" }
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .panel()
+    }
+}
+
+/// A change of the settings that the bot proposes. An owner or an admin
+/// applies it, and the change runs with the role of that person.
+private struct ProposalCard: View {
+    let event: ChannelEvent
+    let botName: String
+    let canDecide: Bool
+    let store: ChannelStore
+
+    var body: some View {
+        let p = event.payload
+        let status = p.str("status")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "lightbulb")
+                    .foregroundStyle(Theme.warmAccent)
+                Text("\(botName) proposes a change")
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 4)
+                ChannelTime(event.createdAt)
+            }
+            .font(.caption.weight(.medium))
+            Text(capitalized(p.str("summary")))
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+            if status == "pending" {
+                if canDecide {
+                    HStack(spacing: 10) {
+                        Button("Apply") {
+                            _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.accent)
+                        Button("Dismiss") {
+                            _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: false) }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Theme.textSecondary)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(store.isDeciding)
+                } else {
+                    Text("An owner or an admin of the team applies it.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            } else {
+                let who = event.author.isEmpty ? "a person" : event.author
+                Text(status == "applied" ? "Applied by \(who)" : "Dismissed by \(who)")
+                    .font(.footnote)
+                    .foregroundStyle(status == "applied" ? Theme.accent : Theme.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .panel()
+    }
+
+    private func capitalized(_ s: String) -> String {
+        guard let first = s.first else { return s }
+        return String(first).uppercased() + String(s.dropFirst())
+    }
+}
+
+private struct ChannelLine: View {
+    let icon: String
+    let text: String
+    let time: String
+    var danger = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption2)
+                .foregroundStyle(Theme.textSecondary)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(danger ? Color(hex: "#E5675A") : Theme.textSecondary)
+            Spacer(minLength: 4)
+            ChannelTime(time)
+        }
+    }
+}
+
+private struct ChannelTime: View {
+    let value: String
+    init(_ value: String) { self.value = value }
+    var body: some View {
+        Text(TimeFormatting.short(value))
+            .font(.caption2)
+            .foregroundStyle(Theme.textSecondary.opacity(0.8))
+    }
+}

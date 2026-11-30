@@ -242,6 +242,31 @@ struct WorkflowView: View {
             }
             .disabled(readOnly)
             .listRowBackground(Theme.panel)
+
+            Section {
+                Picker("Bot", selection: Binding(
+                    get: { project.botAgentId ?? "" },
+                    set: { id in
+                        _Concurrency.Task {
+                            await save {
+                                _ = try await api.updateProject(id: project.id, fields: ["botAgentId": AnyEncodable(id)])
+                            }
+                        }
+                    }
+                )) {
+                    Text("No bot").tag("")
+                    if let id = project.botAgentId, !agents.contains(where: { $0.id == id }) {
+                        Text("An agent that is not available").tag(id)
+                    }
+                    ForEach(bindable(project.botAgentId)) { Text($0.name).tag($0.id) }
+                }
+            } header: {
+                Text("Bot")
+            } footer: {
+                Text("The bot manages the project from its channel: it creates and moves issues and proposes changes of these settings. It does not write code.")
+            }
+            .disabled(readOnly)
+            .listRowBackground(Theme.panel)
         }
     }
 
