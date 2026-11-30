@@ -1,11 +1,13 @@
 // The build settings of the Cotask app.
 //
-// Google sign-in: put the iOS OAuth client ID and its URL scheme (the
-// reversed client ID) in Config/Google.local.xcconfig, which git ignores.
-// See Config/Google.local.xcconfig.example. Without a client ID the app
-// hides "Sign in with Google".
-GOOGLE_IOS_CLIENT_ID =
-// A placeholder, so that the URL type of the app is never empty.
-GOOGLE_IOS_URL_SCHEME = com.cotask.app.google-off
+// Google sign-in: the iOS OAuth client of the Google Cloud project
+// cotask-gumpw. A client ID is public, so it is in git. To use a different
+// client, put the values in Config/Google.local.xcconfig, which git ignores.
+// See Config/Google.local.xcconfig.example. The server must accept the same
+// client ID (COTASK_GOOGLE_CLIENT_IDS). Without a client ID the app hides
+// "Sign in with Google".
+GOOGLE_IOS_CLIENT_ID = 391507242444-d1mht2tcdu03mibo2j2itblfceclmoe1.apps.googleusercontent.com
+// The reversed client ID.
+GOOGLE_IOS_URL_SCHEME = com.googleusercontent.apps.391507242444-d1mht2tcdu03mibo2j2itblfceclmoe1
 
 #include? "Google.local.xcconfig"
