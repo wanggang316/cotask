@@ -8,14 +8,26 @@ struct CreateTaskView: View {
     @State private var title = ""
     @State private var description = ""
     @State private var status: TaskStatus = .backlog
+    /// A state of the chosen project; nil uses the status.
+    @State private var stateId: String?
     @State private var priority: Priority = .none
     @State private var projectId: String?
+    @State private var assigneeId: String?
     @State private var hasDueDate = false
     @State private var dueDate = Date()
     @State private var selectedLabelIds: Set<String> = []
     @State private var submitting = false
 
+    /// The parent of a new sub-task.
+    private let parentId: String?
+
+    init(projectId: String? = nil, parentId: String? = nil) {
+        _projectId = State(initialValue: projectId)
+        self.parentId = parentId
+    }
+
     private var data: TaskStore { store.data }
+    private var states: [ProjectState] { data.states(for: projectId) }
 
     var body: some View {
         NavigationStack {
@@ -38,13 +50,19 @@ struct CreateTaskView: View {
                                 .panel()
                         }
 
+                        section("Project") {
+                            projectPicker
+                        }
+
                         HStack(spacing: 12) {
-                            statusPicker
+                            if states.isEmpty { statusPicker } else { statePicker }
                             priorityPicker
                         }
 
-                        section("Project") {
-                            projectPicker
+                        if !data.users.isEmpty {
+                            section("Assignee") {
+                                assigneePicker
+                            }
                         }
 
                         if !data.labels.isEmpty {
@@ -81,7 +99,11 @@ struct CreateTaskView: View {
                     .padding(16)
                 }
             }
-            .navigationTitle("New issue")
+            .navigationTitle(parentId == nil ? "New issue" : "New sub-task")
+            .task(id: projectId) {
+                stateId = nil
+                await data.loadStates(projectId: projectId)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.surface, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -139,6 +161,55 @@ struct CreateTaskView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// The state of a task of a project with states.
+    private var statePicker: some View {
+        let current = states.state(stateId) ?? states.first
+        return VStack(alignment: .leading, spacing: 8) {
+            FieldLabel("State")
+            Menu {
+                ForEach(states) { s in
+                    Button { stateId = s.id } label: {
+                        SwiftUI.Label(s.name, systemImage: s.id == current?.id ? "checkmark" : s.category.symbolName)
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    StatusIcon(status: current?.category ?? .backlog, size: 14)
+                    Text(current?.name ?? "State").foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(Theme.textSecondary)
+                }
+                .padding(12)
+                .panel()
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var assigneePicker: some View {
+        Menu {
+            Button { assigneeId = nil } label: {
+                if assigneeId == nil { SwiftUI.Label("No assignee", systemImage: "checkmark") } else { Text("No assignee") }
+            }
+            Divider()
+            ForEach(data.users) { user in
+                Button { assigneeId = user.id } label: {
+                    if assigneeId == user.id { SwiftUI.Label(user.name, systemImage: "checkmark") } else { Text(user.name) }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person").foregroundStyle(Theme.textSecondary)
+                Text(data.user(for: assigneeId)?.name ?? "No assignee")
+                    .foregroundStyle(assigneeId == nil ? Theme.textSecondary : Theme.textPrimary)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(Theme.textSecondary)
+            }
+            .padding(12)
+            .panel()
+        }
     }
 
     private var priorityPicker: some View {
@@ -220,9 +291,11 @@ struct CreateTaskView: View {
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description,
             status: status.rawValue,
+            stateId: states.isEmpty ? nil : (states.state(stateId) ?? states.first)?.id,
             priority: priority.rawValue,
             projectId: projectId,
-            assigneeId: nil,
+            parentId: parentId,
+            assigneeId: assigneeId,
             estimate: nil,
             dueDate: hasDueDate ? Self.dueDateFormatter.string(from: dueDate) : nil,
             labelIds: Array(selectedLabelIds)

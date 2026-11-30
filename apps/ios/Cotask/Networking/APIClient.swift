@@ -404,20 +404,21 @@ struct TaskQuery: Equatable {
     var sortBy: SortBy = .updated
     var sortDir: SortDir = .desc
 
+    /// The orders of the server: position, created, updated, priority, title.
     enum SortBy: String, CaseIterable, Identifiable {
-        case updated = "updatedAt"
-        case created = "createdAt"
+        case updated
+        case created
         case priority
-        case status
         case title
+        case position
         var id: String { rawValue }
         var title: String {
             switch self {
             case .updated: return "Updated"
             case .created: return "Created"
             case .priority: return "Priority"
-            case .status: return "Status"
             case .title: return "Title"
+            case .position: return "Manual"
             }
         }
     }
