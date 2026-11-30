@@ -36,8 +36,6 @@ struct MeView: View {
             }
             .navigationTitle("Me")
             .navigationBarTitleDisplayMode(.large)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .sheet(isPresented: $showingTeams) {
                 TeamSwitcherSheet()
             }

@@ -22,8 +22,6 @@ struct ProjectsView: View {
             }
             .navigationTitle("Projects")
             .navigationBarTitleDisplayMode(.large)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showCreate = true } label: { Image(systemName: "plus") }
