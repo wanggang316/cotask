@@ -398,6 +398,55 @@ actor APIClient {
         return try await send(.GET, "/agents", query: query, as: [Agent].self)
     }
 
+    func agent(id: String) async throws -> Agent {
+        try await send(.GET, "/agents/\(id)", as: Agent.self)
+    }
+
+    func createAgent(_ input: AgentInput) async throws -> Agent {
+        try await send(.POST, "/agents", body: input, as: Agent.self)
+    }
+
+    func updateAgent(id: String, _ input: AgentInput) async throws -> Agent {
+        try await send(.PATCH, "/agents/\(id)", body: input, as: Agent.self)
+    }
+
+    /// Stops the agent from taking work and cancels its jobs.
+    func archiveAgent(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/archive", as: Agent.self)
+    }
+
+    func restoreAgent(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/restore", as: Agent.self)
+    }
+
+    func agentJobs(id: String, limit: Int = 30) async throws -> [AgentJob] {
+        try await send(.GET, "/agents/\(id)/jobs", query: [URLQueryItem(name: "limit", value: String(limit))], as: [AgentJob].self)
+    }
+
+    func cancelAgentJobs(id: String) async throws -> Agent {
+        try await send(.POST, "/agents/\(id)/cancel-jobs", as: Agent.self)
+    }
+
+    func agentUsage(id: String, days: Int = 30) async throws -> AgentUsage {
+        try await send(.GET, "/agents/\(id)/usage", query: [URLQueryItem(name: "days", value: String(days))], as: AgentUsage.self)
+    }
+
+    // MARK: - Machines
+
+    func runtimes() async throws -> [Runtime] {
+        try await send(.GET, "/runtimes", as: [Runtime].self)
+    }
+
+    /// The code for the connect command of one machine.
+    func connectCode() async throws -> ConnectCode {
+        try await send(.POST, "/daemon/connect-codes", as: ConnectCode.self)
+    }
+
+    /// Revokes the token of a machine; its daemon stops working.
+    func disconnectMachine(daemonId: String) async throws {
+        try await sendNoContent(.DELETE, "/machines/\(daemonId)")
+    }
+
     // MARK: - Chat
 
     func chatSessions() async throws -> [ChatSession] {
