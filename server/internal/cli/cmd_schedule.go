@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -317,8 +318,8 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 				}
 				body["initialStateId"] = sid
 			}
-			var s models.Schedule
-			if err := st.client.do(ctx, http.MethodPost, "/schedules", body, &s); err != nil {
+			s, err := st.client.writeSchedule(ctx, cmd.OutOrStdout(), http.MethodPost, "/schedules", body)
+			if err != nil || s == nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created schedule %s (%s); next run %s\n", s.Name, s.ID, formatTime(s.NextRunAt))
@@ -387,8 +388,8 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 			if len(body) == 0 {
 				return fmt.Errorf("nothing to change; see --help")
 			}
-			var s models.Schedule
-			if err := st.client.do(ctx, http.MethodPatch, "/schedules/"+id, body, &s); err != nil {
+			s, err := st.client.writeSchedule(ctx, cmd.OutOrStdout(), http.MethodPatch, "/schedules/"+id, body)
+			if err != nil || s == nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Updated schedule %s; next run %s\n", s.Name, formatTime(s.NextRunAt))
@@ -420,8 +421,8 @@ func newScheduleStatusCmd(st *appState, use, status, short string) *cobra.Comman
 			if err != nil {
 				return err
 			}
-			var s models.Schedule
-			if err := st.client.do(ctx, http.MethodPatch, "/schedules/"+id, map[string]any{"status": status}, &s); err != nil {
+			s, err := st.client.writeSchedule(ctx, cmd.OutOrStdout(), http.MethodPatch, "/schedules/"+id, map[string]any{"status": status})
+			if err != nil || s == nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Schedule %s is %s; next run %s\n", s.Name, s.Status, formatTime(s.NextRunAt))
@@ -538,4 +539,28 @@ func newSchedulePreviewCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&zone, "tz", localZone(), "IANA time zone")
 	cmd.Flags().IntVar(&count, "count", 5, "how many times")
 	return cmd
+}
+
+// writeSchedule creates or changes a schedule. For the bot of a project the
+// server records the change as a proposal instead: writeSchedule then prints
+// the proposal and returns no schedule.
+func (c *Client) writeSchedule(ctx context.Context, out io.Writer, method, path string, body any) (*models.Schedule, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, method, path, body, &raw); err != nil {
+		return nil, err
+	}
+	var proposed struct {
+		Status   string `json:"status"`
+		Proposal int64  `json:"proposal"`
+		Message  string `json:"message"`
+	}
+	if json.Unmarshal(raw, &proposed) == nil && proposed.Status == "proposed" {
+		fmt.Fprintf(out, "Proposed (proposal %d). %s\n", proposed.Proposal, proposed.Message)
+		return nil, nil
+	}
+	var s models.Schedule
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, fmt.Errorf("decode the schedule: %w", err)
+	}
+	return &s, nil
 }

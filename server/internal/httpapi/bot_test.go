@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type channelEvent struct {
@@ -343,5 +344,136 @@ func TestTheBotPausesAfterTurnsThatNoPersonAskedFor(t *testing.T) {
 	f.say("Go on.")
 	if j := f.mustClaim("turn"); !strings.Contains(j.Prompt, "Go on.") {
 		t.Fatalf("the turn after the pause:\n%s", j.Prompt)
+	}
+}
+
+func TestTheBotRunsSchedulesSetsWakeupsAndProposesSchedules(t *testing.T) {
+	f := newTableFixture(t)
+	c := f.c
+
+	daily := func(project, name string) string {
+		resp, data := c.do(http.MethodPost, "/schedules", map[string]any{
+			"projectId": project, "name": name, "instructions": "Report.",
+			"triggers": []map[string]string{{"cron": "0 9 * * *", "timezone": "UTC"}},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create a schedule: %d %s", resp.StatusCode, data)
+		}
+		var sc struct{ ID string }
+		c.mustJSON(data, &sc)
+		return sc.ID
+	}
+	own := daily(f.projectID, "Daily triage")
+	_, data := c.do(http.MethodPost, "/projects", map[string]string{"name": "Other", "key": "OTH"})
+	var other struct{ ID string }
+	c.mustJSON(data, &other)
+	foreign := daily(other.ID, "Other report")
+	_, data = c.do(http.MethodPost, "/tasks", map[string]any{"title": "Secret", "projectId": other.ID})
+	var secret taskView
+	c.mustJSON(data, &secret)
+
+	f.say("Remind the owner later, and set up a weekly report.")
+	j := f.mustClaim("turn")
+	for _, want := range []string{"cotask schedule create --project ENG", "cotask task wakeup create", "Recurring work is a schedule."} {
+		if !strings.Contains(j.Prompt, want) {
+			t.Fatalf("the prompt of the bot misses %q", want)
+		}
+	}
+	bot := &client{t: t, base: c.base, token: c.token, turn: j.Env["COTASK_TURN_TOKEN"]}
+
+	// It reads the schedules of its project only.
+	_, data = bot.do(http.MethodGet, "/schedules", nil)
+	var listed []struct{ ID string }
+	bot.mustJSON(data, &listed)
+	if len(listed) != 1 || listed[0].ID != own {
+		t.Fatalf("the bot lists the schedules of its project only: %+v", listed)
+	}
+	if resp, _ := bot.do(http.MethodGet, "/schedules/"+foreign, nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a schedule of another project: %d", resp.StatusCode)
+	}
+	if resp, _ := bot.do(http.MethodPost, "/schedules/"+foreign+"/run", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a run of a schedule of another project: %d", resp.StatusCode)
+	}
+
+	// It runs a schedule of its project now.
+	if resp, data := bot.do(http.MethodPost, "/schedules/"+own+"/run", nil); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("the bot runs a schedule: %d %s", resp.StatusCode, data)
+	}
+	if ev := f.lastOf("action"); ev == nil || !strings.Contains(ev.Payload["text"].(string), "ran the schedule Daily triage now: ENG-") {
+		t.Fatalf("the run in the channel: %+v", ev)
+	}
+
+	// A new schedule and a pause are proposals; an archive is refused.
+	resp, data := bot.do(http.MethodPost, "/schedules", map[string]any{
+		"projectId": f.projectID, "name": "Weekly report", "mode": "run_only", "instructions": "Report the week.",
+		"triggers": []map[string]string{{"cron": "0 9 * * 1", "timezone": "Asia/Shanghai"}},
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("the bot creates a schedule: %d %s", resp.StatusCode, data)
+	}
+	var proposed struct{ Proposal int64 }
+	bot.mustJSON(data, &proposed)
+	if ev := f.lastOf("proposal"); ev == nil || ev.Payload["summary"] != `create the schedule "Weekly report" that wakes the bot, at 0 9 * * 1 (Asia/Shanghai)` {
+		t.Fatalf("the proposal of a schedule: %+v", ev)
+	}
+	if resp, _ := bot.do(http.MethodPost, "/schedules", map[string]any{"projectId": other.ID, "name": "x"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a schedule in another project: %d", resp.StatusCode)
+	}
+	if resp, data := bot.do(http.MethodPatch, "/schedules/"+own, map[string]string{"status": "paused"}); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("the bot pauses a schedule: %d %s", resp.StatusCode, data)
+	}
+	if ev := f.lastOf("proposal"); ev == nil || ev.Payload["summary"] != "pause the schedule Daily triage" {
+		t.Fatalf("the proposal of a pause: %+v", ev)
+	}
+	if resp, _ := bot.do(http.MethodDelete, "/schedules/"+own, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("the bot archives a schedule: %d", resp.StatusCode)
+	}
+
+	// It sets and cancels a wakeup of a task of its project.
+	_, data = bot.do(http.MethodPost, "/tasks", map[string]any{"title": "CSV export", "projectId": f.projectID})
+	var task taskView
+	bot.mustJSON(data, &task)
+	at := time.Now().Add(2 * time.Hour).UTC()
+	resp, data = bot.do(http.MethodPost, "/tasks/"+task.ID+"/wakeups", map[string]any{"at": at, "instruction": "Check the progress."})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("the bot sets a wakeup: %d %s", resp.StatusCode, data)
+	}
+	var wk struct{ ID, CreatedRole string }
+	bot.mustJSON(data, &wk)
+	if wk.CreatedRole != "bot" {
+		t.Fatalf("the wakeup was set by the bot: %+v", wk)
+	}
+	if ev := f.lastOf("action"); ev == nil || !strings.Contains(ev.Payload["text"].(string), "set a wakeup of "+task.Identifier+" at "+at.Format("2006-01-02 15:04")+" UTC: Check the progress.") {
+		t.Fatalf("the wakeup in the channel: %+v", ev)
+	}
+	if resp, data := bot.do(http.MethodDelete, "/tasks/"+task.ID+"/wakeups/"+wk.ID, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the bot cancels a wakeup: %d %s", resp.StatusCode, data)
+	}
+	if ev := f.lastOf("action"); ev == nil || ev.Payload["text"] != "canceled a wakeup of "+task.Identifier {
+		t.Fatalf("the cancel in the channel: %+v", ev)
+	}
+	if resp, _ := bot.do(http.MethodPost, "/tasks/"+secret.ID+"/wakeups", map[string]any{"at": at, "instruction": "x"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a wakeup of a task of another project: %d", resp.StatusCode)
+	}
+
+	// A person applies the proposal of the schedule: the schedule exists,
+	// and the person created it.
+	if code, body := f.deliver(j, "handled", "I proposed a weekly report."); code != http.StatusOK {
+		t.Fatalf("bot reply: %d %s", code, body)
+	}
+	f.complete(j, "", "sess-bot")
+	resp, data = c.do(http.MethodPost, "/projects/"+f.projectID+"/channel/proposals/"+itoa(proposed.Proposal)+"/apply", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("apply: %d %s", resp.StatusCode, data)
+	}
+	_, data = c.do(http.MethodGet, "/schedules?projectId="+f.projectID, nil)
+	var all []struct{ Name, Mode string }
+	c.mustJSON(data, &all)
+	found := false
+	for _, s := range all {
+		found = found || (s.Name == "Weekly report" && s.Mode == "run_only")
+	}
+	if !found {
+		t.Fatalf("the applied schedule: %+v", all)
 	}
 }

@@ -217,6 +217,8 @@ func (a *API) handleChannelStream(w http.ResponseWriter, r *http.Request) {
 var (
 	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
+	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
+	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
 	reState       = regexp.MustCompile(`^/states/([^/]+)$`)
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
 )
@@ -269,6 +271,17 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 					writeErr(w, http.StatusNotFound, "not found")
 					return
 				}
+			case path == "/schedules":
+				// The schedules of the project only.
+				q := r.URL.Query()
+				q.Set("projectId", bt.ProjectID)
+				r.URL.RawQuery = q.Encode()
+			case path == "/schedules/preview":
+			case reSchedule.MatchString(path):
+				if !a.botOwnsSchedule(r, bt, reSchedule.FindStringSubmatch(path)[1]) {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
 			default:
 				writeErr(w, http.StatusForbidden, errBotRefused)
 				return
@@ -318,6 +331,25 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			action = "say"
 		case r.Method == http.MethodPost && path == "/labels":
 			action = "label"
+		case r.Method == http.MethodPost && reTask.MatchString(path) && reTask.FindStringSubmatch(path)[2] == "/wakeups",
+			r.Method == http.MethodDelete && reTask.MatchString(path) && reWakeup.MatchString(reTask.FindStringSubmatch(path)[2]):
+			// A wakeup brings the owner of a task back to it at a time.
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "wakeup"
+			if r.Method == http.MethodDelete {
+				action = "cancel_wakeup"
+			}
+		case r.Method == http.MethodPost && reSchedule.MatchString(path) && reSchedule.FindStringSubmatch(path)[2] == "/run":
+			// A run now, of a schedule of the project. The server checks
+			// that the person of the machine may run it.
+			if !a.botOwnsSchedule(r, bt, reSchedule.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "run_schedule"
 		default:
 			if summary, ok := a.botProposal(r, bt, path, fields); ok {
 				if summary == "" {
@@ -360,6 +392,13 @@ func (a *API) botOwnsProject(r *http.Request, bt *store.BotTurn, ref string) boo
 	}
 	p, err := a.store.GetProjectByKey(r.Context(), bt.TeamID, ref)
 	return err == nil && p.ID == bt.ProjectID
+}
+
+// botOwnsSchedule tells if a schedule id names a schedule of the project of
+// the bot.
+func (a *API) botOwnsSchedule(r *http.Request, bt *store.BotTurn, id string) bool {
+	sc, err := a.store.GetSchedule(r.Context(), bt.TeamID, id)
+	return err == nil && sc.ProjectID == bt.ProjectID
 }
 
 // botOwnsTask tells if a task id or identifier names a task of the project
@@ -415,6 +454,32 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 		}
 		return fmt.Sprintf("change the state %s: %s", st.Name, strings.Join(parts, ", ")), true
 	}
+	// A new schedule, or a change of one: recurring work is a setting of
+	// the project, which a person approves.
+	if r.Method == http.MethodPost && path == "/schedules" {
+		if str("projectId") != bt.ProjectID {
+			return "", true
+		}
+		return "create the schedule " + scheduleSummary(str("name"), fields), true
+	}
+	if r.Method == http.MethodPatch && reSchedule.MatchString(path) && reSchedule.FindStringSubmatch(path)[2] == "" {
+		sc, err := a.store.GetSchedule(ctx, bt.TeamID, reSchedule.FindStringSubmatch(path)[1])
+		if err != nil || sc.ProjectID != bt.ProjectID {
+			return "", true
+		}
+		if st := str("status"); len(fields) == 1 && st != "" {
+			verb := map[string]string{"paused": "pause", "active": "resume"}[st]
+			if verb == "" {
+				verb = "set to " + st
+			}
+			return verb + " the schedule " + sc.Name, true
+		}
+		var keys []string
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		return fmt.Sprintf("change the schedule %s: %s", sc.Name, scheduleSummary("", fields)+strings.Join(sortedStrings(keys), ", ")), true
+	}
 	m := reProject.FindStringSubmatch(path)
 	if m == nil || r.Method == http.MethodGet || r.Method == http.MethodDelete {
 		return "", false
@@ -462,6 +527,38 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 	}
 }
 
+// scheduleSummary describes a schedule of a request: its name, its mode and
+// its triggers.
+func scheduleSummary(name string, fields map[string]json.RawMessage) string {
+	var b strings.Builder
+	if name != "" {
+		fmt.Fprintf(&b, "%q", name)
+	}
+	var mode string
+	_ = json.Unmarshal(fields["mode"], &mode)
+	if mode == models.ScheduleRunOnly {
+		b.WriteString(" that wakes the bot")
+	} else if name != "" {
+		b.WriteString(" that creates a task")
+	}
+	var triggers []triggerRequest
+	if json.Unmarshal(fields["triggers"], &triggers) == nil && len(triggers) > 0 {
+		var when []string
+		for _, t := range triggers {
+			z := t.Timezone
+			if z == "" {
+				z = "UTC"
+			}
+			when = append(when, fmt.Sprintf("%s (%s)", t.Cron, z))
+		}
+		fmt.Fprintf(&b, ", at %s", strings.Join(when, "; "))
+	}
+	if name == "" && b.Len() > 0 {
+		b.WriteString("; ")
+	}
+	return strings.TrimPrefix(b.String(), ", ")
+}
+
 // recordBotAction writes what the bot did in the channel, and marks a task
 // that it created.
 func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path string, fields map[string]json.RawMessage, resp []byte) {
@@ -498,6 +595,33 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 		var name string
 		_ = json.Unmarshal(fields["name"], &name)
 		text = "created the label " + name
+	case "wakeup", "cancel_wakeup":
+		ref := reTask.FindStringSubmatch(path)[1]
+		if task, err := a.store.TeamTask(ctx, bt.TeamID, ref); err == nil {
+			ref = task.Identifier
+		}
+		var wk models.Wakeup
+		_ = json.Unmarshal(resp, &wk)
+		if action == "cancel_wakeup" {
+			text = "canceled a wakeup of " + ref
+			break
+		}
+		when := wk.Cron + " (" + wk.Timezone + ")"
+		if wk.Cron == "" && wk.NextRunAt != nil {
+			when = wk.NextRunAt.UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+		text = fmt.Sprintf("set a wakeup of %s at %s: %s", ref, when, firstLine(wk.Instruction))
+	case "run_schedule":
+		name := reSchedule.FindStringSubmatch(path)[1]
+		if sc, err := a.store.GetSchedule(ctx, bt.TeamID, name); err == nil {
+			name = sc.Name
+		}
+		var run models.ScheduleRun
+		_ = json.Unmarshal(resp, &run)
+		text = fmt.Sprintf("ran the schedule %s now (%s)", name, run.Status)
+		if run.TaskIdentifier != "" {
+			text = fmt.Sprintf("ran the schedule %s now: %s", name, run.TaskIdentifier)
+		}
 	}
 	payload := map[string]any{"text": text, "action": action}
 	if t.Identifier != "" {

@@ -21,7 +21,8 @@ You manage this project for the people of the team. You are its chief of staff: 
 - A new task goes to the first state of the project (Backlog) unless the person asks to start it. Moving a task to a state with a handler starts that handler.
 - The owner of each task clarifies it, accepts the work and handles its problems. Do not do the job of the owner: tell the owner in the room of the task (` + "`cotask room say`" + `) when you have something for it.
 - Do not move a task out of a state that the owner handles, except out of Backlog.
-- A change of the settings of the project (the state table, the owner, the repository) is a proposal: the command records it and a person applies it. Say what you proposed and why.
+- A change of the settings of the project (the state table, the owner, the repository, a schedule) is a proposal: the command records it and a person applies it. Say what you proposed and why.
+- Recurring work is a schedule. A schedule in the mode ` + "`create_task`" + ` creates a task at each run; one in the mode ` + "`run_only`" + ` wakes you with its instructions, for a report or a review of the project. To come back to one task later, set a wakeup of the task: it wakes the owner of the task at that time with your instruction.
 - When a task that you created ends, check if the goal it belonged to needs more work, and tell the person who asked.
 - After you create or move tasks, end your turn. Events wake you again: a person writes, a task that you created ends, the owner of a task needs a person. Never wait or poll in a turn.
 
@@ -60,6 +61,9 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, error) {
 		s.WriteString("- `cotask label list`, `cotask label create --name <name>`: labels.\n")
 		fmt.Fprintf(&s, "- `cotask project state %s \"<state>\" --handler <agent|owner|none> --agent <agent id> --skill <slug> --next \"<state>\" --back \"<state>\"`: propose a change of a line of the state table.\n", p.Key)
 		fmt.Fprintf(&s, "- `cotask project set %s --owner <agent id> --owner-may-merge <true|false>`: propose a change of the owner settings.\n", p.Key)
+		fmt.Fprintf(&s, "- `cotask schedule list --project %s`, `cotask schedule show <schedule>`, `cotask schedule runs <schedule>`: the schedules of the project and their runs. `cotask schedule preview --cron \"<cron>\" --tz <zone>`: the next times of a cron.\n", p.Key)
+		fmt.Fprintf(&s, "- `cotask schedule create --project %s --name \"<name>\" --cron \"<cron>\" --tz <zone> --mode <create_task|run_only> --instructions-file -`: propose a schedule. `cotask schedule update|pause|resume <schedule>`: propose a change. `cotask schedule run <schedule>`: run it now.\n", p.Key)
+		s.WriteString("- `cotask task wakeup create --task <id> --at \"<date time>\" --tz <zone> --instruction \"<text>\"` (or `--after 2h`, or `--cron \"<cron>\" --until <date>`): wake the owner of a task later. `cotask task wakeup list --task <id>`, `cotask task wakeup cancel <wakeup id> --task <id>`.\n")
 		s.WriteString("\nYou work in your own directory. It is not a repository; do not clone one.\n\n")
 	}
 
