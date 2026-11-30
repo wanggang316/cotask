@@ -9,6 +9,8 @@ struct ProjectsView: View {
     @State private var showCreate = false
     /// The project whose workflow is open.
     @State private var workflowProject: Project?
+    /// The project whose channel is open.
+    @State private var channelProject: Project?
 
     private var data: TaskStore { store.data }
 
@@ -32,6 +34,9 @@ struct ProjectsView: View {
             }
             .navigationDestination(item: $workflowProject) { project in
                 WorkflowView(projectId: project.id)
+            }
+            .navigationDestination(item: $channelProject) { project in
+                ChannelView(project: project)
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }
@@ -111,6 +116,11 @@ struct ProjectsView: View {
         .listRowBackground(Theme.panel)
         .contextMenu {
             Button {
+                channelProject = project
+            } label: {
+                SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
+            }
+            Button {
                 workflowProject = project
             } label: {
                 SwiftUI.Label("Workflow", systemImage: "point.3.connected.trianglepath.dotted")
@@ -123,6 +133,12 @@ struct ProjectsView: View {
                 SwiftUI.Label("Workflow", systemImage: "point.3.connected.trianglepath.dotted")
             }
             .tint(Theme.accent)
+            Button {
+                channelProject = project
+            } label: {
+                SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
+            }
+            .tint(Theme.warmAccent)
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {

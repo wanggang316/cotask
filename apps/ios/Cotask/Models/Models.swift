@@ -123,6 +123,8 @@ struct Project: Codable, Identifiable, Hashable {
     let ownerAgentId: String?
     /// Whether the owner can move a task out of a state that it handles.
     let ownerMayMerge: Bool?
+    /// The agent that manages the project from its channel (ADR 0015).
+    let botAgentId: String?
     let position: Double
     let createdAt: String
     let updatedAt: String
