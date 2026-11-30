@@ -271,6 +271,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if by.By == engine.BotRole {
+		if msg := a.botMoveRefused(r, before, fields); msg != "" {
+			writeErr(w, http.StatusForbidden, msg)
+			return
+		}
+	}
 	t, err := a.store.UpdateTask(r.Context(), id, fields, labelIDs)
 	if err != nil {
 		writeTaskErr(w, err)

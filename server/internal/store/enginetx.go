@@ -281,10 +281,10 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, engine.ErrNotFound
 	}
 	var ref engine.JobRef
-	var taskID, runID, stepID, role sql.NullString
+	var taskID, projectID, runID, stepID, role sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT id, room_task_id, run_id, step_id, role FROM agent_tasks WHERE token = ?`, token).
-		Scan(&ref.JobID, &taskID, &runID, &stepID, &role)
+		`SELECT id, room_task_id, project_id, run_id, step_id, role FROM agent_tasks WHERE token = ?`, token).
+		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -292,6 +292,7 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, err
 	}
 	ref.TaskID, ref.RunID, ref.StepID, ref.Role = taskID.String, runID.String, stepID.String, role.String
+	ref.ProjectID = projectID.String
 	return &ref, nil
 }
 
