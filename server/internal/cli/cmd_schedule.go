@@ -23,7 +23,8 @@ func newScheduleCmd(st *appState) *cobra.Command {
 		Short:   "Manage the schedules of the projects: work that starts at set times",
 		Long: `A schedule of a project starts work at the times of its cron triggers.
 Each run creates a task in the project; the state table of the project decides
-who works on it.`,
+who works on it. A run_only schedule creates no task: each run wakes the bot of
+the project with the instructions.`,
 	}
 	cmd.AddCommand(
 		newScheduleListCmd(st),
@@ -282,7 +283,7 @@ func printRuns(cmd *cobra.Command, st *appState, id string, limit int) error {
 }
 
 func newScheduleCreateCmd(st *appState) *cobra.Command {
-	var project, name, instructions, file, zone, state, title string
+	var project, name, instructions, file, zone, state, title, mode string
 	var crons []string
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -307,7 +308,7 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 			}
 			body := map[string]any{
 				"projectId": projectID, "name": name, "instructions": text, "titleTemplate": title,
-				"triggers": triggerBodies(crons, zone),
+				"mode": mode, "triggers": triggerBodies(crons, zone),
 			}
 			if state != "" {
 				sid, err := resolveStateID(ctx, st.client, projectID, state)
@@ -333,6 +334,7 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 	f.StringVar(&file, "instructions-file", "", `read the instructions from a file ("-" for the standard input)`)
 	f.StringVar(&state, "state", "", "state of the created tasks, by name (default: the first todo state)")
 	f.StringVar(&title, "title", "", "title of the created tasks; can use {{name}}, {{date}}, {{time}} (default: {{name}} · {{date}})")
+	f.StringVar(&mode, "mode", models.ScheduleCreateTask, "create_task: each run creates a task; run_only: each run wakes the bot of the project with the instructions, without a task")
 	return cmd
 }
 

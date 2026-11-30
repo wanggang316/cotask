@@ -81,12 +81,17 @@ func (a *API) checkScheduleAgent(r *http.Request, agentID *string) error {
 	return nil
 }
 
-func checkMode(mode string) error {
+// checkMode checks the mode of a schedule and its agent. A run_only
+// schedule wakes the bot of the project: it takes no other agent yet.
+func checkMode(mode string, agentID *string) error {
 	switch mode {
 	case "", models.ScheduleCreateTask:
 		return nil
 	case models.ScheduleRunOnly:
-		return errors.New("the run_only mode is not available yet")
+		if agentID != nil {
+			return errors.New("a run_only schedule wakes the bot of the project; leave the agent empty")
+		}
+		return nil
 	}
 	return fmt.Errorf("invalid mode %q", mode)
 }
@@ -121,11 +126,11 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "projectId is required")
 		return
 	}
-	if err := checkMode(req.Mode); err != nil {
+	agentID, stateID := emptyToNil(req.AgentID), emptyToNil(req.InitialStateID)
+	if err := checkMode(req.Mode, agentID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	agentID, stateID := emptyToNil(req.AgentID), emptyToNil(req.InitialStateID)
 	if err := a.checkScheduleAgent(r, agentID); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -274,6 +279,12 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if sc.Status == models.ScheduleArchived {
 		writeErr(w, http.StatusConflict, "the schedule is archived")
 		return
+	}
+	if p.AgentID != nil {
+		if err := checkMode(sc.Mode, *p.AgentID); err != nil {
+			bad(err.Error())
+			return
+		}
 	}
 	now := time.Now()
 	active := status == models.ScheduleActive

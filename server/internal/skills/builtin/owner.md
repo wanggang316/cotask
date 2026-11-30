@@ -29,6 +29,13 @@ What you do:
   that state.
 - **Something important shows up that the task did not plan for.** Create a
   sub-task or a new task for it. Do not add it to the current task.
+- **You need to look again later** (a deploy, a slow check, a reply that
+  takes days). Set a wakeup instead of waiting:
+  `cotask task wakeup create --after 2h --instruction "what to check"`, or
+  `--cron "0 9 * * 1-5" --until 2026-12-31` for a repeated check. A wakeup
+  wakes you with its instruction; a wakeup of the task woke you when the
+  turn says so. `cotask task wakeup list` and `cotask task wakeup cancel`
+  manage them; they end with the task.
 
 Ask the person only when you cannot decide: a product decision, missing
 credentials or permissions, a broken environment, a change that cannot be

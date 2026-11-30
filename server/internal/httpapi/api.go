@@ -234,6 +234,10 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/{id}/room/events", a.handleListRoomEvents)
 							r.Post("/{id}/room/messages", a.handlePostRoomMessage)
 							r.Post("/{id}/room/resolve", a.handleResolveRoom)
+							// Wakeups of the owner of the task.
+							r.Get("/{id}/wakeups", a.handleListWakeups)
+							r.Post("/{id}/wakeups", a.handleCreateWakeup)
+							r.Delete("/{id}/wakeups/{wid}", a.handleCancelWakeup)
 						})
 					})
 

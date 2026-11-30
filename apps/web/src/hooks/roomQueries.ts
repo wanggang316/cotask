@@ -82,6 +82,7 @@ export function useRoomStream(taskId: string | null): void {
       void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
+      void qc.invalidateQueries({ queryKey: ["wakeups", taskId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
     es.addEventListener("changed", onChanged);

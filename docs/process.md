@@ -170,6 +170,17 @@ cotask schedule runs "Weekly report"
 cotask schedule pause|resume|archive "Weekly report"
 ```
 
+A schedule with `--mode run_only` creates no task: each run wakes the bot of the project in its channel with the instructions, for work such as a daily triage.
+
+A **wakeup** brings the owner of a task back to it later, with an instruction: once, or on a cron until an end date. It writes a `wakeup` event in the room, and ends with the task. The room of a task lists its wakeups; the owner sets its own from a turn.
+
+```
+cotask task wakeup create --after 2h --instruction "Check whether the deploy went out."
+cotask task wakeup create --task ENG-12 --cron "0 9 * * 1-5" --until 2026-12-31 --instruction "Report the progress."
+cotask task wakeup list --task ENG-12
+cotask task wakeup cancel <wakeup-id> --task ENG-12
+```
+
 ## The workflow library
 
 The engine runs each line of the state table as a small step tree. The step tree format, with loops, conditions, shell steps and expressions, is still there for a project that needs more than the table: see [`workflows.md`](workflows.md). A project uses the library only while no state of it has a handler.

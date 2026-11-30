@@ -189,6 +189,12 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 			case "closed":
 				out = append(out, wake{text: fmt.Sprintf("The pull request %s was closed without a merge.", str(ev, "url"))})
 			}
+		case EventWakeup:
+			text := "A wakeup of the task fired."
+			if in := firstLine(str(ev, "instruction")); in != "" {
+				text = "A wakeup of the task fired: " + in
+			}
+			out = append(out, wake{text: text})
 		case EventRunFinished:
 			if str(ev, "status") == string(RunFailed) && o.run == nil {
 				out = append(out, wake{
@@ -469,6 +475,18 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventPullRequest:
 			fmt.Fprintf(&b, "- Pull request %s: %s.\n", str(ev, "url"), strings.ReplaceAll(str(ev, "action"), "_", " "))
+		case EventWakeup:
+			by := str(ev, "by")
+			if ev.Author != "" {
+				by = ev.Author
+			} else if by == OwnerRole {
+				by = "you"
+			}
+			if in := str(ev, "instruction"); strings.TrimSpace(in) != "" {
+				fmt.Fprintf(&b, "- A wakeup of the task fired (`%s`, set by %s) with these instructions:\n\n%s\n\n", str(ev, "wakeupId"), dash(by), indent(clip(in)))
+			} else {
+				fmt.Fprintf(&b, "- A wakeup of the task fired (`%s`, set by %s).\n", str(ev, "wakeupId"), dash(by))
+			}
 		case EventAttachment:
 			fmt.Fprintf(&b, "- A file was added to the task: %s (`%s`).\n", str(ev, "name"), str(ev, "id"))
 		case EventSubtask:

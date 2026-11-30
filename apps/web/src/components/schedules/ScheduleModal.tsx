@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Archive, Pause, Play, Plus, Trash2, Zap } from "lucide-react";
-import { DEFAULT_SCHEDULE_TITLE, type Schedule, type ScheduleRun } from "@cotask/core";
+import { DEFAULT_SCHEDULE_TITLE, type Schedule, type ScheduleMode, type ScheduleRun } from "@cotask/core";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
@@ -38,6 +38,7 @@ const selectCls =
 interface Form {
   name: string;
   projectId: string;
+  mode: ScheduleMode;
   instructions: string;
   initialStateId: string;
   titleTemplate: string;
@@ -48,6 +49,7 @@ function formOf(s: Schedule | null, projectId: string): Form {
   return {
     name: s?.name ?? "",
     projectId: s?.projectId ?? projectId,
+    mode: s?.mode ?? "create_task",
     instructions: s?.instructions ?? "",
     initialStateId: s?.initialStateId ?? "",
     titleTemplate: s?.titleTemplate ?? "",
@@ -283,7 +285,7 @@ export function ScheduleModal({
       triggers,
     };
     if (schedule) updateSchedule.mutate({ id: schedule.id, input }, { onSuccess: onClose });
-    else createSchedule.mutate({ ...input, projectId: form.projectId }, { onSuccess: onClose });
+    else createSchedule.mutate({ ...input, projectId: form.projectId, mode: form.mode }, { onSuccess: onClose });
   }
 
   function runNow() {
@@ -295,7 +297,9 @@ export function ScheduleModal({
         setNotice(
           run.taskIdentifier
             ? `Created ${run.taskIdentifier}.`
-            : `The run was ${run.status}${run.reason ? `: ${run.reason}` : "."}`,
+            : schedule.mode === "run_only" && run.status === "completed"
+              ? "The bot of the project is woken."
+              : `The run was ${run.status}${run.reason ? `: ${run.reason}` : "."}`,
         );
       },
     });
@@ -396,6 +400,25 @@ export function ScheduleModal({
         </div>
 
         <div>
+          <FieldLabel>Each run</FieldLabel>
+          <select
+            aria-label="Each run"
+            value={form.mode}
+            disabled={!!schedule}
+            onChange={(e) => patch("mode", e.target.value as ScheduleMode)}
+            className={selectCls}
+          >
+            <option value="create_task">Creates a task in the project</option>
+            <option value="run_only">Wakes the bot of the project, without a task</option>
+          </select>
+          {form.mode === "run_only" && (
+            <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+              The bot gets the instructions in the channel of the project. A project without a bot fails the run.
+            </p>
+          )}
+        </div>
+
+        <div>
           <FieldLabel>When</FieldLabel>
           <div className="space-y-2">
             {form.triggers.map((t, i) => (
@@ -434,12 +457,17 @@ export function ScheduleModal({
             value={form.instructions}
             onChange={(e) => patch("instructions", e.target.value)}
             rows={7}
-            placeholder="What the agents do at each run. It becomes the description of the task."
+            placeholder={
+              form.mode === "run_only"
+                ? "What the bot does at each run, e.g. triage the new tasks."
+                : "What the agents do at each run. It becomes the description of the task."
+            }
             className="text-[12.5px] leading-relaxed"
           />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        {form.mode === "create_task" && (
+          <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <FieldLabel>State of the task</FieldLabel>
             <select
@@ -469,7 +497,8 @@ export function ScheduleModal({
               Can use {"{{name}}"}, {"{{date}}"} and {"{{time}}"}.
             </p>
           </div>
-        </div>
+          </div>
+        )}
       </fieldset>
 
       {schedule && (

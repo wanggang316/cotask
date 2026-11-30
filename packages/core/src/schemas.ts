@@ -1144,7 +1144,10 @@ export const scheduleRunSchema = z.object({
 });
 export type ScheduleRun = z.infer<typeof scheduleRunSchema>;
 
-/** Work of a project that starts at the times of its triggers: each run creates a task. */
+/**
+ * Work of a project that starts at the times of its triggers. A create_task
+ * run creates a task; a run_only run wakes the bot of the project.
+ */
 export const scheduleSchema = z.object({
   id: z.string(),
   teamId: z.string(),
@@ -1177,3 +1180,30 @@ export type Schedule = z.infer<typeof scheduleSchema>;
 
 /** The default title of a task of a schedule. */
 export const DEFAULT_SCHEDULE_TITLE = "{{name}} · {{date}}";
+
+export const WAKEUP_STATUSES = ["active", "done", "canceled"] as const;
+export type WakeupStatus = (typeof WAKEUP_STATUSES)[number];
+
+/**
+ * A time on a task, once or on a cron until an end date, at which the owner
+ * of the task gets a turn with the instruction.
+ */
+export const wakeupSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  instruction: z.string(),
+  /** Empty for a wakeup that fires once. */
+  cron: z.string(),
+  timezone: z.string(),
+  until: z.string().nullable(),
+  status: z.enum(WAKEUP_STATUSES),
+  nextRunAt: z.string().nullable(),
+  lastFiredAt: z.string().nullable(),
+  fireCount: z.number().int(),
+  /** Who set it: user, owner, agent or bot. */
+  createdRole: z.string(),
+  createdBy: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Wakeup = z.infer<typeof wakeupSchema>;

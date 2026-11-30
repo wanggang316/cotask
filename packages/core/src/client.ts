@@ -73,7 +73,10 @@ import {
   scheduleSchema,
   scheduleRunSchema,
   type Schedule,
+  type ScheduleMode,
   type ScheduleRun,
+  wakeupSchema,
+  type Wakeup,
   type GitHubConnection,
   type Task,
   type Team,
@@ -248,7 +251,18 @@ export interface ScheduleInput {
 export interface CreateScheduleInput extends ScheduleInput {
   projectId: string;
   name: string;
+  /** create_task (default) or run_only, which wakes the bot of the project. */
+  mode?: ScheduleMode;
   triggers: ScheduleTriggerInput[];
+}
+
+/** A new wakeup: at for once, or cron with until (and a time zone). */
+export interface WakeupInput {
+  instruction?: string;
+  at?: string;
+  cron?: string;
+  timezone?: string;
+  until?: string;
 }
 
 export interface SkillInput {
@@ -593,6 +607,25 @@ export class ApiClient {
         `/schedules/preview?${new URLSearchParams({ cron, timezone, count: String(count) })}`,
         z.object({ times: z.array(z.string()) }),
       ).then((r) => r.times),
+  };
+
+  // ---- wakeups of tasks ----
+  readonly wakeups = {
+    /** The active wakeups of a task; with all, also those that fired or were canceled. */
+    list: (taskId: string, all = false): Promise<Wakeup[]> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/wakeups${all ? "?all=true" : ""}`,
+        z.array(wakeupSchema),
+      ),
+    create: (taskId: string, input: WakeupInput): Promise<Wakeup> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/wakeups`, wakeupSchema, input),
+    cancel: (taskId: string, id: string): Promise<Wakeup> =>
+      this.request(
+        "DELETE",
+        `/tasks/${encodeURIComponent(taskId)}/wakeups/${encodeURIComponent(id)}`,
+        wakeupSchema,
+      ),
   };
 
   // ---- skills ----

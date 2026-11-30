@@ -427,6 +427,7 @@ const (
 	EventSubtask      = "subtask"    // a sub-task reached a terminal state
 	EventAttachment   = "attachment" // a file was added to the task
 	EventPullRequest  = "pull_request"
+	EventWakeup       = "wakeup" // a wakeup of the task fired
 )
 
 // Message is a text that a person wrote in the room.

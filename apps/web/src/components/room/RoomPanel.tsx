@@ -25,6 +25,7 @@ import { cn } from "@/lib/cn";
 import { RoomDecision } from "./RoomDecision";
 import { RoomFiles } from "./RoomFiles";
 import { RoomPullRequests } from "./RoomPullRequests";
+import { RoomWakeups } from "./RoomWakeups";
 import { RoomTimeline } from "./RoomTimeline";
 import { TurnDetail } from "./TurnDetail";
 import { OWNER_ROLE, roleColor } from "./roles";
@@ -177,6 +178,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
           {t && <SubTasks taskId={t.id} />}
           <RoomFiles taskId={taskId} files={files.data ?? []} />
           {t?.projectId && <RoomPullRequests taskId={taskId} pullRequests={t.pullRequests} />}
+          {t?.projectId && t.status !== "done" && t.status !== "canceled" && <RoomWakeups taskId={taskId} />}
           {r?.run?.waiting && (
             <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
               {r.run.waiting}
