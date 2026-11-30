@@ -24,6 +24,8 @@ The token in the command is a **connect code**. The server makes it when a perso
 - It belongs to one machine (the id of its daemon). A new connection of the same machine revokes the token before it.
 - The person revokes it with "Disconnect" in the list of runtimes. The runtimes of the machine go offline, and the daemon gets 401.
 - It is a login of the person for all of the API, the same as a JWT. The CLI on that machine uses it for `cotask task`, `cotask room`, and the other commands. This server has one user, so a smaller scope has no use now.
+
+  > **Changed (COT-7).** The server now has many users. The token is still a login of its user for all of the API, and it reaches all the teams of that user; it gives no access to the data of other users. A token with a smaller scope is still out of scope. The first Google link to a user with a password revokes the machine tokens of that user (see Identity in the glossary).
 - The database keeps only the SHA-256 of a connect code and of a machine token. Each is 24 random bytes, so a slow hash is not necessary.
 
 `cotask login` with a password continues to work, for a person who wants the CLI without a daemon.
