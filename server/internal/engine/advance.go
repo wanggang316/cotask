@@ -347,7 +347,7 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 	}
 	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {
 		ws := o.tc.Workspace
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.DaemonID)
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
 		}
@@ -355,10 +355,12 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 		if repo != nil {
 			op.Root = repo.Root
 		}
+		// Without an agent on the machine nobody can remove the workspace;
+		// the task closes all the same and the directory stays.
 		if _, err := o.tx.Enqueue(o.ctx, JobSpec{
 			Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
-			DaemonID: o.tc.DaemonID, Workspace: op,
-		}); err != nil {
+			DaemonID: o.tc.DaemonID, UserID: o.tc.UserID, Workspace: op,
+		}); err != nil && !errors.Is(err, ErrNoAgent) {
 			return result{}, err
 		}
 	}
@@ -388,7 +390,7 @@ func (o *op) daemon() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		o.tc.DaemonID = agent.DaemonID
+		o.tc.DaemonID, o.tc.UserID = agent.DaemonID, agent.UserID
 		return agent.DaemonID, nil
 	}
 	return "", nil
@@ -415,7 +417,7 @@ func (o *op) startExec(c *Cursor, step *workflow.Step) (result, error) {
 		dir = o.tc.Workspace.Path
 	}
 	if dir == "" {
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, daemonID)
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, daemonID)
 		if err != nil {
 			return result{}, err
 		}
@@ -433,8 +435,11 @@ func (o *op) startExec(c *Cursor, step *workflow.Step) (result, error) {
 	}
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobExec, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
-		DaemonID: daemonID, Script: script, WorkDir: dir, Env: jobEnv,
+		DaemonID: daemonID, UserID: o.tc.UserID, Script: script, WorkDir: dir, Env: jobEnv,
 	})
+	if errors.Is(err, ErrNoAgent) {
+		return attn(AttentionConfig, "%v", err), nil
+	}
 	if err != nil {
 		return result{}, err
 	}

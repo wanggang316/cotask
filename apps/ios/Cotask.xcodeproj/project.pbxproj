@@ -267,7 +267,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.cotask.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gumpw.cotask;
 				PRODUCT_NAME = Cotask;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -350,7 +350,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.cotask.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gumpw.cotask;
 				PRODUCT_NAME = Cotask;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

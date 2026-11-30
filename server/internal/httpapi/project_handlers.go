@@ -134,9 +134,16 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		if *req.OwnerAgentID == "" {
 			fields["owner_agent_id"], fields["owner_since"] = nil, nil
 		} else {
-			if _, err := a.store.GetAgent(r.Context(), userIDFrom(r.Context()), *req.OwnerAgentID); err != nil {
-				writeErr(w, http.StatusBadRequest, "the owner agent does not exist")
+			cur, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
+			if err != nil {
+				writeStoreErr(w, err)
 				return
+			}
+			// The agent that is the owner already stays without a check.
+			if cur.OwnerAgentID == nil || *cur.OwnerAgentID != *req.OwnerAgentID {
+				if !a.mayBindAgents(w, r, *req.OwnerAgentID) {
+					return
+				}
 			}
 			fields["owner_agent_id"] = *req.OwnerAgentID
 			fields["owner_since"] = time.Now().UTC().Format(time.RFC3339Nano)

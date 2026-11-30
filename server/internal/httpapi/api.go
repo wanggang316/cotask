@@ -217,6 +217,24 @@ func (a *API) Router() http.Handler {
 						r.Delete("/{id}", a.handleDeleteLabel)
 					})
 
+					// Agents: an agent belongs to a user in one team.
+					r.Route("/agents", func(r chi.Router) {
+						r.Get("/", a.handleListAgents)
+						r.Post("/", a.handleCreateAgent)
+						r.Route("/{id}", func(r chi.Router) {
+							r.Use(a.teamAgent)
+							r.Get("/", a.handleGetAgent)
+							r.Patch("/", a.handleUpdateAgent)
+							r.Post("/archive", a.handleArchiveAgent)
+							r.Post("/restore", a.handleRestoreAgent)
+							r.Get("/env", a.handleGetAgentEnv)
+							r.Put("/env", a.handleSetAgentEnv)
+							r.Get("/jobs", a.handleListAgentJobs)
+							r.Post("/cancel-jobs", a.handleCancelAgentJobs)
+							r.Get("/usage", a.handleAgentUsage)
+						})
+					})
+
 					// Lark / Feishu bindings
 					r.Get("/integrations/lark/bindings", a.handleListLarkBindings)
 					r.With(admin).Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
@@ -227,20 +245,7 @@ func (a *API) Router() http.Handler {
 				r.Get("/settings", a.handleGetSettings)
 				r.Patch("/settings", a.handleUpdateSettings)
 
-				// Agents / runtimes
-				r.Route("/agents", func(r chi.Router) {
-					r.Get("/", a.handleListAgents)
-					r.Post("/", a.handleCreateAgent)
-					r.Get("/{id}", a.handleGetAgent)
-					r.Patch("/{id}", a.handleUpdateAgent)
-					r.Post("/{id}/archive", a.handleArchiveAgent)
-					r.Post("/{id}/restore", a.handleRestoreAgent)
-					r.Get("/{id}/env", a.handleGetAgentEnv)
-					r.Put("/{id}/env", a.handleSetAgentEnv)
-					r.Get("/{id}/jobs", a.handleListAgentJobs)
-					r.Post("/{id}/cancel-jobs", a.handleCancelAgentJobs)
-					r.Get("/{id}/usage", a.handleAgentUsage)
-				})
+				// Runtimes belong to their user, not to a team.
 				r.Get("/runtimes", a.handleListRuntimes)
 
 				// Chat

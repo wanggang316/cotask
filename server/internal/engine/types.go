@@ -20,6 +20,9 @@ var (
 	ErrNoActiveRun   = errors.New("the task has no active run")
 	ErrNotExpecting  = errors.New("no step is waiting for this delivery")
 	ErrInvalidAction = errors.New("the action does not apply to the run")
+	// ErrNoAgent: a job that needs only a machine finds no agent of the
+	// task's team that belongs to the user of that machine.
+	ErrNoAgent = errors.New("no agent can run the job")
 )
 
 // IncompleteError reports the problems of a delivery that a strict step
@@ -158,8 +161,11 @@ type Attention struct {
 // Context is the long-lived state of one task: its workspace, the agent
 // session of each role and its accepted deliveries. It lives across runs.
 type Context struct {
-	TaskID     string                `json:"-"`
-	DaemonID   string                `json:"daemonId,omitempty"`
+	TaskID   string `json:"-"`
+	DaemonID string `json:"daemonId,omitempty"`
+	// UserID is the user whose machine DaemonID is: two users can send the
+	// same daemon id, so the id alone does not name a machine.
+	UserID     string                `json:"userId,omitempty"`
 	Workspace  *Workspace            `json:"workspace,omitempty"`
 	Roles      map[string]*RoleState `json:"roles"`
 	Deliveries map[string]Delivery   `json:"deliveries"`
@@ -274,6 +280,7 @@ type Agent struct {
 	ID       string
 	Name     string
 	DaemonID string
+	UserID   string // the owner of the agent and of its machine
 	Archived bool
 }
 
@@ -362,6 +369,7 @@ type JobSpec struct {
 	StepID   string
 	Role     string
 	DaemonID string // every job of a task context goes to this daemon
+	UserID   string // the user of the daemon, for a job without an agent
 	AgentID  string // turn only
 
 	Prompt         string // turn
@@ -473,7 +481,9 @@ type Tx interface {
 	CancelJob(ctx context.Context, jobID string) error
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
-	Repo(ctx context.Context, projectID, daemonID string) (*Repo, error)
+	// Repo returns the repository path of a project on the machine of a
+	// user, or nil.
+	Repo(ctx context.Context, projectID, userID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
 

@@ -103,6 +103,8 @@ COTASK_ADDR=:8080 COTASK_JWT_SECRET=change-me ./bin/cotask-server
 Env: `COTASK_ADDR` (`:8080`), `COTASK_DB` (default `~/Library/Application Support/cotask/cotask.db`),
 `COTASK_JWT_SECRET` (set in prod — a random ephemeral secret is used otherwise),
 `COTASK_CORS_ORIGIN` (default `http://localhost:5173`),
+`COTASK_SECRETS_KEY` (base64 32-byte key that encrypts agent environments; `openssl rand -base64 32`),
+`COTASK_ENV` (`production` refuses to start without `COTASK_SECRETS_KEY`),
 `COTASK_SIGNUP` (`open`, `allowlist` (default) or `closed`) with
 `COTASK_ALLOWED_EMAILS` and `COTASK_ALLOWED_EMAIL_DOMAINS` (comma-separated).
 The first user and a person with a valid join link can always sign up.
@@ -162,11 +164,13 @@ xcodegen generate
 open Cotask.xcodeproj    # pick an iPhone simulator and Run
 ```
 
-Sign-in with Google needs the iOS OAuth client ID: copy
-`Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
+The bundle id is `com.gumpw.cotask`. `Config/Cotask.xcconfig` sets the iOS
+OAuth client of the Google Cloud project `cotask-gumpw` (see
+[docs/external-setup.md](docs/external-setup.md)). To use a different client,
+copy `Config/Google.local.xcconfig.example` to `Config/Google.local.xcconfig`
 (git ignores it) and set `GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_URL_SCHEME`.
-Without it, or when the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app
-hides the Google button.
+When the server has no `COTASK_GOOGLE_CLIENT_IDS`, the app hides the Google
+button.
 
 The simulator reaches the host's `localhost:8080` directly
 (`NSAllowsLocalNetworking` is enabled for dev).

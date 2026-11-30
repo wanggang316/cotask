@@ -184,7 +184,7 @@ export async function startWorld(): Promise<World> {
 
   let agents: { id: string; name: string; daemonId: string }[] = [];
   await until("the daemon registers its agent", async () => {
-    agents = await api(auth.token, "GET", "/agents");
+    agents = await api(auth.token, "GET", "/agents", undefined, team.id);
     return agents.length === 1;
   });
 

@@ -37,6 +37,7 @@ import {
   workflowValidationSchema,
   type Agent,
   type AgentJob,
+  type AgentVisibility,
   type AgentUsage,
   type Attachment,
   type AuthResponse,
@@ -246,6 +247,7 @@ export interface AgentInput {
   thinkingLevel?: string;
   customArgs?: string[];
   maxConcurrentTasks?: number;
+  visibility?: AgentVisibility;
 }
 
 export interface CreateLabelInput {
@@ -503,7 +505,7 @@ export class ApiClient {
 
     repos: (id: string): Promise<ProjectRepo[]> =>
       this.request("GET", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema)),
-    /** An empty root removes the repository of that daemon. */
+    /** Sets the path on the machine of the caller. An empty root removes it. */
     setRepo: (
       id: string,
       input: { daemonId: string; root: string; baseBranch?: string },

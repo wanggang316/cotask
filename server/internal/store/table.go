@@ -65,7 +65,9 @@ func (s *Store) SetStateLine(ctx context.Context, id string, in StateLine) (*mod
 			return nil, fmt.Errorf("%w: a state that an agent handles needs an agent and a skill", ErrInvalid)
 		}
 		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = ?`, *cur.AgentID).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM agents WHERE id = ? AND team_id = (SELECT team_id FROM projects WHERE id = ?)`,
+			*cur.AgentID, cur.ProjectID).Scan(&n); err != nil {
 			return nil, err
 		}
 		if n == 0 {
@@ -180,7 +182,7 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 	}
 
 	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = ?`, agentID).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = ? AND team_id = ?`, agentID, team).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {

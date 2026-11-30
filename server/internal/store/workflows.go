@@ -338,7 +338,8 @@ func (s *Store) InstallTemplates(ctx context.Context, projectID, defaultAgentID 
 
 func (s *Store) ListProjectRepos(ctx context.Context, projectID string) ([]models.ProjectRepo, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT project_id, daemon_id, root, base_branch FROM project_repos WHERE project_id = ? ORDER BY daemon_id`, projectID)
+		`SELECT project_id, user_id, daemon_id, root, base_branch FROM project_repos
+		  WHERE project_id = ? ORDER BY user_id, daemon_id`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +347,7 @@ func (s *Store) ListProjectRepos(ctx context.Context, projectID string) ([]model
 	out := []models.ProjectRepo{}
 	for rows.Next() {
 		var r models.ProjectRepo
-		if err := rows.Scan(&r.ProjectID, &r.DaemonID, &r.Root, &r.BaseBranch); err != nil {
+		if err := rows.Scan(&r.ProjectID, &r.UserID, &r.DaemonID, &r.Root, &r.BaseBranch); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -354,17 +355,17 @@ func (s *Store) ListProjectRepos(ctx context.Context, projectID string) ([]model
 	return out, rows.Err()
 }
 
-// SetProjectRepo records where the repository of a project is on a daemon's
-// machine. An empty root removes the record.
+// SetProjectRepo records where the repository of a project is on the machine
+// of a user. An empty root removes the record.
 func (s *Store) SetProjectRepo(ctx context.Context, r models.ProjectRepo) error {
 	if strings.TrimSpace(r.Root) == "" {
 		_, err := s.db.ExecContext(ctx,
-			`DELETE FROM project_repos WHERE project_id = ? AND daemon_id = ?`, r.ProjectID, r.DaemonID)
+			`DELETE FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, r.ProjectID, r.UserID, r.DaemonID)
 		return err
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO project_repos (project_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(project_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
-		r.ProjectID, r.DaemonID, strings.TrimSpace(r.Root), strings.TrimSpace(r.BaseBranch))
+		`INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(project_id, user_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
+		r.ProjectID, r.UserID, r.DaemonID, strings.TrimSpace(r.Root), strings.TrimSpace(r.BaseBranch))
 	return err
 }

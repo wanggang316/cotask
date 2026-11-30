@@ -98,9 +98,11 @@ type ProjectWorkflow struct {
 	Inputs     map[string]any    `json:"inputs"`
 }
 
-// ProjectRepo is the repository of a project on the machine of one daemon.
+// ProjectRepo is the repository of a project on one machine. A machine is a
+// daemon id of one user: two users can send the same daemon id.
 type ProjectRepo struct {
 	ProjectID  string `json:"projectId"`
+	UserID     string `json:"userId"`
 	DaemonID   string `json:"daemonId"`
 	Root       string `json:"root"`
 	BaseBranch string `json:"baseBranch"`

@@ -285,3 +285,113 @@ func TestIdentitiesMigrationKeepsUsers(t *testing.T) {
 		t.Errorf("identities of a removed user = %d, want 0", n)
 	}
 }
+
+// TestAgentOwnershipMigration gives each agent the oldest team of its user,
+// as a private agent, and makes runtimes unique for their user.
+func TestAgentOwnershipMigration(t *testing.T) {
+	d := openAt(t, "0011_created_by.sql")
+
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u2', 'b@x.io', 'B', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Default', 'default', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t2', 'Later', 'later', '2026-03-01T00:00:00Z', ?)`, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t2', 'u1', 'owner', ?)`, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t1', 'u1', 'owner', ?)`, now)
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, created_at, updated_at) VALUES ('r1', 'u1', 'dmn', 'claude', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agents (id, user_id, runtime_id, name, custom_env, created_at, updated_at) VALUES ('a1', 'u1', 'r1', 'A', '{"K":"v"}', ?, ?)`, now, now)
+	// u2 is in no team: its agent goes to the oldest team.
+	exec(t, d, `INSERT INTO agents (id, user_id, runtime_id, name, created_at, updated_at) VALUES ('a2', 'u2', 'r1', 'B', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, created_at) VALUES ('j1', 'u1', 'a1', 'r1', 'completed', 'p', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	for _, ag := range []string{"a1", "a2"} {
+		var team, vis string
+		if err := d.QueryRow(`SELECT team_id, visibility FROM agents WHERE id = ?`, ag).Scan(&team, &vis); err != nil {
+			t.Fatal(err)
+		}
+		if team != "t1" || vis != "private" {
+			t.Errorf("agent %s: team %q, visibility %q; want t1, private", ag, team, vis)
+		}
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM agents a JOIN runtimes r ON r.id = a.runtime_id`); n != 2 {
+		t.Errorf("agents with their runtime = %d, want 2", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM agent_tasks WHERE runtime_id = 'r1'`); n != 1 {
+		t.Errorf("jobs kept = %d, want 1", n)
+	}
+	// Another user can have a runtime of the same daemon id and provider.
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, created_at, updated_at) VALUES ('r2', 'u2', 'dmn', 'claude', ?, ?)`, now, now)
+	if _, err := d.Exec(`INSERT INTO runtimes (id, user_id, daemon_id, provider, created_at, updated_at) VALUES ('r3', 'u2', 'dmn', 'claude', ?, ?)`, now, now); err == nil {
+		t.Error("a user has two runtimes of one daemon and provider")
+	}
+	if _, err := d.Exec(`UPDATE agents SET visibility = 'public' WHERE id = 'a1'`); err == nil {
+		t.Error("an unknown visibility is accepted")
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Errorf("foreign key errors = %d", n)
+	}
+}
+
+// TestProjectReposMigrationKeysByUser gives a repository path to each member
+// of the team of the project who has a runtime with its daemon id, and drops
+// a path that no such user has.
+func TestProjectReposMigrationKeysByUser(t *testing.T) {
+	d := openAt(t, "0018_session_epoch.sql")
+
+	for _, u := range []string{"u1", "u2", "u3"} {
+		exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES (?, ?, ?, 'h', ?, ?)`, u, u+"@x.io", u, now, now)
+	}
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'One', 'one', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t1', 'u1', 'owner', ?)`, now)
+	exec(t, d, `INSERT INTO members (team_id, user_id, role, created_at) VALUES ('t1', 'u2', 'member', ?)`, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Eng', ?, ?)`, now, now)
+	// u3 has the daemon id too, but is not in the team of the project.
+	for i, u := range []string{"u1", "u2", "u3"} {
+		for _, provider := range []string{"claude", "codex"} {
+			exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, created_at, updated_at) VALUES (?, ?, 'dmn', ?, ?, ?)`,
+				fmt.Sprintf("r%d-%s", i, provider), u, provider, now, now)
+		}
+	}
+	exec(t, d, `INSERT INTO project_repos (project_id, daemon_id, root, base_branch) VALUES ('p1', 'dmn', '/src', 'main')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, daemon_id, root, base_branch) VALUES ('p1', 'dmn-unknown', '/x', '')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	rows, err := d.Query(`SELECT user_id, daemon_id, root, base_branch FROM project_repos WHERE project_id = 'p1' ORDER BY user_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var user, daemon, root, base string
+		if err := rows.Scan(&user, &daemon, &root, &base); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, user+" "+daemon+" "+root+" "+base)
+	}
+	if want := "[u1 dmn /src main u2 dmn /src main]"; fmt.Sprint(got) != want {
+		t.Fatalf("repos = %v, want %s", got, want)
+	}
+	// Two users keep their own path for one daemon id.
+	exec(t, d, `UPDATE project_repos SET root = '/other' WHERE user_id = 'u2'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_repos WHERE user_id = 'u1' AND root = '/src'`); n != 1 {
+		t.Errorf("the path of u1 changed with the path of u2")
+	}
+	if _, err := d.Exec(`INSERT INTO project_repos (project_id, user_id, daemon_id, root) VALUES ('p1', 'u1', 'dmn', '/y')`); err == nil {
+		t.Error("a user has two paths of one project on one daemon")
+	}
+	// A deleted user takes its paths away.
+	exec(t, d, `DELETE FROM users WHERE id = 'u2'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_repos`); n != 1 {
+		t.Errorf("repos after the deletion of u2 = %d, want 1", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Errorf("foreign key errors = %d", n)
+	}
+}

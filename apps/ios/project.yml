@@ -1,6 +1,6 @@
 name: Cotask
 options:
-  bundleIdPrefix: com.cotask
+  bundleIdPrefix: com.gumpw
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -60,7 +60,7 @@ targets:
               - $(GOOGLE_IOS_URL_SCHEME)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cotask.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.gumpw.cotask
         PRODUCT_NAME: Cotask
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         TARGETED_DEVICE_FAMILY: "1,2"

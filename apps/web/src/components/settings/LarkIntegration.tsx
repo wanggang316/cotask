@@ -12,6 +12,8 @@ import { FieldLabel, Input } from "@/components/ui/Field";
 import { usePermissions } from "@/hooks/teamQueries";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { cn } from "@/lib/cn";
+import { useAuth } from "@/auth/AuthContext";
+import { ownAgents } from "@/lib/agents";
 
 const REGION_LABELS: Record<"feishu" | "lark", string> = {
   feishu: "Feishu (China)",
@@ -59,6 +61,7 @@ const EMPTY_FORM = {
 export function LarkIntegration() {
   const bindings = useLarkBindings();
   const agents = useAgents();
+  const { user } = useAuth();
   const createBinding = useCreateLarkBinding();
   const deleteBinding = useDeleteLarkBinding();
   const { canManageTeam } = usePermissions();
@@ -67,7 +70,8 @@ export function LarkIntegration() {
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [error, setError] = useState<string | null>(null);
 
-  const agentList = agents.data ?? [];
+  // A message from Lark goes to a chat of the user with the agent.
+  const agentList = ownAgents(agents.data ?? [], user?.id);
   const list = bindings.data ?? [];
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {

@@ -49,8 +49,8 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	case o.tc.Workspace == nil:
 		// Only a workspace ties the task to a machine. Without one, the task
 		// follows the agent, for example after the role got another agent.
-		o.tc.DaemonID = agent.DaemonID
-	case o.tc.DaemonID != agent.DaemonID:
+		o.tc.DaemonID, o.tc.UserID = agent.DaemonID, agent.UserID
+	case o.tc.DaemonID != agent.DaemonID, o.tc.UserID != "" && o.tc.UserID != agent.UserID:
 		return attn(AttentionConfig, "the agent of the role %q is on a different machine than the workspace of this task", step.Role), nil
 	}
 
@@ -79,7 +79,7 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 
 func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier}
-	repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.DaemonID)
+	repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 	if err != nil {
 		return result{}, err
 	}
@@ -100,8 +100,11 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	}
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
-		DaemonID: o.tc.DaemonID, Workspace: op,
+		DaemonID: o.tc.DaemonID, UserID: o.tc.UserID, Workspace: op,
 	})
+	if errors.Is(err, ErrNoAgent) {
+		return attn(AttentionConfig, "%v", err), nil
+	}
 	if err != nil {
 		return result{}, err
 	}
