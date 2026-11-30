@@ -33,6 +33,9 @@
 		4EAD451A3F8EC244394A03DA /* RoomTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */; };
 		4FDBACB3F1BE1F4216AD0F58 /* RoomDecisionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */; };
 		4C22038C044C91BE1D61D62E /* TurnDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C543C4C623031334817A54B0 /* TurnDetailView.swift */; };
+		9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */; };
+		8847611710EF2712163876B9 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DBA20DABAAAC37C27580B16 /* ChatStore.swift */; };
+		22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F23766A762B17CE441785D /* ChatViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +66,9 @@
 		4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomTimeline.swift; sourceTree = "<group>"; };
 		403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomDecisionView.swift; sourceTree = "<group>"; };
 		C543C4C623031334817A54B0 /* TurnDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnDetailView.swift; sourceTree = "<group>"; };
+		5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
+		6DBA20DABAAAC37C27580B16 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		F9F23766A762B17CE441785D /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -81,6 +87,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				F9F23766A762B17CE441785D /* ChatViews.swift */,
 				C543C4C623031334817A54B0 /* TurnDetailView.swift */,
 				403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */,
 				4065C32C000A6B0AC9961C2C /* RoomTimeline.swift */,
@@ -111,6 +118,7 @@
 		735354DC868214E0C8FE4CB3 /* Stores */ = {
 			isa = PBXGroup;
 			children = (
+				6DBA20DABAAAC37C27580B16 /* ChatStore.swift */,
 				199E6E67B277727CC1BEDB0F /* RoomStore.swift */,
 				E5C2A4C78C99F2A80678ACD6 /* AppStore.swift */,
 				10CC73FD71327485F8E7600E /* TaskStore.swift */,
@@ -168,6 +176,7 @@
 		EB7BD6DC945CE1718B068C8F /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */,
 				AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */,
 				5F70758DF209A0B38FA5D182 /* Models.swift */,
 			);
@@ -247,6 +256,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */,
+				8847611710EF2712163876B9 /* ChatStore.swift in Sources */,
+				9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */,
 				4C22038C044C91BE1D61D62E /* TurnDetailView.swift in Sources */,
 				4FDBACB3F1BE1F4216AD0F58 /* RoomDecisionView.swift in Sources */,
 				4EAD451A3F8EC244394A03DA /* RoomTimeline.swift in Sources */,

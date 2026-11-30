@@ -69,7 +69,7 @@ struct TurnDetailView: View {
 }
 
 /// One item of the output of a turn.
-private struct TurnItem: View {
+struct TurnItem: View {
     let message: TaskMessage
     @State private var expanded = false
 

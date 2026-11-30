@@ -390,6 +390,58 @@ actor APIClient {
     func unlinkPullRequest(id: String) async throws {
         try await sendNoContent(.DELETE, "/pull-requests/\(id)")
     }
+
+    // MARK: - Agents
+
+    func agents(includeArchived: Bool = false) async throws -> [Agent] {
+        let query = includeArchived ? [URLQueryItem(name: "includeArchived", value: "true")] : nil
+        return try await send(.GET, "/agents", query: query, as: [Agent].self)
+    }
+
+    // MARK: - Chat
+
+    func chatSessions() async throws -> [ChatSession] {
+        try await send(.GET, "/chat/sessions", as: [ChatSession].self)
+    }
+
+    func createChatSession(agentId: String, title: String) async throws -> ChatSession {
+        try await send(.POST, "/chat/sessions", body: ["agentId": agentId, "title": title], as: ChatSession.self)
+    }
+
+    func renameChatSession(id: String, title: String) async throws -> ChatSession {
+        try await send(.PATCH, "/chat/sessions/\(id)", body: ["title": title], as: ChatSession.self)
+    }
+
+    func deleteChatSession(id: String) async throws {
+        try await sendNoContent(.DELETE, "/chat/sessions/\(id)")
+    }
+
+    func chatMessages(sessionId: String) async throws -> [ChatMessage] {
+        try await send(.GET, "/chat/sessions/\(sessionId)/messages", as: [ChatMessage].self)
+    }
+
+    func sendChatMessage(sessionId: String, content: String) async throws -> SendChatMessageResponse {
+        try await send(
+            .POST, "/chat/sessions/\(sessionId)/messages",
+            body: ["content": content], as: SendChatMessageResponse.self
+        )
+    }
+
+    func pendingTask(sessionId: String) async throws -> PendingTask {
+        try await send(.GET, "/chat/sessions/\(sessionId)/pending-task", as: PendingTask.self)
+    }
+
+    func markChatRead(sessionId: String) async throws {
+        try await sendNoContent(.POST, "/chat/sessions/\(sessionId)/read")
+    }
+
+    /// The request of the live stream of a session (server-sent events).
+    func chatStreamRequest(sessionId: String) throws -> URLRequest {
+        var request = try makeRequest(.GET, "/chat/sessions/\(sessionId)/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 3600
+        return request
+    }
 }
 
 // MARK: - Task query
