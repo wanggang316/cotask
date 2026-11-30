@@ -38,6 +38,7 @@
 		22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F23766A762B17CE441785D /* ChatViews.swift */; };
 		1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9CA35B814E983BF8C4A0611 /* AgentModels.swift */; };
 		8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */; };
+		27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -73,6 +74,7 @@
 		F9F23766A762B17CE441785D /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
 		E9CA35B814E983BF8C4A0611 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
 		F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsViews.swift; sourceTree = "<group>"; };
+		89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +93,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				89E56C77AF63CA7A21542BA0 /* SkillsViews.swift */,
 				F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */,
 				F9F23766A762B17CE441785D /* ChatViews.swift */,
 				C543C4C623031334817A54B0 /* TurnDetailView.swift */,
@@ -262,6 +265,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				27DD3BDE4CE9F37D7D5B5BE8 /* SkillsViews.swift in Sources */,
 				8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */,
 				1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */,
 				22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */,

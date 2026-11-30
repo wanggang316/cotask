@@ -92,7 +92,7 @@ actor APIClient {
 
     // MARK: - Request building
 
-    private enum Method: String { case GET, POST, PATCH, DELETE }
+    enum Method: String { case GET, POST, PATCH, PUT, DELETE }
 
     private func makeRequest(
         _ method: Method,
@@ -162,7 +162,7 @@ actor APIClient {
         }
     }
 
-    private func send<T: Decodable>(
+    func send<T: Decodable>(
         _ method: Method,
         _ path: String,
         query: [URLQueryItem]? = nil,
@@ -173,7 +173,7 @@ actor APIClient {
         return try decode(T.self, from: data)
     }
 
-    private func sendNoContent(
+    func sendNoContent(
         _ method: Method,
         _ path: String,
         body: Encodable? = nil
