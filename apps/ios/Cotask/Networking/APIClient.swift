@@ -1,8 +1,19 @@
 import Foundation
 
-/// Default backend base URL. The iOS simulator can reach the host's localhost
-/// directly, so this works for local development against the Go server.
-let apiBaseURL = "http://localhost:8080/api"
+/// The backend base URL of the build: `CotaskAPIBaseURL` in Info.plist, which
+/// `COTASK_API_BASE_URL` of Config/Cotask.xcconfig sets. A Debug build uses
+/// the Go server on the host; a Release build uses production.
+let apiBaseURL: String = {
+    if let url = Bundle.main.object(forInfoDictionaryKey: "CotaskAPIBaseURL") as? String,
+       !url.isEmpty, !url.contains("$(") {
+        return url.hasSuffix("/") ? String(url.dropLast()) : url
+    }
+    #if DEBUG
+    return "http://localhost:8080/api"
+    #else
+    return "https://cotask.gumpw.com/api"
+    #endif
+}()
 
 /// Typed transport / API errors surfaced to the UI.
 enum APIError: Error, LocalizedError, Equatable {

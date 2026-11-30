@@ -54,6 +54,8 @@ targets:
           NSAllowsLocalNetworking: true
         # Google sign-in; the values come from Config/Cotask.xcconfig.
         GIDClientID: $(GOOGLE_IOS_CLIENT_ID)
+        # The API address of the build configuration; see Config/Cotask.xcconfig.
+        CotaskAPIBaseURL: $(COTASK_API_BASE_URL)
         CFBundleURLTypes:
           - CFBundleURLName: google
             CFBundleURLSchemes:
