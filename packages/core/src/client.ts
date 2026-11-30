@@ -22,6 +22,10 @@ import {
   projectStateSchema,
   projectWorkflowSchema,
   roomEventSchema,
+  channelEventSchema,
+  projectBotSchema,
+  type ChannelEvent,
+  type ProjectBot,
   roomSchema,
   runtimeSchema,
   connectCodeSchema,
@@ -153,6 +157,8 @@ export interface UpdateProjectInput {
   /** An empty string removes the owner. */
   ownerAgentId?: string;
   ownerMayMerge?: boolean;
+  /** An empty string removes the bot. Only an owner or an admin sets it. */
+  botAgentId?: string;
 }
 
 export interface CreateTaskInput {
@@ -652,6 +658,34 @@ export class ApiClient {
       this.request("POST", `/workflows/${encodeURIComponent(id)}`, workflowSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/workflows/${encodeURIComponent(id)}`, null),
+  };
+
+  // ---- the bot and the channel of a project ----
+  readonly channel = {
+    bot: (projectId: string): Promise<ProjectBot> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot`, projectBotSchema),
+    events: (projectId: string, after = 0): Promise<ChannelEvent[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/channel?after=${after}`,
+        z.array(channelEventSchema),
+      ),
+    post: (projectId: string, text: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/messages`, null, { text }),
+    apply: (projectId: string, seq: number): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
+    dismiss: (projectId: string, seq: number): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
+    /** Absolute SSE URL that reports changes of the channel and of the bot. */
+    streamUrl: (projectId: string, token: string | null): string => {
+      const u = new URL(
+        `${this.baseUrl}/projects/${encodeURIComponent(projectId)}/channel/stream`,
+        globalThis.location?.origin ?? "http://localhost",
+      );
+      if (token) u.searchParams.set("token", token);
+      this.setTeamParam(u);
+      return u.toString();
+    },
   };
 
   // ---- rooms ----

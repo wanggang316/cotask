@@ -76,9 +76,9 @@ The owner works in its own directory. It can read the workspace of the task and 
 
 The bot is an agent that manages the project for the people of the team (ADR 0015). It turns what people ask into tasks, starts them, follows them, reports, and proposes changes of the settings. It does not do the work of a task: the handlers do, and the owner of each task accepts it.
 
-The install of the standard table makes its agent the bot. Change or remove the bot in the settings of the project (`PATCH /projects/{id}` with `botAgentId`, or `cotask project set <key> --bot <agent>`).
+The install of the standard table makes its agent the bot. Change or remove the bot in the settings of the project: the Bot section of the Workflow page, `PATCH /projects/{id}` with `botAgentId`, or `cotask project set <key> --bot <agent>`.
 
-People talk to the bot in the channel of the project. One channel for the team shows the messages, what the bot did, the events that woke it, and its proposals.
+People talk to the bot in the channel of the project: the Bot link of a project in the web app. One channel for the team shows the messages, what the bot did, the events that woke it, and its proposals. An owner or an admin applies or dismisses a proposal there; the answers that the bot offers with a question are buttons.
 
 | Event | What the bot does |
 |---|---|

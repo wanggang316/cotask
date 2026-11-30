@@ -64,6 +64,19 @@ struct LarkBinding: Decodable, Hashable, Identifiable {
     let agentId: String?
     /// "active" or "revoked".
     let status: String
+    /// The address to set as the Request URL of the app's event subscription.
+    let webhookUrl: String?
+}
+
+struct LarkBindingInput: Encodable {
+    var name: String?
+    var appId: String
+    var appSecret: String
+    var verificationToken: String
+    var encryptKey: String?
+    var defaultChatId: String?
+    var region: String
+    var agentId: String?
 }
 
 private struct JoinLinkRequest: Encodable {
@@ -123,6 +136,10 @@ extension APIClient {
         try await send(.GET, "/integrations/lark/bindings", as: [LarkBinding].self)
     }
 
+    func createLarkBinding(_ input: LarkBindingInput) async throws -> LarkBinding {
+        try await send(.POST, "/integrations/lark/bindings", body: input, as: LarkBinding.self)
+    }
+
     func deleteLarkBinding(id: String) async throws {
         try await sendNoContent(.DELETE, "/integrations/lark/bindings/\(id)")
     }
@@ -145,8 +162,11 @@ struct SettingsView: View {
     @State private var lark: [LarkBinding] = []
     @State private var errorMessage: String?
     @State private var creatingLink = false
+    @State private var connectingLark = false
+    @State private var agents: [Agent] = []
     @State private var confirmingLeave = false
     @State private var removing: Member?
+    @AppStorage(Appearance.storageKey) private var appearance = Appearance.dark
 
     private let api = APIClient.shared
     private var team: Team? { app.currentTeam }
@@ -165,10 +185,11 @@ struct SettingsView: View {
                         .listRowInsets(EdgeInsets())
                 }
                 profileSection
+                appearanceSection
                 membersSection
                 if app.canManageTeam { joinLinksSection }
                 githubSection
-                if !lark.isEmpty { larkSection }
+                if !lark.isEmpty || app.canManageTeam { larkSection }
                 Section {
                     Button("Leave \(team?.name ?? "the team")", role: .destructive) { confirmingLeave = true }
                 }
@@ -192,6 +213,16 @@ struct SettingsView: View {
                     let link = try await api.createJoinLink(teamId: team.id, role: role, expiresAt: expires, maxUses: maxUses)
                     links.insert(link, at: 0)
                     UIPasteboard.general.string = link.url
+                }
+            }
+        }
+        .sheet(isPresented: $connectingLark) {
+            NewLarkBindingSheet(agents: agents.filter { $0.ownerId == meId && !$0.isArchived }) { input in
+                do {
+                    lark.append(try await api.createLarkBinding(input))
+                    return nil
+                } catch {
+                    return message(error)
                 }
             }
         }
@@ -414,6 +445,23 @@ struct SettingsView: View {
         }
     }
 
+    private var appearanceSection: some View {
+        Section {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(Appearance.allCases) { option in
+                    SwiftUI.Label(option.label, systemImage: option.icon).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            Text("Appearance")
+        } footer: {
+            Text("System follows the appearance of this device.")
+        }
+        .listRowBackground(Theme.panel)
+    }
+
     private var larkSection: some View {
         Section {
             ForEach(lark) { binding in
@@ -422,9 +470,26 @@ struct SettingsView: View {
                         Text(binding.name?.isEmpty == false ? binding.name! : binding.appId)
                             .font(.callout)
                             .foregroundStyle(Theme.textPrimary)
-                        Text("\(binding.region == "lark" ? "Lark" : "Feishu") · \(binding.status)")
+                        Text("\(binding.region == "lark" ? "Lark" : "Feishu") · \(binding.status) · \(binding.appId)")
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
+                        if let url = binding.webhookUrl, !url.isEmpty {
+                            Text(url)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let url = binding.webhookUrl, !url.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = url
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Copy the webhook address")
                     }
                 }
                 .swipeActions {
@@ -436,10 +501,19 @@ struct SettingsView: View {
                     }
                 }
             }
+            if app.canManageTeam {
+                Button {
+                    connectingLark = true
+                } label: {
+                    SwiftUI.Label("Connect Feishu", systemImage: "plus")
+                }
+            }
         } header: {
             Text("Feishu / Lark")
         } footer: {
-            Text("Add a bot on the web.")
+            Text(app.canManageTeam
+                 ? "Messages to the bot go to a chat with the chosen agent. Set the webhook address as the Request URL of the app's event subscription."
+                 : "An owner or an admin of the team connects Feishu.")
         }
         .listRowBackground(Theme.panel)
     }
@@ -466,6 +540,7 @@ struct SettingsView: View {
         }
         github = try? await api.github()
         lark = (try? await api.larkBindings()) ?? []
+        if app.canManageTeam { agents = (try? await api.agents()) ?? [] }
     }
 
     private func act(_ block: () async throws -> Void) async {
@@ -526,4 +601,122 @@ private struct NewJoinLinkSheet: View {
         }
         .presentationDetents([.medium])
     }
+}
+
+// MARK: - Feishu / Lark
+
+private struct NewLarkBindingSheet: View {
+    /// The agents of the user: a message from the bot goes to a chat of the
+    /// user with the agent.
+    let agents: [Agent]
+    /// Returns the error, or nil when the bot is connected.
+    let onCreate: (LarkBindingInput) async -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var appId = ""
+    @State private var appSecret = ""
+    @State private var verificationToken = ""
+    @State private var encryptKey = ""
+    @State private var defaultChatId = ""
+    @State private var region = "feishu"
+    @State private var agentId = ""
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private static let steps = [
+        "Create a custom app in the Feishu/Lark developer console.",
+        "Enable the bot capability and add it to the target chats.",
+        "Grant message scopes (im:message, im:message:send_as_bot).",
+        "Under Event Subscriptions, set the Request URL to the webhook address shown after connecting.",
+        "Copy the App ID, App Secret, Verification Token (and Encrypt Key if enabled).",
+    ]
+
+    private var valid: Bool {
+        !appId.trimmed.isEmpty && !appSecret.trimmed.isEmpty && !verificationToken.trimmed.isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
+                        Text("\(index + 1). \(step)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("In the developer console")
+                }
+                Section {
+                    TextField("Name (optional)", text: $name)
+                    Picker("Region", selection: $region) {
+                        Text("Feishu (China)").tag("feishu")
+                        Text("Lark (International)").tag("lark")
+                    }
+                    TextField("App ID", text: $appId)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("App Secret", text: $appSecret)
+                    TextField("Verification Token", text: $verificationToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Encrypt Key (optional)", text: $encryptKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Default Chat ID (optional)", text: $defaultChatId)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    Picker("Agent", selection: $agentId) {
+                        Text("No agent (route manually)").tag("")
+                        ForEach(agents) { agent in
+                            Text(agent.name).tag(agent.id)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Connect Feishu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect") {
+                        busy = true
+                        let input = LarkBindingInput(
+                            name: name.trimmed.nilIfEmpty,
+                            appId: appId.trimmed,
+                            appSecret: appSecret.trimmed,
+                            verificationToken: verificationToken.trimmed,
+                            encryptKey: encryptKey.trimmed.nilIfEmpty,
+                            defaultChatId: defaultChatId.trimmed.nilIfEmpty,
+                            region: region,
+                            agentId: agentId.nilIfEmpty
+                        )
+                        _Concurrency.Task {
+                            errorMessage = await onCreate(input)
+                            busy = false
+                            if errorMessage == nil { dismiss() }
+                        }
+                    }
+                    .disabled(!valid || busy)
+                }
+            }
+        }
+    }
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

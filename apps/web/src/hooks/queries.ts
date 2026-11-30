@@ -117,11 +117,16 @@ export function useUpdateProject() {
     onMutate: async ({ id, input }) => {
       await qc.cancelQueries({ queryKey: queryKeys.projects });
       const previous = qc.getQueryData<Project[]>(queryKeys.projects);
-      const { ownerAgentId, ...rest } = input;
+      const { ownerAgentId, botAgentId, ...rest } = input;
       qc.setQueryData<Project[]>(queryKeys.projects, (list) =>
         list?.map((p) =>
           p.id === id
-            ? { ...p, ...rest, ...(ownerAgentId === undefined ? {} : { ownerAgentId: ownerAgentId || null }) }
+            ? {
+                ...p,
+                ...rest,
+                ...(ownerAgentId === undefined ? {} : { ownerAgentId: ownerAgentId || null }),
+                ...(botAgentId === undefined ? {} : { botAgentId: botAgentId || null }),
+              }
             : p,
         ),
       );
@@ -130,8 +135,9 @@ export function useUpdateProject() {
     onError: (_e, _input, ctx) => {
       if (ctx?.previous) qc.setQueryData(queryKeys.projects, ctx.previous);
     },
-    onSuccess: () => {
+    onSuccess: (_p, { id }) => {
       void qc.invalidateQueries({ queryKey: queryKeys.projects });
+      void qc.invalidateQueries({ queryKey: ["project-bot", id] });
       invalidateTasks(qc);
     },
   });

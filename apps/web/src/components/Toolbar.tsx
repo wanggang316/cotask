@@ -1,6 +1,7 @@
 import { PRIORITY_LIST, STATUS_LIST, type TaskSortBy } from "@cotask/core";
 import {
   ArrowDownUp,
+  Bot,
   LayoutGrid,
   List as ListIcon,
   Plus,
@@ -112,6 +113,17 @@ export function Toolbar() {
         </div>
 
         <div className="flex items-center gap-2">
+          {currentProject && (
+            <Link
+              to={path(`/projects/${currentProject.id}/bot`)}
+              className={cn(pill, pillIdle, "text-[12px]")}
+              title="The channel of this project, where you talk to its bot"
+              aria-label="Bot"
+            >
+              <Bot size={13} />
+              <span className="hidden sm:inline">Bot</span>
+            </Link>
+          )}
           {currentProject && (
             <Link
               to={path(`/projects/${currentProject.id}/workflow`)}

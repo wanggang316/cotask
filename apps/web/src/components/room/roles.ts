@@ -8,6 +8,7 @@ const KNOWN: Record<string, string> = {
   implementer: "#d97757",
   reviewer: "#5fa873",
   merger: "#6c8fe0",
+  bot: "#4aa3a3",
 };
 
 const PALETTE = ["#e5934b", "#b06ad8", "#4aa3a3", "#d85a8a"];

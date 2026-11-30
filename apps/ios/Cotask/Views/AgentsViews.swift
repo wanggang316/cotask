@@ -292,6 +292,7 @@ struct AgentDetailView: View {
     @State private var jobs: [AgentJob] = []
     @State private var usage: AgentUsage?
     @State private var editing = false
+    @State private var editingEnv = false
     @State private var errorMessage: String?
     @State private var busy = false
 
@@ -318,6 +319,11 @@ struct AgentDetailView: View {
                             editing = true
                         } label: {
                             SwiftUI.Label("Edit", systemImage: "pencil")
+                        }
+                        Button {
+                            editingEnv = true
+                        } label: {
+                            SwiftUI.Label("Environment variables", systemImage: "key")
                         }
                         if agent.runningTasks + agent.queuedTasks > 0 {
                             Button(role: .destructive) {
@@ -356,6 +362,14 @@ struct AgentDetailView: View {
                     } catch {
                         return message(error)
                     }
+                }
+            }
+        }
+        .sheet(isPresented: $editingEnv) {
+            if let agent {
+                AgentEnvSheet(agent: agent) { updated in
+                    self.agent = updated
+                    await onChange()
                 }
             }
         }
@@ -610,6 +624,138 @@ private struct AgentEditSheet: View {
                 errorMessage = error
             } else {
                 dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Environment variables
+
+private struct AgentEnvResponse: Decodable {
+    let env: [String: String]?
+}
+
+extension APIClient {
+    /// The only call that returns the values of the environment variables.
+    func agentEnv(id: String) async throws -> [String: String] {
+        try await send(.GET, "/agents/\(id)/env", as: AgentEnvResponse.self).env ?? [:]
+    }
+
+    func setAgentEnv(id: String, env: [String: String]) async throws -> Agent {
+        try await send(.PUT, "/agents/\(id)/env", body: ["env": env], as: Agent.self)
+    }
+}
+
+/// The environment variables of an agent, set for every turn of it, for
+/// example a token for gh. The values are shown only here.
+private struct AgentEnvSheet: View {
+    let agent: Agent
+    let onSaved: (Agent) async -> Void
+
+    private struct Row: Identifiable {
+        let id = UUID()
+        var name: String
+        var value: String
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [Row]?
+    @State private var reveal = false
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.callout).foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    if let rows {
+                        if rows.isEmpty {
+                            Text("This agent has no variables.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(Binding(get: { rows }, set: { self.rows = $0 })) { $row in
+                            VStack(alignment: .leading, spacing: 6) {
+                                TextField("NAME", text: $row.name)
+                                    .font(.callout.monospaced())
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                Group {
+                                    if reveal {
+                                        TextField("value", text: $row.value)
+                                    } else {
+                                        SecureField("value", text: $row.value)
+                                    }
+                                }
+                                .font(.callout.monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            }
+                        }
+                        .onDelete { self.rows?.remove(atOffsets: $0) }
+                        Button {
+                            self.rows?.append(Row(name: "", value: ""))
+                        } label: {
+                            SwiftUI.Label("Add variable", systemImage: "plus")
+                        }
+                    } else {
+                        ProgressView()
+                    }
+                } footer: {
+                    Text("These variables are set for every turn of this agent, for example a token for gh. The values are stored on the server and are shown only here. Swipe a variable to remove it.")
+                }
+                Section {
+                    Toggle("Show values", isOn: $reveal)
+                }
+            }
+            .navigationTitle("Environment")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(rows == nil || busy)
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        guard rows == nil else { return }
+        do {
+            let env = try await api.agentEnv(id: agent.id)
+            rows = env.keys.sorted().map { Row(name: $0, value: env[$0] ?? "") }
+        } catch {
+            errorMessage = message(error)
+        }
+    }
+
+    private func save() {
+        guard let rows else { return }
+        var env: [String: String] = [:]
+        for row in rows {
+            let name = row.name.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty { env[name] = row.value }
+        }
+        busy = true
+        _Concurrency.Task {
+            defer { busy = false }
+            do {
+                let updated = try await api.setAgentEnv(id: agent.id, env: env)
+                await onSaved(updated)
+                dismiss()
+            } catch {
+                errorMessage = message(error)
             }
         }
     }
