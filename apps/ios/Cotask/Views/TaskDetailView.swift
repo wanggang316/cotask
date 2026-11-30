@@ -12,6 +12,9 @@ struct TaskDetailView: View {
     @State private var draftTitle = ""
     @State private var draftDescription = ""
     @State private var showDeleteConfirm = false
+    @State private var subTasks: [Task] = []
+    @State private var parent: Task?
+    @State private var creatingSubTask = false
 
     private var data: TaskStore { store.data }
     private var task: Task? { data.tasks.first { $0.id == taskId } }
@@ -57,6 +60,24 @@ struct TaskDetailView: View {
         .sheet(isPresented: $editingText) {
             editSheet
         }
+        .sheet(isPresented: $creatingSubTask, onDismiss: {
+            _Concurrency.Task { await loadRelations() }
+        }) {
+            if let task {
+                CreateTaskView(projectId: task.projectId, parentId: task.id)
+            }
+        }
+        .task { await loadRelations() }
+    }
+
+    /// Reads the states of the project, the sub-tasks and the parent.
+    private func loadRelations() async {
+        guard let task else { return }
+        await data.loadStates(projectId: task.projectId)
+        subTasks = await data.subTasks(of: task.id)
+        if let parentId = task.parentId {
+            parent = await data.fetchTask(id: parentId)
+        }
     }
 
     @ViewBuilder
@@ -77,6 +98,21 @@ struct TaskDetailView: View {
                     Spacer(minLength: 0)
                 }
 
+                if let parent {
+                    NavigationLink(value: RoomRoute(taskId: parent.id)) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.turn.left.up")
+                            Text("Sub-task of")
+                            Text(parent.identifier).font(.caption.monospaced())
+                                .foregroundStyle(Theme.textPrimary)
+                            Text(parent.title).lineLimit(1)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 roomLink(task)
 
                 if !task.description.isEmpty {
@@ -94,9 +130,15 @@ struct TaskDetailView: View {
 
                 // Property rows
                 VStack(spacing: 0) {
-                    statusRow(task)
+                    if data.states(for: task.projectId).isEmpty {
+                        statusRow(task)
+                    } else {
+                        stateRow(task)
+                    }
                     propertyDivider
                     priorityRow(task)
+                    propertyDivider
+                    assigneeRow(task)
                     propertyDivider
                     projectRow(task)
                     if let due = task.dueDateDisplay {
@@ -115,6 +157,8 @@ struct TaskDetailView: View {
                     propertyRow(icon: "clock.arrow.circlepath", label: "Updated", value: task.updatedAtDisplay)
                 }
                 .panel()
+
+                subTaskSection(task)
 
                 if !task.labels.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -198,6 +242,128 @@ struct TaskDetailView: View {
                 }
             } leadingLabel: {
                 Text("Status")
+            }
+        }
+    }
+
+    /// The state of a task of a project: any state of the project.
+    private func stateRow(_ task: Task) -> some View {
+        Menu {
+            ForEach(data.states(for: task.projectId)) { state in
+                Button {
+                    _Concurrency.Task { await data.setState(task, to: state) }
+                } label: {
+                    SwiftUI.Label {
+                        Text(state.name)
+                    } icon: {
+                        Image(systemName: state.id == task.stateId ? "checkmark" : state.category.symbolName)
+                    }
+                }
+            }
+        } label: {
+            propertyRowLabel(icon: nil) {
+                HStack(spacing: 8) {
+                    StatusIcon(status: task.status)
+                    Text(task.state.isEmpty ? task.status.title : task.state)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            } leadingLabel: {
+                Text("State")
+            }
+        }
+    }
+
+    private func assigneeRow(_ task: Task) -> some View {
+        let assignee = data.user(for: task.assigneeId)
+        return Menu {
+            Button {
+                _Concurrency.Task { await data.setAssignee(task, to: nil) }
+            } label: {
+                if task.assigneeId == nil {
+                    SwiftUI.Label("No assignee", systemImage: "checkmark")
+                } else {
+                    Text("No assignee")
+                }
+            }
+            Divider()
+            ForEach(data.users) { user in
+                Button {
+                    _Concurrency.Task { await data.setAssignee(task, to: user.id) }
+                } label: {
+                    if task.assigneeId == user.id {
+                        SwiftUI.Label(user.name, systemImage: "checkmark")
+                    } else {
+                        Text(user.name)
+                    }
+                }
+            }
+        } label: {
+            propertyRowLabel(icon: "person") {
+                HStack(spacing: 8) {
+                    Text(assignee?.name ?? "No assignee")
+                        .foregroundStyle(assignee == nil ? Theme.textSecondary : Theme.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            } leadingLabel: {
+                Text("Assignee")
+            }
+        }
+    }
+
+    /// The sub-tasks of the task, each opening its room, and a way to add one.
+    private func subTaskSection(_ task: Task) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Sub-tasks")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.textSecondary)
+                if !subTasks.isEmpty {
+                    Text("\(subTasks.filter { $0.status == .done }.count)/\(subTasks.count) done")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Button {
+                    creatingSubTask = true
+                } label: {
+                    SwiftUI.Label("Add", systemImage: "plus")
+                        .font(.caption)
+                }
+                .tint(Theme.accent)
+            }
+            if !subTasks.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(subTasks) { sub in
+                        NavigationLink(value: RoomRoute(taskId: sub.id)) {
+                            HStack(spacing: 8) {
+                                StatusIcon(status: sub.status, size: 13)
+                                Text(sub.identifier)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Theme.textSecondary)
+                                Text(sub.title)
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                RoomStatusDot(status: sub.roomStatus)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                        if sub.id != subTasks.last?.id {
+                            Divider().overlay(Theme.border)
+                        }
+                    }
+                }
+                .panel()
             }
         }
     }

@@ -253,8 +253,12 @@ struct TaskCreateRequest: Encodable {
     var title: String
     var description: String
     var status: String
+    /// A state of the project. It wins over status.
+    var stateId: String? = nil
     var priority: Int
     var projectId: String?
+    /// The parent task; the new task is a sub-task of it.
+    var parentId: String? = nil
     var assigneeId: String?
     var estimate: Int?
     var dueDate: String?
