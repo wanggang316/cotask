@@ -355,7 +355,7 @@ struct RoomView: View {
     @ViewBuilder
     private var composer: some View {
         if let room = store.room, !room.hasWorkflow {
-            Text("This project has no workflow, so no agent works in this room. Set up the workflow on the web.")
+            Text("This project has no workflow, so no agent works in this room. An owner or admin sets it up in Projects: touch and hold the project, then choose Workflow.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
