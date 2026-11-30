@@ -18,6 +18,7 @@ struct MeView: View {
                         profileHeader
                         teamRow
                         statsGrid
+                        workspaceLinks
                         VStack(spacing: 0) {
                             infoRow(icon: "envelope", label: "Email", value: user.email)
                             Divider().overlay(Theme.border).padding(.leading, 44)
@@ -69,6 +70,36 @@ struct MeView: View {
         }
         .buttonStyle(.plain)
         .panel()
+    }
+
+    /// The pages of the team beyond the issues: agents and more.
+    private var workspaceLinks: some View {
+        VStack(spacing: 0) {
+            NavigationLink {
+                AgentsView()
+            } label: {
+                linkRow(icon: "cpu", title: "Agents")
+            }
+        }
+        .panel()
+    }
+
+    private func linkRow(icon: String, title: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(Theme.accent)
+                .frame(width: 20)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private var profileHeader: some View {

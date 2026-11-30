@@ -36,6 +36,8 @@
 		9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */; };
 		8847611710EF2712163876B9 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DBA20DABAAAC37C27580B16 /* ChatStore.swift */; };
 		22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F23766A762B17CE441785D /* ChatViews.swift */; };
+		1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9CA35B814E983BF8C4A0611 /* AgentModels.swift */; };
+		8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -69,6 +71,8 @@
 		5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		6DBA20DABAAAC37C27580B16 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		F9F23766A762B17CE441785D /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
+		E9CA35B814E983BF8C4A0611 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
+		F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -87,6 +91,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				F886FC25AE28188ED5BE2CA7 /* AgentsViews.swift */,
 				F9F23766A762B17CE441785D /* ChatViews.swift */,
 				C543C4C623031334817A54B0 /* TurnDetailView.swift */,
 				403DF843C80C6B1CC2F29D09 /* RoomDecisionView.swift */,
@@ -176,6 +181,7 @@
 		EB7BD6DC945CE1718B068C8F /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				E9CA35B814E983BF8C4A0611 /* AgentModels.swift */,
 				5EEE67A5E20CCA65AD03C25B /* ChatModels.swift */,
 				AA6BB2A44C1F4307C84B6C1D /* RoomModels.swift */,
 				5F70758DF209A0B38FA5D182 /* Models.swift */,
@@ -256,6 +262,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8B0B5FBC49179E44473BFCBD /* AgentsViews.swift in Sources */,
+				1131E6DC4708EFDD010271A4 /* AgentModels.swift in Sources */,
 				22DC2A87F181C691A3921066 /* ChatViews.swift in Sources */,
 				8847611710EF2712163876B9 /* ChatStore.swift in Sources */,
 				9719EECFE6A92B17B3340AF9 /* ChatModels.swift in Sources */,
