@@ -1,0 +1,583 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/store"
+	"github.com/gump/cotask/server/internal/workflow"
+)
+
+// The bot of a project talks with the people of the team in the channel of
+// the project. During a turn it acts with the cotask CLI, like the owner of a
+// task, but botGuard keeps it to its own project and to a short list of
+// actions. A change of the settings of the project becomes a proposal, which
+// a person applies with the role of that person.
+
+func channelTopic(projectID string) string { return "channel:" + projectID }
+
+// reconcileBot runs the bot of a project after a fact about it changed. A
+// failure is logged; the next sweep tries again.
+func (a *API) reconcileBot(r *http.Request, projectID string) {
+	if projectID == "" {
+		return
+	}
+	if err := a.engine.ReconcileBot(r.Context(), projectID); err != nil && !errors.Is(err, engine.ErrNotFound) {
+		slog.Warn("reconcile bot", "project", projectID, "err", err)
+	}
+}
+
+// handleGetChannel lists the events of the channel of a project: the newest
+// ones, or the ones after ?after=.
+func (a *API) handleGetChannel(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	events, err := a.store.ListChannelEvents(r.Context(), chi.URLParam(r, "id"), after, limit)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+// handleGetProjectBot tells who the bot of the project is and what it does.
+func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
+	p, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	out := models.ProjectBot{AgentID: p.BotAgentID}
+	if p.BotAgentID != nil {
+		if ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), *p.BotAgentID); err == nil {
+			out.AgentName = ag.Name
+		}
+	}
+	st, err := a.store.GetBotState(r.Context(), p.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if st != nil {
+		out.Working, out.JobID, out.Paused, out.Limited = st.Working(), st.JobID, st.Paused, st.Limited
+		if st.Ask != nil {
+			out.Ask = &models.ProjectBotAsk{Status: st.Ask.Status, Text: st.Ask.Text,
+				Options: append([]string{}, st.Ask.Options...), Recommended: st.Ask.Recommended}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type channelMessageRequest struct {
+	Text string `json:"text"`
+}
+
+// handlePostChannelMessage writes a message of a person in the channel and
+// wakes the bot. The bot itself answers with `cotask deliver`.
+func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
+	var req channelMessageRequest
+	if err := decode(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text)); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleApplyProposal applies a proposal of the bot as the person who asks:
+// the request of the bot runs again with the login and the role of that
+// person, and the outcome goes to the channel.
+func (a *API) handleApplyProposal(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	seq, _ := strconv.ParseInt(chi.URLParam(r, "seq"), 10, 64)
+	p, err := a.store.GetChannelProposal(r.Context(), projectID, seq)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if p.Status != "pending" {
+		writeErr(w, http.StatusConflict, "the proposal is decided already")
+		return
+	}
+	// A fresh routing context: the router routes the replayed request from
+	// its own path.
+	ctx := context.WithValue(r.Context(), chi.RouteCtxKey, nil)
+	req, err := http.NewRequestWithContext(ctx, p.Method, "/api"+p.Path, bytes.NewReader(p.Body))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	req.Header.Set(teamHeader, teamIDFrom(r.Context()))
+	rec := &captureWriter{header: http.Header{}}
+	a.router().ServeHTTP(rec, req)
+	if rec.status >= 300 {
+		writeErr(w, rec.status, "the change was not applied: "+errorText(rec.body.Bytes()))
+		return
+	}
+	if err := a.store.DecideChannelProposal(r.Context(), projectID, seq, "applied", userIDFrom(r.Context()), ""); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	a.reconcileBot(r, projectID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleDismissProposal closes a proposal of the bot without the change.
+func (a *API) handleDismissProposal(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	seq, _ := strconv.ParseInt(chi.URLParam(r, "seq"), 10, 64)
+	if _, err := a.store.GetChannelProposal(r.Context(), projectID, seq); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if err := a.store.DecideChannelProposal(r.Context(), projectID, seq, "dismissed", userIDFrom(r.Context()), ""); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	a.reconcileBot(r, projectID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleChannelStream tells a client when the channel or the bot of a
+// project changes. Like the room stream, it authenticates from the header or
+// from ?token=.
+func (a *API) handleChannelStream(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r)
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	userID, err := a.authenticate(r.Context(), token)
+	if err != nil {
+		writeAuthErr(w, err)
+		return
+	}
+	team, err := a.requestTeam(r, userID)
+	if err != nil {
+		writeTeamErr(w, err)
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	if err := a.store.InTeam(r.Context(), store.KindProject, team.ID, projectID); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	sub, unsub := a.hub.Subscribe(channelTopic(projectID))
+	defer unsub()
+	ka := time.NewTicker(15 * time.Second)
+	defer ka.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-sub:
+			if !ok {
+				return
+			}
+			writeSSE(w, rc, "", ev.Event, ev.Data)
+		case <-ka.C:
+			if _, err := io.WriteString(w, ":keepalive\n\n"); err != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+	}
+}
+
+// ── The guard of the bot ────────────────────────────────────────────────────
+
+var (
+	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
+	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
+	reState       = regexp.MustCompile(`^/states/([^/]+)$`)
+	errBotRefused = "the project bot cannot do this; ask a person in the channel"
+)
+
+// botGuard keeps a turn of a bot to its project. It runs after the
+// authentication, for every request that carries a turn token of a bot:
+//
+//   - reads of the team pass, and the tasks that it lists are the tasks of
+//     its project;
+//   - it creates and changes tasks of its project, writes in their rooms and
+//     creates labels;
+//   - a change of the settings of its project becomes a proposal (202);
+//   - everything else is 403, and a resource of another project is 404.
+func (a *API) botGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bt, err := a.store.BotTurnOf(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if bt == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !bt.Active {
+			writeErr(w, http.StatusUnauthorized, "the turn of the bot has ended")
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/api")
+		ctx := r.Context()
+
+		if r.Method == http.MethodGet {
+			switch {
+			case path == "/auth/me", path == "/teams", path == "/users", path == "/projects",
+				path == "/states", path == "/labels", path == "/skills", path == "/agents",
+				strings.HasPrefix(path, "/skills/"), strings.HasPrefix(path, "/workflows"):
+			case path == "/tasks":
+				// The tasks of the project only.
+				q := r.URL.Query()
+				q.Del("noProject")
+				q.Set("projectId", bt.ProjectID)
+				r.URL.RawQuery = q.Encode()
+			case reProject.MatchString(path):
+				if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
+			case reTask.MatchString(path):
+				if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
+			default:
+				writeErr(w, http.StatusForbidden, errBotRefused)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(body, &fields)
+
+		action := ""
+		switch {
+		case r.Method == http.MethodPost && path == "/tasks":
+			var pid string
+			_ = json.Unmarshal(fields["projectId"], &pid)
+			if pid != bt.ProjectID {
+				var parent string
+				_ = json.Unmarshal(fields["parentId"], &parent)
+				if parent == "" || !a.botOwnsTask(r, bt, parent) {
+					writeErr(w, http.StatusForbidden, "the project bot creates tasks only in its project")
+					return
+				}
+			}
+			action = "create"
+		case r.Method == http.MethodPatch && reTask.MatchString(path) && reTask.FindStringSubmatch(path)[2] == "":
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			if _, ok := fields["projectId"]; ok {
+				writeErr(w, http.StatusForbidden, "the project bot does not move a task to another project")
+				return
+			}
+			action = "update"
+		case r.Method == http.MethodPost && reTask.MatchString(path) && reTask.FindStringSubmatch(path)[2] == "/room/messages":
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "say"
+		case r.Method == http.MethodPost && path == "/labels":
+			action = "label"
+		default:
+			if summary, ok := a.botProposal(r, bt, path, fields); ok {
+				if summary == "" {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": summary, "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			writeErr(w, http.StatusForbidden, errBotRefused)
+			return
+		}
+
+		rec := &captureWriter{header: w.Header()}
+		next.ServeHTTP(rec, r)
+		w.WriteHeader(rec.statusOr200())
+		_, _ = w.Write(rec.body.Bytes())
+		if rec.statusOr200() < 300 {
+			a.recordBotAction(r, bt, action, path, fields, rec.body.Bytes())
+		}
+	})
+}
+
+// botOwnsProject tells if a project id or key names the project of the bot.
+func (a *API) botOwnsProject(r *http.Request, bt *store.BotTurn, ref string) bool {
+	if ref == bt.ProjectID {
+		return true
+	}
+	p, err := a.store.GetProjectByKey(r.Context(), bt.TeamID, ref)
+	return err == nil && p.ID == bt.ProjectID
+}
+
+// botOwnsTask tells if a task id or identifier names a task of the project
+// of the bot.
+func (a *API) botOwnsTask(r *http.Request, bt *store.BotTurn, ref string) bool {
+	t, err := a.store.TeamTask(r.Context(), bt.TeamID, ref)
+	return err == nil && t.ProjectID != nil && *t.ProjectID == bt.ProjectID
+}
+
+// botProposal tells if a request of the bot is a change of the settings of
+// its project, and gives a summary of it. ok is false for a request that is
+// no such change; an empty summary means another project.
+func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, fields map[string]json.RawMessage) (summary string, ok bool) {
+	ctx := r.Context()
+	str := func(key string) string {
+		var s string
+		_ = json.Unmarshal(fields[key], &s)
+		return s
+	}
+	if r.Method == http.MethodPatch && reState.MatchString(path) {
+		id := reState.FindStringSubmatch(path)[1]
+		pid, err := a.store.StateProject(ctx, id)
+		if err != nil || pid != bt.ProjectID {
+			return "", true
+		}
+		st, err := a.store.GetState(ctx, id)
+		if err != nil {
+			return "", true
+		}
+		var parts []string
+		for _, k := range []string{"name", "handler", "agentId", "skillId", "nextStateId", "backStateId", "category"} {
+			if _, has := fields[k]; has {
+				v := str(k)
+				switch k {
+				case "agentId":
+					if ag, err := a.store.GetAgent(ctx, bt.TeamID, v); err == nil {
+						v = ag.Name
+					}
+				case "nextStateId", "backStateId":
+					if s, err := a.store.GetState(ctx, v); err == nil {
+						v = s.Name
+					}
+				case "skillId":
+					if sk, err := a.store.GetSkill(ctx, bt.TeamID, v); err == nil {
+						v = sk.Name
+					}
+				}
+				if v == "" {
+					v = "(none)"
+				}
+				parts = append(parts, strings.TrimSuffix(k, "Id")+" "+v)
+			}
+		}
+		return fmt.Sprintf("change the state %s: %s", st.Name, strings.Join(parts, ", ")), true
+	}
+	m := reProject.FindStringSubmatch(path)
+	if m == nil || r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		return "", false
+	}
+	sub := m[2]
+	switch {
+	case r.Method == http.MethodPatch && sub == "":
+		// Only the owner settings: the name, the status and the bot of the
+		// project stay with the people.
+		for k := range fields {
+			if k != "ownerAgentId" && k != "ownerMayMerge" {
+				return "", false
+			}
+		}
+	case r.Method == http.MethodPost && (sub == "/states" || sub == "/repos" || sub == "/table/install"):
+	default:
+		return "", false
+	}
+	if !a.botOwnsProject(r, bt, m[1]) {
+		return "", true
+	}
+	switch sub {
+	case "":
+		var parts []string
+		if _, has := fields["ownerAgentId"]; has {
+			v := str("ownerAgentId")
+			if ag, err := a.store.GetAgent(ctx, bt.TeamID, v); err == nil {
+				v = ag.Name
+			}
+			if v == "" {
+				v = "(none)"
+			}
+			parts = append(parts, "owner "+v)
+		}
+		if raw, has := fields["ownerMayMerge"]; has {
+			parts = append(parts, "the owner may approve a merge: "+string(raw))
+		}
+		return "change the owner settings: " + strings.Join(parts, ", "), true
+	case "/states":
+		return "add the state " + str("name"), true
+	case "/repos":
+		return "set the repository path " + str("root"), true
+	default:
+		return "install the standard state table", true
+	}
+}
+
+// recordBotAction writes what the bot did in the channel, and marks a task
+// that it created.
+func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path string, fields map[string]json.RawMessage, resp []byte) {
+	ctx := r.Context()
+	var t struct{ ID, Identifier, Title, State string }
+	_ = json.Unmarshal(resp, &t)
+	text := ""
+	switch action {
+	case "create":
+		if t.ID != "" {
+			if err := a.store.MarkTaskViaBot(ctx, t.ID); err != nil {
+				slog.Warn("bot task", "task", t.ID, "err", err)
+			}
+		}
+		text = fmt.Sprintf("created %s: %s (%s)", t.Identifier, t.Title, t.State)
+	case "update":
+		var keys []string
+		for k := range fields {
+			keys = append(keys, strings.TrimSuffix(k, "Id"))
+		}
+		text = fmt.Sprintf("changed %s: %s", t.Identifier, strings.Join(sortedStrings(keys), ", "))
+		if _, moved := fields["stateId"]; moved {
+			text = fmt.Sprintf("moved %s to %s", t.Identifier, t.State)
+		}
+	case "say":
+		ref := reTask.FindStringSubmatch(path)[1]
+		if task, err := a.store.TeamTask(ctx, bt.TeamID, ref); err == nil {
+			ref = task.Identifier
+		}
+		var msg string
+		_ = json.Unmarshal(fields["text"], &msg)
+		text = fmt.Sprintf("wrote in the room of %s: %s", ref, firstLine(msg))
+	case "label":
+		var name string
+		_ = json.Unmarshal(fields["name"], &name)
+		text = "created the label " + name
+	}
+	payload := map[string]any{"text": text, "action": action}
+	if t.Identifier != "" {
+		payload["identifier"] = t.Identifier
+	}
+	// The person who asked for the turn: the action is done for that person.
+	if bt.RequesterID != "" {
+		payload["userId"] = bt.RequesterID
+	}
+	if _, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelAction, Payload: payload}); err != nil {
+		slog.Warn("bot action", "project", bt.ProjectID, "err", err)
+		return
+	}
+	a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+}
+
+// botMoveRefused refuses a move of the bot out of a state that the owner
+// handles. The owner accepts the work there, or a person does; Backlog is the
+// exception, where the bot starts the work.
+func (a *API) botMoveRefused(r *http.Request, before *models.Task, fields map[string]any) string {
+	_, moves := fields["state_id"]
+	_, status := fields["status"]
+	if (!moves && !status) || before.ProjectID == nil || before.StateID == nil {
+		return ""
+	}
+	st, err := a.store.GetState(r.Context(), *before.StateID)
+	if err != nil || st.Handler != workflow.HandlerOwner || st.Category == models.StatusBacklog {
+		return ""
+	}
+	return "the owner of the task or a person moves a task out of " + st.Name + "; tell the owner in the room"
+}
+
+// captureWriter keeps a response so that a handler can look at it.
+type captureWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (c *captureWriter) Header() http.Header         { return c.header }
+func (c *captureWriter) WriteHeader(status int)      { c.status = status }
+func (c *captureWriter) Write(b []byte) (int, error) { return c.body.Write(b) }
+func (c *captureWriter) statusOr200() int {
+	if c.status == 0 {
+		return http.StatusOK
+	}
+	return c.status
+}
+
+func errorText(body []byte) string {
+	var e struct{ Error string }
+	if json.Unmarshal(body, &e) == nil && e.Error != "" {
+		return e.Error
+	}
+	return strings.TrimSpace(string(body))
+}
+
+func nonEmptyJSON(b []byte) []byte {
+	if len(bytes.TrimSpace(b)) == 0 {
+		return []byte("{}")
+	}
+	return b
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if r := []rune(s); len(r) > 160 {
+		s = string(r[:160]) + "…"
+	}
+	return s
+}
+
+func sortedStrings(s []string) []string {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+	return s
+}

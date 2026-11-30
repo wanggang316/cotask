@@ -241,6 +241,13 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 		agentID, nowStr(), projectID); err != nil {
 		return err
 	}
+	// The agent of the table is the bot of the project too, until a person
+	// chooses another one.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE projects SET bot_agent_id = ?, bot_since = ? WHERE id = ? AND bot_agent_id IS NULL`,
+		agentID, nowStr(), projectID); err != nil {
+		return err
+	}
 	// The state table replaces the workflows of the library.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_workflows WHERE project_id = ?`, projectID); err != nil {
 		return err

@@ -225,6 +225,7 @@ func releaseAgents(ctx context.Context, tx *sql.Tx, teamID string, agents map[st
 
 	for _, q := range []string{
 		`UPDATE projects SET owner_agent_id = NULL, owner_since = NULL WHERE owner_agent_id IN ` + in + ` AND team_id = ?`,
+		`UPDATE projects SET bot_agent_id = NULL, bot_since = NULL WHERE bot_agent_id IN ` + in + ` AND team_id = ?`,
 		`UPDATE project_states SET agent_id = NULL WHERE agent_id IN ` + in + ` AND project_id IN (SELECT id FROM projects WHERE team_id = ?)`,
 		`UPDATE lark_bindings SET agent_id = NULL WHERE agent_id IN ` + in + ` AND team_id = ?`,
 	} {
