@@ -32,6 +32,14 @@ function ScheduleRow({
           {project && (
             <span className="font-mono text-[10.5px] text-[var(--color-faint)]">{project.key}</span>
           )}
+          {schedule.mode === "run_only" && (
+            <span
+              title="Each run wakes the bot of the project"
+              className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium text-[var(--color-muted)]"
+            >
+              bot
+            </span>
+          )}
           {schedule.status === "paused" && (
             <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
               paused

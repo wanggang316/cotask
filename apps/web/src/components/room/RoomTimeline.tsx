@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
+import { AlarmClock, AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
 import type { Attachment, Room, RoomAuthor, RoomEvent, Task } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
 import { Avatar } from "@/components/Avatar";
@@ -283,6 +283,26 @@ function TimelineEvent({
       );
     }
 
+    case "wakeup": {
+      const by = str(p.by);
+      return (
+        <Line time={ev.createdAt} icon={<AlarmClock size={12} />}>
+          Wakeup
+          {by === "user" ? (
+            <>
+              {" "}
+              set by <Who author={ev.author} me={me} />
+            </>
+          ) : by ? (
+            ` set by ${(ADDED_BY[by] ?? by).toLowerCase()}`
+          ) : (
+            ""
+          )}
+          {str(p.instruction) ? `: ${str(p.instruction)}` : ""}
+        </Line>
+      );
+    }
+
     case "subtask":
       return (
         <Line time={ev.createdAt}>
@@ -346,6 +366,7 @@ const MOVED_BY: Record<string, string> = {
 const ADDED_BY: Record<string, string> = {
   owner: "The owner",
   agent: "An agent",
+  bot: "The bot",
 };
 
 /**

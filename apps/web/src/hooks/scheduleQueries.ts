@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { CreateScheduleInput, Schedule, ScheduleInput, ScheduleRun } from "@cotask/core";
+import type { CreateScheduleInput, Schedule, ScheduleInput, ScheduleRun, Wakeup, WakeupInput } from "@cotask/core";
 import { api } from "@/lib/api";
 
 export const scheduleKeys = {
@@ -62,4 +62,34 @@ export function useArchiveSchedule() {
 
 export function useRunSchedule() {
   return useScheduleMutation((id: string) => api.schedules.run(id));
+}
+
+export const wakeupKeys = {
+  list: (taskId: string) => ["wakeups", taskId] as const,
+};
+
+/** The active wakeups of a task. */
+export function useWakeups(taskId: string | null): UseQueryResult<Wakeup[]> {
+  return useQuery({
+    queryKey: wakeupKeys.list(taskId ?? "none"),
+    queryFn: () => api.wakeups.list(taskId as string),
+    enabled: !!taskId,
+    refetchInterval: 60_000,
+  });
+}
+
+export function useCreateWakeup(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: WakeupInput) => api.wakeups.create(taskId, input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: wakeupKeys.list(taskId) }),
+  });
+}
+
+export function useCancelWakeup(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.wakeups.cancel(taskId, id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: wakeupKeys.list(taskId) }),
+  });
 }

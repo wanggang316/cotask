@@ -79,3 +79,33 @@ test("a schedule is created, runs now, pauses and is archived on the Schedules p
   const after = await call<Schedule[]>("GET", "/schedules?archived=true");
   expect(after.find((s) => s.id === created.id)?.status).toBe("archived");
 });
+
+test("a schedule that wakes the bot has no task fields", async ({ page }) => {
+  await call("POST", "/projects", { name: "Triage", key: "TRI" });
+  await page.goto("/");
+  await showNav(page);
+  await page.getByRole("link", { name: "Schedules" }).click();
+  await page.getByRole("button", { name: "New schedule" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByPlaceholder("Weekly report").fill("Morning triage");
+  await dialog.getByLabel("Project").selectOption({ label: "Triage (TRI)" });
+  await expect(dialog.getByLabel("State of the task")).toBeVisible();
+  await dialog.getByLabel("Each run").selectOption("run_only");
+  await expect(dialog.getByLabel("State of the task")).toHaveCount(0);
+  await expect(dialog.getByLabel("Title of the task")).toHaveCount(0);
+  await dialog.getByLabel("Instructions").fill("Triage the new tasks.");
+  await dialog.getByRole("button", { name: "Create schedule" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const row = page.getByRole("button", { name: /Morning triage/ });
+  await expect(row).toContainText("bot");
+  const created = (await call<(Schedule & { mode: string })[]>("GET", "/schedules")).find(
+    (s) => s.name === "Morning triage",
+  )!;
+  expect(created.mode).toBe("run_only");
+
+  // The project has no bot: the run fails and says why.
+  await row.click();
+  await dialog.getByRole("button", { name: "Run now" }).click();
+  await expect(dialog.getByText("The run was failed: the project has no bot")).toBeVisible();
+});

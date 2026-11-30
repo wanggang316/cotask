@@ -93,13 +93,13 @@ func (f *scheduleFixture) daily(name string) models.Schedule {
 func TestScheduleRefusesBadInput(t *testing.T) {
 	f := newScheduleFixture(t)
 	for name, body := range map[string]map[string]any{
-		"no name":      {"projectId": f.project, "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
-		"no trigger":   {"projectId": f.project, "name": "x"},
-		"every minute": {"projectId": f.project, "name": "x", "triggers": []map[string]any{{"cron": "* * * * *"}}},
-		"bad zone":     {"projectId": f.project, "name": "x", "triggers": []map[string]any{{"cron": "0 9 * * *", "timezone": "Nowhere/City"}}},
-		"run only":     {"projectId": f.project, "name": "x", "mode": "run_only", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
-		"bad project":  {"projectId": "nope", "name": "x", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
-		"bad state":    {"projectId": f.project, "name": "x", "initialStateId": "nope", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
+		"no name":        {"projectId": f.project, "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
+		"no trigger":     {"projectId": f.project, "name": "x"},
+		"every minute":   {"projectId": f.project, "name": "x", "triggers": []map[string]any{{"cron": "* * * * *"}}},
+		"bad zone":       {"projectId": f.project, "name": "x", "triggers": []map[string]any{{"cron": "0 9 * * *", "timezone": "Nowhere/City"}}},
+		"run only agent": {"projectId": f.project, "name": "x", "mode": "run_only", "agentId": "nope", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
+		"bad project":    {"projectId": "nope", "name": "x", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
+		"bad state":      {"projectId": f.project, "name": "x", "initialStateId": "nope", "triggers": []map[string]any{{"cron": "0 9 * * *"}}},
 	} {
 		if code := f.owner.status(http.MethodPost, "/schedules", body); code < 400 || code >= 500 {
 			t.Errorf("%s: %d, want a 4xx", name, code)

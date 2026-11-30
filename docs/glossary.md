@@ -189,6 +189,10 @@ _Avoid_: timer
 One start of a schedule, from a trigger or by hand: running while its task is open, then completed or canceled; skipped or failed with a reason when it did not start.
 _Avoid_: execution, job (a job is work of a daemon)
 
+**Wakeup**:
+A time on a task, once or on a cron until an end date, at which the owner of the task gets a turn with an instruction. It ends with the task. ADR 0016.
+_Avoid_: alarm, reminder, timer
+
 ### Agents
 
 **Agent**:

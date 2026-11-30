@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/schedule"
 	"github.com/gump/cotask/server/internal/store"
@@ -58,7 +59,71 @@ func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
 			}
 		}
 	}
+	if err := a.tickWakeups(ctx, now); err != nil && first == nil {
+		first = err
+	}
 	return first
+}
+
+// tickWakeups fires the wakeups of tasks that are due at now. A wakeup of a
+// task that ended is canceled. A missed time fires once, when it is not older
+// than schedule.CatchUpWindow.
+func (a *API) tickWakeups(ctx context.Context, now time.Time) error {
+	if err := a.store.CancelEndedWakeups(ctx); err != nil {
+		return err
+	}
+	due, err := a.store.DueWakeups(ctx, now)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, d := range due {
+		if err := a.tickWakeup(ctx, d, now); err != nil {
+			slog.Warn("wakeup", "wakeup", d.ID, "task", d.TaskID, "err", err)
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+func (a *API) tickWakeup(ctx context.Context, d store.DueWakeup, now time.Time) error {
+	var run *time.Time
+	var next *time.Time
+	if d.Cron == "" {
+		if due := *d.NextRunAt; now.Sub(due) <= schedule.CatchUpWindow {
+			run = &due
+		}
+	} else {
+		spec, err := schedule.Parse(d.Cron, d.Timezone)
+		if err != nil {
+			return a.store.AdvanceWakeup(ctx, d.ID, nil, nil)
+		}
+		r, n := spec.Plan(*d.NextRunAt, now)
+		if r != nil && (d.Until == nil || !r.After(*d.Until)) {
+			run = r
+		}
+		if !n.IsZero() && (d.Until == nil || !n.After(*d.Until)) {
+			next = &n
+		}
+	}
+	// The wakeup moves on first: a wakeup that fails does not repeat at each
+	// tick.
+	if err := a.store.AdvanceWakeup(ctx, d.ID, next, run); err != nil {
+		return err
+	}
+	if run == nil {
+		return nil
+	}
+	payload := map[string]any{
+		"wakeupId": d.ID, "instruction": d.Instruction, "by": d.CreatedRole,
+		"plannedAt": run.UTC().Format(time.RFC3339), "last": next == nil,
+	}
+	if d.CreatedRole == "user" && d.CreatedBy != nil {
+		payload["userId"] = *d.CreatedBy
+	}
+	return a.engine.Emit(ctx, d.TaskID, engine.Event{Type: engine.EventWakeup, Payload: payload})
 }
 
 func (a *API) tickTrigger(ctx context.Context, d store.DueTrigger, now time.Time) error {
@@ -131,8 +196,8 @@ func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.
 
 // startRun does the work of a run and returns its outcome.
 func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (status string, taskID *string, reason string) {
-	if sc.Mode != models.ScheduleCreateTask {
-		return models.RunFailed, nil, "the mode " + sc.Mode + " is not available yet"
+	if sc.Mode != models.ScheduleCreateTask && sc.Mode != models.ScheduleRunOnly {
+		return models.RunFailed, nil, "the mode " + sc.Mode + " is not available"
 	}
 	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
 		return models.RunFailed, nil, err.Error()
@@ -153,6 +218,9 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 			return models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team"
 		}
 		return models.RunFailed, nil, err.Error()
+	}
+	if sc.Mode == models.ScheduleRunOnly {
+		return a.wakeBot(ctx, sc, run, *actor)
 	}
 	// One open run at a time: work does not pile up when it is slower than
 	// the schedule.
@@ -196,6 +264,31 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 		return models.RunFailed, nil, "cannot create the task: " + err.Error()
 	}
 	return models.RunRunning, &t.ID, ""
+}
+
+// wakeBot runs a run_only schedule: it writes the instructions in the
+// channel of the project, which gives the bot of the project a turn. The run
+// is complete once the bot has the event; the turn of the bot is in the
+// channel.
+func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string) (status string, taskID *string, reason string) {
+	p, err := a.store.GetProject(ctx, sc.TeamID, sc.ProjectID)
+	if err != nil {
+		return models.RunFailed, nil, err.Error()
+	}
+	if p.BotAgentID == nil {
+		return models.RunFailed, nil, "the project has no bot"
+	}
+	text := strings.TrimSpace(sc.Instructions)
+	if text == "" {
+		text = "Run the schedule " + sc.Name + "."
+	}
+	ev := engine.Event{Type: engine.ChannelSchedule, Payload: map[string]any{
+		"text": text, "scheduleId": sc.ID, "scheduleName": sc.Name, "runId": run.ID, "userId": actor,
+	}}
+	if err := a.engine.AppendChannelEvent(ctx, sc.ProjectID, ev); err != nil {
+		return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
+	}
+	return models.RunCompleted, nil, ""
 }
 
 // taskTitle fills the title template of the schedule.
