@@ -130,7 +130,7 @@ A task can have a parent. The owner creates sub-tasks when work is too large for
 
 ## Schedules
 
-A schedule starts work at set times: a weekly report, a dependency check, a cleanup of the backlog. It belongs to a project and has a name, instructions, and one or more cron triggers in a time zone. ADR 0015 has the rules.
+A schedule starts work at set times: a weekly report, a dependency check, a cleanup of the backlog. It belongs to a project and has a name, instructions, and one or more cron triggers in a time zone. ADR 0016 has the rules.
 
 At each time of a trigger the server creates a task in the project: the title comes from the template of the schedule (`{{name}} · {{date}}` by default), the description is the instructions, and the state is the initial state of the schedule or the first todo state. From there the state table works on it as on any task.
 

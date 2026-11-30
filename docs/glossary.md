@@ -167,7 +167,7 @@ A file that belongs to a task.
 ### Schedules
 
 **Schedule**:
-Work of a project that starts at set times. It has instructions and one or more triggers; each run creates a task in the project, and the state table decides who works on it. ADR 0015.
+Work of a project that starts at set times. It has instructions and one or more triggers; each run creates a task in the project, and the state table decides who works on it. ADR 0016.
 _Avoid_: cron job, autopilot, automation
 
 **Trigger**:

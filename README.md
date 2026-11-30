@@ -75,7 +75,7 @@ mirror it.
 - **Workflow**: a versioned step tree that triggers on states, for a project
   that needs more than the state table.
 - **Schedule**: work of a project that starts at the times of its cron
-  triggers; each run creates a task. See ADR 0015.
+  triggers; each run creates a task. See ADR 0016.
 - **Room**: the timeline of one task — messages, deliveries, state changes —
   and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.

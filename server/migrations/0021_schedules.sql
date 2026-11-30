@@ -1,6 +1,6 @@
 -- cotask: schedules. A schedule of a project starts work at the times of its
 -- cron triggers: each run creates a task in the project, and the state table
--- of the project takes it from there. See docs/adrs/0015-schedules.md.
+-- of the project takes it from there. See docs/adrs/0016-schedules.md.
 
 
 
