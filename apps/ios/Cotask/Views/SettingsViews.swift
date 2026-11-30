@@ -505,7 +505,7 @@ struct SettingsView: View {
                 Button {
                     connectingLark = true
                 } label: {
-                    Label("Connect Feishu", systemImage: "plus")
+                    SwiftUI.Label("Connect Feishu", systemImage: "plus")
                 }
             }
         } header: {
