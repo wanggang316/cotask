@@ -72,7 +72,7 @@ struct MeView: View {
         .panel()
     }
 
-    /// The pages of the team beyond the issues: agents and more.
+    /// The pages of the team beyond the issues: agents, skills, schedules and settings.
     private var workspaceLinks: some View {
         VStack(spacing: 0) {
             NavigationLink {
@@ -85,6 +85,12 @@ struct MeView: View {
                 SkillsView()
             } label: {
                 linkRow(icon: "book.pages", title: "Skills")
+            }
+            Divider().overlay(Theme.border).padding(.leading, 44)
+            NavigationLink {
+                SchedulesView()
+            } label: {
+                linkRow(icon: "calendar.badge.clock", title: "Schedules")
             }
             Divider().overlay(Theme.border).padding(.leading, 44)
             NavigationLink {
