@@ -156,6 +156,7 @@ struct WorkflowView: View {
             ownerSection
             stateTable
             repoSection
+            WorkflowLibrarySection(projectId: projectId, agents: agents, readOnly: readOnly)
         }
         .scrollContentBackground(.hidden)
         .disabled(busy)
