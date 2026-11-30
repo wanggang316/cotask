@@ -16,8 +16,9 @@ import (
 // The server decides how much runs at a time: a turn waits while its agent
 // already runs max_concurrent_tasks turns. A workspace or exec job needs the
 // machine, not the agent, so it never waits for a turn. A turn of the owner
-// of a task does not wait and does not count: the owner must answer a person
-// while a handler works, also when one agent is both.
+// of a task, or of the bot of a project, does not wait and does not count:
+// they must answer a person while a handler works, also when one agent is
+// both.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
 	var taskID, agentID, prompt, kind, payload string
@@ -27,10 +28,10 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		   WHERE id = (
 		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
 		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
-		        AND (t.kind != 'turn' OR COALESCE(t.role, '') = 'owner' OR (
+		        AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
 		              SELECT COUNT(*) FROM agent_tasks r
 		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
-		                 AND COALESCE(r.role, '') != 'owner'
+		                 AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
 		                 AND r.status IN ('dispatched', 'running')
 		            ) < MAX(a.max_concurrent_tasks, 1))
 		      ORDER BY t.created_at, t.id LIMIT 1)
@@ -90,13 +91,15 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 			ct.Env = merged
 		}
 	}
-	// A job of a task runs in the team of the task: a cotask command of the
-	// agent acts in that team. It wins over a variable of the agent.
+	// A job of a task runs in the team of the task, and a turn of the bot in
+	// the team of its project: a cotask command of the agent acts in that
+	// team. It wins over a variable of the agent.
 	var team sql.NullString
 	err = s.db.QueryRowContext(ctx,
 		`SELECT tm.slug FROM agent_tasks j
-		   JOIN tasks t ON t.id = j.room_task_id
-		   JOIN teams tm ON tm.id = t.team_id
+		   LEFT JOIN tasks t ON t.id = j.room_task_id
+		   LEFT JOIN projects p ON p.id = j.project_id
+		   JOIN teams tm ON tm.id = COALESCE(t.team_id, p.team_id)
 		  WHERE j.id = ?`, taskID).Scan(&team)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -272,6 +275,8 @@ type TaskCompletion struct {
 	ElapsedMs     int64
 	// RoomTaskID is the task whose room the job belongs to, empty for chat.
 	RoomTaskID string
+	// BotProjectID is the project of a turn of its bot.
+	BotProjectID string
 }
 
 // CompleteTask finalizes a task: mark completed, write the assistant
@@ -318,12 +323,12 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	}
 	defer tx.Rollback()
 
-	var chatSessionID, roomTaskID sql.NullString
+	var chatSessionID, roomTaskID, botProjectID sql.NullString
 	var createdStr, curStatus string
 	var startedStr sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT chat_session_id, room_task_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-		taskID, userID).Scan(&chatSessionID, &roomTaskID, &curStatus, &createdStr, &startedStr)
+		`SELECT chat_session_id, room_task_id, project_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
+		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &curStatus, &createdStr, &startedStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -341,7 +346,7 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 		elapsed = 0
 	}
 
-	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String}
+	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String, BotProjectID: botProjectID.String}
 	// A job that the engine already cancelled stays cancelled: the report of
 	// its process arrives late and must not look like a result.
 	if curStatus == "cancelled" {

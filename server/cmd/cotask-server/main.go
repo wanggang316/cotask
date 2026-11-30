@@ -80,6 +80,8 @@ func main() {
 	sweepCtx, stopSweep := context.WithCancel(context.Background())
 	defer stopSweep()
 	go api.RunSweeper(sweepCtx, 30*time.Second)
+	// The scheduler starts the runs of the schedules of the projects.
+	go api.RunScheduler(sweepCtx, 30*time.Second)
 
 	streams, endStreams := context.WithCancel(context.Background())
 	defer endStreams()

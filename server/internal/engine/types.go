@@ -395,11 +395,12 @@ type WorkspaceOp struct {
 
 // JobRef locates the step that a turn token belongs to.
 type JobRef struct {
-	JobID  string
-	TaskID string
-	RunID  string
-	StepID string
-	Role   string
+	JobID     string
+	TaskID    string
+	ProjectID string // a turn of the bot of a project
+	RunID     string
+	StepID    string
+	Role      string
 }
 
 // Event is one entry of a room's timeline.

@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -34,6 +35,16 @@ type API struct {
 	files   storage.Storage
 	github  *githubapp.Client
 	google  *auth.GoogleVerifier // nil when Google sign-in is off
+
+	routerOnce sync.Once
+	handler    http.Handler
+}
+
+// router returns the router of the API, built once. A proposal of the bot
+// runs through it again when a person applies it.
+func (a *API) router() http.Handler {
+	a.routerOnce.Do(func() { a.handler = a.buildRouter() })
+	return a.handler
 }
 
 func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
@@ -48,6 +59,9 @@ func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 	a.engine.OnChange = func(taskID string) {
 		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})
 	}
+	a.engine.OnBotChange = func(projectID string) {
+		a.hub.Publish(channelTopic(projectID), "changed", map[string]string{"projectId": projectID})
+	}
 	if cfg.LarkSecretKey != "" {
 		if key, err := secretbox.ParseKey(cfg.LarkSecretKey); err == nil {
 			a.larkKey = key
@@ -57,7 +71,10 @@ func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 }
 
 // Router builds the fully wired http.Handler.
-func (a *API) Router() http.Handler {
+// Router returns the HTTP handler of the API.
+func (a *API) Router() http.Handler { return a.router() }
+
+func (a *API) buildRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -77,10 +94,11 @@ func (a *API) Router() http.Handler {
 		// Long-lived SSE stream: no request timeout; auth via header or ?token=.
 		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
 		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
+		r.Get("/projects/{id}/channel/stream", a.handleChannelStream)
 		// Files: an upload can take longer than the request timeout, and a
 		// browser reads the content without an Authorization header.
-		r.With(a.authAny, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)
-		r.With(a.authAny, a.requireTeam, a.inTeam(store.KindAttachment)).Get("/attachments/{id}/content", a.handleAttachmentContent)
+		r.With(a.authAny, a.botGuard, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)
+		r.With(a.authAny, a.botGuard, a.requireTeam, a.inTeam(store.KindAttachment)).Get("/attachments/{id}/content", a.handleAttachmentContent)
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
 		// Public GitHub webhook; the signature of the shared secret authorizes it.
@@ -112,6 +130,8 @@ func (a *API) Router() http.Handler {
 			// Authenticated routes
 			r.Group(func(r chi.Router) {
 				r.Use(a.requireAuth)
+				// A turn of the bot of a project stays in its project.
+				r.Use(a.botGuard)
 
 				r.Get("/auth/me", a.handleMe)
 				r.Post("/join/{code}", a.handleJoin)
@@ -158,6 +178,12 @@ func (a *API) Router() http.Handler {
 							r.Get("/states", a.handleListProjectStates)
 							r.Get("/workflows", a.handleListProjectWorkflows)
 							r.Get("/repos", a.handleListProjectRepos)
+							// The channel of the project and its bot.
+							r.Get("/bot", a.handleGetProjectBot)
+							r.Get("/channel", a.handleGetChannel)
+							r.Post("/channel/messages", a.handlePostChannelMessage)
+							r.With(admin).Post("/channel/proposals/{seq}/apply", a.handleApplyProposal)
+							r.With(admin).Post("/channel/proposals/{seq}/dismiss", a.handleDismissProposal)
 							// The settings of a project.
 							r.Group(func(r chi.Router) {
 								r.Use(admin)
@@ -208,6 +234,21 @@ func (a *API) Router() http.Handler {
 							r.Get("/{id}/room/events", a.handleListRoomEvents)
 							r.Post("/{id}/room/messages", a.handlePostRoomMessage)
 							r.Post("/{id}/room/resolve", a.handleResolveRoom)
+						})
+					})
+
+					// Schedules of the projects of the team.
+					r.Route("/schedules", func(r chi.Router) {
+						r.Get("/", a.handleListSchedules)
+						r.Post("/", a.handleCreateSchedule)
+						r.Get("/preview", a.handlePreviewSchedule)
+						r.Route("/{id}", func(r chi.Router) {
+							r.Use(a.inTeam(store.KindSchedule))
+							r.Get("/", a.handleGetSchedule)
+							r.Patch("/", a.handleUpdateSchedule)
+							r.Delete("/", a.handleDeleteSchedule)
+							r.Post("/run", a.handleRunSchedule)
+							r.Get("/runs", a.handleListScheduleRuns)
 						})
 					})
 
