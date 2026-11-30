@@ -90,6 +90,9 @@ struct IssuesListView: View {
         .navigationDestination(for: String.self) { id in
             TaskDetailView(taskId: id)
         }
+        .navigationDestination(for: RoomRoute.self) { route in
+            RoomView(taskId: route.taskId) { data.taskChanged($0) }
+        }
         .refreshable { await data.refreshTasks() }
     }
 

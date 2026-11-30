@@ -77,6 +77,8 @@ struct TaskDetailView: View {
                     Spacer(minLength: 0)
                 }
 
+                roomLink(task)
+
                 if !task.description.isEmpty {
                     Text(task.description)
                         .font(.body)
@@ -132,6 +134,37 @@ struct TaskDetailView: View {
             }
             .padding(16)
         }
+    }
+
+    // MARK: - Room
+
+    /// The way into the room, where agents and people work on the task.
+    private func roomLink(_ task: Task) -> some View {
+        NavigationLink(value: RoomRoute(taskId: task.id)) {
+            HStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Room")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    if !task.roomDetail.isEmpty {
+                        Text(task.roomDetail)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                RoomStatusChip(status: task.roomStatus)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(12)
+            .panel()
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Property rows

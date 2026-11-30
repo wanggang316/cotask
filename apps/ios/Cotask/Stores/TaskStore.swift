@@ -164,6 +164,11 @@ final class TaskStore {
 
     // MARK: - Helpers
 
+    /// Shows a task that was read elsewhere, such as in its room, in the list.
+    func taskChanged(_ task: Task) {
+        replace(task)
+    }
+
     private func replace(_ task: Task) {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[idx] = task
