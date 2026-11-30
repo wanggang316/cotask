@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Centralized Linear-style dark palette. All colors are defined from hex so the
 /// app renders identically regardless of asset catalogs.
@@ -28,20 +29,64 @@ extension Color {
     }
 }
 
-/// App theme tokens.
+extension Color {
+    /// A color that follows the light or dark appearance of the view.
+    init(light: Color, dark: Color) {
+        self.init(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .light ? UIColor(light) : UIColor(dark)
+        })
+    }
+}
+
+/// The appearance the user picked in the settings: light, dark, or the
+/// appearance of the system. Kept on the device, as on the web.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    static let storageKey = "appearance"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+/// App theme tokens. The dark values are the app's own; the light values are
+/// those of the web app's light theme.
 enum Theme {
     // Surfaces
-    static let background = Color(hex: "#08090A")
-    static let surface = Color(hex: "#0D0E10")
-    static let panel = Color(hex: "#141517")
-    static let border = Color.white.opacity(0.08)
+    static let background = Color(light: Color(hex: "#FAF8F3"), dark: Color(hex: "#08090A"))
+    static let surface = Color(light: Color(hex: "#F3EFE7"), dark: Color(hex: "#0D0E10"))
+    static let panel = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#141517"))
+    static let border = Color(light: Color.black.opacity(0.12), dark: Color.white.opacity(0.08))
 
     // Text
-    static let textPrimary = Color(hex: "#F0F0F1")
-    static let textSecondary = Color(hex: "#8A8F98")
+    static let textPrimary = Color(light: Color(hex: "#2B2620"), dark: Color(hex: "#F0F0F1"))
+    static let textSecondary = Color(light: Color(hex: "#6E655B"), dark: Color(hex: "#8A8F98"))
 
     // Accents
-    static let accent = Color(hex: "#6E6AD8")
+    static let accent = Color(light: Color(hex: "#5D59D6"), dark: Color(hex: "#6E6AD8"))
     static let warmAccent = Color(hex: "#D97757")
 
     // Status colors
