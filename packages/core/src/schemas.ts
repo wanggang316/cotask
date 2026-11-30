@@ -129,6 +129,12 @@ export const projectSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? null),
+  /** The agent that manages the project from its channel (ADR 0015). */
+  botAgentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   /** Whether the owner can move a task out of a state that it handles. */
   ownerMayMerge: z
     .boolean()
@@ -1025,3 +1031,73 @@ export const githubConnectionSchema = z.object({
     .transform((v) => v ?? []),
 });
 export type GitHubConnection = z.infer<typeof githubConnectionSchema>;
+
+// ---- the bot and the channel of a project (ADR 0015) ----
+
+export const CHANNEL_EVENT_TYPES = [
+  "message",
+  "notice",
+  "schedule",
+  "action",
+  "quiet",
+  "turn_started",
+  "proposal",
+  "bot_status",
+] as const;
+export type ChannelEventType = (typeof CHANNEL_EVENT_TYPES)[number];
+
+export const channelEventSchema = z.object({
+  seq: z.number(),
+  type: z.string(),
+  payload: z
+    .record(z.unknown())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  /** The name of the person of the event; empty for the bot and the server. */
+  author: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  createdAt: z.string(),
+});
+export type ChannelEvent = z.infer<typeof channelEventSchema>;
+
+export const projectBotAskSchema = z.object({
+  /** waiting | escalate */
+  status: z.string(),
+  text: z.string(),
+  options: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  recommended: z.number().optional().default(0),
+});
+export type ProjectBotAsk = z.infer<typeof projectBotAskSchema>;
+
+export const projectBotSchema = z.object({
+  agentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  agentName: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  working: z.boolean().optional().default(false),
+  jobId: z.string().optional(),
+  /** Why the bot pauses; empty when it does not. */
+  paused: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  limited: z.boolean().optional().default(false),
+  ask: projectBotAskSchema
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+});
+export type ProjectBot = z.infer<typeof projectBotSchema>;

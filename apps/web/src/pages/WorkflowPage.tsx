@@ -146,6 +146,7 @@ export function WorkflowPage() {
                 )}
 
                 {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
+                {project && <BotSettings project={project} agents={agents.data ?? []} />}
 
                 <section className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -341,6 +342,48 @@ function StartCard({
 }
 
 /** The owner of the project's tasks, and whether it can accept by itself. */
+function BotSettings({ project, agents }: { project: Project; agents: Agent[] }) {
+  const path = useTeamPath();
+  const update = useUpdateProject();
+  const botId = project.botAgentId ?? "";
+  const known = !botId || agents.some((a) => a.id === botId);
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>Bot</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          The agent that manages the project from its channel: it creates and moves issues and proposes changes
+          of these settings. It does not write code.
+        </span>
+        <Link
+          to={path(`/projects/${project.id}/bot`)}
+          className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+        >
+          Open channel
+        </Link>
+      </div>
+      <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
+        <select
+          value={botId}
+          disabled={update.isPending}
+          onChange={(e) => update.mutate({ id: project.id, input: { botAgentId: e.target.value } })}
+          aria-label="Bot"
+          className={cn(selectCls, "w-full max-w-[320px] flex-none")}
+        >
+          <option value="">No bot</option>
+          {!known && <option value={botId}>An agent that is not available</option>}
+          {bindableAgents(agents, botId).map((a) => (
+            <option key={a.id} value={a.id}>
+              {agentLabel(a)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
+  );
+}
+
 function OwnerSettings({ project, agents }: { project: Project; agents: Agent[] }) {
   const update = useUpdateProject();
   const ownerId = project.ownerAgentId ?? "";
