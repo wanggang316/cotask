@@ -1,0 +1,75 @@
+import { expect, test, type Page } from "@playwright/test";
+import { createProject, openWorkflow, showNav } from "./helpers";
+import { call, readWorld } from "./world";
+
+/** Opens the channel of a project from its board. */
+async function openChannel(page: Page, project: string): Promise<void> {
+  await page.goto("/");
+  await showNav(page);
+  await page.getByRole("button", { name: new RegExp(project) }).first().click();
+  await page.getByRole("link", { name: "Bot" }).click();
+  await expect(page.getByRole("heading", { name: `${project} · Channel` })).toBeVisible();
+}
+
+async function write(page: Page, text: string): Promise<void> {
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  await box.fill(text);
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+}
+
+test("the bot of a project creates an issue, proposes a change and asks with options", async ({ page }, testInfo) => {
+  const project = await createProject("Bot Channel", "BOTC");
+  const channel = page.getByRole("log", { name: "Channel" });
+  await openChannel(page, "Bot Channel");
+  // The table made its agent the bot.
+  await expect(page.getByText(readWorld().agentName).first()).toBeVisible();
+
+  // An issue.
+  await write(page, "Create an issue: Write the release notes");
+  await expect(channel.getByText("Write the release notes", { exact: false }).first()).toBeVisible();
+  await expect(channel.getByText('I created the issue "Write the release notes" in Backlog.')).toBeVisible();
+  const tasks = await call<{ title: string; state: string }[]>("GET", `/tasks?projectId=${project.id}`);
+  expect(tasks.map((t) => `${t.title} / ${t.state}`)).toContain("Write the release notes / Backlog");
+
+  // A change of the settings is a proposal that the person applies.
+  await write(page, "Ask before a merge");
+  const proposal = channel.getByRole("listitem").filter({ hasText: /proposes a change/ });
+  await expect(proposal.getByRole("button", { name: "Apply" })).toBeVisible();
+  await expect(
+    (await call<{ id: string; ownerMayMerge: boolean }[]>("GET", "/projects")).find((p) => p.id === project.id)
+      ?.ownerMayMerge,
+  ).toBe(true);
+  await proposal.getByRole("button", { name: "Apply" }).click();
+  await expect(channel.getByText(/Applied by/)).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await call<{ id: string; ownerMayMerge: boolean }[]>("GET", "/projects")).find((p) => p.id === project.id)
+        ?.ownerMayMerge,
+    )
+    .toBe(false);
+
+  // A question with options: the recommended one is the primary button.
+  await write(page, "Plan the week");
+  await expect(page.getByText("The bot asks you")).toBeVisible();
+  await expect(channel.getByText("What comes first this week?")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("channel.png"), animations: "disabled" });
+  await page.getByRole("button", { name: "Features first" }).click();
+  await expect(channel.getByText("Features first, then.")).toBeVisible();
+  await expect(page.getByText("The bot asks you")).toHaveCount(0);
+});
+
+test("the workflow page sets and removes the bot of a project", async ({ page }) => {
+  const project = await createProject("Bot Setting", "BOTS");
+  await openWorkflow(page, "Bot Setting");
+  const select = page.getByRole("combobox", { name: "Bot" });
+  await expect(select).toHaveValue(readWorld().agentId);
+
+  await select.selectOption("");
+  await expect
+    .poll(async () => (await call<{ botAgentId: string | null }>("GET", `/projects/${project.id}`)).botAgentId)
+    .toBeNull();
+
+  await page.getByRole("link", { name: "Open channel" }).click();
+  await expect(page.getByText("This project has no bot.")).toBeVisible();
+});
