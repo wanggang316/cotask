@@ -3,3 +3,6 @@
 // client ID: add it to COTASK_GOOGLE_CLIENT_IDS.
 GOOGLE_IOS_CLIENT_ID = 1234567890-abcdef.apps.googleusercontent.com
 GOOGLE_IOS_URL_SCHEME = com.googleusercontent.apps.1234567890-abcdef
+
+// Optional: the API of another server, for all configurations.
+// COTASK_API_BASE_URL = http:/$()/192.168.1.10:8080/api

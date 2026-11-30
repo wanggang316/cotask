@@ -10,4 +10,12 @@ GOOGLE_IOS_CLIENT_ID = 391507242444-d1mht2tcdu03mibo2j2itblfceclmoe1.apps.google
 // The reversed client ID.
 GOOGLE_IOS_URL_SCHEME = com.googleusercontent.apps.391507242444-d1mht2tcdu03mibo2j2itblfceclmoe1
 
+// The address of the API. A Debug build talks to the Go server on the host
+// (the simulator reaches its localhost directly); a Release build, such as a
+// TestFlight build, talks to production. "/$()/" keeps "//" from starting a
+// comment. To use another server, such as the LAN address of the host for a
+// phone, set COTASK_API_BASE_URL in Config/Google.local.xcconfig.
+COTASK_API_BASE_URL[config=Debug] = http:/$()/localhost:8080/api
+COTASK_API_BASE_URL[config=Release] = https:/$()/cotask.gumpw.com/api
+
 #include? "Google.local.xcconfig"
