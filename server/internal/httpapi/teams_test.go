@@ -195,7 +195,7 @@ func TestTeamIsolation(t *testing.T) {
 	var att struct{ ID string }
 	b.mustJSON(data, &att)
 	prB := b.mustCreate("/tasks/"+taskB+"/pull-requests", map[string]string{"url": "https://github.com/b/app/pull/1"})
-	claim(t, b, 4242)
+	claim(t, b, 4242424242424)
 
 	// The identifier ENG-1 is the task of the team of the request.
 	for _, c := range []*client{a, b} {
@@ -213,7 +213,7 @@ func TestTeamIsolation(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", path, resp.StatusCode, data)
 		}
-		for _, id := range []string{projectB, stateB, labelB, skillB, workflowB, taskB, "b@example.com", "4242"} {
+		for _, id := range []string{projectB, stateB, labelB, skillB, workflowB, taskB, "b@example.com", "4242424242424"} {
 			if bytes.Contains(data, []byte(id)) {
 				t.Errorf("GET %s shows %s of team B: %s", path, id, data)
 			}
