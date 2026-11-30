@@ -28,6 +28,7 @@ cotask/  (pnpm + turbo monorepo)
 │   │   ├── db/             SQLite connection + embedded migrations (modernc, no CGO)
 │   │   ├── workflow/       workflow definitions: YAML import, validation, expressions, templates
 │   │   ├── engine/         runs workflows on tasks; no SQL, one port to the store
+│   │   ├── schedule/       cron triggers of schedules: parse, next times, missed runs
 │   │   ├── store/          repository layer (users, projects, tasks, labels, states, workflows, rooms)
 │   │   ├── daemon/         local agent daemon: runs agent turns, shell steps and git worktrees
 │   │   ├── auth/           bcrypt + JWT (HS256)
@@ -73,6 +74,8 @@ mirror it.
 - **Pull request**: a pull request of a task, kept current by the GitHub App of the server.
 - **Workflow**: a versioned step tree that triggers on states, for a project
   that needs more than the state table.
+- **Schedule**: work of a project that starts at the times of its cron
+  triggers; each run creates a task. See ADR 0016.
 - **Room**: the timeline of one task — messages, deliveries, state changes —
   and the run that works on it.
 - **Label**: name + color, many-to-many with tasks.

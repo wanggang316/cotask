@@ -128,6 +128,27 @@ An event of a repository webhook names no installation, so it changes nothing. I
 
 A task can have a parent. The owner creates sub-tasks when work is too large for one implementer, or when something important shows up that the task did not plan for. The room of a task lists its sub-tasks. When a sub-task reaches an end state, the owner of the parent wakes.
 
+## Schedules
+
+A schedule starts work at set times: a weekly report, a dependency check, a cleanup of the backlog. It belongs to a project and has a name, instructions, and one or more cron triggers in a time zone. ADR 0016 has the rules.
+
+At each time of a trigger the server creates a task in the project: the title comes from the template of the schedule (`{{name}} · {{date}}` by default), the description is the instructions, and the state is the initial state of the schedule or the first todo state. From there the state table works on it as on any task.
+
+- One open run at a time: while the task of the last run is not done or canceled, a new run is skipped.
+- A server that was down starts one run for the latest missed time, when it is at most 24 hours old.
+- After 5 failed runs in a row the server pauses the schedule.
+- A run acts for the creator of the schedule, or for the person who runs it by hand.
+
+```
+cotask schedule create --project ENG --name "Weekly report" \
+  --cron "0 9 * * 1" --tz Asia/Shanghai --instructions-file weekly.md
+cotask schedule preview --cron "0 9 * * 1-5" --tz Asia/Shanghai
+cotask schedule list
+cotask schedule run "Weekly report"      # now, also when paused
+cotask schedule runs "Weekly report"
+cotask schedule pause|resume|archive "Weekly report"
+```
+
 ## The workflow library
 
 The engine runs each line of the state table as a small step tree. The step tree format, with loops, conditions, shell steps and expressions, is still there for a project that needs more than the table: see [`workflows.md`](workflows.md). A project uses the library only while no state of it has a handler.

@@ -211,6 +211,21 @@ func (a *API) Router() http.Handler {
 						})
 					})
 
+					// Schedules of the projects of the team.
+					r.Route("/schedules", func(r chi.Router) {
+						r.Get("/", a.handleListSchedules)
+						r.Post("/", a.handleCreateSchedule)
+						r.Get("/preview", a.handlePreviewSchedule)
+						r.Route("/{id}", func(r chi.Router) {
+							r.Use(a.inTeam(store.KindSchedule))
+							r.Get("/", a.handleGetSchedule)
+							r.Patch("/", a.handleUpdateSchedule)
+							r.Delete("/", a.handleDeleteSchedule)
+							r.Post("/run", a.handleRunSchedule)
+							r.Get("/runs", a.handleListScheduleRuns)
+						})
+					})
+
 					r.Route("/labels", func(r chi.Router) {
 						r.Get("/", a.handleListLabels)
 						r.Post("/", a.handleCreateLabel)

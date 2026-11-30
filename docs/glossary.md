@@ -164,6 +164,20 @@ The GitHub App on one account of GitHub, with the repositories that the person s
 **Attachment**:
 A file that belongs to a task.
 
+### Schedules
+
+**Schedule**:
+Work of a project that starts at set times. It has instructions and one or more triggers; each run creates a task in the project, and the state table decides who works on it. ADR 0016.
+_Avoid_: cron job, autopilot, automation
+
+**Trigger**:
+A cron expression in an IANA time zone that says when a schedule runs.
+_Avoid_: timer
+
+**Schedule Run**:
+One start of a schedule, from a trigger or by hand: running while its task is open, then completed or canceled; skipped or failed with a reason when it did not start.
+_Avoid_: execution, job (a job is work of a daemon)
+
 ### Agents
 
 **Agent**:
