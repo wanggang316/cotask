@@ -164,6 +164,8 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 			case OwnerRole:
 			case "agent":
 				out = append(out, wake{text: "A handler wrote in the room."})
+			case BotRole:
+				out = append(out, wake{text: "The bot of the project wrote in the room."})
 			default:
 				out = append(out, wake{text: personName(ev.Author) + " wrote in the room."})
 			}
@@ -435,6 +437,8 @@ func (o *op) digest(events []RoomEvent) string {
 				who = "You"
 			case "agent":
 				who = "A handler"
+			case BotRole:
+				who = "The bot of the project"
 			}
 			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
 		case EventDelivery:

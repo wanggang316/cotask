@@ -1,0 +1,640 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/gump/cotask/server/internal/workflow"
+)
+
+// The bot of a project is an agent that manages the project: it talks with
+// the people of the team in the channel of the project, creates and moves
+// tasks, and proposes changes of the settings. It does not do the work of a
+// task. The engine keeps one session of the bot for each project; events of
+// the channel wake it for one turn.
+
+// BotRole is the role of a turn of the bot.
+const BotRole = "bot"
+
+// botSkill is the slug of the skill with the notes of the team for the bot.
+const botSkill = "bot"
+
+// Limits of the bot of one project. They are backstops, not tuning knobs.
+const (
+	botMaxAttempts = 2  // runs of one turn that ends without a reply
+	botHourTurns   = 12 // turns in one hour
+	botDayTurns    = 50 // turns in one day (UTC)
+	// botMaxStreak is how many turns in a row the bot takes without a
+	// person. The bot then pauses until a person writes in the channel.
+	botMaxStreak = 5
+	// botOpenTasks bounds the tasks that a prompt lists.
+	botOpenTasks = 40
+)
+
+// Bot verdicts. A turn ends with one of them.
+const (
+	BotHandled  = "handled"  // the bot did what the event needed
+	BotWaiting  = "waiting"  // the bot asked a person a question
+	BotEscalate = "escalate" // a person must decide or act
+	BotQuiet    = "quiet"    // nothing to do; no message for the people
+)
+
+// Channel event types.
+const (
+	ChannelMessage  = "message"      // a person or the bot wrote
+	ChannelNotice   = "notice"       // an event of the project that wakes the bot
+	ChannelSchedule = "schedule"     // a schedule woke the bot
+	ChannelAction   = "action"       // something that the bot did
+	ChannelQuiet    = "quiet"        // a turn that needed nothing
+	ChannelTurn     = "turn_started" // a turn of the bot started
+	ChannelProposal = "proposal"     // a change that the bot proposes
+	ChannelStatus   = "bot_status"   // the bot paused, failed or was limited
+)
+
+// BotProject is what the bot reads of its project.
+type BotProject struct {
+	ID          string
+	TeamID      string
+	Key         string
+	Name        string
+	Description string
+	BotAgentID  string
+	// BotSince is when the project got its bot. The bot does not read older
+	// events of the channel.
+	BotSince      time.Time
+	OwnerAgentID  string
+	OwnerMayMerge bool
+}
+
+// BotAsk is what the bot needs from a person.
+type BotAsk struct {
+	Status      string   `json:"status"` // waiting | escalate
+	Text        string   `json:"text"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended,omitempty"`
+}
+
+// BotState is the state of the bot of one project.
+type BotState struct {
+	AgentID   string `json:"agentId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	WorkDir   string `json:"workDir,omitempty"`
+
+	JobID    string `json:"jobId,omitempty"`
+	Token    string `json:"token,omitempty"`
+	Replied  bool   `json:"replied,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+
+	// ReadSeq is the last event of the channel that a turn read; PrevSeq is
+	// the value before the running turn, for a retry.
+	ReadSeq int64 `json:"readSeq"`
+	PrevSeq int64 `json:"prevSeq"`
+	// NoticeSince is the time up to which the events of the tasks of the
+	// project were turned into notices.
+	NoticeSince time.Time `json:"noticeSince"`
+
+	Hour      time.Time `json:"hour"`
+	HourTurns int       `json:"hourTurns"`
+	Day       string    `json:"day"`
+	DayTurns  int       `json:"dayTurns"`
+	// Streak counts the turns in a row that no person asked for.
+	Streak int `json:"streak"`
+	// Paused is why the bot waits for a person; a message of a person ends it.
+	Paused string `json:"paused,omitempty"`
+	// Limited is set while the bot waits for the end of its hour or day.
+	Limited bool `json:"limited,omitempty"`
+
+	Ask *BotAsk `json:"ask,omitempty"`
+}
+
+// Working reports whether a turn of the bot runs.
+func (s *BotState) Working() bool { return s != nil && s.JobID != "" }
+
+// ChannelEvent is a stored event of the channel of a project.
+type ChannelEvent struct {
+	Seq     int64
+	Type    string
+	Payload map[string]any
+	At      time.Time
+	// Author is the name of the person who made the event.
+	Author string
+}
+
+// BotTask is a task of the project, as the bot sees it in its prompt.
+type BotTask struct {
+	Identifier string
+	Title      string
+	State      string
+	Priority   int
+	Assignee   string
+	RoomStatus string
+}
+
+// BotJobSpec describes a turn of the bot to queue.
+type BotJobSpec struct {
+	ProjectID      string
+	AgentID        string
+	RequesterID    string
+	Prompt         string
+	PriorSessionID string
+	WorkDir        string
+	Token          string
+	Env            map[string]string
+}
+
+// BotTx is the port of the bot. An implementation runs every call of one
+// operation in the same transaction.
+type BotTx interface {
+	BotProject(ctx context.Context, projectID string) (*BotProject, error)
+	// BotState returns the state of the bot of a project, or nil.
+	BotState(ctx context.Context, projectID string) (*BotState, error)
+	SaveBotState(ctx context.Context, projectID string, s *BotState) error
+
+	ChannelAfter(ctx context.Context, projectID string, seq int64) ([]ChannelEvent, error)
+	AppendChannel(ctx context.Context, projectID string, ev Event) error
+	// BotNotices returns the events of the tasks of the project after a
+	// time that the bot must know, as text, and the time of the last one.
+	BotNotices(ctx context.Context, projectID string, since time.Time) (texts []string, until time.Time, err error)
+	// OpenTasks returns the tasks of the project that are not done or
+	// canceled, by priority, and how many there are.
+	OpenTasks(ctx context.Context, projectID string, limit int) ([]BotTask, int, error)
+
+	Table(ctx context.Context, projectID string) ([]workflow.Row, error)
+	Agent(ctx context.Context, agentID string) (*Agent, error)
+	// TeamSkill finds a skill of a team by slug, or ErrNotFound.
+	TeamSkill(ctx context.Context, teamID, slug string) (*Skill, error)
+
+	Job(ctx context.Context, jobID string) (*Job, error)
+	JobByToken(ctx context.Context, token string) (*JobRef, error)
+	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
+	CancelJob(ctx context.Context, jobID string) error
+
+	// BotProjectIDs lists the projects that have a bot.
+	BotProjectIDs(ctx context.Context) ([]string, error)
+}
+
+// BotStore opens the transaction of one bot operation.
+type BotStore interface {
+	BotTx(ctx context.Context, fn func(BotTx) error) error
+}
+
+// ErrNoBot: the project has no bot.
+var ErrNoBot = errors.New("the project has no bot")
+
+func (e *Engine) botStore() (BotStore, error) {
+	bs, ok := e.store.(BotStore)
+	if !ok {
+		return nil, errors.New("the store has no bot port")
+	}
+	return bs, nil
+}
+
+func (e *Engine) botChanged(projectID string) {
+	if e.OnBotChange != nil {
+		e.OnBotChange(projectID)
+	}
+}
+
+// ReconcileBot gives the bot of a project its turn when the channel asks for
+// it, and records the end of a turn. It is idempotent.
+func (e *Engine) ReconcileBot(ctx context.Context, projectID string) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+	})
+	if err == nil {
+		e.botChanged(projectID)
+	}
+	return err
+}
+
+// SweepBots reconciles the bot of every project that has one. It covers what
+// no request triggers: notices from the tasks of the project and the end of
+// the hour or day limit.
+func (e *Engine) SweepBots(ctx context.Context) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if err := bs.BotTx(ctx, func(tx BotTx) error {
+		var err error
+		ids, err = tx.BotProjectIDs(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	var first error
+	for _, id := range ids {
+		if err := e.ReconcileBot(ctx, id); err != nil && first == nil {
+			first = fmt.Errorf("bot of project %s: %w", id, err)
+		}
+	}
+	return first
+}
+
+// PostChannel writes a message of a person in the channel of a project and
+// wakes the bot.
+func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string) error {
+	return e.AppendChannelEvent(ctx, projectID, Event{Type: ChannelMessage, Payload: by.Stamp(map[string]any{"text": text})})
+}
+
+// AppendChannelEvent writes an event in the channel of a project and gives
+// the bot its turn when the event asks for one.
+func (e *Engine) AppendChannelEvent(ctx context.Context, projectID string, ev Event) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		if _, err := tx.BotProject(ctx, projectID); err != nil {
+			return err
+		}
+		if err := tx.AppendChannel(ctx, projectID, ev); err != nil {
+			return err
+		}
+		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+	})
+	if err == nil {
+		e.botChanged(projectID)
+	}
+	return err
+}
+
+// BotDelivery is the reply that ends a turn of the bot.
+type BotDelivery struct {
+	Verdict     string
+	Body        string
+	Options     []string
+	Recommended int
+}
+
+// DeliverBot accepts the reply that ends a turn of the bot. It returns the
+// project of the turn.
+func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (projectID string, err error) {
+	bs, err := e.botStore()
+	if err != nil {
+		return "", err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		ref, err := tx.JobByToken(ctx, token)
+		if err != nil {
+			return err
+		}
+		if ref.Role != BotRole || ref.ProjectID == "" {
+			return ErrNotExpecting
+		}
+		projectID = ref.ProjectID
+		st, err := tx.BotState(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		// One reply ends a turn.
+		if st == nil || st.JobID != ref.JobID || st.Replied {
+			return ErrNotExpecting
+		}
+		body := strings.TrimSpace(d.Body)
+		if body == "" {
+			return &IncompleteError{Problems: []string{"the body is empty"}}
+		}
+		switch d.Verdict {
+		case BotHandled:
+			st.Ask = nil
+			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: map[string]any{
+				"text": body, "by": BotRole, "status": d.Verdict,
+			}}); err != nil {
+				return err
+			}
+		case BotWaiting, BotEscalate:
+			var opts []string
+			for _, o := range d.Options {
+				if o = strings.TrimSpace(o); o != "" {
+					opts = append(opts, o)
+				}
+			}
+			if len(opts) == 1 || len(opts) > 4 {
+				return &IncompleteError{Problems: []string{"give 2 to 4 options, or none"}}
+			}
+			rec := d.Recommended
+			if len(opts) == 0 || rec < 0 || rec >= len(opts) {
+				rec = 0
+			}
+			st.Ask = &BotAsk{Status: d.Verdict, Text: body, Options: opts, Recommended: rec}
+			payload := map[string]any{"text": body, "by": BotRole, "status": d.Verdict}
+			if len(opts) > 0 {
+				payload["options"], payload["recommended"] = opts, rec
+			}
+			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
+				return err
+			}
+		case BotQuiet:
+			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelQuiet, Payload: map[string]any{"text": body}}); err != nil {
+				return err
+			}
+		default:
+			return &IncompleteError{Problems: []string{"the verdict is handled, waiting, escalate or quiet"}}
+		}
+		st.Replied = true
+		return tx.SaveBotState(ctx, projectID, st)
+	})
+	if err == nil {
+		e.botChanged(projectID)
+	}
+	return projectID, err
+}
+
+// botOp is one operation on the bot of one project.
+type botOp struct {
+	e   *Engine
+	ctx context.Context
+	tx  BotTx
+	p   *BotProject
+	st  *BotState
+}
+
+func (b *botOp) event(typ string, payload map[string]any) error {
+	return b.tx.AppendChannel(b.ctx, b.p.ID, Event{Type: typ, Payload: payload})
+}
+
+func (b *botOp) reconcile(projectID string) error {
+	p, err := b.tx.BotProject(b.ctx, projectID)
+	if err != nil {
+		return err
+	}
+	b.p = p
+	if b.st, err = b.tx.BotState(b.ctx, projectID); err != nil {
+		return err
+	}
+	if p.BotAgentID == "" && !b.st.Working() {
+		return nil
+	}
+	now := b.e.Now()
+	fresh := b.st == nil
+	if fresh {
+		since := p.BotSince
+		if since.IsZero() {
+			since = now
+		}
+		b.st = &BotState{NoticeSince: since}
+	}
+
+	if b.st.JobID != "" {
+		running, err := b.poll()
+		if err != nil {
+			return err
+		}
+		if running {
+			return b.save()
+		}
+	}
+	if p.BotAgentID == "" {
+		return b.save()
+	}
+
+	// Events of the tasks of the project become notices of the channel.
+	texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
+	if err != nil {
+		return err
+	}
+	for _, t := range texts {
+		if err := b.event(ChannelNotice, map[string]any{"text": t}); err != nil {
+			return err
+		}
+	}
+	if until.After(b.st.NoticeSince) {
+		b.st.NoticeSince = until
+	}
+
+	events, err := b.tx.ChannelAfter(b.ctx, p.ID, b.st.ReadSeq)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		kept := events[:0]
+		for _, ev := range events {
+			if !ev.At.Before(p.BotSince) {
+				kept = append(kept, ev)
+			}
+		}
+		events = kept
+	}
+	if len(events) == 0 {
+		return b.save()
+	}
+	wakes, requester := botWakes(events)
+	if len(wakes) == 0 {
+		b.st.PrevSeq, b.st.ReadSeq = b.st.ReadSeq, events[len(events)-1].Seq
+		return b.save()
+	}
+	human := requester != ""
+
+	if human {
+		b.st.Paused, b.st.Streak = "", 0
+	}
+	if b.st.Paused != "" {
+		// What happens while the bot pauses is in the channel for the
+		// people; the bot reads it when a person wakes it.
+		return b.save()
+	}
+
+	// The limits of the hour and the day. The events wait in the channel
+	// until the limit ends; the sweep starts the turn then.
+	hour := now.Truncate(time.Hour)
+	if !b.st.Hour.Equal(hour) {
+		b.st.Hour, b.st.HourTurns = hour, 0
+	}
+	if day := now.Format("2006-01-02"); b.st.Day != day {
+		b.st.Day, b.st.DayTurns = day, 0
+	}
+	if b.st.HourTurns >= botHourTurns || b.st.DayTurns >= botDayTurns {
+		if !b.st.Limited {
+			b.st.Limited = true
+			limit := fmt.Sprintf("%d turns this hour", botHourTurns)
+			if b.st.DayTurns >= botDayTurns {
+				limit = fmt.Sprintf("%d turns today", botDayTurns)
+			}
+			if err := b.event(ChannelStatus, map[string]any{"status": "limited",
+				"text": "The bot used its " + limit + ". It continues when the limit ends."}); err != nil {
+				return err
+			}
+		}
+		return b.save()
+	}
+	b.st.Limited = false
+
+	if !human {
+		b.st.Streak++
+		if b.st.Streak > botMaxStreak {
+			b.st.Paused = "streak"
+			b.st.PrevSeq, b.st.ReadSeq = b.st.ReadSeq, events[len(events)-1].Seq
+			if err := b.event(ChannelStatus, map[string]any{"status": "paused",
+				"text": fmt.Sprintf("The bot took %d turns in a row that no person asked for, so it pauses. Write in the channel to continue.", botMaxStreak)}); err != nil {
+				return err
+			}
+			return b.save()
+		}
+	}
+	return b.start(events, wakes, requester)
+}
+
+// poll checks the running turn. running is true while it runs.
+func (b *botOp) poll() (running bool, err error) {
+	st := b.st
+	job, err := b.tx.Job(b.ctx, st.JobID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	if job != nil && job.Active() {
+		return true, nil
+	}
+	if job != nil {
+		if job.SessionID != "" {
+			st.SessionID = job.SessionID
+		}
+		if job.WorkDir != "" {
+			st.WorkDir = job.WorkDir
+		}
+	}
+	replied, attempts := st.Replied, st.Attempts
+	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
+	if replied {
+		return false, nil
+	}
+	// A turn that ended without a reply: the last text of the agent is the
+	// reply when there is one.
+	if job != nil && job.Status == JobCompleted && strings.TrimSpace(job.Output) != "" {
+		return false, b.event(ChannelMessage, map[string]any{"text": strings.TrimSpace(job.Output), "by": BotRole})
+	}
+	reason := "the turn ended without a reply"
+	if job != nil && job.Status != JobCompleted {
+		reason = "the turn " + job.Status
+		if line := lastLine(job.Error); line != "" {
+			reason += ": " + line
+		}
+	}
+	if attempts < botMaxAttempts && (job == nil || job.Status != JobCancelled) {
+		// The events of the failed turn wake the bot again.
+		st.ReadSeq = st.PrevSeq
+		st.Attempts = attempts
+		return false, nil
+	}
+	return false, b.event(ChannelStatus, map[string]any{"status": "failed", "text": "The bot could not work: " + reason})
+}
+
+// botWakes returns the reasons in the new events to give the bot a turn, and
+// the last person who wrote, who asked for the turn.
+func botWakes(events []ChannelEvent) (wakes []string, requester string) {
+	str := func(ev ChannelEvent, key string) string {
+		s, _ := ev.Payload[key].(string)
+		return s
+	}
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !seen[s] {
+			seen[s] = true
+			wakes = append(wakes, s)
+		}
+	}
+	for _, ev := range events {
+		switch ev.Type {
+		case ChannelMessage:
+			if str(ev, "by") == "user" {
+				add(personName(ev.Author) + " wrote in the channel.")
+				requester = str(ev, "userId")
+			}
+		case ChannelNotice:
+			add(str(ev, "text"))
+		case ChannelSchedule:
+			add("A schedule woke you: " + firstLine(str(ev, "text")))
+		case ChannelProposal:
+			switch str(ev, "status") {
+			case "applied":
+				add(personName(ev.Author) + " applied your proposal: " + firstLine(str(ev, "summary")))
+			case "dismissed":
+				add(personName(ev.Author) + " dismissed your proposal: " + firstLine(str(ev, "summary")))
+			}
+		}
+	}
+	return wakes, requester
+}
+
+// start queues one turn of the bot.
+func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) error {
+	st := b.st
+	last := events[len(events)-1].Seq
+	agent, err := b.tx.Agent(b.ctx, b.p.BotAgentID)
+	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
+		st.PrevSeq, st.ReadSeq = st.ReadSeq, last
+		if err := b.event(ChannelStatus, map[string]any{"status": "failed",
+			"text": "The bot agent of the project does not exist or is archived. Choose another one in the settings of the project."}); err != nil {
+			return err
+		}
+		return b.save()
+	}
+	if err != nil {
+		return err
+	}
+	if st.AgentID != agent.ID {
+		// A session belongs to the agent that opened it.
+		st.AgentID, st.SessionID, st.WorkDir = agent.ID, "", ""
+	}
+	prompt, err := b.prompt(events, wakes)
+	if err != nil {
+		return err
+	}
+	token, err := newToken()
+	if err != nil {
+		return err
+	}
+	jobID, err := b.tx.EnqueueBot(b.ctx, BotJobSpec{
+		ProjectID: b.p.ID, AgentID: agent.ID, RequesterID: requester,
+		Prompt: prompt, PriorSessionID: st.SessionID, WorkDir: st.WorkDir, Token: token,
+		Env: map[string]string{
+			"COTASK_TURN_TOKEN": token,
+			"COTASK_PROJECT":    b.p.Key,
+			"COTASK_ROLE":       BotRole,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	st.JobID, st.Token, st.Replied = jobID, token, false
+	st.Attempts++
+	st.HourTurns++
+	st.DayTurns++
+	st.PrevSeq, st.ReadSeq = st.ReadSeq, last
+	st.Ask = nil
+	if err := b.event(ChannelTurn, map[string]any{"jobId": jobID, "agentId": agent.ID, "attempt": st.Attempts}); err != nil {
+		return err
+	}
+	// The event of the turn is read already.
+	evs, err := b.tx.ChannelAfter(b.ctx, b.p.ID, st.ReadSeq)
+	if err != nil {
+		return err
+	}
+	if n := len(evs); n > 0 && evs[n-1].Type == ChannelTurn {
+		st.ReadSeq = evs[n-1].Seq
+	}
+	return b.save()
+}
+
+func (b *botOp) save() error {
+	return b.tx.SaveBotState(b.ctx, b.p.ID, b.st)
+}
+
+// fence wraps text that people or agents wrote, so that the bot reads it as
+// data. The text cannot close the fence: the marker has a random part.
+func fence(text string) string {
+	var buf [6]byte
+	_, _ = rand.Read(buf[:])
+	tag := "COTASK_TEXT_" + hex.EncodeToString(buf[:])
+	return "<<" + tag + "\n" + text + "\n" + tag + ">>"
+}

@@ -139,20 +139,20 @@ func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string
 	return n, nil
 }
 
-const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by FROM projects`
+const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id FROM projects`
 
 func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy sql.NullString
-	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy)
+	var owner, createdBy, bot sql.NullString
+	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	p.OwnerAgentID, p.CreatedBy = strPtr(owner), strPtr(createdBy)
+	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
 	return &p, nil
@@ -161,11 +161,11 @@ func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy sql.NullString
-	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy); err != nil {
+	var owner, createdBy, bot sql.NullString
+	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot); err != nil {
 		return nil, err
 	}
-	p.OwnerAgentID, p.CreatedBy = strPtr(owner), strPtr(createdBy)
+	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
 	return &p, nil

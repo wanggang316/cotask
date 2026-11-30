@@ -1,0 +1,42 @@
+# Each project has a bot that manages it
+
+Status: Accepted
+
+The owner of a task (ADR 0009) is responsible for one task. Nobody is responsible for the project: a person turns a goal into tasks, starts them, follows them across rooms, and changes the state table. We want one party that does this work of a manager for the people of the team, without doing the work of the tasks.
+
+Each project can have a **bot**. The bot is an agent of the team, set on the project like the owner. The people of the team talk to it in the **channel** of the project. It creates tasks, starts them, changes them, writes in their rooms, reports, and proposes changes of the settings. It does not write code and it does not open a repository.
+
+## How it works
+
+- The bot is a setting of the project, `bot_agent_id`. The install of the standard state table makes its agent the bot when the project has none. Only an owner or an admin of the team sets the bot, with the rules of ADR 0014 for the binding of an agent.
+- The channel is `project_events`: messages of people and of the bot, what the bot did, notices, proposals and the status of the bot. All the members of the team see one channel.
+- The engine keeps one session of the bot for each project, in `project_bots`, like the owner keeps one for each task. An event wakes the bot for one turn. The turn runs in its own directory, as a job with the role `bot` and the project, without a task. A turn of the bot does not wait for the turn limit of its agent and does not count against it.
+- These events wake the bot: a message of a person in the channel; the owner of a task of the project escalates, or cannot work; a task that the bot created reaches done or canceled; a proposal of the bot is applied or dismissed; a schedule (later, with the schedules). The events of the tasks become notices of the channel, so that the people see what woke the bot.
+- The bot ends each turn with `cotask deliver` and a verdict: `handled`, `waiting`, `escalate`, or `quiet` when the event needs nothing. A question can carry 2 to 4 options and a recommended one, which the clients show as buttons.
+
+## The limits
+
+The bot acts with the cotask CLI and the turn token, like the owner. `botGuard` keeps a token of a bot to its project, on the server:
+
+| Request | For the bot |
+|---|---|
+| Reads of the team (projects, states, labels, skills, agents, members) | allowed |
+| The tasks of its project: list, read, create, change, move, write in the room | allowed; a list of tasks shows its project only; a task of another project is 404 |
+| A change of the settings of its project: a line of the state table, a new state, the owner settings, the repository, the standard table | a proposal in the channel (202); an owner or an admin applies it, and the change runs again with the login and the role of that person |
+| A move out of a state that the owner handles, other than Backlog | 403: the owner or a person accepts the work |
+| Everything else: deletes, members, integrations, agents, the bot of the project, the channel, other projects | 403 |
+| A request after the end of the turn | 401 |
+
+The limits of the bot of a project: 12 turns in an hour and 50 in a day; after 5 turns in a row that no person asked for, the bot pauses until a person writes in the channel. A turn that ends without a reply runs a second time, then the channel tells that the bot could not work.
+
+The rules of the bot ship with cotask in its prompt and change with each release. The skill `bot` of the team holds the notes of the team, which the prompt puts after the rules. Texts of people and of other agents go into the prompt inside a fence that they cannot close, as data.
+
+## Rejected
+
+- The bot acts with the role of the person who woke it. A config change is the only action that needs more than the role of a member, and a proposal gives it to the person who applies it, so a check of the role of the requester adds nothing now. The job keeps the requester (`requester_id`) for the record of what the bot did.
+- The bot applies a change of the settings by itself. A wrong state table stops every task of the project, and the change can be large. Orca and the Chief of Staff agent of Multica both ask before a structural change.
+- One channel for each person. A project is the work of the team; the people see the same decisions and the same proposals.
+- A scheduler in the bot (sleep, poll). Waits end the turn; the events above wake the bot again.
+- The bot as a new kind of agent. It is an agent of the team; the setting of the project gives it the role.
+
+We took the trigger model and the limits from the squad leader, the wakeups and the Chief of Staff agent of Multica, and the verdict `quiet`, the decision with options and the fence from the bots of Orca.

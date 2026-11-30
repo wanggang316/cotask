@@ -1,0 +1,231 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/schedule"
+	"github.com/gump/cotask/server/internal/store"
+)
+
+// maxFailures is how many runs of a schedule can fail in a row before the
+// server pauses it.
+const maxFailures = 5
+
+// defaultTitleTemplate makes the title of a task of a schedule that has no
+// template.
+const defaultTitleTemplate = "{{name}} · {{date}}"
+
+// RunScheduler starts the runs of the schedules whose time has come, at an
+// interval, until ctx ends.
+func (a *API) RunScheduler(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if err := a.TickSchedules(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			slog.Warn("schedules", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// TickSchedules starts the runs that are due at now. A trigger that missed
+// runs, because the server was down, starts one run for the latest of them
+// when it is not older than schedule.CatchUpWindow.
+func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
+	if err := a.store.SettleRuns(ctx, now); err != nil {
+		return err
+	}
+	due, err := a.store.DueTriggers(ctx, now)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, d := range due {
+		if err := a.tickTrigger(ctx, d, now); err != nil {
+			slog.Warn("schedule trigger", "trigger", d.ID, "schedule", d.ScheduleID, "err", err)
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+func (a *API) tickTrigger(ctx context.Context, d store.DueTrigger, now time.Time) error {
+	spec, err := schedule.Parse(d.Cron, d.Timezone)
+	if err != nil {
+		// A trigger that no longer parses (a zone that went away) stops.
+		return a.store.AdvanceTrigger(ctx, d.ID, nil, nil)
+	}
+	run, next := spec.Plan(d.Due, now)
+	var nextPtr *time.Time
+	if !next.IsZero() {
+		nextPtr = &next
+	}
+	// The trigger moves on first: a run that fails does not repeat at each
+	// tick.
+	if err := a.store.AdvanceTrigger(ctx, d.ID, nextPtr, run); err != nil {
+		return err
+	}
+	if run == nil {
+		return nil
+	}
+	sc, err := a.store.GetSchedule(ctx, d.TeamID, d.ScheduleID)
+	if err != nil {
+		return err
+	}
+	tr := d.ScheduleTrigger
+	_, err = a.fireSchedule(ctx, sc, &tr, run, nil, now)
+	return err
+}
+
+// fireSchedule starts one run of the schedule: from a trigger at its run time
+// planned, or by hand (tr and planned nil, startedBy set). The run records
+// why it did not start, so an error is only an error of the database.
+func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (*models.ScheduleRun, error) {
+	source := "manual"
+	var triggerID *string
+	if tr != nil {
+		source, triggerID = "schedule", &tr.ID
+	}
+	run, created, err := a.store.BeginRun(ctx, sc.ID, triggerID, source, planned, startedBy)
+	if err != nil || !created {
+		return run, err
+	}
+	if err := a.store.SettleRuns(ctx, now); err != nil {
+		return nil, err
+	}
+	status, taskID, reason := a.startRun(ctx, sc, run, tr, planned, startedBy, now)
+	streak, err := a.store.FinishRun(ctx, run.ID, status, taskID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if status == models.RunFailed && streak >= maxFailures && sc.Status == models.ScheduleActive {
+		paused := models.SchedulePaused
+		why := fmt.Sprintf("paused after %d failed runs in a row: %s", streak, reason)
+		next := map[string]*time.Time{}
+		for _, t := range sc.Triggers {
+			next[t.ID] = nil
+		}
+		if _, err := a.store.UpdateSchedule(ctx, sc.TeamID, sc.ID, store.SchedulePatch{Status: &paused, PausedReason: &why, Next: next}); err != nil {
+			return nil, err
+		}
+	}
+	if taskID != nil {
+		if err := a.engine.Reconcile(ctx, *taskID); err != nil {
+			slog.Warn("reconcile", "task", *taskID, "err", err)
+		}
+	}
+	return a.store.GetScheduleRun(ctx, run.ID)
+}
+
+// startRun does the work of a run and returns its outcome.
+func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (status string, taskID *string, reason string) {
+	if sc.Mode != models.ScheduleCreateTask {
+		return models.RunFailed, nil, "the mode " + sc.Mode + " is not available yet"
+	}
+	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
+		return models.RunFailed, nil, err.Error()
+	} else if archived {
+		return models.RunSkipped, nil, "the project is archived"
+	}
+	// The run acts for the person who started it, or for the creator of the
+	// schedule: that person must still be a member of the team.
+	actor := sc.CreatedBy
+	if startedBy != nil {
+		actor = startedBy
+	}
+	if actor == nil {
+		return models.RunSkipped, nil, "the creator of the schedule no longer exists"
+	}
+	if _, err := a.store.MemberRole(ctx, sc.TeamID, *actor); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team"
+		}
+		return models.RunFailed, nil, err.Error()
+	}
+	// One open run at a time: work does not pile up when it is slower than
+	// the schedule.
+	open, err := a.store.OpenRun(ctx, sc.ID, run.ID)
+	if err != nil {
+		return models.RunFailed, nil, err.Error()
+	}
+	if open != nil {
+		what := "the previous run is still open"
+		if open.TaskIdentifier != "" {
+			what = fmt.Sprintf("the task %s of the previous run is not done yet", open.TaskIdentifier)
+		}
+		return models.RunSkipped, nil, what
+	}
+
+	at := now
+	if planned != nil {
+		at = *planned
+	}
+	zone := "UTC"
+	if tr != nil {
+		zone = tr.Timezone
+	} else if len(sc.Triggers) > 0 {
+		zone = sc.Triggers[0].Timezone
+	}
+	loc, err := schedule.Location(zone)
+	if err != nil {
+		loc = time.UTC
+	}
+	local := at.In(loc)
+	in := store.TaskInput{
+		Title:       taskTitle(sc, local),
+		Description: taskDescription(sc, local, startedBy != nil),
+		Status:      models.StatusTodo,
+		StateID:     sc.InitialStateID,
+		ProjectID:   &sc.ProjectID,
+		CreatedBy:   *actor,
+	}
+	t, err := a.store.CreateTask(ctx, sc.TeamID, in)
+	if err != nil {
+		return models.RunFailed, nil, "cannot create the task: " + err.Error()
+	}
+	return models.RunRunning, &t.ID, ""
+}
+
+// taskTitle fills the title template of the schedule.
+func taskTitle(sc *models.Schedule, at time.Time) string {
+	tmpl := sc.TitleTemplate
+	if tmpl == "" {
+		tmpl = defaultTitleTemplate
+	}
+	title := strings.NewReplacer(
+		"{{name}}", sc.Name,
+		"{{date}}", at.Format("2006-01-02"),
+		"{{time}}", at.Format("15:04"),
+	).Replace(tmpl)
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = sc.Name
+	}
+	return title
+}
+
+// taskDescription is the instructions of the schedule and where the task
+// comes from.
+func taskDescription(sc *models.Schedule, at time.Time, manual bool) string {
+	how := fmt.Sprintf("for %s (%s)", at.Format("2006-01-02 15:04"), at.Location())
+	if manual {
+		how = fmt.Sprintf("by hand at %s (%s)", at.Format("2006-01-02 15:04"), at.Location())
+	}
+	note := fmt.Sprintf("Created by the schedule %q %s.", sc.Name, how)
+	if strings.TrimSpace(sc.Instructions) == "" {
+		return note
+	}
+	return strings.TrimSpace(sc.Instructions) + "\n\n---\n" + note
+}
