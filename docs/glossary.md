@@ -150,7 +150,18 @@ The agent that is responsible for a task. It connects the person and the handler
 _Avoid_: dispatcher, manager, lead
 
 **Wake**:
-An event that starts a turn of the owner: a message of a person, entry into an owner state, an attention, a finished sub-task, a pull request event.
+An event that starts a turn of the owner: a message of a person, entry into an owner state, an attention, a finished sub-task, a pull request event. The bot of a project has wakes too.
+
+**Bot**:
+The agent that manages a project for the people of the team: it creates, starts and follows tasks, reports, and proposes changes of the settings. It does not do the work of a task. A project has at most one; it is a setting of the project, like the owner.
+_Avoid_: assistant, manager, lead
+
+**Channel**:
+The timeline of a project where the people of the team talk with the bot: messages, what the bot did, notices and proposals. A project has one.
+_Avoid_: chat, room (a room belongs to a task)
+
+**Proposal**:
+A change of the settings of a project that the bot asked for. An owner or an admin applies it, with the role of that person, or dismisses it.
 
 **Sub-task**:
 A task with a parent task.
@@ -181,8 +192,8 @@ _Avoid_: execution, job (a job is work of a daemon)
 ### Agents
 
 **Agent**:
-A configured persona bound to a runtime: instructions, model and limits. It belongs to one user, its owner, in one team, and it runs only on a machine of its owner.
-_Avoid_: bot, model
+A configured persona bound to a runtime: instructions, model and limits. It belongs to one user, its owner, in one team, and it runs only on a machine of its owner. The bot of a project is an agent with that role.
+_Avoid_: model
 
 **Agent Visibility**:
 Who can bind an agent to the work of its team: `private`, only its owner; `team`, its owner and the owners and admins of the team.

@@ -19,6 +19,8 @@ const turnTokenEnv = "COTASK_TURN_TOKEN"
 // turn that a workflow step waits for.
 func newDeliverCmd(st *appState) *cobra.Command {
 	var verdict, file string
+	var options []string
+	var recommended int
 	cmd := &cobra.Command{
 		Use:   "deliver [-]",
 		Short: "Deliver the result of an agent turn (for agents)",
@@ -42,7 +44,10 @@ func newDeliverCmd(st *appState) *cobra.Command {
 				return errors.New("the delivery body is empty")
 			}
 			c := NewClient(st.client.BaseURL, token)
-			req := map[string]string{"verdict": verdict, "body": body}
+			req := map[string]any{"verdict": verdict, "body": body}
+			if len(options) > 0 {
+				req["options"], req["recommended"] = options, recommended
+			}
 			if err := c.do(cmd.Context(), http.MethodPost, "/deliver", req, nil); err != nil {
 				return fmt.Errorf("the delivery was not accepted: %w", err)
 			}
@@ -52,6 +57,8 @@ func newDeliverCmd(st *appState) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&verdict, "verdict", "", "the verdict of the delivery, when the step asks for one")
 	cmd.Flags().StringVar(&file, "file", "", "read the body from a file")
+	cmd.Flags().StringArrayVar(&options, "option", nil, "for the bot of a project: an answer that the person can pick (repeat 2 to 4 times)")
+	cmd.Flags().IntVar(&recommended, "recommended", 0, "for the bot of a project: the option that you recommend, from 0")
 	return cmd
 }
 

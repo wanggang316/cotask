@@ -47,6 +47,9 @@ func (a *API) requestTeam(r *http.Request, userID string) (*models.Team, error) 
 		if team, err := a.store.TeamOfTask(ctx, taskID); err == nil {
 			ref = team
 		}
+	} else if bt, err := a.store.BotTurnOf(ctx, r.Header.Get("X-Cotask-Turn-Token")); err == nil && bt != nil {
+		// The bot works in the team of its project.
+		ref = bt.TeamID
 	}
 	if ref == "" {
 		ref = strings.TrimSpace(r.Header.Get(teamHeader))
