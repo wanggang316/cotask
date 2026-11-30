@@ -75,6 +75,8 @@ type Project struct {
 	OwnerAgentID *string `json:"ownerAgentId"`
 	// OwnerMayMerge lets the owner move a task out of a state it handles.
 	OwnerMayMerge bool `json:"ownerMayMerge"`
+	// BotAgentID is the agent that is the bot of the project.
+	BotAgentID *string `json:"botAgentId"`
 	// CreatedBy is the user who created the project.
 	CreatedBy *string   `json:"createdBy"`
 	Position  float64   `json:"position"`

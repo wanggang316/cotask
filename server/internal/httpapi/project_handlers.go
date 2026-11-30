@@ -84,6 +84,9 @@ type projectUpdateRequest struct {
 	// OwnerAgentID is the agent that owns the tasks; "" removes the owner.
 	OwnerAgentID  *string `json:"ownerAgentId"`
 	OwnerMayMerge *bool   `json:"ownerMayMerge"`
+	// BotAgentID is the agent that is the bot of the project; "" removes the
+	// bot.
+	BotAgentID *string `json:"botAgentId"`
 }
 
 func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +97,7 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// The owner agent is a setting of the project; the other fields belong to
 	// whoever may delete the project.
-	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil {
+	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil || req.BotAgentID != nil {
 		if !canManageTeam(r.Context()) {
 			writeForbidden(w)
 			return
@@ -151,6 +154,24 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.OwnerMayMerge != nil {
 		fields["owner_may_merge"] = *req.OwnerMayMerge
+	}
+	if req.BotAgentID != nil {
+		if *req.BotAgentID == "" {
+			fields["bot_agent_id"], fields["bot_since"] = nil, nil
+		} else {
+			cur, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
+			if err != nil {
+				writeStoreErr(w, err)
+				return
+			}
+			if cur.BotAgentID == nil || *cur.BotAgentID != *req.BotAgentID {
+				if !a.mayBindAgents(w, r, *req.BotAgentID) {
+					return
+				}
+				fields["bot_agent_id"] = *req.BotAgentID
+				fields["bot_since"] = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+		}
 	}
 	p, err := a.store.UpdateProject(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"), fields)
 	if err != nil {

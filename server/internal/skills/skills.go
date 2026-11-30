@@ -28,6 +28,8 @@ const (
 	Clarify   = "clarify"
 	Accept    = "accept"
 	Owner     = "owner"
+	// Bot holds the notes of the team for the bot of each project.
+	Bot = "bot"
 )
 
 // Builtin returns the skills that ship with cotask, by slug.

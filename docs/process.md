@@ -1,6 +1,6 @@
 # The process of a project: state table, owner, skills, files, pull requests
 
-Terms: [`glossary.md`](glossary.md). Decisions: ADR 0008 to 0011 in [`adrs/`](adrs/).
+Terms: [`glossary.md`](glossary.md). Decisions: ADR 0008 to 0011 and 0015 in [`adrs/`](adrs/).
 
 A task is the one place where a person and agents work together. Each task has a room. A project says, with one line for each state, who works on a task in that state. An owner agent stands between the person and the agents that do the work.
 
@@ -72,9 +72,30 @@ By default the owner can approve a merge: it moves the task out of Reviewed when
 
 The owner works in its own directory. It can read the workspace of the task and it does not change it.
 
+## The bot of a project
+
+The bot is an agent that manages the project for the people of the team (ADR 0015). It turns what people ask into tasks, starts them, follows them, reports, and proposes changes of the settings. It does not do the work of a task: the handlers do, and the owner of each task accepts it.
+
+The install of the standard table makes its agent the bot. Change or remove the bot in the settings of the project (`PATCH /projects/{id}` with `botAgentId`, or `cotask project set <key> --bot <agent>`).
+
+People talk to the bot in the channel of the project. One channel for the team shows the messages, what the bot did, the events that woke it, and its proposals.
+
+| Event | What the bot does |
+|---|---|
+| A person writes in the channel | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
+| The owner of a task escalates or cannot work | Decides what the person must know, and tells them |
+| A task that the bot created reaches done or canceled | Checks if the goal needs more work, and tells the person who asked |
+| A person applies or dismisses a proposal of the bot | Continues |
+
+The bot acts with the same commands as a person: `cotask task create`, `cotask task update`, `cotask task move`, `cotask room say`, `cotask project view`. The server keeps it to its project. A change of the settings (`cotask project state`, `cotask project set`) becomes a proposal in the channel; an owner or an admin applies it, with the role of that person. The bot cannot delete, cannot change members, integrations or agents, and cannot move a task out of a state that the owner handles, except out of Backlog.
+
+It ends each turn with a reply and a status: `handled`, `waiting`, `escalate`, or `quiet` when the event needs nothing. A question can offer 2 to 4 answers to pick.
+
+The bot takes at most 12 turns in an hour and 50 in a day. After 5 turns in a row that no person asked for, it pauses until a person writes in the channel. The skill `bot` holds the notes of the team for the bot; cotask ships its rules.
+
 ## Skills
 
-A skill is a text of instructions in Markdown. cotask ships six: Implement, Review, Land, Clarify, Accept and Owner. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
+A skill is a text of instructions in Markdown. cotask ships seven: Implement, Review, Land, Clarify, Accept, Owner and Project bot. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
 
 The engine writes the prompt around the skill: the task, the files of the task, the skill, the last result, the workspace, the new messages of the room, and how to deliver with the meaning of each verdict. A skill says only how to do the work.
 
@@ -127,6 +148,27 @@ An event of a repository webhook names no installation, so it changes nothing. I
 ## Sub-tasks
 
 A task can have a parent. The owner creates sub-tasks when work is too large for one implementer, or when something important shows up that the task did not plan for. The room of a task lists its sub-tasks. When a sub-task reaches an end state, the owner of the parent wakes.
+
+## Schedules
+
+A schedule starts work at set times: a weekly report, a dependency check, a cleanup of the backlog. It belongs to a project and has a name, instructions, and one or more cron triggers in a time zone. ADR 0016 has the rules.
+
+At each time of a trigger the server creates a task in the project: the title comes from the template of the schedule (`{{name}} · {{date}}` by default), the description is the instructions, and the state is the initial state of the schedule or the first todo state. From there the state table works on it as on any task.
+
+- One open run at a time: while the task of the last run is not done or canceled, a new run is skipped.
+- A server that was down starts one run for the latest missed time, when it is at most 24 hours old.
+- After 5 failed runs in a row the server pauses the schedule.
+- A run acts for the creator of the schedule, or for the person who runs it by hand.
+
+```
+cotask schedule create --project ENG --name "Weekly report" \
+  --cron "0 9 * * 1" --tz Asia/Shanghai --instructions-file weekly.md
+cotask schedule preview --cron "0 9 * * 1-5" --tz Asia/Shanghai
+cotask schedule list
+cotask schedule run "Weekly report"      # now, also when paused
+cotask schedule runs "Weekly report"
+cotask schedule pause|resume|archive "Weekly report"
+```
 
 ## The workflow library
 

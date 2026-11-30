@@ -1,0 +1,509 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// ScheduleInput is a new schedule. The caller has validated the triggers and
+// computed their next run times.
+type ScheduleInput struct {
+	ProjectID      string
+	Name           string
+	Instructions   string
+	AgentID        *string
+	Mode           string
+	InitialStateID *string
+	TitleTemplate  string
+	CreatedBy      string
+}
+
+// TriggerInput is a cron trigger of a schedule.
+type TriggerInput struct {
+	Cron      string
+	Timezone  string
+	Enabled   bool
+	NextRunAt *time.Time
+}
+
+// SchedulePatch changes a schedule; a nil field stays. Triggers replaces all
+// the triggers. Next sets the next run time of existing triggers by id, for a
+// schedule that resumes.
+type SchedulePatch struct {
+	Name           *string
+	Instructions   *string
+	AgentID        **string
+	InitialStateID **string
+	TitleTemplate  *string
+	Status         *string
+	PausedReason   *string
+	Triggers       *[]TriggerInput
+	Next           map[string]*time.Time
+}
+
+// DueTrigger is a trigger whose next run time has come.
+type DueTrigger struct {
+	models.ScheduleTrigger
+	ScheduleID string
+	TeamID     string
+	Due        time.Time
+}
+
+// nullTime stores a time in the fixed-width form, or NULL.
+func nullTime(t *time.Time) any {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	return linkTime(*t)
+}
+
+const scheduleSelect = `SELECT id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id,
+	title_template, status, paused_reason, failure_streak, created_by, last_run_at, created_at, updated_at FROM schedules`
+
+func scanSchedule(row interface{ Scan(...any) error }) (*models.Schedule, error) {
+	var s models.Schedule
+	var agentID, stateID, createdBy, lastRun sql.NullString
+	var created, updated string
+	if err := row.Scan(&s.ID, &s.TeamID, &s.ProjectID, &s.Name, &s.Instructions, &agentID, &s.Mode, &stateID,
+		&s.TitleTemplate, &s.Status, &s.PausedReason, &s.FailureStreak, &createdBy, &lastRun, &created, &updated); err != nil {
+		return nil, err
+	}
+	s.AgentID, s.InitialStateID, s.CreatedBy = strPtr(agentID), strPtr(stateID), strPtr(createdBy)
+	s.LastRunAt = parseTimePtr(lastRun)
+	s.CreatedAt, s.UpdatedAt = parseTime(created), parseTime(updated)
+	s.Triggers = []models.ScheduleTrigger{}
+	return &s, nil
+}
+
+// checkScheduleRefs checks that the project, the state and the agent of a
+// schedule belong to the team.
+func checkScheduleRefs(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, teamID, projectID string, stateID, agentID *string) error {
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE id = ? AND team_id = ?`, projectID, teamID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: project", ErrNotFound)
+	}
+	if stateID != nil {
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_states WHERE id = ? AND project_id = ?`, *stateID, projectID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: the initial state is not a state of the project", ErrInvalid)
+		}
+	}
+	if agentID != nil {
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id = ? AND team_id = ?`, *agentID, teamID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: the agent is not an agent of the team", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+func insertTriggers(ctx context.Context, tx *sql.Tx, scheduleID string, triggers []TriggerInput) error {
+	now := nowStr()
+	for i, tr := range triggers {
+		enabled := 0
+		if tr.Enabled {
+			enabled = 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO schedule_triggers (id, schedule_id, kind, cron, timezone, enabled, next_run_at, position, created_at)
+			 VALUES (?, ?, 'cron', ?, ?, ?, ?, ?, ?)`,
+			newID(), scheduleID, tr.Cron, tr.Timezone, enabled, nullTime(tr.NextRunAt), i, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateSchedule creates a schedule of a project of the team.
+func (s *Store) CreateSchedule(ctx context.Context, teamID string, in ScheduleInput, triggers []TriggerInput) (*models.Schedule, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := checkScheduleRefs(ctx, tx, teamID, in.ProjectID, in.InitialStateID, in.AgentID); err != nil {
+		return nil, err
+	}
+	if in.Mode == "" {
+		in.Mode = models.ScheduleCreateTask
+	}
+	id, now := newID(), nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schedules (id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id, title_template, status, created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+		id, teamID, in.ProjectID, in.Name, in.Instructions, nullStr(in.AgentID), in.Mode, nullStr(in.InitialStateID),
+		in.TitleTemplate, nullIfEmpty(in.CreatedBy), now, now); err != nil {
+		return nil, err
+	}
+	if err := insertTriggers(ctx, tx, id, triggers); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetSchedule(ctx, teamID, id)
+}
+
+// UpdateSchedule changes a schedule of the team.
+func (s *Store) UpdateSchedule(ctx context.Context, teamID, id string, p SchedulePatch) (*models.Schedule, error) {
+	cur, err := s.GetSchedule(ctx, teamID, id)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	stateID, agentID := cur.InitialStateID, cur.AgentID
+	if p.InitialStateID != nil {
+		stateID = *p.InitialStateID
+	}
+	if p.AgentID != nil {
+		agentID = *p.AgentID
+	}
+	if p.InitialStateID != nil || p.AgentID != nil {
+		if err := checkScheduleRefs(ctx, tx, teamID, cur.ProjectID, stateID, agentID); err != nil {
+			return nil, err
+		}
+	}
+	sets := []string{"updated_at = ?"}
+	args := []any{nowStr()}
+	add := func(col string, v any) {
+		sets = append(sets, col+" = ?")
+		args = append(args, v)
+	}
+	if p.InitialStateID != nil {
+		add("initial_state_id", nullStr(stateID))
+	}
+	if p.AgentID != nil {
+		add("agent_id", nullStr(agentID))
+	}
+	if p.Name != nil {
+		add("name", *p.Name)
+	}
+	if p.Instructions != nil {
+		add("instructions", *p.Instructions)
+	}
+	if p.TitleTemplate != nil {
+		add("title_template", *p.TitleTemplate)
+	}
+	if p.Status != nil {
+		add("status", *p.Status)
+		if *p.Status == models.ScheduleActive {
+			add("failure_streak", 0)
+		}
+	}
+	if p.PausedReason != nil {
+		add("paused_reason", *p.PausedReason)
+	}
+	args = append(args, id)
+	if _, err := tx.ExecContext(ctx, `UPDATE schedules SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		return nil, err
+	}
+	if p.Triggers != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM schedule_triggers WHERE schedule_id = ?`, id); err != nil {
+			return nil, err
+		}
+		if err := insertTriggers(ctx, tx, id, *p.Triggers); err != nil {
+			return nil, err
+		}
+	}
+	for tid, next := range p.Next {
+		if _, err := tx.ExecContext(ctx, `UPDATE schedule_triggers SET next_run_at = ? WHERE id = ? AND schedule_id = ?`,
+			nullTime(next), tid, id); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetSchedule(ctx, teamID, id)
+}
+
+// GetSchedule returns a schedule of the team with its triggers and its last
+// run.
+func (s *Store) GetSchedule(ctx context.Context, teamID, id string) (*models.Schedule, error) {
+	sc, err := scanSchedule(s.db.QueryRowContext(ctx, scheduleSelect+` WHERE id = ? AND team_id = ?`, id, teamID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.fillSchedules(ctx, []*models.Schedule{sc}); err != nil {
+		return nil, err
+	}
+	return sc, nil
+}
+
+// ListSchedules returns the schedules of the team, of one project when
+// projectID is not empty. Archived schedules are left out unless asked for.
+func (s *Store) ListSchedules(ctx context.Context, teamID, projectID string, includeArchived bool) ([]models.Schedule, error) {
+	q := scheduleSelect + ` WHERE team_id = ?`
+	args := []any{teamID}
+	if projectID != "" {
+		q += ` AND project_id = ?`
+		args = append(args, projectID)
+	}
+	if !includeArchived {
+		q += ` AND status != 'archived'`
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY created_at`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var list []*models.Schedule
+	for rows.Next() {
+		sc, err := scanSchedule(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		list = append(list, sc)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillSchedules(ctx, list); err != nil {
+		return nil, err
+	}
+	out := make([]models.Schedule, 0, len(list))
+	for _, sc := range list {
+		out = append(out, *sc)
+	}
+	return out, nil
+}
+
+// fillSchedules adds the triggers, the next run and the last run.
+func (s *Store) fillSchedules(ctx context.Context, list []*models.Schedule) error {
+	for _, sc := range list {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, kind, cron, timezone, enabled, next_run_at, last_fired_at
+			FROM schedule_triggers WHERE schedule_id = ? ORDER BY position, created_at`, sc.ID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var tr models.ScheduleTrigger
+			var next, fired sql.NullString
+			if err := rows.Scan(&tr.ID, &tr.Kind, &tr.Cron, &tr.Timezone, &tr.Enabled, &next, &fired); err != nil {
+				rows.Close()
+				return err
+			}
+			tr.NextRunAt, tr.LastFiredAt = parseTimePtr(next), parseTimePtr(fired)
+			if sc.Status == models.ScheduleActive && tr.Enabled && tr.NextRunAt != nil &&
+				(sc.NextRunAt == nil || tr.NextRunAt.Before(*sc.NextRunAt)) {
+				sc.NextRunAt = tr.NextRunAt
+			}
+			sc.Triggers = append(sc.Triggers, tr)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		runs, err := s.ListScheduleRuns(ctx, sc.ID, 1)
+		if err != nil {
+			return err
+		}
+		if len(runs) > 0 {
+			sc.LastRun = &runs[0]
+		}
+	}
+	return nil
+}
+
+// DueTriggers returns the enabled triggers of active schedules whose next run
+// time is not after now.
+func (s *Store) DueTriggers(ctx context.Context, now time.Time) ([]DueTrigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.kind, t.cron, t.timezone, t.next_run_at, t.schedule_id, s.team_id
+		FROM schedule_triggers t JOIN schedules s ON s.id = t.schedule_id
+		WHERE t.enabled = 1 AND t.next_run_at IS NOT NULL AND t.next_run_at <= ? AND s.status = 'active'
+		ORDER BY t.next_run_at`, linkTime(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DueTrigger
+	for rows.Next() {
+		var d DueTrigger
+		var next string
+		if err := rows.Scan(&d.ID, &d.Kind, &d.Cron, &d.Timezone, &next, &d.ScheduleID, &d.TeamID); err != nil {
+			return nil, err
+		}
+		d.Enabled = true
+		d.Due = parseTime(next)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// AdvanceTrigger sets the next run time of a trigger, and its last fire time
+// when it fired.
+func (s *Store) AdvanceTrigger(ctx context.Context, triggerID string, next, fired *time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE schedule_triggers SET next_run_at = ?, last_fired_at = COALESCE(?, last_fired_at) WHERE id = ?`,
+		nullTime(next), nullTime(fired), triggerID)
+	return err
+}
+
+const runSelect = `SELECT r.id, r.schedule_id, r.trigger_id, r.source, r.planned_at, r.status, r.task_id,
+	COALESCE(t.identifier, ''), r.reason, r.started_by, r.created_at, r.completed_at
+	FROM schedule_runs r LEFT JOIN tasks t ON t.id = r.task_id`
+
+func scanRun(row interface{ Scan(...any) error }) (*models.ScheduleRun, error) {
+	var r models.ScheduleRun
+	var trigger, planned, task, startedBy, completed sql.NullString
+	var created string
+	if err := row.Scan(&r.ID, &r.ScheduleID, &trigger, &r.Source, &planned, &r.Status, &task,
+		&r.TaskIdentifier, &r.Reason, &startedBy, &created, &completed); err != nil {
+		return nil, err
+	}
+	r.TriggerID, r.TaskID, r.StartedBy = strPtr(trigger), strPtr(task), strPtr(startedBy)
+	r.PlannedAt, r.CompletedAt = parseTimePtr(planned), parseTimePtr(completed)
+	r.CreatedAt = parseTime(created)
+	return &r, nil
+}
+
+// BeginRun records a pending run. A run of a trigger is unique by its run
+// time: when the run exists, BeginRun returns it with created false.
+func (s *Store) BeginRun(ctx context.Context, scheduleID string, triggerID *string, source string, plannedAt *time.Time, startedBy *string) (*models.ScheduleRun, bool, error) {
+	id := newID()
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO schedule_runs (id, schedule_id, trigger_id, source, planned_at, status, started_by, created_at)
+		 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+		 ON CONFLICT DO NOTHING`,
+		id, scheduleID, nullStr(triggerID), source, nullTime(plannedAt), nullStr(startedBy), linkTime(time.Now()))
+	if err != nil {
+		return nil, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		r, err := scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.trigger_id = ? AND r.planned_at = ?`,
+			nullStr(triggerID), nullTime(plannedAt)))
+		return r, false, err
+	}
+	r, err := s.GetScheduleRun(ctx, id)
+	return r, true, err
+}
+
+// GetScheduleRun returns a run by id.
+func (s *Store) GetScheduleRun(ctx context.Context, id string) (*models.ScheduleRun, error) {
+	r, err := scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return r, err
+}
+
+// FinishRun sets the outcome of a pending run: running with its task,
+// skipped or failed with a reason. It keeps the count of the failures in a
+// row of the schedule and returns it.
+func (s *Store) FinishRun(ctx context.Context, runID, status string, taskID *string, reason string) (streak int, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var scheduleID string
+	if err := tx.QueryRowContext(ctx, `SELECT schedule_id FROM schedule_runs WHERE id = ?`, runID).Scan(&scheduleID); err != nil {
+		return 0, err
+	}
+	now := linkTime(time.Now())
+	var completed any
+	if status != models.RunRunning {
+		completed = now
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE schedule_runs SET status = ?, task_id = ?, reason = ?, completed_at = ? WHERE id = ?`,
+		status, nullStr(taskID), reason, completed, runID); err != nil {
+		return 0, err
+	}
+	switch status {
+	case models.RunFailed:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET failure_streak = failure_streak + 1, last_run_at = ? WHERE id = ?`, now, scheduleID)
+	case models.RunRunning:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET failure_streak = 0, last_run_at = ? WHERE id = ?`, now, scheduleID)
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET last_run_at = ? WHERE id = ?`, now, scheduleID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT failure_streak FROM schedules WHERE id = ?`, scheduleID).Scan(&streak); err != nil {
+		return 0, err
+	}
+	return streak, tx.Commit()
+}
+
+// SettleRuns ends the running runs whose task is done, canceled or deleted,
+// and fails the pending runs that the server left when it stopped.
+func (s *Store) SettleRuns(ctx context.Context, now time.Time) error {
+	ts := linkTime(now)
+	if _, err := s.db.ExecContext(ctx, `UPDATE schedule_runs SET
+			status = CASE (SELECT status FROM tasks WHERE id = schedule_runs.task_id) WHEN 'done' THEN 'completed' ELSE 'canceled' END,
+			completed_at = ?
+		WHERE status = 'running' AND (task_id IS NULL
+			OR (SELECT status FROM tasks WHERE id = schedule_runs.task_id) IN ('done', 'canceled'))`, ts); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE schedule_runs SET status = 'failed', completed_at = ?,
+			reason = 'the server stopped before the run started'
+		WHERE status = 'pending' AND created_at < ?`, ts, linkTime(now.Add(-time.Hour)))
+	return err
+}
+
+// OpenRun returns the run of the schedule that is still pending or running,
+// other than the run except, or nil.
+func (s *Store) OpenRun(ctx context.Context, scheduleID, except string) (*models.ScheduleRun, error) {
+	r, err := scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.schedule_id = ? AND r.id != ? AND r.status IN ('pending', 'running')
+		ORDER BY r.created_at DESC LIMIT 1`, scheduleID, except))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// ListScheduleRuns returns the latest runs of a schedule, newest first.
+func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit int) ([]models.ScheduleRun, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, runSelect+` WHERE r.schedule_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT ?`, scheduleID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ScheduleRun{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// ProjectArchived tells if the project is archived.
+func (s *Store) ProjectArchived(ctx context.Context, projectID string) (bool, error) {
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM projects WHERE id = ?`, projectID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return status == string(models.ProjectArchived), err
+}
