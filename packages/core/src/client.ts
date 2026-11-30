@@ -66,6 +66,10 @@ import {
   type SendChatMessageResponse,
   type Settings,
   type Skill,
+  scheduleSchema,
+  scheduleRunSchema,
+  type Schedule,
+  type ScheduleRun,
   type GitHubConnection,
   type Task,
   type Team,
@@ -216,6 +220,29 @@ export interface UpdateStateInput {
   skillId?: string;
   nextStateId?: string;
   backStateId?: string;
+}
+
+export interface ScheduleTriggerInput {
+  cron: string;
+  timezone: string;
+  enabled?: boolean;
+}
+
+export interface ScheduleInput {
+  name?: string;
+  instructions?: string;
+  initialStateId?: string | null;
+  titleTemplate?: string;
+  agentId?: string | null;
+  /** Replaces all the triggers. */
+  triggers?: ScheduleTriggerInput[];
+  status?: "active" | "paused";
+}
+
+export interface CreateScheduleInput extends ScheduleInput {
+  projectId: string;
+  name: string;
+  triggers: ScheduleTriggerInput[];
 }
 
 export interface SkillInput {
@@ -528,6 +555,38 @@ export class ApiClient {
   readonly github = {
     get: (): Promise<GitHubConnection> =>
       this.request("GET", "/github", githubConnectionSchema),
+  };
+
+  // ---- schedules ----
+  readonly schedules = {
+    list: (opts: { projectId?: string; archived?: boolean } = {}): Promise<Schedule[]> => {
+      const q = new URLSearchParams();
+      if (opts.projectId) q.set("projectId", opts.projectId);
+      if (opts.archived) q.set("archived", "true");
+      const qs = q.toString();
+      return this.request("GET", `/schedules${qs ? `?${qs}` : ""}`, z.array(scheduleSchema));
+    },
+    get: (id: string): Promise<Schedule> =>
+      this.request("GET", `/schedules/${encodeURIComponent(id)}`, scheduleSchema),
+    create: (input: CreateScheduleInput): Promise<Schedule> =>
+      this.request("POST", "/schedules", scheduleSchema, input),
+    update: (id: string, input: ScheduleInput): Promise<Schedule> =>
+      this.request("PATCH", `/schedules/${encodeURIComponent(id)}`, scheduleSchema, input),
+    /** Archives the schedule: it stops, and its runs stay. */
+    archive: (id: string): Promise<void> =>
+      this.request("DELETE", `/schedules/${encodeURIComponent(id)}`, null),
+    /** Runs the schedule now; a paused schedule runs too. */
+    run: (id: string): Promise<ScheduleRun> =>
+      this.request("POST", `/schedules/${encodeURIComponent(id)}/run`, scheduleRunSchema),
+    runs: (id: string, limit = 20): Promise<ScheduleRun[]> =>
+      this.request("GET", `/schedules/${encodeURIComponent(id)}/runs?limit=${limit}`, z.array(scheduleRunSchema)),
+    /** The next run times of a cron expression; a 400 names what is wrong with it. */
+    preview: (cron: string, timezone: string, count = 3): Promise<string[]> =>
+      this.request(
+        "GET",
+        `/schedules/preview?${new URLSearchParams({ cron, timezone, count: String(count) })}`,
+        z.object({ times: z.array(z.string()) }),
+      ).then((r) => r.times),
   };
 
   // ---- skills ----
