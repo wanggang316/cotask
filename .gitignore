@@ -42,3 +42,7 @@ DerivedData/
 .cotask/
 
 apps/ios/Config/Google.local.xcconfig
+
+# Fastlane run output
+apps/ios/fastlane/report.xml
+apps/ios/fastlane/README.md

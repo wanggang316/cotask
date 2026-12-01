@@ -1,0 +1,145 @@
+# frozen_string_literal: true
+
+# TestFlight release of the Cotask iOS app. Run it from the "iOS TestFlight"
+# GitHub Actions workflow; see docs/ios-testflight.md.
+#
+# The lane uses existing signing material only: the Apple Distribution
+# certificate with its private key and the "cotask AppStore" provisioning
+# profile. It never creates certificates, profiles, apps or groups, and it
+# never submits a build for review.
+
+require "fileutils"
+require "securerandom"
+require "plist"
+
+default_platform(:ios)
+
+APP_ID = "com.gumpw.cotask"
+TEAM_ID = "HC438T2B8P"
+IOS_DIR = File.expand_path("..", __dir__)
+PROJECT = File.join(IOS_DIR, "Cotask.xcodeproj")
+INFO_PLIST = File.join(IOS_DIR, "Cotask/Info.plist")
+OUTPUT_DIR = File.join(IOS_DIR, "build/testflight")
+SIGNING_DIR = ENV.fetch("COTASK_SIGNING_DIR") { File.join(IOS_DIR, "build/signing") }
+KEYCHAIN_NAME = "cotask-release.keychain-db"
+PROFILE_DIR = File.expand_path("~/Library/MobileDevice/Provisioning Profiles")
+
+$installed_profiles = []
+
+def require_env!(*names)
+  missing = names.select { |n| ENV[n].to_s.strip.empty? }
+  UI.user_error!("Missing secrets: #{missing.join(', ')}") if missing.any?
+end
+
+def decode_secret(name, path)
+  File.binwrite(path, ENV.fetch(name).unpack1("m"))
+  File.chmod(0o600, path)
+end
+
+def summary(line)
+  path = ENV["GITHUB_STEP_SUMMARY"]
+  File.open(path, "a") { |f| f.puts(line) } if path
+  UI.message(line)
+end
+
+# Imports the certificate into a temporary keychain and installs the profile.
+# Returns the name of the profile.
+def prepare_signing
+  FileUtils.mkdir_p(SIGNING_DIR, mode: 0o700)
+  cert_path = File.join(SIGNING_DIR, "dist.p12")
+  profile_path = File.join(SIGNING_DIR, "appstore.mobileprovision")
+  decode_secret("IOS_DIST_CERT_P12_BASE64", cert_path)
+  decode_secret("IOS_APPSTORE_PROFILE_BASE64", profile_path)
+
+  keychain_password = SecureRandom.hex(24)
+  create_keychain(name: KEYCHAIN_NAME, password: keychain_password, default_keychain: false,
+                  unlock: true, timeout: 3600, lock_when_sleeps: false, add_to_search_list: true)
+  import_certificate(certificate_path: cert_path, certificate_password: ENV.fetch("IOS_DIST_CERT_PASSWORD"),
+                     keychain_name: KEYCHAIN_NAME, keychain_password: keychain_password, log_output: false)
+
+  profile = Plist.parse_xml(sh("security", "cms", "-D", "-i", profile_path, log: false))
+  UI.user_error!("IOS_APPSTORE_PROFILE_BASE64 is not a provisioning profile") unless profile.is_a?(Hash)
+  app_id = profile.dig("Entitlements", "application-identifier")
+  UI.user_error!("The profile is for #{app_id}, not #{TEAM_ID}.#{APP_ID}") unless app_id == "#{TEAM_ID}.#{APP_ID}"
+  UI.user_error!("The profile expired on #{profile['ExpirationDate']}") if profile["ExpirationDate"] < Time.now
+
+  FileUtils.mkdir_p(PROFILE_DIR)
+  target = File.join(PROFILE_DIR, "#{profile['UUID']}.mobileprovision")
+  FileUtils.cp(profile_path, target)
+  $installed_profiles << target
+  profile["Name"]
+end
+
+def cleanup_signing
+  keychain = File.expand_path("~/Library/Keychains/#{KEYCHAIN_NAME}")
+  sh("security", "delete-keychain", keychain, log: false) if File.exist?(keychain)
+  $installed_profiles.each { |p| FileUtils.rm_f(p) }
+  FileUtils.rm_rf(SIGNING_DIR)
+rescue StandardError => e
+  UI.important("Cleanup: #{e.message}")
+end
+
+platform :ios do
+  desc "Build the checked-out commit, upload it to TestFlight with the next build number"
+  lane :release do
+    require_env!("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8_BASE64",
+                 "IOS_DIST_CERT_P12_BASE64", "IOS_DIST_CERT_PASSWORD", "IOS_APPSTORE_PROFILE_BASE64")
+    app_store_connect_api_key(key_id: ENV["ASC_KEY_ID"], issuer_id: ENV["ASC_ISSUER_ID"],
+                              key_content: ENV["ASC_KEY_P8_BASE64"], is_key_content_base64: true)
+
+    plist = Plist.parse_xml(sh("plutil", "-convert", "xml1", "-o", "-", INFO_PLIST, log: false))
+    version = plist["CFBundleShortVersionString"]
+    # The next build number is above every build of the app on App Store
+    # Connect and above the one in Info.plist, so it always rises.
+    latest = latest_testflight_build_number(app_identifier: APP_ID, initial_build_number: 0).to_i
+    build_number = [latest, plist["CFBundleVersion"].to_i - 1].max + 1
+    summary("Version #{version} (#{build_number}) from #{ENV.fetch('GITHUB_SHA', 'local')}")
+
+    # Changes the working copy of the runner only; nothing is committed.
+    sh("/usr/libexec/PlistBuddy", "-c", "Set :CFBundleVersion #{build_number}", INFO_PLIST, log: false)
+
+    profile_name = prepare_signing
+    # Manual signing on the app target only: SPM package targets refuse a
+    # provisioning profile passed through xcargs.
+    update_code_signing_settings(path: PROJECT, targets: ["Cotask"], build_configurations: ["Release"],
+                                 use_automatic_signing: false, team_id: TEAM_ID,
+                                 code_sign_identity: "Apple Distribution", profile_name: profile_name)
+
+    build_app(
+      project: PROJECT,
+      scheme: "Cotask",
+      configuration: "Release",
+      clean: true,
+      output_directory: OUTPUT_DIR,
+      output_name: "Cotask.ipa",
+      export_method: "app-store",
+      skip_profile_detection: true,
+      export_options: {
+        method: "app-store",
+        signingStyle: "manual",
+        teamID: TEAM_ID,
+        signingCertificate: "Apple Distribution",
+        provisioningProfiles: { APP_ID => profile_name },
+        manageAppVersionAndBuildNumber: false,
+        uploadSymbols: true
+      },
+      xcargs: "DEVELOPMENT_TEAM=#{TEAM_ID} OTHER_CODE_SIGN_FLAGS=--keychain=#{File.expand_path("~/Library/Keychains/#{KEYCHAIN_NAME}")}"
+    )
+
+    # The internal group has access to all builds, so a processed build
+    # reaches its testers without a group change here.
+    upload_to_testflight(
+      ipa: File.join(OUTPUT_DIR, "Cotask.ipa"),
+      app_platform: "ios",
+      skip_submission: true,
+      distribute_external: false,
+      notify_external_testers: false,
+      skip_waiting_for_build_processing: false,
+      wait_processing_timeout_duration: 2400
+    )
+    summary("Uploaded #{version} (#{build_number}); App Store Connect finished processing it.")
+  end
+
+  after_all { cleanup_signing }
+  error { |_lane, _exception| cleanup_signing }
+end
