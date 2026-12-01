@@ -43,6 +43,7 @@ struct ChatListView: View {
                 ChatSessionView(session: session, agent: chat.agent(session.agentId)) {
                     _Concurrency.Task { await chat.reloadSessions() }
                 }
+                .hidesTabBar()
             }
             .sheet(isPresented: $creating) {
                 NewChatSheet(agents: chat.ownAgents(userId: meId)) { agentId, title in

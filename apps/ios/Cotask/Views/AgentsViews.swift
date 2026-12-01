@@ -45,7 +45,7 @@ struct AgentsView: View {
                         )
                         ForEach(machine.agents) { agent in
                             NavigationLink {
-                                AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }
+                                AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }.hidesTabBar()
                             } label: {
                                 AgentRow(agent: agent)
                             }

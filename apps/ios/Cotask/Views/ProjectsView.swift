@@ -36,10 +36,10 @@ struct ProjectsView: View {
                 EditProjectView(project: project)
             }
             .navigationDestination(item: $workflowProject) { project in
-                WorkflowView(projectId: project.id)
+                WorkflowView(projectId: project.id).hidesTabBar()
             }
             .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project)
+                ChannelView(project: project).hidesTabBar()
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }

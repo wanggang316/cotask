@@ -88,10 +88,11 @@ struct IssuesListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationDestination(for: String.self) { id in
-            TaskDetailView(taskId: id)
+            TaskDetailView(taskId: id).hidesTabBar()
         }
         .navigationDestination(for: RoomRoute.self) { route in
             RoomView(taskId: route.taskId) { data.taskChanged($0) }
+                .hidesTabBar()
         }
         .refreshable { await data.refreshTasks() }
     }
@@ -104,7 +105,7 @@ struct IssuesListView: View {
         if let project = data.selectedProject {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
-                    ChannelView(project: project)
+                    ChannelView(project: project).hidesTabBar()
                 } label: {
                     Image(systemName: "bubble.left.and.bubble.right")
                 }

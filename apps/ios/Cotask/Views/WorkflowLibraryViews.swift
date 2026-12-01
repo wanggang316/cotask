@@ -161,6 +161,7 @@ struct WorkflowLibrarySection: View {
                                 binding: bindings.first { $0.workflowId == workflow.id },
                                 agents: agents, readOnly: readOnly
                             ) { await load() }
+                            .hidesTabBar()
                         } label: {
                             row(workflow)
                         }
@@ -360,6 +361,7 @@ struct WorkflowLibraryDetail: View {
                             return message(error)
                         }
                     }
+                    .hidesTabBar()
                 } label: {
                     Text(ref.hasPrefix("prompts/") ? String(ref.dropFirst("prompts/".count)) : ref)
                         .font(.footnote.monospaced())
