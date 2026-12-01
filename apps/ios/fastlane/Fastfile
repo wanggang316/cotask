@@ -36,6 +36,24 @@ def decode_secret(name, path)
   File.chmod(0o600, path)
 end
 
+# Waits until App Store Connect has processed the build. It only reads, so
+# the CI key with its limited role is enough.
+def wait_for_processing(version, build_number, timeout: 2400)
+  app = Spaceship::ConnectAPI::App.find(APP_ID) || UI.user_error!("App Store Connect has no app #{APP_ID}")
+  deadline = Time.now + timeout
+  loop do
+    build = Spaceship::ConnectAPI::Build.all(
+      app_id: app.id, version: version, build_number: build_number.to_s, platform: "IOS"
+    ).first
+    state = build&.processing_state
+    UI.message("Build #{version} (#{build_number}): #{state || 'not visible yet'}")
+    return if state == "VALID"
+    UI.user_error!("App Store Connect did not accept build #{build_number}: #{state}") if %w[FAILED INVALID].include?(state)
+    UI.user_error!("Build #{build_number} was not processed in #{timeout / 60} minutes") if Time.now > deadline
+    sleep 30
+  end
+end
+
 def summary(line)
   path = ENV["GITHUB_STEP_SUMMARY"]
   File.open(path, "a") { |f| f.puts(line) } if path
@@ -134,9 +152,11 @@ platform :ios do
       skip_submission: true,
       distribute_external: false,
       notify_external_testers: false,
-      skip_waiting_for_build_processing: false,
-      wait_processing_timeout_duration: 2400
+      # pilot changes the build after processing, which the CI key may not
+      # do (403). The lane waits for processing itself with reads only.
+      skip_waiting_for_build_processing: true
     )
+    wait_for_processing(version, build_number)
     summary("Uploaded #{version} (#{build_number}); App Store Connect finished processing it.")
   end
 
