@@ -86,9 +86,7 @@ struct RoomEventRow: View {
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Theme.textPrimary)
                     .padding(.leading, 4)
-                Text(p.str("text"))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
+                MarkdownView(content: p.str("text"))
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -100,9 +98,7 @@ struct RoomEventRow: View {
             .padding(.trailing, 48)
         } else {
             VStack(alignment: .trailing, spacing: 4) {
-                Text(p.str("text"))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
+                MarkdownView(content: p.str("text"))
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -213,7 +209,15 @@ struct RoomEventRow: View {
             Line(text: "\(actor(p.str("by"), fallback: "An agent")) added a file"
                  + (gone ? ": \(p.str("name")) (deleted)" : ""),
                  time: event.createdAt)
-            if !gone {
+            if !gone, p.str("contentType").hasPrefix("image/") {
+                Button {
+                    onOpenFile(id)
+                } label: {
+                    AttachmentThumbnail(source: .attachment(id: id, name: p.str("name")), maxHeight: 220)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Image \(p.str("name"))")
+            } else if !gone {
                 Button {
                     onOpenFile(id)
                 } label: {
@@ -373,9 +377,7 @@ private struct Line: View {
 private struct Quote: View {
     let text: String
     var body: some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(Theme.textSecondary)
+        MarkdownView(content: text, style: .footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border))

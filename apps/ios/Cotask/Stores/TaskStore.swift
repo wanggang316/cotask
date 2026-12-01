@@ -121,6 +121,11 @@ final class TaskStore {
         (try? await api.subTasks(parentId: id)) ?? []
     }
 
+    /// The files of a task, or none when they cannot be read.
+    func attachments(of id: String) async -> [Attachment] {
+        (try? await api.attachments(taskId: id)) ?? []
+    }
+
     /// The task with this id, from the list or from the server.
     func fetchTask(id: String) async -> Task? {
         if let task = tasks.first(where: { $0.id == id }) { return task }
