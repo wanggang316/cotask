@@ -126,3 +126,31 @@ test("a job of a task of another team opens its room in that team", async ({ pag
     await call("DELETE", `/teams/${other.id}`, undefined, other.id);
   }
 });
+
+test("the agents page groups agents by machine, and a person renames a machine", async ({ page }) => {
+  const world = readWorld();
+  // A second agent CLI on the same machine: the machine shows one time.
+  sql(`
+    INSERT INTO runtimes (id, user_id, daemon_id, name, provider, version, last_seen_at, created_at, updated_at)
+      SELECT 'rt-second', user_id, daemon_id, name, 'codex', '0.171.0', NULL, ${NOW}, ${NOW}
+        FROM runtimes WHERE daemon_id = '${world.daemonId}' LIMIT 1;`);
+  try {
+    await page.goto(`/t/${world.teamSlug}/agents`);
+    // One machine of the user, with both agent CLIs on it.
+    await expect(page.getByRole("button", { name: "Rename this machine" })).toHaveCount(1);
+    const machine = page.locator("section").filter({ hasText: "codex" });
+    await expect(machine).toHaveCount(1);
+    await expect(machine.getByRole("button", { name: new RegExp(world.agentName) })).toBeVisible();
+
+    await machine.getByRole("button", { name: "Rename this machine" }).click();
+    await machine.getByRole("textbox").fill("Build Mac");
+    await machine.getByRole("button", { name: "Save the name" }).click();
+    await expect(machine).toContainText("Build Mac");
+    await shot(page, "agents-by-machine.png");
+    const runtimes = await call<{ daemonId: string; name: string }[]>("GET", "/runtimes");
+    expect(runtimes.filter((r) => r.daemonId === world.daemonId).map((r) => r.name)).toEqual(["Build Mac", "Build Mac"]);
+  } finally {
+    await call("PATCH", `/machines/${encodeURIComponent(world.daemonId)}`, { name: "" });
+    sql(`DELETE FROM runtimes WHERE id = 'rt-second';`);
+  }
+});

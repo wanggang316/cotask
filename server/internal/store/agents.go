@@ -153,7 +153,9 @@ func (s *Store) HeartbeatRuntimes(ctx context.Context, userID string, ids []stri
 }
 
 // connected: the machine of the runtime has a token that is not revoked.
-const runtimeSelect = `SELECT id, daemon_id, name, provider, version, last_seen_at, created_at, updated_at,
+// The name of the machine is the name that the user gave it, or else the device
+// name that the daemon reported.
+const runtimeSelect = `SELECT id, daemon_id, COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = runtimes.user_id AND n.daemon_id = runtimes.daemon_id), name), name, provider, version, last_seen_at, created_at, updated_at,
 	EXISTS (SELECT 1 FROM machine_tokens m WHERE m.user_id = runtimes.user_id AND m.daemon_id = runtimes.daemon_id AND m.revoked_at IS NULL)
 	FROM runtimes`
 
@@ -161,7 +163,7 @@ func scanRuntime(scan func(...any) error) (models.Runtime, error) {
 	var rt models.Runtime
 	var lastSeen sql.NullString
 	var created, updated string
-	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.Provider, &rt.Version, &lastSeen, &created, &updated, &rt.Connected); err != nil {
+	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.DeviceName, &rt.Provider, &rt.Version, &lastSeen, &created, &updated, &rt.Connected); err != nil {
 		return models.Runtime{}, err
 	}
 	rt.LastSeenAt = parseTimePtr(lastSeen)
@@ -216,7 +218,8 @@ func (s *Store) runtimesByIDs(ctx context.Context, userID string, ids []string) 
 }
 
 const agentSelect = `SELECT a.id, COALESCE(a.team_id, ''), a.user_id, a.visibility, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at,
-	       a.archived_at, a.custom_env, r.name, r.daemon_id,
+	       a.archived_at, a.custom_env,
+	       COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = r.user_id AND n.daemon_id = r.daemon_id), r.name), r.daemon_id,
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status IN ('dispatched', 'running')),
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status = 'queued')
 	FROM agents a JOIN runtimes r ON r.id = a.runtime_id`

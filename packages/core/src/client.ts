@@ -830,6 +830,12 @@ export class ApiClient {
     /** Revokes the token of a machine; its daemon stops working. */
     disconnect: (daemonId: string): Promise<void> =>
       this.request("DELETE", `/machines/${encodeURIComponent(daemonId)}`, null),
+    /**
+     * Gives a machine a name that stays when its daemon registers again. An
+     * empty name goes back to the device name. Returns the runtimes of the user.
+     */
+    rename: (daemonId: string, name: string): Promise<Runtime[]> =>
+      this.request("PATCH", `/machines/${encodeURIComponent(daemonId)}`, z.array(runtimeSchema), { name }),
   };
 
   // ---- chat ----

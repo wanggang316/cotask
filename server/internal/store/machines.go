@@ -141,3 +141,31 @@ func (s *Store) DisconnectMachine(ctx context.Context, userID, daemonID string) 
 		`UPDATE runtimes SET last_seen_at = NULL WHERE user_id = ? AND daemon_id = ?`, userID, daemonID)
 	return err
 }
+
+// MaxMachineNameLen is the longest name that a person can give a machine.
+const MaxMachineNameLen = 80
+
+// RenameMachine gives a machine of the user a name that wins over the device
+// name that its daemon reports. An empty name goes back to the device name.
+// ErrNotFound means that the user has no runtime on that machine.
+func (s *Store) RenameMachine(ctx context.Context, userID, daemonID, name string) error {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM runtimes WHERE user_id = ? AND daemon_id = ?)`, userID, daemonID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		_, err := s.db.ExecContext(ctx,
+			`DELETE FROM machine_names WHERE user_id = ? AND daemon_id = ?`, userID, daemonID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO machine_names (user_id, daemon_id, name, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(user_id, daemon_id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+		userID, daemonID, name, nowStr())
+	return err
+}
