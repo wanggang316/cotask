@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 /** Deterministic accent color from a string id. */
 function colorFor(seed: string): string {
   const palette = [
-    "#7c78e6",
+    "#3b6fe0",
     "#d97757",
     "#6c8fe0",
     "#5fa873",

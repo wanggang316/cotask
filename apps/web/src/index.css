@@ -24,10 +24,10 @@
   --color-muted: #9d958c;
   --color-faint: #6f675f;
 
-  /* Accents — indigo primary (Linear family), coral secondary (Anthropic) */
-  --color-accent: #7c78e6;
-  --color-accent-hover: #908cf2;
-  --color-accent-ring: #7c78e6;
+  /* Accents — deep blue primary, coral secondary (Anthropic) */
+  --color-accent: #3b6fe0;
+  --color-accent-hover: #5a86ec;
+  --color-accent-ring: #3b6fe0;
   --color-warm: #d97757;
   --color-warm-hover: #e3886a;
 
@@ -185,9 +185,9 @@
   --color-faint: #9a9088;
 
   /* Accents — deepened for contrast on light */
-  --color-accent: #5d59d6;
-  --color-accent-hover: #4f4bc9;
-  --color-accent-ring: #5d59d6;
+  --color-accent: #1d4ed8;
+  --color-accent-hover: #1e40af;
+  --color-accent-ring: #1d4ed8;
   --color-warm: #c5673f;
   --color-warm-hover: #b85c36;
 
@@ -251,7 +251,7 @@
     letter-spacing: -0.012em;
   }
 
-  /* Atmosphere — warm coral + indigo glows behind a surface */
+  /* Atmosphere — warm coral + blue glows behind a surface */
   .atmosphere {
     background-color: var(--color-bg);
     background-image: radial-gradient(
