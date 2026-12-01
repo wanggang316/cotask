@@ -61,7 +61,7 @@ def prepare_signing
   UI.user_error!("IOS_APPSTORE_PROFILE_BASE64 is not a provisioning profile") unless profile.is_a?(Hash)
   app_id = profile.dig("Entitlements", "application-identifier")
   UI.user_error!("The profile is for #{app_id}, not #{TEAM_ID}.#{APP_ID}") unless app_id == "#{TEAM_ID}.#{APP_ID}"
-  UI.user_error!("The profile expired on #{profile['ExpirationDate']}") if profile["ExpirationDate"] < Time.now
+  UI.user_error!("The profile expired on #{profile['ExpirationDate']}") if profile["ExpirationDate"].to_time < Time.now
 
   FileUtils.mkdir_p(PROFILE_DIR)
   target = File.join(PROFILE_DIR, "#{profile['UUID']}.mobileprovision")
