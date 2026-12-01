@@ -55,21 +55,12 @@ struct CreateTaskView: View {
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    TextField("", text: $title, prompt: Text("Issue title").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .focused($focus, equals: .title)
-                        .disabled(created != nil)
-                        .onChange(of: title) { _, value in
-                            // A title is one line: return moves to the description.
-                            guard value.contains("\n") else { return }
-                            title = value.replacingOccurrences(of: "\n", with: "")
-                            focus = .description
-                        }
-                    TextField("", text: $description, prompt: Text("Description…").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
-                        .font(.body)
-                        .lineLimit(4...)
-                        .foregroundStyle(Theme.textPrimary)
+                    ComposerTitleField(prompt: "Issue title", text: $title) {
+                        focus = .description
+                    }
+                    .focused($focus, equals: .title)
+                    .disabled(created != nil)
+                    ComposerBodyField(prompt: "Description…", text: $description)
                         .focused($focus, equals: .description)
                         .disabled(created != nil)
                     if !files.isEmpty {
@@ -116,45 +107,15 @@ struct CreateTaskView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.panel, in: Circle())
-                    .overlay(Circle().strokeBorder(Theme.border))
-            }
-            .accessibilityLabel("Close")
-
-            Spacer()
+        ComposerHeader(
+            submitLabel: created == nil ? "Create issue" : "Upload files",
+            canSubmit: canSubmit,
+            submitting: submitting,
+            onClose: { dismiss() },
+            onSubmit: submit
+        ) {
             projectMenu
-            Spacer()
-
-            Button {
-                submit()
-            } label: {
-                Group {
-                    if submitting {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 18, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(canSubmit || submitting ? Color.white : Theme.textSecondary.opacity(0.6))
-                .frame(width: 44, height: 44)
-                .background(canSubmit || submitting ? Theme.accent : Theme.panel, in: Circle())
-                .overlay(Circle().strokeBorder(canSubmit || submitting ? Color.clear : Theme.border))
-            }
-            .disabled(!canSubmit)
-            .accessibilityLabel(created == nil ? "Create issue" : "Upload files")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
     }
 
     private var projectMenu: some View {
@@ -173,24 +134,11 @@ struct CreateTaskView: View {
                 }
             }
         } label: {
-            HStack(spacing: 8) {
-                if let p = data.project(for: projectId) {
-                    ProjectDot(color: p.color, size: 12)
-                    Text(p.key)
-                        .foregroundStyle(Theme.textPrimary)
-                } else {
-                    Image(systemName: "folder")
-                        .foregroundStyle(Theme.textSecondary)
-                    Text("No project")
-                        .foregroundStyle(Theme.textSecondary)
-                }
+            if let p = data.project(for: projectId) {
+                ComposerCapsule(text: p.key) { ProjectDot(color: p.color, icon: p.icon, size: 12) }
+            } else {
+                ComposerCapsule(text: "No project", active: false) { Image(systemName: "folder") }
             }
-            .font(.system(size: 16, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 16)
-            .frame(height: 44)
-            .background(Theme.panel, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.border))
         }
         .disabled(created != nil)
     }
@@ -199,15 +147,12 @@ struct CreateTaskView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if states.isEmpty { statusChip } else { stateChip }
-                    priorityChip
-                    if !data.users.isEmpty { assigneeChip }
-                    if !data.labels.isEmpty { labelsChip }
-                    dueDateChip
-                }
-                .padding(.horizontal, 16)
+            PillBar {
+                if states.isEmpty { statusChip } else { stateChip }
+                priorityChip
+                if !data.users.isEmpty { assigneeChip }
+                if !data.labels.isEmpty { labelsChip }
+                dueDateChip
             }
             .disabled(created != nil)
             toolbar
@@ -218,19 +163,6 @@ struct CreateTaskView: View {
         .background(Theme.background)
     }
 
-    private func chip<Icon: View>(_ text: String, active: Bool, @ViewBuilder icon: () -> Icon) -> some View {
-        HStack(spacing: 6) {
-            icon()
-            Text(text).lineLimit(1)
-        }
-        .font(.system(size: 15, weight: .medium))
-        .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(Theme.panel, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.border))
-    }
-
     private var statusChip: some View {
         Menu {
             ForEach(TaskStatus.allCases) { s in
@@ -239,7 +171,7 @@ struct CreateTaskView: View {
                 }
             }
         } label: {
-            chip(status.title, active: true) { StatusIcon(status: status, size: 14) }
+            PropertyPill(text: status.title, active: true) { StatusIcon(status: status, size: 14) }
         }
     }
 
@@ -253,7 +185,7 @@ struct CreateTaskView: View {
                 }
             }
         } label: {
-            chip(current?.name ?? "State", active: true) {
+            PropertyPill(text: current?.name ?? "State", active: true) {
                 StatusIcon(status: current?.category ?? .backlog, size: 14)
             }
         }
@@ -267,7 +199,7 @@ struct CreateTaskView: View {
                 }
             }
         } label: {
-            chip(priority == .none ? "Priority" : priority.title, active: priority != .none) {
+            PropertyPill(text: priority == .none ? "Priority" : priority.title, active: priority != .none) {
                 PriorityIndicator(priority: priority)
             }
         }
@@ -286,9 +218,9 @@ struct CreateTaskView: View {
             }
         } label: {
             if let user = data.user(for: assigneeId) {
-                chip(user.name, active: true) { UserAvatar(name: user.name, avatarUrl: user.avatarUrl, size: 20) }
+                PropertyPill(text: user.name, active: true) { UserAvatar(name: user.name, avatarUrl: user.avatarUrl, size: 20) }
             } else {
-                chip("Assignee", active: false) { Image(systemName: "person.crop.circle.dashed") }
+                PropertyPill(text: "Assignee", active: false) { Image(systemName: "person.crop.circle.dashed") }
             }
         }
     }
@@ -317,7 +249,7 @@ struct CreateTaskView: View {
                 }
             }
         } label: {
-            chip(text, active: !chosen.isEmpty) {
+            PropertyPill(text: text, active: !chosen.isEmpty) {
                 if chosen.isEmpty {
                     Image(systemName: "tag")
                 } else {
@@ -338,7 +270,7 @@ struct CreateTaskView: View {
         Button {
             choosingDueDate = true
         } label: {
-            chip(hasDueDate ? dueDate.formatted(.dateTime.month(.abbreviated).day()) : "Due date", active: hasDueDate) {
+            PropertyPill(text: hasDueDate ? dueDate.formatted(.dateTime.month(.abbreviated).day()) : "Due date", active: hasDueDate) {
                 Image(systemName: "calendar")
             }
         }

@@ -475,6 +475,12 @@ actor APIClient {
         try await send(.POST, "/daemon/connect-codes", as: ConnectCode.self)
     }
 
+    /// Gives a machine a name that stays when its daemon registers again. An
+    /// empty name goes back to the device name. Returns the runtimes of the user.
+    func renameMachine(daemonId: String, name: String) async throws -> [Runtime] {
+        try await send(.PATCH, "/machines/\(daemonId)", body: ["name": name], as: [Runtime].self)
+    }
+
     /// Revokes the token of a machine; its daemon stops working.
     func disconnectMachine(daemonId: String) async throws {
         try await sendNoContent(.DELETE, "/machines/\(daemonId)")

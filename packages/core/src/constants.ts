@@ -50,3 +50,42 @@ export const PRIORITY_ORDER: Priority[] = [0, 1, 2, 3, 4];
 export const PRIORITY_LIST: PriorityMeta[] = PRIORITY_ORDER.map(
   (p) => PRIORITY_META[p],
 );
+
+/** A built-in icon of a project. */
+export interface ProjectIconMeta {
+  /** The key stored in `Project.icon`. */
+  value: string;
+  label: string;
+}
+
+/**
+ * The built-in icons of a project, in display order. The server accepts only
+ * these keys (or "" for no icon), and the iOS app draws the same keys with SF
+ * Symbols, so the three lists change together.
+ */
+export const PROJECT_ICONS: ProjectIconMeta[] = [
+  { value: "code", label: "Code" },
+  { value: "web", label: "Web" },
+  { value: "mobile", label: "Mobile" },
+  { value: "server", label: "Server" },
+  { value: "cloud", label: "Cloud" },
+  { value: "data", label: "Data" },
+  { value: "ai", label: "AI" },
+  { value: "design", label: "Design" },
+  { value: "docs", label: "Docs" },
+  { value: "book", label: "Knowledge" },
+  { value: "research", label: "Research" },
+  { value: "bug", label: "Bugs" },
+  { value: "security", label: "Security" },
+  { value: "product", label: "Product" },
+  { value: "marketing", label: "Marketing" },
+  { value: "sales", label: "Sales" },
+  { value: "finance", label: "Finance" },
+  { value: "support", label: "Support" },
+  { value: "team", label: "Team" },
+  { value: "calendar", label: "Events" },
+  { value: "goal", label: "Goals" },
+  { value: "game", label: "Game" },
+  { value: "home", label: "Personal" },
+  { value: "star", label: "Favorite" },
+];

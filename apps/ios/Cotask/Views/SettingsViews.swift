@@ -564,39 +564,34 @@ private struct NewJoinLinkSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Picker("Role", selection: $role) {
-                    Text("Member").tag("member")
-                    Text("Admin").tag("admin")
-                }
-                Picker("Works for", selection: $days) {
-                    Text("1 day").tag(1)
-                    Text("7 days").tag(7)
-                    Text("30 days").tag(30)
-                    Text("Always").tag(0)
-                }
-                Toggle("Limit the uses", isOn: $limitUses)
-                if limitUses {
-                    Stepper("\(maxUses) use\(maxUses == 1 ? "" : "s")", value: $maxUses, in: 1...100)
+        FormSheet(
+            title: "New join link",
+            submitIcon: "arrow.up",
+            submitLabel: "Create",
+            canSubmit: !busy,
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: {
+                busy = true
+                _Concurrency.Task {
+                    await onCreate(role, days == 0 ? nil : days, limitUses ? maxUses : nil)
+                    dismiss()
                 }
             }
-            .navigationTitle("New join link")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        busy = true
-                        _Concurrency.Task {
-                            await onCreate(role, days == 0 ? nil : days, limitUses ? maxUses : nil)
-                            dismiss()
-                        }
-                    }
-                    .disabled(busy)
-                }
+        ) {
+            Picker("Role", selection: $role) {
+                Text("Member").tag("member")
+                Text("Admin").tag("admin")
+            }
+            Picker("Works for", selection: $days) {
+                Text("1 day").tag(1)
+                Text("7 days").tag(7)
+                Text("30 days").tag(30)
+                Text("Always").tag(0)
+            }
+            Toggle("Limit the uses", isOn: $limitUses)
+            if limitUses {
+                Stepper("\(maxUses) use\(maxUses == 1 ? "" : "s")", value: $maxUses, in: 1...100)
             }
         }
         .presentationDetents([.medium])
@@ -637,81 +632,78 @@ private struct NewLarkBindingSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                    }
-                }
+        FormSheet(
+            title: "Connect Feishu",
+            submitIcon: "arrow.up",
+            submitLabel: "Connect",
+            canSubmit: valid && !busy,
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: connect
+        ) {
+            if let errorMessage {
                 Section {
-                    ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
-                        Text("\(index + 1). \(step)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("In the developer console")
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.red)
                 }
-                Section {
-                    TextField("Name (optional)", text: $name)
-                    Picker("Region", selection: $region) {
-                        Text("Feishu (China)").tag("feishu")
-                        Text("Lark (International)").tag("lark")
-                    }
-                    TextField("App ID", text: $appId)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("App Secret", text: $appSecret)
-                    TextField("Verification Token", text: $verificationToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Encrypt Key (optional)", text: $encryptKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Default Chat ID (optional)", text: $defaultChatId)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+            }
+            Section {
+                ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
+                    Text("\(index + 1). \(step)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Section {
-                    Picker("Agent", selection: $agentId) {
-                        Text("No agent (route manually)").tag("")
-                        ForEach(agents) { agent in
-                            Text(agent.name).tag(agent.id)
-                        }
+            } header: {
+                Text("In the developer console")
+            }
+            Section {
+                TextField("Name (optional)", text: $name)
+                Picker("Region", selection: $region) {
+                    Text("Feishu (China)").tag("feishu")
+                    Text("Lark (International)").tag("lark")
+                }
+                TextField("App ID", text: $appId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("App Secret", text: $appSecret)
+                TextField("Verification Token", text: $verificationToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Encrypt Key (optional)", text: $encryptKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Default Chat ID (optional)", text: $defaultChatId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Section {
+                Picker("Agent", selection: $agentId) {
+                    Text("No agent (route manually)").tag("")
+                    ForEach(agents) { agent in
+                        Text(agent.name).tag(agent.id)
                     }
                 }
             }
-            .navigationTitle("Connect Feishu")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect") {
-                        busy = true
-                        let input = LarkBindingInput(
-                            name: name.trimmed.nilIfEmpty,
-                            appId: appId.trimmed,
-                            appSecret: appSecret.trimmed,
-                            verificationToken: verificationToken.trimmed,
-                            encryptKey: encryptKey.trimmed.nilIfEmpty,
-                            defaultChatId: defaultChatId.trimmed.nilIfEmpty,
-                            region: region,
-                            agentId: agentId.nilIfEmpty
-                        )
-                        _Concurrency.Task {
-                            errorMessage = await onCreate(input)
-                            busy = false
-                            if errorMessage == nil { dismiss() }
-                        }
-                    }
-                    .disabled(!valid || busy)
-                }
-            }
+        }
+    }
+
+    private func connect() {
+        busy = true
+        let input = LarkBindingInput(
+            name: name.trimmed.nilIfEmpty,
+            appId: appId.trimmed,
+            appSecret: appSecret.trimmed,
+            verificationToken: verificationToken.trimmed,
+            encryptKey: encryptKey.trimmed.nilIfEmpty,
+            defaultChatId: defaultChatId.trimmed.nilIfEmpty,
+            region: region,
+            agentId: agentId.nilIfEmpty
+        )
+        _Concurrency.Task {
+            errorMessage = await onCreate(input)
+            busy = false
+            if errorMessage == nil { dismiss() }
         }
     }
 }

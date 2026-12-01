@@ -306,6 +306,7 @@ func (a *API) buildRouter() http.Handler {
 					r.Post("/{id}/read", a.handleMarkChatRead)
 				})
 
+				r.Patch("/machines/{daemonId}", a.handleRenameMachine)
 				r.Delete("/machines/{daemonId}", a.handleDisconnectMachine)
 
 				// Daemon protocol. The daemon sends the token of its machine,

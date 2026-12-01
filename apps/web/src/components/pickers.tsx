@@ -16,6 +16,7 @@ import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
 import { Avatar } from "./Avatar";
 import { cn } from "@/lib/cn";
+import { ProjectIcon } from "@/components/ProjectIcon";
 
 const triggerCls =
   "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-[13px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)] focus-ring";
@@ -157,10 +158,7 @@ export function ProjectPicker({
       trigger={
         <button type="button" className={triggerCls}>
           {current ? (
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: current.color || "#8b8178" }}
-            />
+            <ProjectIcon project={current} size={13} dotClassName="h-2.5 w-2.5 rounded-full" />
           ) : (
             <span className="h-2.5 w-2.5 rounded-full border border-[var(--color-faint)]" />
           )}
@@ -192,10 +190,7 @@ export function ProjectPicker({
               }}
             >
               <span className="flex items-center gap-2">
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: p.color || "#8b8178" }}
-                />
+                <ProjectIcon project={p} size={13} dotClassName="h-2.5 w-2.5 rounded-full" />
                 {p.name}
               </span>
             </DropdownItem>

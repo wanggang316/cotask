@@ -212,45 +212,69 @@ private struct WakeupSheet: View {
 
     private let zone = TimeZone.current.identifier
 
+    @FocusState private var focused: Bool
+
     var body: some View {
-        NavigationStack {
-            Form {
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).font(.callout).foregroundStyle(.red)
-                    }
-                }
-                Section {
-                    Picker("When", selection: $when) {
-                        ForEach(When.allCases) { Text($0.label).tag($0) }
-                    }
-                    if when == .at {
-                        DatePicker("At", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                    }
-                    if when == .repeating {
-                        Picker("Repeat", selection: $repeatKind) {
-                            ForEach(Repeat.allCases) { Text($0.label).tag($0) }
-                        }
-                        DatePicker(repeatKind == .hourly ? "At minute of" : "At", selection: $time, displayedComponents: .hourAndMinute)
-                        DatePicker("Until", selection: $until, in: Date()..., displayedComponents: .date)
-                    }
-                } footer: {
-                    Text("Times are in \(zone).")
-                }
-                Section("Instruction") {
-                    TextField("What should the owner check or do then?", text: $instruction, axis: .vertical)
-                        .lineLimit(2...6)
-                }
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Set wakeup",
+            canSubmit: !busy,
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: set
+        ) {
+            ComposerCapsule(text: "Wakeup") {
+                Image(systemName: "alarm").foregroundStyle(Theme.accent)
             }
-            .navigationTitle("Set a wakeup")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        } content: {
+            ComposerBodyField(prompt: "What should the owner check or do then?", text: $instruction, minLines: 3)
+                .focused($focused)
+            if when == .at || when == .repeating {
+                ComposerCard {
+                    if when == .at {
+                        ComposerRow(title: "At", systemImage: "calendar", divider: false) {
+                            DatePicker("", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                                .labelsHidden()
+                        }
+                    } else {
+                        ComposerRow(title: repeatKind == .hourly ? "At minute of" : "At", systemImage: "clock") {
+                            DatePicker("", selection: $time, displayedComponents: .hourAndMinute)
+                                .labelsHidden()
+                        }
+                        ComposerRow(title: "Until", systemImage: "calendar", divider: false) {
+                            DatePicker("", selection: $until, in: Date()..., displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Set") { set() }
-                        .disabled(busy)
+                .tint(Theme.accent)
+            }
+            ComposerNote(text: "Times are in \(zone).", icon: "globe")
+            if let errorMessage {
+                ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+        } bar: {
+            PillBar {
+                Menu {
+                    ForEach(When.allCases) { w in
+                        Button { when = w } label: {
+                            if w == when { SwiftUI.Label(w.label, systemImage: "checkmark") } else { Text(w.label) }
+                        }
+                    }
+                } label: {
+                    PropertyPill(when.label, systemImage: "alarm")
+                }
+                if when == .repeating {
+                    Menu {
+                        ForEach(Repeat.allCases) { r in
+                            Button { repeatKind = r } label: {
+                                if r == repeatKind { SwiftUI.Label(r.label, systemImage: "checkmark") } else { Text(r.label) }
+                            }
+                        }
+                    } label: {
+                        PropertyPill(repeatKind.label, systemImage: "repeat")
+                    }
                 }
             }
         }

@@ -10,6 +10,8 @@ struct AgentsView: View {
     @State private var creating = false
     @State private var errorMessage: String?
     @State private var loaded = false
+    @State private var renaming: MachineGroup?
+    @State private var newName = ""
 
     private let api = APIClient.shared
 
@@ -26,37 +28,44 @@ struct AgentsView: View {
                     ConnectMachineCard()
                         .listRowBackground(Theme.panel)
                 }
-                Section("Agents") {
-                    if visibleAgents.isEmpty && loaded {
-                        Text("No agents. Connect a machine, then create an agent on it.")
+                if machines.isEmpty && loaded {
+                    Section {
+                        Text("No machine is connected. Connect a machine, then its coding CLIs show here as agents.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    ForEach(visibleAgents) { agent in
-                        NavigationLink {
-                            AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }
-                        } label: {
-                            AgentRow(agent: agent)
+                    .listRowBackground(Theme.panel)
+                }
+                ForEach(machines) { machine in
+                    Section {
+                        MachineRow(
+                            machine: machine,
+                            onRename: { renaming = machine; newName = machine.name },
+                            onDisconnect: { await disconnect(machine) }
+                        )
+                        ForEach(machine.agents) { agent in
+                            NavigationLink {
+                                AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }
+                            } label: {
+                                AgentRow(agent: agent)
+                            }
+                        }
+                        if machine.agents.isEmpty {
+                            Text(showArchived ? "No agents on this machine." : "No active agents on this machine.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
                         }
                     }
-                    Toggle("Show archived", isOn: $showArchived)
-                        .font(.footnote)
-                        .tint(Theme.accent)
+                    .listRowBackground(Theme.panel)
                 }
-                .listRowBackground(Theme.panel)
-                Section("Machines") {
-                    if runtimes.isEmpty && loaded {
-                        Text("No machine is connected.")
+                if agents.contains(where: \.isArchived) {
+                    Section {
+                        Toggle("Show archived", isOn: $showArchived)
                             .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
+                            .tint(Theme.accent)
                     }
-                    ForEach(runtimes) { runtime in
-                        RuntimeRow(runtime: runtime) {
-                            await disconnect(runtime)
-                        }
-                    }
+                    .listRowBackground(Theme.panel)
                 }
-                .listRowBackground(Theme.panel)
             }
             .scrollContentBackground(.hidden)
         }
@@ -86,12 +95,31 @@ struct AgentsView: View {
                 }
             }
         }
+        .alert("Rename machine", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { machine in
+            TextField(machine.deviceName.isEmpty ? "Machine name" : machine.deviceName, text: $newName)
+            Button("Save") {
+                _Concurrency.Task { await rename(machine, to: newName) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { machine in
+            Text(machine.deviceName.isEmpty
+                ? "The name shows on this machine's agents."
+                : "Leave it empty to use the device name, \(machine.deviceName).")
+        }
         .task { await load() }
         .refreshable { await load() }
     }
 
     private var visibleAgents: [Agent] {
         agents.filter { showArchived || !$0.isArchived }
+    }
+
+    /// The agents, grouped by the machine that they run on.
+    private var machines: [MachineGroup] {
+        MachineGroup.group(runtimes: runtimes, agents: visibleAgents)
     }
 
     private func load() async {
@@ -108,9 +136,21 @@ struct AgentsView: View {
         loaded = true
     }
 
-    private func disconnect(_ runtime: Runtime) async {
+    private func disconnect(_ machine: MachineGroup) async {
         do {
-            try await api.disconnectMachine(daemonId: runtime.daemonId)
+            try await api.disconnectMachine(daemonId: machine.id)
+            await load()
+        } catch {
+            errorMessage = message(error)
+        }
+    }
+
+    private func rename(_ machine: MachineGroup, to name: String) async {
+        do {
+            runtimes = try await api.renameMachine(
+                daemonId: machine.id,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             await load()
         } catch {
             errorMessage = message(error)
@@ -149,7 +189,7 @@ private struct AgentRow: View {
                         .foregroundStyle(Theme.textPrimary)
                     if !agent.isArchived { OnlineDot(online: agent.isOnline) }
                 }
-                Text([agent.provider, agent.runtimeName].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(agent.provider)
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -162,31 +202,57 @@ private struct AgentRow: View {
     }
 }
 
-private struct RuntimeRow: View {
-    let runtime: Runtime
+/// The first row of a machine: its name, its agent CLIs, whether it is
+/// online, and what its owner can do with it.
+private struct MachineRow: View {
+    let machine: MachineGroup
+    let onRename: () -> Void
     let onDisconnect: () async -> Void
     @State private var confirming = false
 
     var body: some View {
         HStack(spacing: 10) {
-            OnlineDot(online: runtime.isOnline)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(runtime.name.isEmpty ? runtime.daemonId : runtime.name)
-                    .font(.callout)
-                    .foregroundStyle(Theme.textPrimary)
-                Text([runtime.provider, runtime.version.isEmpty ? "" : "v\(runtime.version)"]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+            Image(systemName: "desktopcomputer")
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(machine.displayName)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    OnlineDot(online: machine.isOnline)
+                }
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 4)
-            Text(runtime.isOnline ? "online" : "last seen \(TimeFormatting.short(runtime.lastSeenAt ?? ""))")
-                .font(.caption)
-                .foregroundStyle(runtime.isOnline ? Theme.status(.done) : Theme.textSecondary)
-        }
-        .swipeActions {
-            if runtime.connected {
-                Button("Disconnect", role: .destructive) { confirming = true }
+            if machine.isMine {
+                Text(machine.isOnline ? "online" : "last seen \(TimeFormatting.short(machine.lastSeenAt ?? ""))")
+                    .font(.caption)
+                    .foregroundStyle(machine.isOnline ? Theme.status(.done) : Theme.textSecondary)
+                Menu {
+                    Button {
+                        onRename()
+                    } label: {
+                        SwiftUI.Label("Rename", systemImage: "pencil")
+                    }
+                    if machine.isConnected {
+                        Button(role: .destructive) {
+                            confirming = true
+                        } label: {
+                            SwiftUI.Label("Disconnect", systemImage: "powerplug")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Machine actions")
             }
         }
         .confirmationDialog(
@@ -200,6 +266,14 @@ private struct RuntimeRow: View {
         } message: {
             Text("Its daemon stops working until you connect the machine again.")
         }
+    }
+
+    /// The agent CLIs of the machine with their versions.
+    private var subtitle: String {
+        guard machine.isMine else { return "Shared with the team" }
+        return machine.runtimes
+            .map { $0.version.isEmpty ? $0.provider : "\($0.provider) v\($0.version)" }
+            .joined(separator: " · ")
     }
 }
 
@@ -541,54 +615,93 @@ private struct AgentEditSheet: View {
     @State private var saving = false
     @State private var errorMessage: String?
 
+    @FocusState private var focus: Field?
+
+    private enum Field { case name, description, instructions }
+
+    private var canSave: Bool {
+        !saving && !name.trimmingCharacters(in: .whitespaces).isEmpty && (agent != nil || !runtimeId.isEmpty)
+    }
+
+    private var runtime: Runtime? { runtimes.first { $0.id == runtimeId } }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Name", text: $name)
-                    if agent == nil {
-                        Picker("Machine", selection: $runtimeId) {
-                            ForEach(runtimes) { r in
-                                Text("\(r.name.isEmpty ? r.daemonId : r.name) · \(r.provider)\(r.isOnline ? "" : " (offline)")")
-                                    .tag(r.id)
-                            }
+        ComposerSheet(
+            submitIcon: agent == nil ? "arrow.up" : "checkmark",
+            submitLabel: agent == nil ? "Create agent" : "Save",
+            canSubmit: canSave,
+            submitting: saving,
+            onClose: { dismiss() },
+            onSubmit: save
+        ) {
+            ComposerCapsule(text: agent == nil ? "New agent" : "Edit agent") {
+                Image(systemName: "cpu").foregroundStyle(Theme.accent)
+            }
+        } content: {
+            ComposerTitleField(prompt: "Agent name", text: $name) { focus = .description }
+                .focused($focus, equals: .name)
+            ComposerSubtitleField(prompt: "What the agent is for", text: $description)
+                .focused($focus, equals: .description)
+            Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 2)
+            ComposerBodyField(prompt: "Instructions for every turn…", text: $instructions, minLines: 8)
+                .focused($focus, equals: .instructions)
+            if let errorMessage {
+                ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+        } bar: {
+            PillBar {
+                if agent == nil { machinePill }
+                TextPill(
+                    title: "Default model",
+                    systemImage: "sparkles",
+                    placeholder: "Model",
+                    text: $model,
+                    message: "Leave it empty to use the default model of the machine."
+                )
+                Menu {
+                    ForEach(Array(Set([1, 2, 3, 4, 5, 8, 10, 20, maxConcurrent])).sorted(), id: \.self) { n in
+                        Button { maxConcurrent = n } label: {
+                            if n == maxConcurrent { SwiftUI.Label("\(n) at a time", systemImage: "checkmark") } else { Text("\(n) at a time") }
                         }
                     }
-                    TextField("Model (empty for the default)", text: $model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Stepper("Parallel tasks: \(maxConcurrent)", value: $maxConcurrent, in: 1...20)
-                    Toggle("Owners and admins can bind it", isOn: $teamVisible)
+                } label: {
+                    PropertyPill("\(maxConcurrent) at a time", systemImage: "square.stack.3d.up")
                 }
-                Section("Description") {
-                    TextField("What the agent is for", text: $description, axis: .vertical)
-                        .lineLimit(2...4)
-                }
-                Section("Instructions") {
-                    TextField("Instructions for every turn", text: $instructions, axis: .vertical)
-                        .lineLimit(4...12)
-                }
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).foregroundStyle(Color(hex: "#E5675A"))
+                Menu {
+                    Button { teamVisible = false } label: {
+                        SwiftUI.Label("Only me", systemImage: teamVisible ? "lock" : "checkmark")
                     }
+                    Button { teamVisible = true } label: {
+                        SwiftUI.Label("Owners and admins can bind it", systemImage: teamVisible ? "checkmark" : "person.2")
+                    }
+                } label: {
+                    PropertyPill(teamVisible ? "Team" : "Private", systemImage: teamVisible ? "person.2" : "lock")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(agent == nil ? "New agent" : "Edit agent")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty
-                                  || (agent == nil && runtimeId.isEmpty))
+        }
+        .onAppear(perform: fill)
+        .task {
+            guard agent == nil else { return }
+            try? await _Concurrency.Task.sleep(for: .milliseconds(400))
+            if focus == nil { focus = .name }
+        }
+    }
+
+    private var machinePill: some View {
+        Menu {
+            ForEach(runtimes) { r in
+                Button { runtimeId = r.id } label: {
+                    let text = "\(r.name.isEmpty ? r.daemonId : r.name) · \(r.provider)\(r.isOnline ? "" : " (offline)")"
+                    if r.id == runtimeId { SwiftUI.Label(text, systemImage: "checkmark") } else { Text(text) }
                 }
             }
-            .onAppear(perform: fill)
+        } label: {
+            PropertyPill(text: runtime.map { $0.name.isEmpty ? $0.daemonId : $0.name } ?? "Machine", active: runtime != nil) {
+                Circle()
+                    .fill(runtime?.isOnline == true ? Color(hex: "#5E9E6E") : Theme.textSecondary.opacity(0.5))
+                    .frame(width: 8, height: 8)
+            }
         }
     }
 
@@ -667,67 +780,60 @@ private struct AgentEnvSheet: View {
     private let api = APIClient.shared
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).font(.callout).foregroundStyle(.red)
-                    }
-                }
+        FormSheet(
+            title: "Environment",
+            canSubmit: rows != nil && !busy,
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: save
+        ) {
+            if let errorMessage {
                 Section {
-                    if let rows {
-                        if rows.isEmpty {
-                            Text("This agent has no variables.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(Binding(get: { rows }, set: { self.rows = $0 })) { $row in
-                            VStack(alignment: .leading, spacing: 6) {
-                                TextField("NAME", text: $row.name)
-                                    .font(.callout.monospaced())
-                                    .textInputAutocapitalization(.characters)
-                                    .autocorrectionDisabled()
-                                Group {
-                                    if reveal {
-                                        TextField("value", text: $row.value)
-                                    } else {
-                                        SecureField("value", text: $row.value)
-                                    }
-                                }
+                    Text(errorMessage).font(.callout).foregroundStyle(.red)
+                }
+            }
+            Section {
+                if let rows {
+                    if rows.isEmpty {
+                        Text("This agent has no variables.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(Binding(get: { rows }, set: { self.rows = $0 })) { $row in
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField("NAME", text: $row.name)
                                 .font(.callout.monospaced())
-                                .textInputAutocapitalization(.never)
+                                .textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled()
+                            Group {
+                                if reveal {
+                                    TextField("value", text: $row.value)
+                                } else {
+                                    SecureField("value", text: $row.value)
+                                }
                             }
+                            .font(.callout.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                         }
-                        .onDelete { self.rows?.remove(atOffsets: $0) }
-                        Button {
-                            self.rows?.append(Row(name: "", value: ""))
-                        } label: {
-                            SwiftUI.Label("Add variable", systemImage: "plus")
-                        }
-                    } else {
-                        ProgressView()
                     }
-                } footer: {
-                    Text("These variables are set for every turn of this agent, for example a token for gh. The values are stored on the server and are shown only here. Swipe a variable to remove it.")
+                    .onDelete { self.rows?.remove(atOffsets: $0) }
+                    Button {
+                        self.rows?.append(Row(name: "", value: ""))
+                    } label: {
+                        SwiftUI.Label("Add variable", systemImage: "plus")
+                    }
+                } else {
+                    ProgressView()
                 }
-                Section {
-                    Toggle("Show values", isOn: $reveal)
-                }
+            } footer: {
+                Text("These variables are set for every turn of this agent, for example a token for gh. The values are stored on the server and are shown only here. Swipe a variable to remove it.")
             }
-            .navigationTitle("Environment")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(rows == nil || busy)
-                }
+            Section {
+                Toggle("Show values", isOn: $reveal)
             }
-            .task { await load() }
         }
+        .task { await load() }
     }
 
     private func load() async {

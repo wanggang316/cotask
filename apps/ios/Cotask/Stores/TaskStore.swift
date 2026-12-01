@@ -220,6 +220,19 @@ final class TaskStore {
         return ok
     }
 
+    /// Changes the given fields of a project, such as its name, color or icon.
+    func updateProject(_ project: Project, fields: [String: AnyEncodable]) async -> Bool {
+        var ok = false
+        await withTaskErrorHandling {
+            let updated = try await self.api.updateProject(id: project.id, fields: fields)
+            if let i = self.projects.firstIndex(where: { $0.id == updated.id }) {
+                self.projects[i] = updated
+            }
+            ok = true
+        }
+        return ok
+    }
+
     func deleteProject(_ project: Project) async -> Bool {
         var ok = false
         await withTaskErrorHandling {
