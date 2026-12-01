@@ -39,6 +39,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Cotask uses the camera to take a photo and attach it to an issue.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Cotask saves an image of an issue to your photos when you ask it to.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
