@@ -323,6 +323,8 @@ type RoomEvent struct {
 // Repo is the repository of a project on one daemon.
 type Repo struct {
 	Root string
+	// URL is the repository that the daemon clones when Root is empty.
+	URL  string
 	Base string
 }
 
@@ -387,6 +389,7 @@ type JobSpec struct {
 type WorkspaceOp struct {
 	Op     string `json:"op"` // provision | cleanup
 	Root   string `json:"root,omitempty"`
+	URL    string `json:"url,omitempty"` // repository to clone without a Root
 	Base   string `json:"base,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Path   string `json:"path,omitempty"`
@@ -484,7 +487,8 @@ type Tx interface {
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
 	// Repo returns the repository path of a project on the machine of a
-	// user, or nil.
+	// user; else the repository URL of the project, which the daemon clones;
+	// else nil.
 	Repo(ctx context.Context, projectID, userID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)

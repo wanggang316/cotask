@@ -10,10 +10,14 @@ import (
 type Runtime struct {
 	ID       string `json:"id"`
 	DaemonID string `json:"daemonId"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"` // claude | codex | cursor | opencode
-	Version  string `json:"version"`
-	Status   string `json:"status"` // online | offline
+	// Name is the name of the machine: the name that a person gave it, or
+	// else DeviceName.
+	Name string `json:"name"`
+	// DeviceName is the name that the daemon reports for its machine.
+	DeviceName string `json:"deviceName"`
+	Provider   string `json:"provider"` // claude | codex | cursor | opencode
+	Version    string `json:"version"`
+	Status     string `json:"status"` // online | offline
 	// Connected: the machine has a token from a connect command, which a
 	// person can revoke.
 	Connected  bool       `json:"connected"`
@@ -202,8 +206,10 @@ type ClaimedTask struct {
 // WorkspaceOp asks the daemon to prepare or remove the working directory of
 // a task.
 type WorkspaceOp struct {
-	Op     string `json:"op"` // provision | cleanup
-	Root   string `json:"root,omitempty"`
+	Op   string `json:"op"` // provision | cleanup
+	Root string `json:"root,omitempty"`
+	// URL is the repository to clone when the machine has no Root of it.
+	URL    string `json:"url,omitempty"`
 	Base   string `json:"base,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Path   string `json:"path,omitempty"`

@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/store"
@@ -62,4 +64,32 @@ func (a *API) handleDisconnectMachine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRenameMachine gives a machine of the user a name. The name stays when
+// the daemon registers again. An empty name goes back to the device name.
+func (a *API) handleRenameMachine(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if utf8.RuneCountInString(name) > store.MaxMachineNameLen {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("the name is longer than %d characters", store.MaxMachineNameLen))
+		return
+	}
+	userID := userIDFrom(r.Context())
+	if err := a.store.RenameMachine(r.Context(), userID, chi.URLParam(r, "daemonId"), name); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	runtimes, err := a.store.ListRuntimes(r.Context(), userID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, runtimes)
 }

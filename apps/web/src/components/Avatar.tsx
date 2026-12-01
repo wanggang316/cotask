@@ -1,10 +1,12 @@
+import { useState } from "react";
 import { initials } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { useUsers } from "@/hooks/queries";
 
 /** Deterministic accent color from a string id. */
 function colorFor(seed: string): string {
   const palette = [
-    "#7c78e6",
+    "#3b6fe0",
     "#d97757",
     "#6c8fe0",
     "#5fa873",
@@ -18,17 +20,45 @@ function colorFor(seed: string): string {
   return palette[h % palette.length];
 }
 
+/**
+ * The avatar of a person: the picture when there is one, else the initials
+ * on a color of the id. A picture that does not load shows the initials.
+ */
 export function Avatar({
   name,
   id,
+  src,
   size = 18,
   className,
 }: {
   name: string;
   id: string;
+  /** The URL of the picture, as the avatarUrl of a user. */
+  src?: string | null;
   size?: number;
   className?: string;
 }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && failed !== src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        title={name}
+        width={size}
+        height={size}
+        loading="lazy"
+        // Google pictures can refuse a request with the referrer of another site.
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(src)}
+        className={cn(
+          "inline-block shrink-0 rounded-full bg-[var(--color-elevated)] object-cover shadow-[inset_0_0_0_1px_#ffffff26]",
+          className,
+        )}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   const base = colorFor(id);
   return (
     <span
@@ -48,4 +78,14 @@ export function Avatar({
       {initials(name)}
     </span>
   );
+}
+
+/**
+ * The avatar of a member of the team, with the picture of the user of the
+ * id. For a person of an event, which carries the id and the name only.
+ */
+export function UserAvatar(props: { name: string; id: string; size?: number; className?: string }) {
+  const { data: users } = useUsers();
+  const src = users?.find((u) => u.id === props.id)?.avatarUrl;
+  return <Avatar {...props} src={src} />;
 }

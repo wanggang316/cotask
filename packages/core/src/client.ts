@@ -146,6 +146,9 @@ export interface CreateProjectInput {
   description?: string;
   color?: string;
   icon?: string;
+  /** owner/name on GitHub, an https or an ssh URL of a git repository. */
+  repoUrl?: string;
+  repoBranch?: string;
 }
 
 export interface UpdateProjectInput {
@@ -159,6 +162,9 @@ export interface UpdateProjectInput {
   ownerMayMerge?: boolean;
   /** An empty string removes the bot. Only an owner or an admin sets it. */
   botAgentId?: string;
+  /** An empty string removes the repository. */
+  repoUrl?: string;
+  repoBranch?: string;
 }
 
 export interface CreateTaskInput {
@@ -830,6 +836,12 @@ export class ApiClient {
     /** Revokes the token of a machine; its daemon stops working. */
     disconnect: (daemonId: string): Promise<void> =>
       this.request("DELETE", `/machines/${encodeURIComponent(daemonId)}`, null),
+    /**
+     * Gives a machine a name that stays when its daemon registers again. An
+     * empty name goes back to the device name. Returns the runtimes of the user.
+     */
+    rename: (daemonId: string, name: string): Promise<Runtime[]> =>
+      this.request("PATCH", `/machines/${encodeURIComponent(daemonId)}`, z.array(runtimeSchema), { name }),
   };
 
   // ---- chat ----

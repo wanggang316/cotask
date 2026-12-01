@@ -244,7 +244,9 @@ func (e *engineTx) whyQueued(ctx context.Context, jobID string) string {
 	var lastSeen sql.NullString
 	var limit, running int
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT j.status, j.kind, a.name, r.name, r.last_seen_at, a.max_concurrent_tasks,
+		`SELECT j.status, j.kind, a.name,
+		        COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = r.user_id AND n.daemon_id = r.daemon_id), r.name),
+		        r.last_seen_at, a.max_concurrent_tasks,
 		        (SELECT COUNT(*) FROM agent_tasks o WHERE o.agent_id = j.agent_id AND o.kind = 'turn'
 		            AND COALESCE(o.role, '') != 'owner' AND o.status IN ('dispatched', 'running'))
 		   FROM agent_tasks j JOIN agents a ON a.id = j.agent_id JOIN runtimes r ON r.id = j.runtime_id

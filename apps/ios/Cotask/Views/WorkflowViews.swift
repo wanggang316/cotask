@@ -169,7 +169,7 @@ struct WorkflowView: View {
             step("Connect a machine", done: runtimes.contains { $0.isOnline })
             step("Give a state a handler", done: usesTable)
             step("Choose an owner", done: project?.ownerAgentId != nil)
-            step("Set the repository path (optional)", done: !repos.isEmpty)
+            step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty)
         }
         .listRowBackground(Theme.panel)
     }
@@ -298,6 +298,17 @@ struct WorkflowView: View {
 
     private var repoSection: some View {
         Section {
+            if let project {
+                GitHubRepoRow(project: project) { url, branch in
+                    await save {
+                        _ = try await api.updateProject(
+                            id: projectId,
+                            fields: ["repoUrl": AnyEncodable(url), "repoBranch": AnyEncodable(branch)]
+                        )
+                    }
+                }
+                .id("\(project.repoUrl ?? ""):\(project.repoBranch ?? "")")
+            }
             if machines.isEmpty {
                 Text("No machine is connected.")
                     .font(.footnote)
@@ -318,7 +329,7 @@ struct WorkflowView: View {
         } header: {
             Text("Repository")
         } footer: {
-            Text("Where the code of this project is on each of your machines. Each issue gets a git worktree of it.")
+            Text("Each issue gets a git worktree of the code. A machine clones the GitHub repository with its own git credentials; a local folder of a machine wins on that machine.")
         }
         .listRowBackground(Theme.panel)
     }
@@ -443,74 +454,70 @@ private struct StateLineEditor: View {
     @State private var confirmingDelete = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    TextField("Name", text: $name)
-                }
-                Section("Handler") {
-                    Picker("Handler", selection: $handler) {
-                        Text("Nobody — a person decides").tag("")
-                        Text("Owner").tag("owner")
-                        ForEach(agents) { Text($0.name).tag("agent:\($0.id)") }
-                    }
-                    Picker("Skill", selection: $skillId) {
-                        Text(handler.isEmpty ? "—" : "Choose a skill").tag("")
-                        ForEach(skills) { Text($0.name).tag($0.id) }
-                    }
-                    .disabled(handler.isEmpty)
-                }
-                Section {
-                    Picker("Next", selection: $nextId) {
-                        Text("—").tag("")
-                        ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
-                    }
-                    Picker("Back", selection: $backId) {
-                        Text("—").tag("")
-                        ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
-                    }
-                } header: {
-                    Text("Moves")
-                } footer: {
-                    Text("Done moves the issue to Next; changes sends it Back.")
-                }
-                Section {
-                    Button("Delete state", role: .destructive) { confirmingDelete = true }
+        FormSheet(
+            title: state.name,
+            canSubmit: handler.isEmpty || !skillId.isEmpty,
+            onClose: { dismiss() },
+            onSubmit: {
+                let fields = fieldsToSave()
+                _Concurrency.Task {
+                    await onSave(fields)
+                    dismiss()
                 }
             }
-            .navigationTitle(state.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        ) {
+            Section("Name") {
+                TextField("Name", text: $name)
+            }
+            Section("Handler") {
+                Picker("Handler", selection: $handler) {
+                    Text("Nobody — a person decides").tag("")
+                    Text("Owner").tag("owner")
+                    ForEach(agents) { Text($0.name).tag("agent:\($0.id)") }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let fields = fieldsToSave()
-                        _Concurrency.Task {
-                            await onSave(fields)
-                            dismiss()
-                        }
-                    }
-                    // The server refuses a line with a handler and no skill.
-                    .disabled(!handler.isEmpty && skillId.isEmpty)
+                Picker("Skill", selection: $skillId) {
+                    Text(handler.isEmpty ? "—" : "Choose a skill").tag("")
+                    ForEach(skills) { Text($0.name).tag($0.id) }
+                }
+                .disabled(handler.isEmpty)
+            }
+            Section {
+                Picker("Next", selection: $nextId) {
+                    Text("—").tag("")
+                    ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
+                }
+                Picker("Back", selection: $backId) {
+                    Text("—").tag("")
+                    ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
+                }
+            } header: {
+                Text("Moves")
+            } footer: {
+                Text("Done moves the issue to Next; changes sends it Back.")
+            }
+            Section {
+                Button("Delete state", role: .destructive) { confirmingDelete = true }
+            } footer: {
+                // The server refuses a line with a handler and no skill.
+                if !handler.isEmpty && skillId.isEmpty {
+                    Text("Choose a skill for the handler to save.")
                 }
             }
-            .confirmationDialog("Delete \(state.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    _Concurrency.Task {
-                        await onDelete()
-                        dismiss()
-                    }
+        }
+        .confirmationDialog("Delete \(state.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                _Concurrency.Task {
+                    await onDelete()
+                    dismiss()
                 }
             }
-            .onAppear {
-                name = state.name
-                handler = state.handler == "agent" ? "agent:\(state.agentId ?? "")" : state.handler
-                skillId = state.skillId ?? ""
-                nextId = state.nextStateId ?? ""
-                backId = state.backStateId ?? ""
-            }
+        }
+        .onAppear {
+            name = state.name
+            handler = state.handler == "agent" ? "agent:\(state.agentId ?? "")" : state.handler
+            skillId = state.skillId ?? ""
+            nextId = state.nextStateId ?? ""
+            backId = state.backStateId ?? ""
         }
     }
 
@@ -526,6 +533,45 @@ private struct StateLineEditor: View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty && trimmed != state.name { fields["name"] = trimmed }
         return fields
+    }
+}
+
+/// The GitHub repository of the project: owner/name, an https or an ssh URL.
+private struct GitHubRepoRow: View {
+    let project: Project
+    let onSave: (String, String) async -> Void
+
+    @State private var url = ""
+    @State private var base = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SwiftUI.Label("GitHub repository", systemImage: "chevron.left.forwardslash.chevron.right")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.textPrimary)
+            TextField("owner/name or a git URL", text: $url)
+                .font(.footnote.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            HStack {
+                TextField("base branch", text: $base)
+                    .font(.footnote.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save") {
+                    let u = url.trimmingCharacters(in: .whitespaces)
+                    let b = base.trimmingCharacters(in: .whitespaces)
+                    _Concurrency.Task { await onSave(u, b) }
+                }
+                .font(.footnote.weight(.medium))
+                .disabled(url == (project.repoUrl ?? "") && base == (project.repoBranch ?? ""))
+            }
+        }
+        .onAppear {
+            url = project.repoUrl ?? ""
+            base = project.repoBranch ?? ""
+        }
     }
 }
 

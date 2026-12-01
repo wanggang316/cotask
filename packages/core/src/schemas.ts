@@ -34,7 +34,10 @@ export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
   name: z.string(),
-  /** The picture of the Google account of the user. */
+  /**
+   * The avatar of the user: the one set in the settings, else the picture
+   * of the Google account.
+   */
   avatarUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -61,6 +64,7 @@ export const memberSchema = z.object({
   userId: z.string(),
   email: z.string(),
   name: z.string(),
+  avatarUrl: z.string().optional(),
   role: teamRoleSchema,
   createdAt: z.string(),
 });
@@ -140,6 +144,21 @@ export const projectSchema = z.object({
     .boolean()
     .optional()
     .transform((v) => v ?? false),
+  /**
+   * The git repository of the project, e.g. https://github.com/owner/name. A
+   * machine without a path of its own for it clones it. "" when none.
+   */
+  repoUrl: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** The base branch of repoUrl; "" is the default branch of the remote. */
+  repoBranch: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -372,7 +391,13 @@ export type RuntimeStatus = z.infer<typeof runtimeStatusSchema>;
 export const runtimeSchema = z.object({
   id: z.string(),
   daemonId: z.string(),
+  /** The name of the machine: the name a person gave it, or else its device name. */
   name: z.string(),
+  /** The name that the daemon reports for its machine. */
+  deviceName: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   provider: z.string(),
   version: z.string(),
   status: runtimeStatusSchema,

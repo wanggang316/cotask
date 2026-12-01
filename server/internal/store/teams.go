@@ -211,7 +211,7 @@ func (s *Store) Team(ctx context.Context, id string) (*models.Team, error) {
 // ListMembers returns the members of a team, oldest first.
 func (s *Store) ListMembers(ctx context.Context, teamID string) ([]models.Member, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.team_id, m.user_id, u.email, u.name, m.role, m.created_at
+		`SELECT m.team_id, m.user_id, u.email, u.name, u.avatar_url, m.role, m.created_at
 		   FROM members m JOIN users u ON u.id = m.user_id
 		  WHERE m.team_id = ? ORDER BY m.created_at, u.created_at, u.id`, teamID)
 	if err != nil {
@@ -222,7 +222,7 @@ func (s *Store) ListMembers(ctx context.Context, teamID string) ([]models.Member
 	for rows.Next() {
 		var m models.Member
 		var role, created string
-		if err := rows.Scan(&m.TeamID, &m.UserID, &m.Email, &m.Name, &role, &created); err != nil {
+		if err := rows.Scan(&m.TeamID, &m.UserID, &m.Email, &m.Name, &m.AvatarURL, &role, &created); err != nil {
 			return nil, err
 		}
 		m.Role, m.CreatedAt = models.Role(role), parseTime(created)

@@ -203,6 +203,8 @@ type ProjectInput struct {
 	Description string `json:"description,omitempty"`
 	Color       string `json:"color,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	RepoURL     string `json:"repoUrl,omitempty"`
+	RepoBranch  string `json:"repoBranch,omitempty"`
 }
 
 func (c *Client) CreateProject(ctx context.Context, in ProjectInput) (*models.Project, error) {

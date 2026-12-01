@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 
 /// Task detail: shows all fields and allows editing status, priority, done,
 /// title/description, plus delete. Every change PATCHes the server.
@@ -15,6 +16,9 @@ struct TaskDetailView: View {
     @State private var subTasks: [Task] = []
     @State private var parent: Task?
     @State private var creatingSubTask = false
+    @State private var files: [Attachment] = []
+    @State private var previewURL: URL?
+    @State private var gallery: ImageGallery?
 
     private var data: TaskStore { store.data }
     private var task: Task? { data.tasks.first { $0.id == taskId } }
@@ -68,6 +72,10 @@ struct TaskDetailView: View {
             }
         }
         .task { await loadRelations() }
+        .quickLookPreview($previewURL)
+        .fullScreenCover(item: $gallery) { gallery in
+            ImageViewer(sources: gallery.sources, start: gallery.start)
+        }
     }
 
     /// Reads the states of the project, the sub-tasks and the parent.
@@ -75,6 +83,7 @@ struct TaskDetailView: View {
         guard let task else { return }
         await data.loadStates(projectId: task.projectId)
         subTasks = await data.subTasks(of: task.id)
+        files = await data.attachments(of: task.id)
         if let parentId = task.parentId {
             parent = await data.fetchTask(id: parentId)
         }
@@ -116,14 +125,20 @@ struct TaskDetailView: View {
                 roomLink(task)
 
                 if !task.description.isEmpty {
-                    Text(task.description)
-                        .font(.body)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MarkdownText(content: task.description, style: .body)
                 } else {
                     Text("No description")
                         .font(.body)
                         .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                }
+
+                if !files.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Attachments")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        AttachmentList(files: files, onOpen: open)
+                    }
                 }
 
                 Divider().overlay(Theme.border)
@@ -177,6 +192,24 @@ struct TaskDetailView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+    // MARK: - Files
+
+    /// An image opens full screen with the other images; another file opens
+    /// in Quick Look.
+    private func open(_ file: Attachment) {
+        if file.isImage {
+            gallery = ImageGallery(files: files, start: file)
+            return
+        }
+        _Concurrency.Task {
+            do {
+                previewURL = try await AttachmentFiles.localURL(for: file)
+            } catch {
+                data.errorMessage = "Could not open \(file.name)."
+            }
         }
     }
 
@@ -304,6 +337,9 @@ struct TaskDetailView: View {
         } label: {
             propertyRowLabel(icon: "person") {
                 HStack(spacing: 8) {
+                    if let assignee {
+                        UserAvatar(name: assignee.name.isEmpty ? assignee.email : assignee.name, avatarUrl: assignee.avatarUrl, size: 20)
+                    }
                     Text(assignee?.name ?? "No assignee")
                         .foregroundStyle(assignee == nil ? Theme.textSecondary : Theme.textPrimary)
                     Spacer()
@@ -398,7 +434,7 @@ struct TaskDetailView: View {
         return propertyRowLabel(icon: "folder") {
             HStack(spacing: 8) {
                 if let project {
-                    ProjectDot(color: project.color)
+                    ProjectDot(color: project.color, icon: project.icon)
                     Text(project.name).foregroundStyle(Theme.textPrimary)
                 } else {
                     Text("No project").foregroundStyle(Theme.textSecondary)
@@ -458,40 +494,17 @@ struct TaskDetailView: View {
     }
 
     private var editSheet: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        FieldLabel("Title")
-                        TextField("", text: $draftTitle, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(Theme.textPrimary)
-                            .padding(12)
-                            .panel()
-
-                        FieldLabel("Description")
-                        TextField("", text: $draftDescription, axis: .vertical)
-                            .lineLimit(5...12)
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(Theme.textPrimary)
-                            .padding(12)
-                            .panel()
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("Edit issue")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { editingText = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { saveEdits() }
-                        .disabled(draftTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Save",
+            canSubmit: !draftTitle.trimmingCharacters(in: .whitespaces).isEmpty,
+            onClose: { editingText = false },
+            onSubmit: saveEdits
+        ) {
+            ComposerCapsule(task?.identifier ?? "Edit issue")
+        } content: {
+            ComposerTitleField(prompt: "Issue title", text: $draftTitle)
+            ComposerBodyField(prompt: "Description…", text: $draftDescription, minLines: 6)
         }
         .presentationDetents([.medium, .large])
     }

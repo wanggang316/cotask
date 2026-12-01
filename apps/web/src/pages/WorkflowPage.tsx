@@ -30,6 +30,8 @@ import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
 import { hasHandlers, triggersByState } from "@/lib/workflow";
 import { useTeamPath } from "@/team/TeamScope";
+import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
+import { RepoUrlInput } from "@/components/RepoUrlInput";
 
 const sectionTitle =
   "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
@@ -76,13 +78,7 @@ export function WorkflowPage() {
       <div className="relative z-30 flex items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2.5">
           {project && (
-            <span
-              className="h-3 w-3 rounded-[4px]"
-              style={{
-                backgroundColor: project.color || "#8b8178",
-                boxShadow: `0 0 8px ${(project.color || "#8b8178") + "66"}`,
-              }}
-            />
+            <ProjectIcon project={project} size={17} dotClassName="h-3 w-3 rounded-[4px]" glow />
           )}
           <Link
             to={path()}
@@ -123,13 +119,15 @@ export function WorkflowPage() {
                     optional: usesLibrary && !usesTable,
                   },
                   {
-                    label: "Set the repository path",
-                    hint: "Without it, agents work in an empty directory and not in a git worktree of your code.",
-                    done: (repos.data ?? []).length > 0,
+                    label: "Set the repository",
+                    hint: "A GitHub repository or a local folder. Without one, agents work in an empty directory and not in a git worktree of your code.",
+                    done: !!project?.repoUrl || (repos.data ?? []).length > 0,
                     optional: true,
                   },
                 ]}
               />
+
+              {project && <LookSettings project={project} />}
 
               {readOnly && (
                 <p
@@ -169,7 +167,7 @@ export function WorkflowPage() {
                   />
                 </section>
 
-                <Repos projectId={projectId} />
+                {project && <Repos project={project} />}
               </fieldset>
 
               {usesLibrary && (
@@ -338,6 +336,29 @@ function StartCard({
         </div>
       </div>
     </div>
+  );
+}
+
+/** The icon and the color of the project, shown wherever the project is. */
+function LookSettings({ project }: { project: Project }) {
+  const update = useUpdateProject();
+  const set = (input: { icon?: string; color?: string }) => update.mutate({ id: project.id, input });
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>Icon and color</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          Shown with the name of the project in the sidebar, the lists and the board.
+        </span>
+      </div>
+      <div className="panel-raised flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-3">
+        <div className="max-w-[360px]">
+          <ProjectIconPicker value={project.icon} color={project.color} onChange={(icon) => set({ icon })} />
+        </div>
+        <ProjectColorPicker value={project.color} onChange={(color) => set({ color })} />
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
   );
 }
 
@@ -661,10 +682,12 @@ function machines(runtimes: Runtime[]): { daemonId: string; name: string; online
   return [...out.values()];
 }
 
-function Repos({ projectId }: { projectId: string }) {
+function Repos({ project }: { project: Project }) {
+  const projectId = project.id;
   const runtimes = useRuntimes();
   const repos = useProjectRepos(projectId);
   const setRepo = useSetProjectRepo(projectId);
+  const updateProject = useUpdateProject();
   const { user } = useAuth();
   const list = machines(runtimes.data ?? []);
   // The machines are those of the caller; another user can send the same daemon id.
@@ -675,9 +698,52 @@ function Repos({ projectId }: { projectId: string }) {
       <div className="flex items-baseline gap-3">
         <h2 className={sectionTitle}>Repository</h2>
         <span className="text-[12.5px] text-[var(--color-muted)]">
-          Where the code of this project is on each machine. Each issue gets a git worktree of it.
+          The code of this project. Each issue gets a git worktree of it.
         </span>
       </div>
+      <form
+        key={`${project.repoUrl}:${project.repoBranch}`}
+        className="panel-raised flex flex-wrap items-center gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          updateProject.mutate({
+            id: projectId,
+            input: {
+              repoUrl: String(data.get("repoUrl") ?? ""),
+              repoBranch: String(data.get("repoBranch") ?? ""),
+            },
+          });
+        }}
+      >
+        <span className="w-[140px] shrink-0 text-[12.5px] text-[var(--color-fg)]">GitHub repository</span>
+        <RepoUrlInput
+          name="repoUrl"
+          defaultValue={project.repoUrl}
+          placeholder="owner/name or a git URL"
+          aria-label="GitHub repository"
+          className="min-w-[200px] flex-1"
+        />
+        <Input
+          name="repoBranch"
+          defaultValue={project.repoBranch}
+          placeholder="base branch"
+          aria-label="Base branch of the GitHub repository"
+          className="w-32 font-mono text-[12px]"
+        />
+        <Button type="submit" variant="secondary" size="sm" disabled={updateProject.isPending}>
+          Save
+        </Button>
+        <p className="basis-full text-[11.5px] leading-relaxed text-[var(--color-faint)]">
+          A machine clones it into <span className="font-mono">~/cotask_workspaces/.repos</span> with its own
+          git credentials (ssh keys or <span className="font-mono">gh auth login</span>). A local folder below
+          wins on its machine.
+        </p>
+      </form>
+      {updateProject.error && (
+        <p className="text-[12px] text-[var(--color-danger-fg)]">{updateProject.error.message}</p>
+      )}
+      <div className="mt-1 text-[12px] text-[var(--color-muted)]">Local folder on each machine (optional)</div>
       {list.length === 0 ? (
         <p className="text-[12.5px] text-[var(--color-faint)]">
           No machine is connected. Start the daemon with{" "}

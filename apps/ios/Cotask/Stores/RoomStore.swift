@@ -179,13 +179,19 @@ final class RoomStore {
         await refresh()
     }
 
-    func upload(data: Data, name: String, contentType: String) async {
+    /// Uploads files one after another, as the web app does. It stops at the
+    /// first file that fails.
+    func upload(_ files: [PickedFile]) async {
+        guard !files.isEmpty else { return }
         isUploading = true
         defer { isUploading = false }
+        errorMessage = nil
         await run {
-            _ = try await self.api.uploadAttachment(
-                taskId: self.taskId, data: data, name: name, contentType: contentType
-            )
+            for file in files {
+                _ = try await self.api.uploadAttachment(
+                    taskId: self.taskId, data: file.data, name: file.name, contentType: file.contentType
+                )
+            }
         }
         await refresh()
     }

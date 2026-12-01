@@ -86,7 +86,7 @@ enum Theme {
     static let textSecondary = Color(light: Color(hex: "#6E655B"), dark: Color(hex: "#8A8F98"))
 
     // Accents
-    static let accent = Color(light: Color(hex: "#5D59D6"), dark: Color(hex: "#6E6AD8"))
+    static let accent = Color(light: Color(hex: "#1D4ED8"), dark: Color(hex: "#3B6FE0"))
     static let warmAccent = Color(hex: "#D97757")
 
     // Status colors

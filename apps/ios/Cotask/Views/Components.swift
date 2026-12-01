@@ -1,5 +1,49 @@
 import SwiftUI
 
+// MARK: - Avatar
+
+/// The avatar of a person: the picture of the avatar URL when it loads,
+/// else the initials of the name.
+struct UserAvatar: View {
+    let name: String
+    let avatarUrl: String?
+    var size: CGFloat = 24
+
+    var body: some View {
+        if let avatarUrl, let url = URL(string: avatarUrl), !avatarUrl.isEmpty {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    initialsView
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        } else {
+            initialsView
+        }
+    }
+
+    private var initialsView: some View {
+        ZStack {
+            Circle().fill(Theme.accent.opacity(0.2))
+            Text(Self.initials(of: name))
+                .font(.system(size: size * 0.38, weight: .bold))
+                .foregroundStyle(Theme.accent)
+        }
+        .frame(width: size, height: size)
+    }
+
+    static func initials(of source: String) -> String {
+        let parts = source.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+        }
+        return String(source.prefix(2)).uppercased()
+    }
+}
+
 // MARK: - Status icon
 
 /// Status glyph in the status color.
@@ -90,14 +134,108 @@ struct LabelChip: View {
 
 // MARK: - Project dot
 
+/// The mark of a project: its icon in its color, or a dot of its color when
+/// it has no icon.
 struct ProjectDot: View {
     let color: String
+    var icon: String = ""
     var size: CGFloat = 10
 
     var body: some View {
-        Circle()
-            .fill(Theme.custom(color, fallback: Theme.accent))
-            .frame(width: size, height: size)
+        if let symbol = ProjectIcon.symbol(for: icon) {
+            Image(systemName: symbol)
+                .font(.system(size: size * 1.35, weight: .semibold))
+                .foregroundStyle(Theme.custom(color, fallback: Theme.accent))
+                .frame(width: size * 1.7, height: size * 1.7)
+        } else {
+            Circle()
+                .fill(Theme.custom(color, fallback: Theme.accent))
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+/// A built-in icon of a project. The keys are the ones of the server and of
+/// the web app (PROJECT_ICONS in packages/core), which draws them with Lucide.
+struct ProjectIcon: Identifiable, Hashable {
+    let key: String
+    let label: String
+    let symbol: String
+    var id: String { key }
+
+    static let all: [ProjectIcon] = [
+        .init(key: "code", label: "Code", symbol: "chevron.left.forwardslash.chevron.right"),
+        .init(key: "web", label: "Web", symbol: "globe"),
+        .init(key: "mobile", label: "Mobile", symbol: "iphone"),
+        .init(key: "server", label: "Server", symbol: "server.rack"),
+        .init(key: "cloud", label: "Cloud", symbol: "cloud"),
+        .init(key: "data", label: "Data", symbol: "chart.bar"),
+        .init(key: "ai", label: "AI", symbol: "sparkles"),
+        .init(key: "design", label: "Design", symbol: "paintpalette"),
+        .init(key: "docs", label: "Docs", symbol: "doc.text"),
+        .init(key: "book", label: "Knowledge", symbol: "book"),
+        .init(key: "research", label: "Research", symbol: "testtube.2"),
+        .init(key: "bug", label: "Bugs", symbol: "ladybug"),
+        .init(key: "security", label: "Security", symbol: "checkmark.shield"),
+        .init(key: "product", label: "Product", symbol: "shippingbox"),
+        .init(key: "marketing", label: "Marketing", symbol: "megaphone"),
+        .init(key: "sales", label: "Sales", symbol: "briefcase"),
+        .init(key: "finance", label: "Finance", symbol: "creditcard"),
+        .init(key: "support", label: "Support", symbol: "headphones"),
+        .init(key: "team", label: "Team", symbol: "person.2"),
+        .init(key: "calendar", label: "Events", symbol: "calendar"),
+        .init(key: "goal", label: "Goals", symbol: "target"),
+        .init(key: "game", label: "Game", symbol: "gamecontroller"),
+        .init(key: "home", label: "Personal", symbol: "house"),
+        .init(key: "star", label: "Favorite", symbol: "star"),
+    ]
+
+    static func symbol(for key: String) -> String? {
+        guard !key.isEmpty else { return nil }
+        return all.first { $0.key == key }?.symbol
+    }
+}
+
+/// A grid of the built-in icons, drawn in the color of the project.
+struct ProjectIconPicker: View {
+    @Binding var icon: String
+    let color: String
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            cell(key: "", label: "No icon", symbol: "circle.slash", tint: Theme.textSecondary)
+            ForEach(ProjectIcon.all) { item in
+                cell(key: item.key, label: item.label, symbol: item.symbol,
+                     tint: Theme.custom(color, fallback: Theme.accent))
+            }
+        }
+    }
+
+    private func cell(key: String, label: String, symbol: String, tint: Color) -> some View {
+        let selected = icon == key
+        return Button {
+            icon = key
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(selected ? Theme.panel : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(selected ? Theme.accent : Theme.border, lineWidth: selected ? 2 : 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -155,5 +293,68 @@ struct ErrorBanner: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.warmAccent.opacity(0.4)))
         .padding(.horizontal)
+    }
+}
+
+/// Sheet to edit the name, description, color and icon of a project.
+struct EditProjectView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let project: Project
+
+    @State private var name = ""
+    @State private var description = ""
+    @State private var color = ""
+    @State private var icon = ""
+    @State private var submitting = false
+
+    private var data: TaskStore { store.data }
+
+    var body: some View {
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Save",
+            canSubmit: !name.trimmingCharacters(in: .whitespaces).isEmpty && !submitting,
+            submitting: submitting,
+            onClose: { dismiss() },
+            onSubmit: submit
+        ) {
+            ComposerCapsule(text: project.key) {
+                ProjectDot(color: color, icon: icon, size: 12)
+            }
+        } content: {
+            ComposerTitleField(prompt: "Project name", text: $name)
+            ComposerBodyField(prompt: "Add a short summary…", text: $description)
+            if let error = data.errorMessage {
+                ErrorBanner(message: error) { data.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+        } bar: {
+            PillBar {
+                ProjectLookPill(color: $color, icon: $icon)
+            }
+        }
+        .onAppear {
+            name = project.name
+            description = project.description
+            color = project.color
+            icon = project.icon
+        }
+    }
+
+    private func submit() {
+        submitting = true
+        let fields: [String: AnyEncodable] = [
+            "name": AnyEncodable(name.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "description": AnyEncodable(description),
+            "color": AnyEncodable(color),
+            "icon": AnyEncodable(icon),
+        ]
+        _Concurrency.Task {
+            let ok = await data.updateProject(project, fields: fields)
+            submitting = false
+            if ok { dismiss() }
+        }
     }
 }

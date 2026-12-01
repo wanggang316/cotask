@@ -109,3 +109,77 @@ func TestAMachineConnectsWithACodeFromTheWebApp(t *testing.T) {
 		t.Fatalf("second disconnect: %d", resp.StatusCode)
 	}
 }
+
+func TestAPersonRenamesAMachine(t *testing.T) {
+	srv := newTestServer(t)
+	base := srv.URL + "/api"
+	person := &client{t: t, base: base}
+	_, data := person.do(http.MethodPost, "/auth/register", map[string]string{
+		"email": "r@example.com", "password": "secret123", "name": "Rae",
+	})
+	var auth struct{ Token string }
+	person.mustJSON(data, &auth)
+	person.token = auth.Token
+	person.useFirstTeam()
+
+	register := func() {
+		t.Helper()
+		resp, data := person.do(http.MethodPost, "/daemon/register", map[string]any{
+			"daemonId": "mac-1", "deviceName": "Rae's MacBook Pro (2)",
+			"runtimes": []map[string]string{{"provider": "claude", "version": "1.0"}, {"provider": "codex", "version": "2.0"}},
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("register: %d %s", resp.StatusCode, data)
+		}
+	}
+	type runtime struct{ Name, DeviceName, DaemonID string }
+	names := func() []runtime {
+		t.Helper()
+		_, data := person.do(http.MethodGet, "/runtimes", nil)
+		var out []runtime
+		person.mustJSON(data, &out)
+		return out
+	}
+	register()
+
+	if resp, _ := person.do(http.MethodPatch, "/machines/nope", map[string]string{"name": "x"}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("rename an unknown machine: %d", resp.StatusCode)
+	}
+	if resp, _ := person.do(http.MethodPatch, "/machines/mac-1", map[string]string{"name": strings.Repeat("a", 81)}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("rename with a long name: %d", resp.StatusCode)
+	}
+	resp, data := person.do(http.MethodPatch, "/machines/mac-1", map[string]string{"name": "  Work Mac "})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rename: %d %s", resp.StatusCode, data)
+	}
+
+	// The name stays when the daemon registers again, on every runtime of
+	// the machine and on its agents.
+	register()
+	for _, rt := range names() {
+		if rt.Name != "Work Mac" || rt.DeviceName != "Rae's MacBook Pro (2)" {
+			t.Fatalf("runtime after rename: %+v", rt)
+		}
+	}
+	_, data = person.do(http.MethodGet, "/agents", nil)
+	var agents []struct{ RuntimeName string }
+	person.mustJSON(data, &agents)
+	if len(agents) == 0 {
+		t.Fatalf("no agents: %s", data)
+	}
+	for _, a := range agents {
+		if a.RuntimeName != "Work Mac" {
+			t.Fatalf("agent machine name: %q", a.RuntimeName)
+		}
+	}
+
+	// An empty name goes back to the device name.
+	if resp, _ := person.do(http.MethodPatch, "/machines/mac-1", map[string]string{"name": ""}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset: %d", resp.StatusCode)
+	}
+	for _, rt := range names() {
+		if rt.Name != "Rae's MacBook Pro (2)" {
+			t.Fatalf("runtime after reset: %+v", rt)
+		}
+	}
+}

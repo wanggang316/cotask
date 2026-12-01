@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Projects list. Selecting a project filters the Inbox to that project. Also
+/// Projects list. Selecting a project filters the Issues tab to that project. Also
 /// supports creating and deleting projects.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
@@ -11,6 +11,8 @@ struct ProjectsView: View {
     @State private var workflowProject: Project?
     /// The project whose channel is open.
     @State private var channelProject: Project?
+    /// The project whose name, color and icon are being edited.
+    @State private var editingProject: Project?
 
     private var data: TaskStore { store.data }
 
@@ -30,11 +32,14 @@ struct ProjectsView: View {
             .sheet(isPresented: $showCreate) {
                 CreateProjectView()
             }
+            .sheet(item: $editingProject) { project in
+                EditProjectView(project: project)
+            }
             .navigationDestination(item: $workflowProject) { project in
-                WorkflowView(projectId: project.id)
+                WorkflowView(projectId: project.id).hidesTabBar()
             }
             .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project)
+                ChannelView(project: project).hidesTabBar()
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }
@@ -83,7 +88,8 @@ struct ProjectsView: View {
             onSelectProject()
         } label: {
             HStack(spacing: 12) {
-                ProjectDot(color: project.color, size: 12)
+                ProjectDot(color: project.color, icon: project.icon, size: 12)
+                    .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
                         .font(.callout.weight(.medium))
@@ -126,6 +132,11 @@ struct ProjectsView: View {
         .listRowBackground(Theme.panel)
         .contextMenu {
             Button {
+                editingProject = project
+            } label: {
+                SwiftUI.Label("Edit", systemImage: "pencil")
+            }
+            Button {
                 channelProject = project
             } label: {
                 SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
@@ -156,11 +167,18 @@ struct ProjectsView: View {
             } label: {
                 SwiftUI.Label("Delete", systemImage: "trash")
             }
+            Button {
+                editingProject = project
+            } label: {
+                SwiftUI.Label("Edit", systemImage: "pencil")
+            }
+            .tint(Theme.textSecondary)
         }
     }
 }
 
-/// Sheet to create a new project.
+/// Sheet to create a new project, laid out like the new issue sheet: a large
+/// name and summary, and the key and color as pills above the keyboard.
 struct CreateProjectView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -168,103 +186,145 @@ struct CreateProjectView: View {
     @State private var name = ""
     @State private var key = ""
     @State private var description = ""
-    @State private var color = "#6E6AD8"
+    @State private var color = "#3B6FE0"
+    @State private var icon = ""
     @State private var submitting = false
+    @FocusState private var focus: Field?
 
-    private let palette = ["#6E6AD8", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
+    private enum Field { case name, description }
+
+    static let palette = ["#3B6FE0", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
 
     private var data: TaskStore { store.data }
 
+    private var canSubmit: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !submitting
+    }
+
+    /// The key the server derives from the name when none is typed: its
+    /// first three letters or digits, else PRJ.
+    private var suggestedKey: String {
+        let key = String(name.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(3)).uppercased()
+        return key.isEmpty ? "PRJ" : key
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Name")
-                            TextField("", text: $name, prompt: Text("Project name").foregroundColor(Theme.textSecondary.opacity(0.6)))
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12).panel()
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Key (optional, 1–6 letters/digits)")
-                            TextField("", text: $key, prompt: Text("AUTO").foregroundColor(Theme.textSecondary.opacity(0.6)))
-                                .textInputAutocapitalization(.characters)
-                                .autocorrectionDisabled()
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12).panel()
-                                .onChange(of: key) { _, v in
-                                    key = String(v.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6))
-                                }
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Description")
-                            TextField("", text: $description, prompt: Text("Optional").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
-                                .lineLimit(2...5)
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12).panel()
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Color")
-                            HStack(spacing: 12) {
-                                ForEach(palette, id: \.self) { hex in
-                                    Circle()
-                                        .fill(Color(hex: hex))
-                                        .frame(width: 28, height: 28)
-                                        .overlay(
-                                            Circle().strokeBorder(Theme.textPrimary, lineWidth: color == hex ? 2 : 0)
-                                        )
-                                        .onTapGesture { color = hex }
-                                }
-                            }
-                        }
-
-                        if let error = data.errorMessage {
-                            ErrorBanner(message: error) { data.errorMessage = nil }
-                                .padding(.horizontal, -16)
-                        }
-                    }
-                    .padding(16)
-                }
+        ComposerSheet(
+            submitLabel: "Create project",
+            canSubmit: canSubmit,
+            submitting: submitting,
+            onClose: { dismiss() },
+            onSubmit: submit
+        ) {
+            ComposerCapsule(text: key.isEmpty ? (name.isEmpty ? "New project" : suggestedKey) : key,
+                            active: !name.isEmpty || !key.isEmpty) {
+                ProjectDot(color: color, icon: icon, size: 12)
             }
-            .navigationTitle("New project")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        submit()
-                    } label: {
-                        if submitting { ProgressView() } else { Text("Create").bold() }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || submitting)
-                }
+        } content: {
+            ComposerTitleField(prompt: "Project name", text: $name) { focus = .description }
+                .focused($focus, equals: .name)
+            ComposerBodyField(prompt: "Add a short summary…", text: $description)
+                .focused($focus, equals: .description)
+            if let error = data.errorMessage {
+                ErrorBanner(message: error) { data.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+        } bar: {
+            PillBar {
+                ProjectLookPill(color: $color, icon: $icon)
+                TextPill(
+                    title: "Key",
+                    systemImage: "number",
+                    placeholder: suggestedKey,
+                    text: $key,
+                    message: "1–6 letters or digits. Issues are named \(key.isEmpty ? suggestedKey : key)-1, -2, and so on. Leave it empty to use \(suggestedKey).",
+                    autocapitalization: .characters,
+                    transform: { String($0.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6)) }
+                )
             }
         }
-        .presentationDragIndicator(.visible)
+        .task {
+            // The keyboard opens once the sheet is up.
+            try? await _Concurrency.Task.sleep(for: .milliseconds(400))
+            if focus == nil { focus = .name }
+        }
     }
 
     private func submit() {
+        guard canSubmit else { return }
         submitting = true
         let req = ProjectCreateRequest(
             key: key,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            description: description,
+            description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color,
-            icon: ""
+            icon: icon
         )
         _Concurrency.Task {
             let ok = await data.createProject(req)
             submitting = false
             if ok { dismiss() }
+        }
+    }
+}
+
+/// A grid of the colors of a project, for a popover.
+struct ColorSwatches: View {
+    @Binding var selection: String
+    var palette = CreateProjectView.palette
+    var columns = 4
+    var size: CGFloat = 32
+    var onPick: () -> Void = {}
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(size), spacing: 10), count: columns), spacing: 10) {
+            ForEach(palette, id: \.self) { hex in
+                Button {
+                    selection = hex
+                    onPick()
+                } label: {
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: size, height: size)
+                        .overlay {
+                            if selection.caseInsensitiveCompare(hex) == .orderedSame {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                }
+                .accessibilityLabel(hex)
+            }
+        }
+        .padding(16)
+    }
+}
+
+/// The look of a project as a pill: a tap opens its color and its icon.
+struct ProjectLookPill: View {
+    @Binding var color: String
+    @Binding var icon: String
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            PropertyPill(text: icon.isEmpty ? "Icon" : (ProjectIcon.all.first { $0.key == icon }?.label ?? "Icon"),
+                         active: !icon.isEmpty) {
+                ProjectDot(color: color, icon: icon, size: 11)
+            }
+        }
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 4) {
+                ColorSwatches(selection: $color, columns: 8, size: 26)
+                Rectangle().fill(Theme.border).frame(height: 1).padding(.horizontal, 16)
+                ProjectIconPicker(icon: $icon, color: color)
+                    .padding(16)
+            }
+            .frame(width: 320)
+            .presentationCompactAdaptation(.popover)
         }
     }
 }

@@ -4,7 +4,10 @@ import Foundation
 struct Runtime: Decodable, Hashable, Identifiable {
     let id: String
     let daemonId: String
+    /// The name of the machine: the name a person gave it, or else its device name.
     let name: String
+    /// The name that the daemon reports for its machine.
+    let deviceName: String
     let provider: String
     let version: String
     /// "online" or "offline".
@@ -13,7 +16,7 @@ struct Runtime: Decodable, Hashable, Identifiable {
     let connected: Bool
     let lastSeenAt: String?
 
-    enum CodingKeys: String, CodingKey { case id, daemonId, name, provider, version, status, connected, lastSeenAt }
+    enum CodingKeys: String, CodingKey { case id, daemonId, name, deviceName, provider, version, status, connected, lastSeenAt }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +24,7 @@ struct Runtime: Decodable, Hashable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         daemonId = text(.daemonId)
         name = text(.name)
+        deviceName = text(.deviceName)
         provider = text(.provider)
         version = text(.version)
         status = text(.status)
@@ -29,6 +33,55 @@ struct Runtime: Decodable, Hashable, Identifiable {
     }
 
     var isOnline: Bool { status == "online" }
+}
+
+/// A machine and what runs on it. The server registers one runtime for each
+/// agent CLI of a machine; a machine is all the runtimes of one daemon id.
+struct MachineGroup: Identifiable {
+    let id: String
+    var name: String
+    /// The runtimes of the user on the machine; empty for a machine of another user.
+    var runtimes: [Runtime] = []
+    var agents: [Agent] = []
+    var isOnline = false
+
+    /// The machine belongs to the user, who can rename or disconnect it.
+    var isMine: Bool { !runtimes.isEmpty }
+    var isConnected: Bool { runtimes.contains { $0.connected } }
+    var deviceName: String { runtimes.first { !$0.deviceName.isEmpty }?.deviceName ?? "" }
+    var displayName: String { name.isEmpty ? (deviceName.isEmpty ? id : deviceName) : name }
+
+    /// The latest time that a runtime of the machine checked in.
+    var lastSeenAt: String? { runtimes.compactMap(\.lastSeenAt).max() }
+
+    /// Puts the runtimes and the agents together by machine: the machines of
+    /// the user first, in the order of their runtimes, then the machines of the
+    /// agents that others share with the team.
+    static func group(runtimes: [Runtime], agents: [Agent]) -> [MachineGroup] {
+        var groups: [MachineGroup] = []
+        var index: [String: Int] = [:]
+        func slot(_ key: String, _ name: String) -> Int {
+            if let i = index[key] { return i }
+            groups.append(MachineGroup(id: key, name: name))
+            index[key] = groups.count - 1
+            return groups.count - 1
+        }
+        for runtime in runtimes {
+            let i = slot(runtime.daemonId, runtime.name)
+            groups[i].runtimes.append(runtime)
+            groups[i].isOnline = groups[i].isOnline || runtime.isOnline
+        }
+        for agent in agents {
+            // An agent from an older server has no daemon id: its runtime stands in.
+            let key = agent.daemonId.isEmpty ? "runtime:\(agent.runtimeId)" : agent.daemonId
+            let i = slot(key, agent.runtimeName)
+            groups[i].agents.append(agent)
+            if !groups[i].isMine {
+                groups[i].isOnline = groups[i].isOnline || agent.isOnline
+            }
+        }
+        return groups
+    }
 }
 
 /// The code of a connect command: it works one time, until `expiresAt`.

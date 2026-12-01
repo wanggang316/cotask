@@ -1,12 +1,27 @@
 import { useState } from "react";
-import { Bot, Cpu, KeyRound, Layers, Plug, Plus, Server, Terminal, Users } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Cpu,
+  KeyRound,
+  Layers,
+  Pencil,
+  Plug,
+  Plus,
+  Server,
+  Terminal,
+  Users,
+  X,
+} from "lucide-react";
 import type { Agent, Runtime } from "@cotask/core";
 import {
   useAllAgents,
   useConnectCode,
   useDisconnectMachine,
+  useRenameMachine,
   useRuntimes,
 } from "@/hooks/queries";
+import { groupByMachine, type MachineGroup } from "@/lib/agents";
 import { serverAddress } from "@/lib/api";
 import { AgentModal } from "@/components/agents/AgentModal";
 import { Button } from "@/components/ui/Button";
@@ -100,7 +115,7 @@ function ConnectCard() {
             <Terminal size={12} />
             {command
               ? `${copied ? "Copied. " : ""}The command works one time, in the next 15 minutes.`
-              : "Each machine gets a credential of its own. You can disconnect a machine in the list of runtimes."}
+              : "Each machine gets a credential of its own. You can rename or disconnect a machine in the list of machines."}
           </p>
         </div>
       </div>
@@ -108,55 +123,177 @@ function ConnectCard() {
   );
 }
 
-function RuntimeRow({ runtime }: { runtime: Runtime }) {
-  const online = runtime.status === "online";
+/** The latest time that a runtime of the machine checked in. */
+function lastSeen(runtimes: Runtime[]): string | null {
+  let latest: string | null = null;
+  for (const r of runtimes) {
+    if (r.lastSeenAt && (!latest || r.lastSeenAt > latest)) latest = r.lastSeenAt;
+  }
+  return latest;
+}
+
+/** The name of a machine, which its owner can change in place. */
+function MachineName({ group }: { group: MachineGroup }) {
+  const rename = useRenameMachine();
+  const [draft, setDraft] = useState<string | null>(null);
+  const deviceName = group.runtimes.find((r) => r.deviceName)?.deviceName ?? "";
+  const label = group.name || deviceName || group.daemonId;
+
+  if (draft === null) {
+    return (
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-[13.5px] font-semibold text-[var(--color-fg-strong)]">
+          {label}
+        </span>
+        {group.mine && (
+          <button
+            type="button"
+            onClick={() => setDraft(group.name)}
+            title="Rename this machine"
+            aria-label="Rename this machine"
+            className="shrink-0 rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:text-[var(--color-fg)] focus-ring"
+          >
+            <Pencil size={12} />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const save = () => {
+    const name = draft.trim();
+    if (name === group.name) {
+      setDraft(null);
+      return;
+    }
+    rename.mutate({ daemonId: group.daemonId, name }, { onSuccess: () => setDraft(null) });
+  };
+  return (
+    <form
+      className="flex min-w-0 flex-1 items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <input
+        autoFocus
+        value={draft}
+        maxLength={80}
+        placeholder={deviceName || "Machine name"}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
+        className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2 py-1 text-[13px] text-[var(--color-fg)] focus-ring"
+      />
+      <button
+        type="submit"
+        disabled={rename.isPending}
+        title="Save"
+        aria-label="Save the name"
+        className="shrink-0 rounded-[var(--radius-sm)] p-1 text-[var(--color-accent)] hover:bg-[var(--color-elevated)] focus-ring"
+      >
+        <Check size={14} />
+      </button>
+      <button
+        type="button"
+        onClick={() => setDraft(null)}
+        title="Cancel"
+        aria-label="Cancel"
+        className="shrink-0 rounded-[var(--radius-sm)] p-1 text-[var(--color-faint)] hover:bg-[var(--color-elevated)] focus-ring"
+      >
+        <X size={14} />
+      </button>
+      {rename.isError && (
+        <span className="text-[11.5px] text-[var(--color-danger)]">
+          {(rename.error as Error).message}
+        </span>
+      )}
+    </form>
+  );
+}
+
+/** One machine: its agent CLIs, and the agents that run on it. */
+function MachineSection({
+  group,
+  onOpen,
+}: {
+  group: MachineGroup;
+  onOpen: (agentId: string) => void;
+}) {
   const disconnect = useDisconnectMachine();
   const [confirming, setConfirming] = useState(false);
+  const connected = group.runtimes.some((r) => r.connected);
   return (
-    <div className="flex items-center gap-3 px-4 py-3">
-      <StatusDot online={online} />
-      <Server size={15} className="shrink-0 text-[var(--color-faint)]" />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-[var(--color-fg)]">
-            {runtime.name || runtime.daemonId}
-          </span>
-          <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
-            {runtime.provider}
-          </span>
-          {runtime.version && (
-            <span className="font-mono text-[11px] text-[var(--color-faint)]">
-              v{runtime.version}
-            </span>
+    <section className="panel-raised overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)]">
+      <div className="flex items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-3">
+        <StatusDot online={group.online} />
+        <Server size={15} className="shrink-0 text-[var(--color-faint)]" />
+        <div className="min-w-0 flex-1">
+          <MachineName group={group} />
+          {group.runtimes.length > 0 ? (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {group.runtimes.map((r) => (
+                <span
+                  key={r.id}
+                  title={r.status === "online" ? "online" : `last seen ${formatRelative(r.lastSeenAt)}`}
+                  className={cn(
+                    "rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-wide",
+                    r.status === "online" ? "text-[var(--color-muted)]" : "text-[var(--color-faint)] opacity-70",
+                  )}
+                >
+                  {r.provider}
+                  {r.version && (
+                    <span className="ml-1 font-mono normal-case tracking-normal text-[var(--color-faint)]">
+                      v{r.version}
+                    </span>
+                  )}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-0.5 text-[11.5px] text-[var(--color-faint)]">Shared with the team</div>
           )}
         </div>
-      </div>
-      <span
-        className={cn(
-          "text-[12px]",
-          online ? "text-[var(--color-status-done)]" : "text-[var(--color-faint)]",
+        {group.mine && (
+          <span
+            className={cn(
+              "shrink-0 text-[12px]",
+              group.online ? "text-[var(--color-status-done)]" : "text-[var(--color-faint)]",
+            )}
+          >
+            {group.online ? "online" : `last seen ${formatRelative(lastSeen(group.runtimes))}`}
+          </span>
         )}
-      >
-        {online ? "online" : `last seen ${formatRelative(runtime.lastSeenAt)}`}
-      </span>
-      {runtime.connected && (
-        <button
-          type="button"
-          disabled={disconnect.isPending}
-          onClick={() => (confirming ? disconnect.mutate(runtime.daemonId) : setConfirming(true))}
-          onBlur={() => setConfirming(false)}
-          title="Revoke the credential of this machine. Its daemon stops working until you connect the machine again."
-          className={cn(
-            "shrink-0 rounded-[var(--radius-md)] border border-[var(--color-border)] px-2 py-1 text-[12px] transition-colors focus-ring",
-            confirming
-              ? "border-[var(--color-danger)] text-[var(--color-danger)]"
-              : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
-          )}
-        >
-          {confirming ? "Disconnect this machine?" : "Disconnect"}
-        </button>
+        {connected && (
+          <button
+            type="button"
+            disabled={disconnect.isPending}
+            onClick={() => (confirming ? disconnect.mutate(group.daemonId) : setConfirming(true))}
+            onBlur={() => setConfirming(false)}
+            title="Revoke the credential of this machine. Its daemon stops working until you connect the machine again."
+            className={cn(
+              "shrink-0 rounded-[var(--radius-md)] border border-[var(--color-border)] px-2 py-1 text-[12px] transition-colors focus-ring",
+              confirming
+                ? "border-[var(--color-danger)] text-[var(--color-danger)]"
+                : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
+            )}
+          >
+            {confirming ? "Disconnect this machine?" : "Disconnect"}
+          </button>
+        )}
+      </div>
+      {group.agents.length > 0 ? (
+        <div className="grid gap-3 p-3 sm:grid-cols-2">
+          {group.agents.map((a) => (
+            <AgentCard key={a.id} agent={a} onOpen={() => onOpen(a.id)} />
+          ))}
+        </div>
+      ) : (
+        <p className="px-4 py-3 text-[12.5px] text-[var(--color-faint)]">
+          No agents on this machine.
+        </p>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -176,7 +313,16 @@ function agentStatusText(agent: Agent): string {
   }
 }
 
-function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: () => void }) {
+function AgentCard({
+  agent,
+  onOpen,
+  showMachine = false,
+}: {
+  agent: Agent;
+  onOpen: () => void;
+  /** Name the machine on the card, where no machine group around it does. */
+  showMachine?: boolean;
+}) {
   const online = agent.runtimeStatus === "online";
   const archived = agent.status === "archived";
   return (
@@ -217,7 +363,7 @@ function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: () => void }) {
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
               <Cpu size={11} /> {agent.provider}
             </span>
-            {agent.runtimeName && (
+            {showMachine && agent.runtimeName && (
               <span className="rounded-full border border-[var(--color-border)] px-1.5 py-px text-[10.5px] text-[var(--color-faint)]">
                 {agent.runtimeName}
               </span>
@@ -269,6 +415,7 @@ export function AgentsPage() {
   const agentList = everyAgent.filter((a) => !a.archivedAt);
   const archivedList = everyAgent.filter((a) => a.archivedAt);
   const editingAgent = editing ? (everyAgent.find((a) => a.id === editing) ?? null) : null;
+  const machines = groupByMachine(runtimeList, agentList);
   const loading = runtimes.isLoading || agents.isLoading;
   const hasAnything = runtimeList.length > 0 || agentList.length > 0;
 
@@ -303,32 +450,16 @@ export function AgentsPage() {
           </div>
         ) : (
           <div className="space-y-7">
-            {/* Runtimes */}
-            {runtimeList.length > 0 && (
-              <section>
-                <h2 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
-                  Runtimes
+            {/* Machines, each with the agents that run on it */}
+            {machines.length > 0 && (
+              <div className="space-y-4">
+                <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
+                  Machines
                 </h2>
-                <div className="panel-raised divide-y divide-[var(--color-hairline)] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)]">
-                  {runtimeList.map((r) => (
-                    <RuntimeRow key={r.id} runtime={r} />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Agents */}
-            {agentList.length > 0 && (
-              <section>
-                <h2 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]">
-                  Available agents
-                </h2>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {agentList.map((a) => (
-                    <AgentCard key={a.id} agent={a} onOpen={() => setEditing(a.id)} />
-                  ))}
-                </div>
-              </section>
+                {machines.map((g) => (
+                  <MachineSection key={g.daemonId} group={g} onOpen={setEditing} />
+                ))}
+              </div>
             )}
 
             {archivedList.length > 0 && (
@@ -343,7 +474,7 @@ export function AgentsPage() {
                 {showArchived && (
                   <div className="grid gap-3 sm:grid-cols-2">
                     {archivedList.map((a) => (
-                      <AgentCard key={a.id} agent={a} onOpen={() => setEditing(a.id)} />
+                      <AgentCard key={a.id} agent={a} onOpen={() => setEditing(a.id)} showMachine />
                     ))}
                   </div>
                 )}

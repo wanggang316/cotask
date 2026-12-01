@@ -332,6 +332,19 @@ export function useDisconnectMachine() {
   });
 }
 
+/** Gives a machine a name; an empty name goes back to its device name. */
+export function useRenameMachine() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ daemonId, name }: { daemonId: string; name: string }) =>
+      api.machines.rename(daemonId, name),
+    onSuccess: (runtimes) => {
+      qc.setQueryData(queryKeys.runtimes, runtimes);
+      qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
 // ── Lark / Feishu ───────────────────────────────────────────────────────────
 export function useLarkBindings(): UseQueryResult<LarkBinding[]> {
   return useQuery({

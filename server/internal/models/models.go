@@ -77,6 +77,12 @@ type Project struct {
 	OwnerMayMerge bool `json:"ownerMayMerge"`
 	// BotAgentID is the agent that is the bot of the project.
 	BotAgentID *string `json:"botAgentId"`
+	// RepoURL is the git repository of the project, for example
+	// https://github.com/owner/name. A machine without a path of its own for
+	// the repository clones it. Empty: no repository by URL.
+	RepoURL string `json:"repoUrl"`
+	// RepoBranch is the base branch of RepoURL; empty is the default branch.
+	RepoBranch string `json:"repoBranch"`
 	// CreatedBy is the user who created the project.
 	CreatedBy *string   `json:"createdBy"`
 	Position  float64   `json:"position"`

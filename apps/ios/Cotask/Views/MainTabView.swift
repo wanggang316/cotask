@@ -1,21 +1,21 @@
 import SwiftUI
 
-/// Authenticated shell: Inbox / Projects / Chat / Me.
+/// Authenticated shell: Issues / Projects / Chat / Me.
 struct MainTabView: View {
     @Environment(AppStore.self) private var store
     let user: User
 
-    @State private var selection: Tab = .inbox
+    @State private var selection: Tab = .issues
 
-    enum Tab: Hashable { case inbox, projects, chat, me }
+    enum Tab: Hashable { case issues, projects, chat, me }
 
     var body: some View {
         TabView(selection: $selection) {
             IssuesListView()
-                .tabItem { SwiftUI.Label("Inbox", systemImage: "tray.full") }
-                .tag(Tab.inbox)
+                .tabItem { SwiftUI.Label("Issues", systemImage: "square.stack") }
+                .tag(Tab.issues)
 
-            ProjectsView(onSelectProject: { selection = .inbox })
+            ProjectsView(onSelectProject: { selection = .issues })
                 .tabItem { SwiftUI.Label("Projects", systemImage: "folder") }
                 .tag(Tab.projects)
 
