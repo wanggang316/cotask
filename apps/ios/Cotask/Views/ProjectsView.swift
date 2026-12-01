@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Projects list. Selecting a project filters the Inbox to that project. Also
+/// Projects list. Selecting a project filters the Issues tab to that project. Also
 /// supports creating and deleting projects.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
@@ -36,10 +36,10 @@ struct ProjectsView: View {
                 EditProjectView(project: project)
             }
             .navigationDestination(item: $workflowProject) { project in
-                WorkflowView(projectId: project.id)
+                WorkflowView(projectId: project.id).hidesTabBar()
             }
             .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project)
+                ChannelView(project: project).hidesTabBar()
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }

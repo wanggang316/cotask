@@ -219,7 +219,7 @@ struct SchedulesView: View {
                 }
                 ForEach(schedules) { schedule in
                     NavigationLink {
-                        ScheduleDetailView(schedule: schedule) { await load() }
+                        ScheduleDetailView(schedule: schedule) { await load() }.hidesTabBar()
                     } label: {
                         ScheduleRow(schedule: schedule, projectKey: projectKey(schedule.projectId))
                     }

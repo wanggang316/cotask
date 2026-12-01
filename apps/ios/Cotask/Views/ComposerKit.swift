@@ -420,3 +420,13 @@ struct FormSheet<Content: View>: View {
         .presentationBackground(Theme.background)
     }
 }
+
+// MARK: - Tab bar
+
+extension View {
+    /// Hides the tab bar on a page pushed from the root of a tab: only the
+    /// root pages of the tabs show it.
+    func hidesTabBar() -> some View {
+        toolbar(.hidden, for: .tabBar)
+    }
+}

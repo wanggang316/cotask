@@ -63,25 +63,25 @@ struct MeView: View {
     private var workspaceLinks: some View {
         VStack(spacing: 0) {
             NavigationLink {
-                AgentsView()
+                AgentsView().hidesTabBar()
             } label: {
                 linkRow(icon: "cpu", title: "Agents")
             }
             Divider().overlay(Theme.border).padding(.leading, 44)
             NavigationLink {
-                SkillsView()
+                SkillsView().hidesTabBar()
             } label: {
                 linkRow(icon: "book.pages", title: "Skills")
             }
             Divider().overlay(Theme.border).padding(.leading, 44)
             NavigationLink {
-                SchedulesView()
+                SchedulesView().hidesTabBar()
             } label: {
                 linkRow(icon: "calendar.badge.clock", title: "Schedules")
             }
             Divider().overlay(Theme.border).padding(.leading, 44)
             NavigationLink {
-                SettingsView()
+                SettingsView().hidesTabBar()
             } label: {
                 linkRow(icon: "gearshape", title: "Settings")
             }
@@ -110,7 +110,7 @@ struct MeView: View {
     /// The person: a tap opens the account page with the email and sign out.
     private var profileHeader: some View {
         NavigationLink {
-            ProfileView(user: user)
+            ProfileView(user: user).hidesTabBar()
         } label: {
             HStack(spacing: 14) {
                 UserAvatar(name: user.name.isEmpty ? user.email : user.name, avatarUrl: user.avatarUrl, size: 56)
