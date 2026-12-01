@@ -630,6 +630,7 @@ enum RoleColor {
         "implementer": "#d97757",
         "reviewer": "#5fa873",
         "merger": "#6c8fe0",
+        "bot": "#4aa3a3",
     ]
     private static let palette = ["#e5934b", "#b06ad8", "#4aa3a3", "#d85a8a"]
 
