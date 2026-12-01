@@ -230,9 +230,10 @@ struct ImageViewer: View {
     private var position: Int { (sources.firstIndex { $0.id == selection } ?? 0) + 1 }
 
     var body: some View {
-        ZStack {
+        let fade = Double(1 - min(abs(dragOffset) / CGFloat(400), CGFloat(0.7)))
+        return ZStack {
             Color.black
-                .opacity(1 - min(abs(dragOffset) / 400, 0.7))
+                .opacity(fade)
                 .ignoresSafeArea()
 
             TabView(selection: $selection) {
