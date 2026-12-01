@@ -63,6 +63,8 @@ struct RoomEventRow: View {
             if !p.str("text").isEmpty {
                 Quote(text: p.str("text"))
             }
+        case "wakeup":
+            Line(text: wakeupText, time: event.createdAt, icon: "alarm")
         case "exec":
             Line(text: "Step \(p.str("stepId")): \(p.str("outcome"))" + suffix(", ", p.str("detail")),
                  time: event.createdAt, icon: "terminal", danger: p.str("outcome") == "failure")
@@ -261,8 +263,18 @@ struct RoomEventRow: View {
         case "user": return person
         case "owner": return "The owner"
         case "agent": return "An agent"
+        case "bot": return "The bot"
         default: return fallback
         }
+    }
+
+    private var wakeupText: String {
+        let by = p.str("by")
+        var text = "Wakeup"
+        if !by.isEmpty { text += " set by " + actor(by, fallback: by).lowercased() }
+        if by == "user" { text = "Wakeup set by \(person)" }
+        if !p.str("instruction").isEmpty { text += ": " + p.str("instruction") }
+        return text
     }
 
     private var movedBy: [String: String] {

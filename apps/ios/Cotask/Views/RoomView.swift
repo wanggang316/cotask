@@ -202,6 +202,10 @@ struct RoomView: View {
 
                 if task.projectId != nil { pullRequests(task) }
 
+                if task.projectId != nil, task.status != .done, task.status != .canceled {
+                    RoomWakeups(taskId: task.id, refresh: store.events.count)
+                }
+
                 if let waiting = store.room?.run?.waiting, !waiting.isEmpty {
                     Notice(text: waiting)
                 }
@@ -626,6 +630,7 @@ enum RoleColor {
         "implementer": "#d97757",
         "reviewer": "#5fa873",
         "merger": "#6c8fe0",
+        "bot": "#4aa3a3",
     ]
     private static let palette = ["#e5934b", "#b06ad8", "#4aa3a3", "#d85a8a"]
 
