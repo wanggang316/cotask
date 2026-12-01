@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// Main issues list with status filter, project filter, search and sort.
+/// The issues: the project in the title (all by default), the filters and
+/// the sort in one row, and search behind a button.
 struct IssuesListView: View {
     @Environment(AppStore.self) private var store
     @State private var showCreate = false
     @State private var searchText = ""
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
 
     private var data: TaskStore { store.data }
 
@@ -19,7 +22,6 @@ struct IssuesListView: View {
             .toolbarBackground(Theme.surface, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { toolbarContent }
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search issues")
             .onChange(of: searchText) { _, newValue in
                 data.query.search = newValue
                 debounceRefresh()
@@ -33,6 +35,7 @@ struct IssuesListView: View {
     @ViewBuilder
     private var content: some View {
         VStack(spacing: 0) {
+            if searching { searchField }
             FilterBar()
 
             if let error = data.errorMessage {
@@ -101,6 +104,20 @@ struct IssuesListView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            projectTitleMenu
+        }
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                withAnimation(.snappy) {
+                    searching.toggle()
+                    if searching { searchFocused = true } else { searchText = "" }
+                }
+            } label: {
+                Image(systemName: searching ? "xmark" : "magnifyingglass")
+            }
+            .accessibilityLabel(searching ? "Close search" : "Search")
+        }
         // The bot of the selected project: its channel.
         if let project = data.selectedProject {
             ToolbarItem(placement: .topBarTrailing) {
@@ -113,34 +130,88 @@ struct IssuesListView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            sortMenu
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             Button {
                 showCreate = true
             } label: {
                 Image(systemName: "plus")
             }
+            .accessibilityLabel("New issue")
         }
     }
 
-    private var sortMenu: some View {
+    /// The title: the chosen project, or all issues. A tap switches it.
+    private var projectTitleMenu: some View {
         Menu {
-            Picker("Sort by", selection: Binding(
-                get: { data.query.sortBy },
-                set: { data.query.sortBy = $0; refresh() }
-            )) {
-                ForEach(TaskQuery.SortBy.allCases) { Text($0.title).tag($0) }
-            }
+            Button {
+                selectProject(nil, none: false)
+            } label: { menuRow("All issues", selected: data.query.projectId == nil && !data.query.noProject) }
+            Button {
+                selectProject(nil, none: true)
+            } label: { menuRow("No project", selected: data.query.noProject) }
             Divider()
-            Picker("Direction", selection: Binding(
-                get: { data.query.sortDir },
-                set: { data.query.sortDir = $0; refresh() }
-            )) {
-                ForEach(TaskQuery.SortDir.allCases) { Text($0.title).tag($0) }
+            ForEach(data.projects.filter { !$0.isArchived }) { project in
+                Button {
+                    selectProject(project.id, none: false)
+                } label: {
+                    menuRow(project.name, selected: data.query.projectId == project.id)
+                }
             }
         } label: {
-            Image(systemName: "arrow.up.arrow.down")
+            HStack(spacing: 6) {
+                if let p = data.selectedProject {
+                    ProjectDot(color: p.color, icon: p.icon, size: 10)
+                }
+                Text(navTitle)
+                    .font(.headline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .accessibilityLabel("Project: \(navTitle)")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.textSecondary)
+            TextField("", text: $searchText, prompt: Text("Search issues").foregroundColor(Theme.textSecondary.opacity(0.7)))
+                .foregroundStyle(Theme.textPrimary)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Theme.panel, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.border))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .background(Theme.surface)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private func selectProject(_ id: String?, none: Bool) {
+        data.query.projectId = id
+        data.query.noProject = none
+        refresh()
+    }
+
+    @ViewBuilder
+    private func menuRow(_ title: String, selected: Bool) -> some View {
+        if selected {
+            SwiftUI.Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
         }
     }
 
@@ -149,7 +220,7 @@ struct IssuesListView: View {
     private var navTitle: String {
         if data.query.noProject { return "No Project" }
         if let p = data.selectedProject { return p.name }
-        return "Inbox"
+        return "All issues"
     }
 
     private var emptyMessage: String {
@@ -177,38 +248,34 @@ struct IssuesListView: View {
 
 // MARK: - Filter bar
 
-/// Horizontal status chips + project picker menu.
+/// The filters and the sort in one row: status, priority, sort, and clear.
 private struct FilterBar: View {
     @Environment(AppStore.self) private var store
     private var data: TaskStore { store.data }
 
-    var body: some View {
-        VStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    statusChip(nil, label: "All")
-                    ForEach(TaskStatus.allCases) { statusChip($0, label: $0.title) }
-                }
-                .padding(.horizontal, 16)
-            }
+    private var filtered: Bool { data.query.status != nil || data.query.priority != nil }
 
-            HStack {
-                projectMenu
-                Spacer()
-                if data.query.priority != nil || data.query.projectId != nil || data.query.noProject || data.query.status != nil {
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                statusMenu
+                priorityMenu
+                sortMenu
+                if filtered {
                     Button {
                         data.query.status = nil
                         data.query.priority = nil
-                        data.query.projectId = nil
-                        data.query.noProject = false
-                        _Concurrency.Task { await data.refreshTasks() }
+                        refresh()
                     } label: {
-                        SwiftUI.Label("Clear", systemImage: "xmark.circle.fill")
-                            .font(.caption)
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.panel, in: Circle())
+                            .overlay(Circle().strokeBorder(Theme.border))
                     }
+                    .accessibilityLabel("Clear filters")
                 }
-                priorityMenu
             }
             .padding(.horizontal, 16)
         }
@@ -216,64 +283,39 @@ private struct FilterBar: View {
         .background(Theme.surface)
     }
 
-    private func statusChip(_ status: TaskStatus?, label: String) -> some View {
-        let selected = data.query.status == status
-        return Button {
-            data.query.status = status
-            _Concurrency.Task { await data.refreshTasks() }
-        } label: {
-            HStack(spacing: 5) {
-                if let status { StatusIcon(status: status, size: 12) }
-                Text(label)
-                    .font(.caption.weight(.medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(selected ? Theme.accent.opacity(0.25) : Theme.panel)
-            .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.border))
+    private func chip<Icon: View>(_ text: String, active: Bool, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 5) {
+            icon()
+            Text(text).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
         }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .background(active ? Theme.accent.opacity(0.18) : Theme.panel, in: Capsule())
+        .overlay(Capsule().strokeBorder(active ? Theme.accent.opacity(0.6) : Theme.border))
     }
 
-    private var projectMenu: some View {
+    private var statusMenu: some View {
         Menu {
             Button {
-                data.query.projectId = nil
-                data.query.noProject = false
+                data.query.status = nil
                 refresh()
-            } label: { menuRow("All projects", selected: data.query.projectId == nil && !data.query.noProject) }
-
-            Button {
-                data.query.projectId = nil
-                data.query.noProject = true
-                refresh()
-            } label: { menuRow("No project", selected: data.query.noProject) }
-
+            } label: { menuRow("Any status", selected: data.query.status == nil) }
             Divider()
-
-            ForEach(data.projects.filter { !$0.isArchived }) { project in
+            ForEach(TaskStatus.allCases) { s in
                 Button {
-                    data.query.projectId = project.id
-                    data.query.noProject = false
+                    data.query.status = s
                     refresh()
-                } label: {
-                    menuRow("\(project.key) · \(project.name)", selected: data.query.projectId == project.id)
-                }
+                } label: { menuRow(s.title, selected: data.query.status == s) }
             }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
-                Text(projectLabel)
-                Image(systemName: "chevron.down").font(.caption2)
+            if let status = data.query.status {
+                chip(status.title, active: true) { StatusIcon(status: status, size: 11) }
+            } else {
+                chip("Status", active: false) { Image(systemName: "circle.dashed") }
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Theme.panel)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(Theme.border))
         }
     }
 
@@ -291,25 +333,35 @@ private struct FilterBar: View {
                 } label: { menuRow(p.title, selected: data.query.priority == p) }
             }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "flag")
-                Text(data.query.priority?.title ?? "Priority")
-                Image(systemName: "chevron.down").font(.caption2)
+            if let priority = data.query.priority {
+                chip(priority.title, active: true) { PriorityIndicator(priority: priority) }
+            } else {
+                chip("Priority", active: false) { Image(systemName: "chart.bar") }
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Theme.panel)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(Theme.border))
         }
     }
 
-    private var projectLabel: String {
-        if data.query.noProject { return "No project" }
-        if let p = data.selectedProject { return p.key }
-        return "All projects"
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort by", selection: Binding(
+                get: { data.query.sortBy },
+                set: { data.query.sortBy = $0; refresh() }
+            )) {
+                ForEach(TaskQuery.SortBy.allCases) { Text($0.title).tag($0) }
+            }
+            Divider()
+            Picker("Direction", selection: Binding(
+                get: { data.query.sortDir },
+                set: { data.query.sortDir = $0; refresh() }
+            )) {
+                ForEach(TaskQuery.SortDir.allCases) { Text($0.title).tag($0) }
+            }
+        } label: {
+            chip(data.query.sortBy.title, active: false) {
+                Image(systemName: data.query.sortDir == .asc ? "arrow.up" : "arrow.down")
+            }
+        }
+        .accessibilityLabel("Sort")
     }
 
     @ViewBuilder

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Projects list. Selecting a project filters the Inbox to that project. Also
+/// Projects list. Selecting a project filters the Issues tab to that project. Also
 /// supports creating and deleting projects.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
