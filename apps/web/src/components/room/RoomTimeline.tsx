@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlarmClock, AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
 import type { Attachment, Room, RoomAuthor, RoomEvent, Task } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
-import { Avatar } from "@/components/Avatar";
+import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -378,7 +378,7 @@ function Who({ author, me }: { author: RoomAuthor | null; me: string | undefined
   const self = author.id === me;
   return (
     <span className="inline-flex items-center gap-1 align-middle">
-      <Avatar name={author.name} id={author.id} size={14} />
+      <UserAvatar name={author.name} id={author.id} size={14} />
       <span className={self ? undefined : "font-medium text-[var(--color-fg)]"}>{self ? "You" : author.name}</span>
     </span>
   );
@@ -482,7 +482,7 @@ function PersonMessage({ ev, author }: { ev: RoomEvent; author: RoomAuthor }) {
     <div className="flex justify-start">
       <div className="max-w-[82%]">
         <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <Avatar name={author.name} id={author.id} size={16} />
+          <UserAvatar name={author.name} id={author.id} size={16} />
           <span className="font-medium text-[var(--color-fg)]">{author.name}</span>
         </div>
         <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">

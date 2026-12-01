@@ -136,3 +136,35 @@ func TestRegisterWithIdentityMakesAUserWithoutAPassword(t *testing.T) {
 		t.Fatalf("a taken email: %v", err)
 	}
 }
+
+func TestSignInWithIdentityKeepsTheAvatarOfTheUser(t *testing.T) {
+	s, team, owner := joinFixture(t)
+	ctx := context.Background()
+
+	// A user who set an avatar keeps it at the sign-in with Google.
+	mine := "https://img.example/mine"
+	if _, err := s.UpdateSettings(ctx, owner, SettingsPatch{AvatarURL: NullStr{Present: true, Value: &mine}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SignInWithIdentity(ctx, googleID("s1", "o@example.com"))
+	if err != nil || res.User.AvatarURL != mine {
+		t.Fatalf("set avatar: %+v %v", res, err)
+	}
+	// A user who cleared the avatar gets the one of Google at the next
+	// sign-in.
+	if _, err := s.UpdateSettings(ctx, owner, SettingsPatch{AvatarURL: NullStr{Present: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := s.GetUser(ctx, owner); err != nil || u.AvatarURL != "" {
+		t.Fatalf("cleared: %+v %v", u, err)
+	}
+	res, err = s.SignInWithIdentity(ctx, googleID("s1", "o@example.com"))
+	if err != nil || res.User.AvatarURL != "https://img.example/s1" {
+		t.Fatalf("filled: %+v %v", res, err)
+	}
+	// The members of the team show the avatar.
+	members, err := s.ListMembers(ctx, team)
+	if err != nil || len(members) != 1 || members[0].AvatarURL != "https://img.example/s1" {
+		t.Fatalf("members: %+v %v", members, err)
+	}
+}

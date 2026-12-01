@@ -304,6 +304,9 @@ struct TaskDetailView: View {
         } label: {
             propertyRowLabel(icon: "person") {
                 HStack(spacing: 8) {
+                    if let assignee {
+                        UserAvatar(name: assignee.name.isEmpty ? assignee.email : assignee.name, avatarUrl: assignee.avatarUrl, size: 20)
+                    }
                     Text(assignee?.name ?? "No assignee")
                         .foregroundStyle(assignee == nil ? Theme.textSecondary : Theme.textPrimary)
                     Spacer()

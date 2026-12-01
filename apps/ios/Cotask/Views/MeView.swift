@@ -120,12 +120,7 @@ struct MeView: View {
 
     private var profileHeader: some View {
         VStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Theme.accent.opacity(0.2)).frame(width: 76, height: 76)
-                Text(initials)
-                    .font(.title.bold())
-                    .foregroundStyle(Theme.accent)
-            }
+            UserAvatar(name: user.name.isEmpty ? user.email : user.name, avatarUrl: user.avatarUrl, size: 76)
             Text(user.name.isEmpty ? user.email : user.name)
                 .font(.title2.bold())
                 .foregroundStyle(Theme.textPrimary)
@@ -182,14 +177,5 @@ struct MeView: View {
 
     private var openCount: Int {
         data.tasks.filter { !$0.status.isTerminal }.count
-    }
-
-    private var initials: String {
-        let source = user.name.isEmpty ? user.email : user.name
-        let parts = source.split(separator: " ")
-        if parts.count >= 2 {
-            return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
-        }
-        return String(source.prefix(2)).uppercased()
     }
 }

@@ -168,10 +168,10 @@ struct CreateProjectView: View {
     @State private var name = ""
     @State private var key = ""
     @State private var description = ""
-    @State private var color = "#6E6AD8"
+    @State private var color = "#3B6FE0"
     @State private var submitting = false
 
-    private let palette = ["#6E6AD8", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
+    private let palette = ["#3B6FE0", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
 
     private var data: TaskStore { store.data }
 

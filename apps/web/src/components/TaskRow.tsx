@@ -109,7 +109,7 @@ export function TaskRow({
 
       <span className="hidden w-5 shrink-0 justify-center sm:flex">
         {assignee ? (
-          <Avatar id={assignee.id} name={assignee.name} size={19} />
+          <Avatar id={assignee.id} name={assignee.name} src={assignee.avatarUrl} size={19} />
         ) : (
           <span className="h-[19px] w-[19px] rounded-full border border-dashed border-[var(--color-border)]" />
         )}

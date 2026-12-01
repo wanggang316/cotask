@@ -291,7 +291,7 @@ export function Sidebar() {
                   : "hover:bg-[var(--color-elevated)]/60",
               )}
             >
-              <Avatar id={user.id} name={user.name} size={24} />
+              <Avatar id={user.id} name={user.name} src={user.avatarUrl} size={24} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
                   {user.name}

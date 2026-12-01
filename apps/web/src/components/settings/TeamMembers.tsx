@@ -86,7 +86,7 @@ function MemberRow({ member }: { member: Member }) {
   return (
     <div className="px-4 py-3" data-testid={`member-${member.email}`}>
       <div className="flex items-center gap-3">
-        <Avatar name={member.name || member.email} id={member.userId} size={28} />
+        <Avatar name={member.name || member.email} id={member.userId} src={member.avatarUrl} size={28} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
             {member.name || member.email}

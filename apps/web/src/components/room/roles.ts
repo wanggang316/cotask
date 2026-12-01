@@ -3,8 +3,8 @@
  * fixed colors; any other role gets a stable color from its name.
  */
 const KNOWN: Record<string, string> = {
-  dispatcher: "#7c78e6",
-  owner: "#7c78e6",
+  dispatcher: "#3b6fe0",
+  owner: "#3b6fe0",
   implementer: "#d97757",
   reviewer: "#5fa873",
   merger: "#6c8fe0",

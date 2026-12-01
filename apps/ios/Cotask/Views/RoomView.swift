@@ -583,8 +583,8 @@ private struct PullRequestRow: View {
 /// The color of a role in a room, as in the web app.
 enum RoleColor {
     private static let known: [String: String] = [
-        "dispatcher": "#7c78e6",
-        "owner": "#7c78e6",
+        "dispatcher": "#3b6fe0",
+        "owner": "#3b6fe0",
         "implementer": "#d97757",
         "reviewer": "#5fa873",
         "merger": "#6c8fe0",

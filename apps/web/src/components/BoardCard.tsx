@@ -112,7 +112,7 @@ export function BoardCard({
             </span>
           )}
         </div>
-        {assignee && <Avatar id={assignee.id} name={assignee.name} size={19} />}
+        {assignee && <Avatar id={assignee.id} name={assignee.name} src={assignee.avatarUrl} size={19} />}
       </div>
     </div>
   );
