@@ -1,5 +1,49 @@
 import SwiftUI
 
+// MARK: - Avatar
+
+/// The avatar of a person: the picture of the avatar URL when it loads,
+/// else the initials of the name.
+struct UserAvatar: View {
+    let name: String
+    let avatarUrl: String?
+    var size: CGFloat = 24
+
+    var body: some View {
+        if let avatarUrl, let url = URL(string: avatarUrl), !avatarUrl.isEmpty {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    initialsView
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        } else {
+            initialsView
+        }
+    }
+
+    private var initialsView: some View {
+        ZStack {
+            Circle().fill(Theme.accent.opacity(0.2))
+            Text(Self.initials(of: name))
+                .font(.system(size: size * 0.38, weight: .bold))
+                .foregroundStyle(Theme.accent)
+        }
+        .frame(width: size, height: size)
+    }
+
+    static func initials(of source: String) -> String {
+        let parts = source.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+        }
+        return String(source.prefix(2)).uppercased()
+    }
+}
+
 // MARK: - Status icon
 
 /// Status glyph in the status color.

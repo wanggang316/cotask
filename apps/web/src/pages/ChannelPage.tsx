@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ChannelEvent, Project, ProjectBot } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
-import { Avatar } from "@/components/Avatar";
+import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
 import { roleColor } from "@/components/room/roles";
@@ -287,7 +287,7 @@ function PersonMessage({ ev }: { ev: ChannelEvent }) {
     <div className="flex justify-start">
       <div className="max-w-[82%]">
         <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <Avatar name={name} id={str(ev.payload.userId) || name} size={16} />
+          <UserAvatar name={name} id={str(ev.payload.userId) || name} size={16} />
           <span className="font-medium text-[var(--color-fg)]">{name}</span>
         </div>
         <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">

@@ -79,7 +79,8 @@ struct User: Codable, Identifiable, Hashable {
     let id: String
     let email: String
     let name: String
-    /// The picture of the Google account of the user.
+    /// The avatar of the user: the one set in the settings, else the
+    /// picture of the Google account.
     let avatarUrl: String?
     let createdAt: String
     let updatedAt: String

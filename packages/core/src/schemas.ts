@@ -34,7 +34,10 @@ export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
   name: z.string(),
-  /** The picture of the Google account of the user. */
+  /**
+   * The avatar of the user: the one set in the settings, else the picture
+   * of the Google account.
+   */
   avatarUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -61,6 +64,7 @@ export const memberSchema = z.object({
   userId: z.string(),
   email: z.string(),
   name: z.string(),
+  avatarUrl: z.string().optional(),
   role: teamRoleSchema,
   createdAt: z.string(),
 });
