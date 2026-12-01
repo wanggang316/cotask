@@ -202,6 +202,10 @@ struct RoomView: View {
 
                 if task.projectId != nil { pullRequests(task) }
 
+                if task.projectId != nil, task.status != .done, task.status != .canceled {
+                    RoomWakeups(taskId: task.id, refresh: store.events.count)
+                }
+
                 if let waiting = store.room?.run?.waiting, !waiting.isEmpty {
                     Notice(text: waiting)
                 }
