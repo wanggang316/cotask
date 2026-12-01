@@ -30,6 +30,7 @@ import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
 import { hasHandlers, triggersByState } from "@/lib/workflow";
 import { useTeamPath } from "@/team/TeamScope";
+import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
 
 const sectionTitle =
   "text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-faint)]";
@@ -76,13 +77,7 @@ export function WorkflowPage() {
       <div className="relative z-30 flex items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2.5">
           {project && (
-            <span
-              className="h-3 w-3 rounded-[4px]"
-              style={{
-                backgroundColor: project.color || "#8b8178",
-                boxShadow: `0 0 8px ${(project.color || "#8b8178") + "66"}`,
-              }}
-            />
+            <ProjectIcon project={project} size={17} dotClassName="h-3 w-3 rounded-[4px]" glow />
           )}
           <Link
             to={path()}
@@ -130,6 +125,8 @@ export function WorkflowPage() {
                   },
                 ]}
               />
+
+              {project && <LookSettings project={project} />}
 
               {readOnly && (
                 <p
@@ -338,6 +335,29 @@ function StartCard({
         </div>
       </div>
     </div>
+  );
+}
+
+/** The icon and the color of the project, shown wherever the project is. */
+function LookSettings({ project }: { project: Project }) {
+  const update = useUpdateProject();
+  const set = (input: { icon?: string; color?: string }) => update.mutate({ id: project.id, input });
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>Icon and color</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          Shown with the name of the project in the sidebar, the lists and the board.
+        </span>
+      </div>
+      <div className="panel-raised flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-3">
+        <div className="max-w-[360px]">
+          <ProjectIconPicker value={project.icon} color={project.color} onChange={(icon) => set({ icon })} />
+        </div>
+        <ProjectColorPicker value={project.color} onChange={(color) => set({ color })} />
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
   );
 }
 

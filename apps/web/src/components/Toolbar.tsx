@@ -20,6 +20,7 @@ import { useUIStore } from "@/store/useUIStore";
 import { useProjects } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
+import { ProjectIcon } from "@/components/ProjectIcon";
 
 const SORT_LABELS: Record<TaskSortBy, string> = {
   position: "Manual",
@@ -99,13 +100,7 @@ export function Toolbar() {
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {currentProject && (
-            <span
-              className="h-3 w-3 rounded-[4px]"
-              style={{
-                backgroundColor: currentProject.color || "#8b8178",
-                boxShadow: `0 0 8px ${(currentProject.color || "#8b8178") + "66"}`,
-              }}
-            />
+            <ProjectIcon project={currentProject} size={17} dotClassName="h-3 w-3 rounded-[4px]" glow />
           )}
           <h1 className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
             {title}
@@ -225,10 +220,7 @@ export function Toolbar() {
               )}
             >
               {currentProject ? (
-                <span
-                  className="h-2.5 w-2.5 rounded-[3px]"
-                  style={{ backgroundColor: currentProject.color || "#8b8178" }}
-                />
+                <ProjectIcon project={currentProject} size={13} />
               ) : (
                 <span className="h-2.5 w-2.5 rounded-[3px] border border-[var(--color-faint)]" />
               )}
@@ -266,10 +258,7 @@ export function Toolbar() {
                   }}
                 >
                   <span className="flex items-center gap-2">
-                    <span
-                      className="h-2.5 w-2.5 rounded-[3px]"
-                      style={{ backgroundColor: p.color || "#8b8178" }}
-                    />
+                    <ProjectIcon project={p} size={13} />
                     {p.name}
                   </span>
                 </DropdownItem>

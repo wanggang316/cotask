@@ -8,6 +8,7 @@ import { Avatar } from "./Avatar";
 import { RoomStatus } from "./RoomStatus";
 import { PullRequestChip } from "./PullRequestChip";
 import { cn } from "@/lib/cn";
+import { ProjectIcon } from "@/components/ProjectIcon";
 
 interface BoardCardProps {
   task: Task;
@@ -104,10 +105,7 @@ export function BoardCard({
           ))}
           {project && (
             <span className="inline-flex items-center gap-1 text-[10px] text-[var(--color-faint)]">
-              <span
-                className="h-2 w-2 rounded-[2px]"
-                style={{ backgroundColor: project.color || "#8b8178" }}
-              />
+              <ProjectIcon project={project} size={11} dotClassName="h-2 w-2 rounded-[2px]" />
               {project.key}
             </span>
           )}

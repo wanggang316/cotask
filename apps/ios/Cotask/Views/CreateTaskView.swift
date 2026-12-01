@@ -251,7 +251,7 @@ struct CreateTaskView: View {
         } label: {
             HStack(spacing: 8) {
                 if let p = data.project(for: projectId) {
-                    ProjectDot(color: p.color)
+                    ProjectDot(color: p.color, icon: p.icon)
                     Text(p.name).foregroundStyle(Theme.textPrimary)
                 } else {
                     Image(systemName: "folder").foregroundStyle(Theme.textSecondary)
