@@ -2,9 +2,9 @@ import { useId } from "react";
 import { cn } from "@/lib/cn";
 
 /**
- * The cotask mark: a warm-coral → indigo gradient tile (fusing the Anthropic
- * and Linear palettes) carrying a confident check — the same ring/check
- * language the in-app status glyphs speak, elevated into an identity.
+ * The cotask mark: three task cards fanned out (amber, green, blue), and the
+ * front card has the two eyes of an agent — tasks that agents work on.
+ * Keep it in step with public/favicon.svg and the iOS AppIcon.
  */
 export function LogoMark({
   size = 24,
@@ -15,7 +15,11 @@ export function LogoMark({
   className?: string;
   glow?: boolean;
 }) {
-  const gid = useId();
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const back = `${id}-back`;
+  const middle = `${id}-middle`;
+  const front = `${id}-front`;
+  const shadow = `${id}-shadow`;
   return (
     <span
       className={cn("relative inline-flex shrink-0", className)}
@@ -25,45 +29,72 @@ export function LogoMark({
         <span
           aria-hidden
           className="absolute inset-0 -z-10 rounded-[28%] blur-md"
-          style={{
-            background:
-              "linear-gradient(135deg, var(--color-warm), var(--color-accent))",
-            opacity: 0.55,
-          }}
+          style={{ background: "var(--color-accent)", opacity: 0.35 }}
         />
       )}
       <svg
         width={size}
         height={size}
-        viewBox="0 0 32 32"
+        viewBox="0 0 100 100"
         fill="none"
         role="img"
         aria-label="Cotask"
       >
         <defs>
-          <linearGradient
-            id={`m-${gid}`}
-            x1="2"
-            y1="2"
-            x2="30"
-            y2="30"
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop offset="0" stopColor="#e88a61" />
-            <stop offset="0.5" stopColor="#a874b6" />
-            <stop offset="1" stopColor="#6e6ad8" />
+          <linearGradient id={back} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#ffd34d" />
+            <stop offset="1" stopColor="#ff9f1a" />
           </linearGradient>
+          <linearGradient id={middle} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#4ade80" />
+            <stop offset="1" stopColor="#10b981" />
+          </linearGradient>
+          <linearGradient id={front} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#5b9cff" />
+            <stop offset="1" stopColor="#2554e8" />
+          </linearGradient>
+          <filter id={shadow} x="-40%" y="-40%" width="180%" height="180%">
+            <feDropShadow
+              dx="0"
+              dy="2.5"
+              stdDeviation="2.5"
+              floodColor="#101030"
+              floodOpacity="0.35"
+            />
+          </filter>
         </defs>
-        <rect width="32" height="32" rx="9" fill={`url(#m-${gid})`} />
-        <rect width="32" height="15" rx="9" fill="#ffffff" opacity="0.1" />
-        <path
-          d="M8.5 16.6 L13.6 21.7 L23.6 9.4"
-          fill="none"
-          stroke="#fff"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <rect
+          x="20"
+          y="14"
+          width="62"
+          height="52"
+          rx="12"
+          fill={`url(#${back})`}
+          transform="rotate(12 51 70)"
         />
+        <rect
+          x="18"
+          y="22"
+          width="62"
+          height="52"
+          rx="12"
+          fill={`url(#${middle})`}
+          filter={`url(#${shadow})`}
+          transform="rotate(2 49 70)"
+        />
+        <g transform="rotate(-6 45 70)">
+          <rect
+            x="12"
+            y="34"
+            width="66"
+            height="54"
+            rx="13"
+            fill={`url(#${front})`}
+            filter={`url(#${shadow})`}
+          />
+          <rect x="28" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+          <rect x="53" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+        </g>
       </svg>
     </span>
   );

@@ -1,19 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <defs>
-    <linearGradient id="cotask-g" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#e88a61" />
-      <stop offset="0.5" stop-color="#a874b6" />
-      <stop offset="1" stop-color="#6e6ad8" />
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd34d" />
+      <stop offset="1" stop-color="#ff9f1a" />
     </linearGradient>
+    <linearGradient id="middle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4ade80" />
+      <stop offset="1" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b9cff" />
+      <stop offset="1" stop-color="#2554e8" />
+    </linearGradient>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#101030" flood-opacity="0.4" />
+    </filter>
+    <filter id="shadow-soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#101030" flood-opacity="0.3" />
+    </filter>
   </defs>
-  <rect width="32" height="32" rx="9" fill="url(#cotask-g)" />
-  <rect width="32" height="15" rx="9" fill="#ffffff" opacity="0.10" />
-  <path
-    d="M8.5 16.6 L13.6 21.7 L23.6 9.4"
-    fill="none"
-    stroke="#fff"
-    stroke-width="3"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <rect x="20" y="14" width="62" height="52" rx="12" fill="url(#back)" transform="rotate(12 51 70)" />
+  <g filter="url(#shadow-soft)">
+    <rect x="18" y="22" width="62" height="52" rx="12" fill="url(#middle)" transform="rotate(2 49 70)" />
+  </g>
+  <g transform="rotate(-6 45 70)">
+    <rect x="12" y="34" width="66" height="54" rx="13" fill="url(#front)" filter="url(#shadow)" />
+    <rect x="28" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+    <rect x="53" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+  </g>
 </svg>
