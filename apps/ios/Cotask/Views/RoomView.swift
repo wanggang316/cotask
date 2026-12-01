@@ -22,8 +22,6 @@ struct RoomView: View {
     @State private var draft = ""
     @State private var openTurn: TurnRef?
     @State private var previewURL: URL?
-    @State private var photoItem: PhotosPickerItem?
-    @State private var importingFile = false
     @State private var linkingPR = false
     @State private var prURL = ""
     @State private var subTasksOpen = false
@@ -65,15 +63,6 @@ struct RoomView: View {
             TurnDetailView(store: store, jobId: turn.id)
         }
         .quickLookPreview($previewURL)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            _Concurrency.Task { await uploadPhoto(item) }
-        }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            _Concurrency.Task { await uploadFiles(urls) }
-        }
         .alert("Link a pull request", isPresented: $linkingPR) {
             TextField("https://github.com/owner/repo/pull/1", text: $prURL)
                 .textInputAutocapitalization(.never)
@@ -404,15 +393,10 @@ struct RoomView: View {
     }
 
     private var attachMenu: some View {
-        Menu {
-            PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) {
-                SwiftUI.Label("Photo or video", systemImage: "photo")
-            }
-            Button {
-                importingFile = true
-            } label: {
-                SwiftUI.Label("File", systemImage: "doc")
-            }
+        AttachmentMenu(disabled: store.isUploading) { files in
+            _Concurrency.Task { await store.upload(files) }
+        } onError: { message in
+            store.errorMessage = message
         } label: {
             Group {
                 if store.isUploading {
@@ -425,7 +409,6 @@ struct RoomView: View {
             }
             .frame(width: 28, height: 34)
         }
-        .disabled(store.isUploading)
         .accessibilityLabel("Attach files")
     }
 
@@ -457,31 +440,6 @@ struct RoomView: View {
             previewURL = url
         } catch {
             store.errorMessage = error.localizedDescription
-        }
-    }
-
-    private func uploadPhoto(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
-            store.errorMessage = "Could not read the photo."
-            return
-        }
-        let type = item.supportedContentTypes.first ?? .jpeg
-        let ext = type.preferredFilenameExtension ?? "jpg"
-        let name = "photo-\(Int(Date().timeIntervalSince1970)).\(ext)"
-        await store.upload(data: data, name: name, contentType: type.preferredMIMEType ?? "application/octet-stream")
-    }
-
-    private func uploadFiles(_ urls: [URL]) async {
-        for url in urls {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                store.errorMessage = "Could not read \(url.lastPathComponent)."
-                return
-            }
-            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            await store.upload(data: data, name: url.lastPathComponent, contentType: type)
-            if store.errorMessage != nil { return }
         }
     }
 }
