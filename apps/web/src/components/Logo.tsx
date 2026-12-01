@@ -1,11 +1,20 @@
-import { useId } from "react";
 import { cn } from "@/lib/cn";
 
 /**
- * The cotask mark: a warm-coral → indigo gradient tile (fusing the Anthropic
- * and Linear palettes) carrying a confident check — the same ring/check
- * language the in-app status glyphs speak, elevated into an identity.
+ * The cotask mark: six tiles laid out as a kanban board (columns of 3, 2 and 1
+ * cards). It shares the tile grid of its sibling product Codans, recoloured in
+ * the deep-blue accent, with one coral card carried over from the old mark.
+ * Keep it in step with public/favicon.svg and the iOS AppIcon.
  */
+const TILES = [
+  { x: 0, y: 0, fill: "#1a3a9c" },
+  { x: 0, y: 118, fill: "#1d4ed8" },
+  { x: 0, y: 236, fill: "#3b6fe0" },
+  { x: 118, y: 0, fill: "#1d4ed8" },
+  { x: 118, y: 118, fill: "#7ea6f5" },
+  { x: 236, y: 0, fill: "#e88a61" },
+];
+
 export function LogoMark({
   size = 24,
   className,
@@ -15,7 +24,6 @@ export function LogoMark({
   className?: string;
   glow?: boolean;
 }) {
-  const gid = useId();
   return (
     <span
       className={cn("relative inline-flex shrink-0", className)}
@@ -25,45 +33,28 @@ export function LogoMark({
         <span
           aria-hidden
           className="absolute inset-0 -z-10 rounded-[28%] blur-md"
-          style={{
-            background:
-              "linear-gradient(135deg, var(--color-warm), var(--color-accent))",
-            opacity: 0.55,
-          }}
+          style={{ background: "var(--color-accent)", opacity: 0.35 }}
         />
       )}
       <svg
         width={size}
         height={size}
-        viewBox="0 0 32 32"
+        viewBox="-10 -10 362 362"
         fill="none"
         role="img"
         aria-label="Cotask"
       >
-        <defs>
-          <linearGradient
-            id={`m-${gid}`}
-            x1="2"
-            y1="2"
-            x2="30"
-            y2="30"
-            gradientUnits="userSpaceOnUse"
-          >
-            <stop offset="0" stopColor="#e88a61" />
-            <stop offset="0.5" stopColor="#a874b6" />
-            <stop offset="1" stopColor="#6e6ad8" />
-          </linearGradient>
-        </defs>
-        <rect width="32" height="32" rx="9" fill={`url(#m-${gid})`} />
-        <rect width="32" height="15" rx="9" fill="#ffffff" opacity="0.1" />
-        <path
-          d="M8.5 16.6 L13.6 21.7 L23.6 9.4"
-          fill="none"
-          stroke="#fff"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        {TILES.map((t) => (
+          <rect
+            key={`${t.x}-${t.y}`}
+            x={t.x}
+            y={t.y}
+            width="106"
+            height="106"
+            rx="18"
+            fill={t.fill}
+          />
+        ))}
       </svg>
     </span>
   );

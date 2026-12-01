@@ -1,19 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <defs>
-    <linearGradient id="cotask-g" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#e88a61" />
-      <stop offset="0.5" stop-color="#a874b6" />
-      <stop offset="1" stop-color="#6e6ad8" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="9" fill="url(#cotask-g)" />
-  <rect width="32" height="15" rx="9" fill="#ffffff" opacity="0.10" />
-  <path
-    d="M8.5 16.6 L13.6 21.7 L23.6 9.4"
-    fill="none"
-    stroke="#fff"
-    stroke-width="3"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 362 362">
+  <rect x="0" y="0" width="106" height="106" rx="18" fill="#1a3a9c" />
+  <rect x="0" y="118" width="106" height="106" rx="18" fill="#1d4ed8" />
+  <rect x="0" y="236" width="106" height="106" rx="18" fill="#3b6fe0" />
+  <rect x="118" y="0" width="106" height="106" rx="18" fill="#1d4ed8" />
+  <rect x="118" y="118" width="106" height="106" rx="18" fill="#7ea6f5" />
+  <rect x="236" y="0" width="106" height="106" rx="18" fill="#e88a61" />
 </svg>
