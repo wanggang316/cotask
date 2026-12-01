@@ -100,6 +100,17 @@ struct IssuesListView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        // The bot of the selected project: its channel.
+        if let project = data.selectedProject {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    ChannelView(project: project)
+                } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                }
+                .accessibilityLabel("Bot")
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             sortMenu
         }
