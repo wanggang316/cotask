@@ -40,6 +40,7 @@ type Member struct {
 	UserID    string    `json:"userId"`
 	Email     string    `json:"email"`
 	Name      string    `json:"name"`
+	AvatarURL string    `json:"avatarUrl,omitempty"`
 	Role      Role      `json:"role"`
 	CreatedAt time.Time `json:"createdAt"`
 }

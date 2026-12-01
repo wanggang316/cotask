@@ -40,7 +40,7 @@ type IdentitySignIn struct {
 // SignInWithIdentity returns the user of the identity. When no user has the
 // identity, it links the identity to the user with the email of the
 // identity (case-insensitive). It returns ErrNotFound when there is no such
-// user. It sets the avatar of the user, and the name of a user without one.
+// user. It sets the avatar and the name of a user who has none.
 //
 // Password sign-up does not verify the email, so a person who signed up
 // with the email of another person could own the account before its real
@@ -169,15 +169,16 @@ func insertIdentity(ctx context.Context, tx *sql.Tx, userID string, id Identity)
 	return err
 }
 
-// updateProfile sets the avatar from the identity, and the name when the
-// user has none.
+// updateProfile sets the avatar and the name from the identity when the
+// user has none. An avatar that the user set in the settings stays, and a
+// user without an avatar gets the one of the provider at the next sign-in.
 func updateProfile(ctx context.Context, tx *sql.Tx, userID string, id Identity) error {
 	_, err := tx.ExecContext(ctx,
 		`UPDATE users
-		    SET avatar_url = CASE WHEN ? <> '' THEN ? ELSE avatar_url END,
+		    SET avatar_url = CASE WHEN avatar_url = '' THEN ? ELSE avatar_url END,
 		        name = CASE WHEN name = '' THEN ? ELSE name END,
 		        updated_at = ?
 		  WHERE id = ?`,
-		id.AvatarURL, id.AvatarURL, strings.TrimSpace(id.Name), nowStr(), userID)
+		strings.TrimSpace(id.AvatarURL), strings.TrimSpace(id.Name), nowStr(), userID)
 	return err
 }

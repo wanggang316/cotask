@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -135,6 +136,19 @@ func (s *Store) UpdateSettings(ctx context.Context, userID string, patch Setting
 		nullStr(cur.AvatarURL), cur.ProfileDescription, string(prefsJSON), now)
 	if err != nil {
 		return models.UserSettings{}, err
+	}
+	// The avatar of the settings is the avatar of the user that the team
+	// sees. Clearing it lets the next sign-in with Google set the picture
+	// of the account.
+	if patch.AvatarURL.Present {
+		avatar := ""
+		if patch.AvatarURL.Value != nil {
+			avatar = strings.TrimSpace(*patch.AvatarURL.Value)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?`, avatar, now, userID); err != nil {
+			return models.UserSettings{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return models.UserSettings{}, err

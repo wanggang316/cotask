@@ -221,7 +221,7 @@ export function AssigneePicker({
       trigger={
         <button type="button" className={triggerCls}>
           {current ? (
-            <Avatar id={current.id} name={current.name} size={16} />
+            <Avatar id={current.id} name={current.name} src={current.avatarUrl} size={16} />
           ) : (
             <span className="h-4 w-4 rounded-full border border-dashed border-[var(--color-faint)]" />
           )}
@@ -253,7 +253,7 @@ export function AssigneePicker({
               }}
             >
               <span className="flex items-center gap-2">
-                <Avatar id={u.id} name={u.name} size={16} />
+                <Avatar id={u.id} name={u.name} src={u.avatarUrl} size={16} />
                 {u.name}
               </span>
             </DropdownItem>
