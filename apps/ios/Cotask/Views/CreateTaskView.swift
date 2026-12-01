@@ -17,6 +17,10 @@ struct CreateTaskView: View {
     @State private var dueDate = Date()
     @State private var selectedLabelIds: Set<String> = []
     @State private var submitting = false
+    /// The files of a new issue wait until the issue exists.
+    @State private var files: [PickedFile] = []
+    /// Set when the issue exists but a file failed; a retry uploads only the rest.
+    @State private var created: Task?
 
     /// The parent of a new sub-task.
     private let parentId: String?
@@ -43,11 +47,23 @@ struct CreateTaskView: View {
                         }
 
                         section("Description") {
-                            TextField("", text: $description, prompt: Text("Add details…").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
-                                .lineLimit(3...8)
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12)
-                                .panel()
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextField("", text: $description, prompt: Text("Add details…").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
+                                    .lineLimit(3...8)
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .disabled(created != nil)
+                                HStack {
+                                    attachMenu
+                                    Spacer()
+                                }
+                                if !files.isEmpty {
+                                    PendingFilesList(files: files, disabled: submitting) { file in
+                                        files.removeAll { $0.id == file.id }
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .panel()
                         }
 
                         section("Project") {
@@ -115,7 +131,7 @@ struct CreateTaskView: View {
                     Button {
                         submit()
                     } label: {
-                        if submitting { ProgressView() } else { Text("Create").bold() }
+                        if submitting { ProgressView() } else { Text(created == nil ? "Create" : "Upload").bold() }
                     }
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || submitting)
                 }
@@ -128,6 +144,24 @@ struct CreateTaskView: View {
             }
         }
         .presentationDragIndicator(.visible)
+    }
+
+    // MARK: - Files
+
+    private var attachMenu: some View {
+        AttachmentMenu(disabled: submitting) { picked in
+            files.append(contentsOf: picked)
+        } onError: { message in
+            data.errorMessage = message
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "paperclip")
+                Text(files.isEmpty ? "Attach photos or files" : "Attach more")
+            }
+            .font(.subheadline)
+            .foregroundStyle(Theme.textSecondary)
+        }
+        .accessibilityLabel("Attach files")
     }
 
     // MARK: - Sections
@@ -287,6 +321,10 @@ struct CreateTaskView: View {
 
     private func submit() {
         submitting = true
+        if let created {
+            _Concurrency.Task { await uploadAndClose(created) }
+            return
+        }
         let req = TaskCreateRequest(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description,
@@ -301,9 +339,26 @@ struct CreateTaskView: View {
             labelIds: Array(selectedLabelIds)
         )
         _Concurrency.Task {
-            let ok = await data.createTask(req)
-            submitting = false
-            if ok { dismiss() }
+            guard let task = await data.createTask(req) else {
+                submitting = false
+                return
+            }
+            created = task
+            await uploadAndClose(task)
+        }
+    }
+
+    /// Uploads the files to the new issue and closes the sheet. When a file
+    /// fails it keeps the sheet open, so a retry uploads the files left.
+    private func uploadAndClose(_ task: Task) async {
+        let ok = await data.uploadFiles(taskId: task.id, files: files) { file in
+            files.removeAll { $0.id == file.id }
+        }
+        submitting = false
+        if ok {
+            dismiss()
+        } else if let message = data.errorMessage {
+            data.errorMessage = "\(task.identifier) is created, but \(message). Tap Upload to try the remaining files again."
         }
     }
 

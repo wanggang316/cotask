@@ -44,6 +44,7 @@ targets:
         # Cotask uses only the encryption of the system (HTTPS), so a TestFlight
         # build does not wait for an export compliance answer.
         ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Cotask uses the camera to take a photo and attach it to an issue.
         UILaunchScreen:
           UIColorName: ""
         UIApplicationSceneManifest:
