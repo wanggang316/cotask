@@ -84,13 +84,16 @@ struct Schedule: Decodable, Hashable, Identifiable {
     /// active | paused | archived
     let status: String
     let pausedReason: String
+    let initialStateId: String?
+    let titleTemplate: String
     let createdBy: String?
     let triggers: [ScheduleTrigger]
     let nextRunAt: String?
     let lastRun: ScheduleRun?
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, name, instructions, mode, status, pausedReason, createdBy, triggers, nextRunAt, lastRun
+        case id, projectId, name, instructions, mode, status, pausedReason, initialStateId, titleTemplate
+        case createdBy, triggers, nextRunAt, lastRun
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +106,8 @@ struct Schedule: Decodable, Hashable, Identifiable {
         mode = text(.mode)
         status = text(.status)
         pausedReason = text(.pausedReason)
+        initialStateId = (try? c.decodeIfPresent(String.self, forKey: .initialStateId)) ?? nil
+        titleTemplate = text(.titleTemplate)
         createdBy = (try? c.decodeIfPresent(String.self, forKey: .createdBy)) ?? nil
         triggers = ((try? c.decodeIfPresent([ScheduleTrigger].self, forKey: .triggers)) ?? nil) ?? []
         nextRunAt = (try? c.decodeIfPresent(String.self, forKey: .nextRunAt)) ?? nil
@@ -180,10 +185,11 @@ enum ScheduleText {
     }
 }
 
-/// The schedules of the projects of the team: pause, resume and run now.
-/// They are created and edited on the web.
+/// The schedules of the projects of the team: create, edit, run now, pause,
+/// resume and archive.
 struct SchedulesView: View {
     @Environment(AppStore.self) private var app
+    @State private var creating = false
     @State private var schedules: [Schedule] = []
     @State private var loaded = false
     @State private var errorMessage: String?
@@ -198,7 +204,7 @@ struct SchedulesView: View {
                         .listRowInsets(EdgeInsets())
                 }
                 Section {
-                    Text("Work that starts at set times. Each run creates a task in its project, or wakes the bot of the project. Create and edit schedules on the web.")
+                    Text("Work that starts at set times. Each run creates a task in its project, or wakes the bot of the project.")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -226,6 +232,20 @@ struct SchedulesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.surface, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    creating = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .disabled(!app.data.projects.contains { !$0.isArchived })
+                .accessibilityLabel("New schedule")
+            }
+        }
+        .sheet(isPresented: $creating) {
+            ScheduleEditor(schedule: nil) { _ in await load() }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -318,7 +338,10 @@ private struct ScheduleDetailView: View {
     @State var schedule: Schedule
     let onChange: () async -> Void
 
+    @Environment(\.dismiss) private var dismiss
     @State private var runs: [ScheduleRun] = []
+    @State private var editing = false
+    @State private var confirmingArchive = false
     @State private var busy = false
     @State private var notice: String?
     @State private var errorMessage: String?
@@ -387,6 +410,12 @@ private struct ScheduleDetailView: View {
                         }
                     }
                     .disabled(busy)
+                    Button(role: .destructive) {
+                        confirmingArchive = true
+                    } label: {
+                        SwiftUI.Label("Archive", systemImage: "archivebox")
+                    }
+                    .disabled(busy)
                 } footer: {
                     if let notice {
                         Text(notice)
@@ -394,7 +423,7 @@ private struct ScheduleDetailView: View {
                 }
             } else {
                 Section {
-                    Text("Only its creator, an owner or an admin of the team runs or pauses this schedule.")
+                    Text("Only its creator, an owner or an admin of the team changes this schedule.")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -433,6 +462,24 @@ private struct ScheduleDetailView: View {
         .background(Theme.background)
         .navigationTitle(schedule.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if canManage {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit") { editing = true }
+                }
+            }
+        }
+        .sheet(isPresented: $editing) {
+            ScheduleEditor(schedule: schedule) { updated in
+                schedule = updated
+                await onChange()
+            }
+        }
+        .confirmationDialog("Archive this schedule?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+            Button("Archive", role: .destructive) { archive() }
+        } message: {
+            Text("It stops running. Its tasks stay.")
+        }
         .task { await loadRuns() }
         .refreshable { await loadRuns() }
     }
@@ -463,6 +510,22 @@ private struct ScheduleDetailView: View {
                 }
                 await loadRuns()
                 await onChange()
+            } catch APIError.unauthorized {
+                await app.handleUnauthorized()
+            } catch {
+                errorMessage = message(error)
+            }
+        }
+    }
+
+    private func archive() {
+        busy = true
+        _Concurrency.Task {
+            defer { busy = false }
+            do {
+                try await APIClient.shared.archiveSchedule(id: schedule.id)
+                await onChange()
+                dismiss()
             } catch APIError.unauthorized {
                 await app.handleUnauthorized()
             } catch {
