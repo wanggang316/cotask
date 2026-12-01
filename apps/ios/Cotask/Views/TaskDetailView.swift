@@ -401,7 +401,7 @@ struct TaskDetailView: View {
         return propertyRowLabel(icon: "folder") {
             HStack(spacing: 8) {
                 if let project {
-                    ProjectDot(color: project.color)
+                    ProjectDot(color: project.color, icon: project.icon)
                     Text(project.name).foregroundStyle(Theme.textPrimary)
                 } else {
                     Text("No project").foregroundStyle(Theme.textSecondary)

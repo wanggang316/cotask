@@ -47,6 +47,11 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "key must be 1-6 letters/digits")
 		return
 	}
+	req.Icon = strings.TrimSpace(req.Icon)
+	if !models.ValidProjectIcon(req.Icon) {
+		writeErr(w, http.StatusBadRequest, "unknown project icon")
+		return
+	}
 	p, err := a.store.CreateProject(r.Context(), teamIDFrom(r.Context()), store.ProjectInput{
 		Key:         req.Key,
 		Name:        req.Name,
@@ -123,7 +128,12 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		fields["color"] = *req.Color
 	}
 	if req.Icon != nil {
-		fields["icon"] = *req.Icon
+		icon := strings.TrimSpace(*req.Icon)
+		if !models.ValidProjectIcon(icon) {
+			writeErr(w, http.StatusBadRequest, "unknown project icon")
+			return
+		}
+		fields["icon"] = icon
 	}
 	if req.Status != nil {
 		st := models.ProjectStatus(*req.Status)

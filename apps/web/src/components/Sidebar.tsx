@@ -28,6 +28,7 @@ import { ResizeHandle } from "./ui/ResizeHandle";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
 import { TeamSwitcher } from "./TeamSwitcher";
+import { ProjectIcon } from "@/components/ProjectIcon";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -242,13 +243,7 @@ export function Sidebar() {
                     {active && (
                       <span className="absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[var(--color-accent)]" />
                     )}
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                      style={{
-                        backgroundColor: p.color || "#8b8178",
-                        boxShadow: `0 0 6px ${(p.color || "#8b8178") + "66"}`,
-                      }}
-                    />
+                    <ProjectIcon project={p} size={15} glow />
                     <span className="flex-1 truncate text-left">{p.name}</span>
                     <span className="font-mono text-[10px] text-[var(--color-faint)]">
                       {p.key}

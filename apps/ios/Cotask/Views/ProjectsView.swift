@@ -11,6 +11,8 @@ struct ProjectsView: View {
     @State private var workflowProject: Project?
     /// The project whose channel is open.
     @State private var channelProject: Project?
+    /// The project whose name, color and icon are being edited.
+    @State private var editingProject: Project?
 
     private var data: TaskStore { store.data }
 
@@ -29,6 +31,9 @@ struct ProjectsView: View {
             }
             .sheet(isPresented: $showCreate) {
                 CreateProjectView()
+            }
+            .sheet(item: $editingProject) { project in
+                EditProjectView(project: project)
             }
             .navigationDestination(item: $workflowProject) { project in
                 WorkflowView(projectId: project.id)
@@ -83,7 +88,8 @@ struct ProjectsView: View {
             onSelectProject()
         } label: {
             HStack(spacing: 12) {
-                ProjectDot(color: project.color, size: 12)
+                ProjectDot(color: project.color, icon: project.icon, size: 12)
+                    .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
                         .font(.callout.weight(.medium))
@@ -126,6 +132,11 @@ struct ProjectsView: View {
         .listRowBackground(Theme.panel)
         .contextMenu {
             Button {
+                editingProject = project
+            } label: {
+                SwiftUI.Label("Edit", systemImage: "pencil")
+            }
+            Button {
                 channelProject = project
             } label: {
                 SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
@@ -156,6 +167,12 @@ struct ProjectsView: View {
             } label: {
                 SwiftUI.Label("Delete", systemImage: "trash")
             }
+            Button {
+                editingProject = project
+            } label: {
+                SwiftUI.Label("Edit", systemImage: "pencil")
+            }
+            .tint(Theme.textSecondary)
         }
     }
 }
