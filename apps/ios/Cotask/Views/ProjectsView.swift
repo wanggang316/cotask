@@ -101,6 +101,18 @@ struct ProjectsView: View {
                     }
                 }
                 Spacer()
+                // The channel of the bot of the project.
+                Button {
+                    channelProject = project
+                } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.callout)
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Bot of \(project.name)")
                 Text("\(project.taskCounter)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Theme.textSecondary)
