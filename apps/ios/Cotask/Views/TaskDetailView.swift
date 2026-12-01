@@ -461,40 +461,17 @@ struct TaskDetailView: View {
     }
 
     private var editSheet: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        FieldLabel("Title")
-                        TextField("", text: $draftTitle, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(Theme.textPrimary)
-                            .padding(12)
-                            .panel()
-
-                        FieldLabel("Description")
-                        TextField("", text: $draftDescription, axis: .vertical)
-                            .lineLimit(5...12)
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(Theme.textPrimary)
-                            .padding(12)
-                            .panel()
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("Edit issue")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { editingText = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { saveEdits() }
-                        .disabled(draftTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Save",
+            canSubmit: !draftTitle.trimmingCharacters(in: .whitespaces).isEmpty,
+            onClose: { editingText = false },
+            onSubmit: saveEdits
+        ) {
+            ComposerCapsule(text: task?.identifier ?? "Edit issue")
+        } content: {
+            ComposerTitleField(prompt: "Issue title", text: $draftTitle)
+            ComposerBodyField(prompt: "Description…", text: $draftDescription, minLines: 6)
         }
         .presentationDetents([.medium, .large])
     }

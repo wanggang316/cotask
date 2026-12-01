@@ -443,74 +443,70 @@ private struct StateLineEditor: View {
     @State private var confirmingDelete = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    TextField("Name", text: $name)
-                }
-                Section("Handler") {
-                    Picker("Handler", selection: $handler) {
-                        Text("Nobody — a person decides").tag("")
-                        Text("Owner").tag("owner")
-                        ForEach(agents) { Text($0.name).tag("agent:\($0.id)") }
-                    }
-                    Picker("Skill", selection: $skillId) {
-                        Text(handler.isEmpty ? "—" : "Choose a skill").tag("")
-                        ForEach(skills) { Text($0.name).tag($0.id) }
-                    }
-                    .disabled(handler.isEmpty)
-                }
-                Section {
-                    Picker("Next", selection: $nextId) {
-                        Text("—").tag("")
-                        ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
-                    }
-                    Picker("Back", selection: $backId) {
-                        Text("—").tag("")
-                        ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
-                    }
-                } header: {
-                    Text("Moves")
-                } footer: {
-                    Text("Done moves the issue to Next; changes sends it Back.")
-                }
-                Section {
-                    Button("Delete state", role: .destructive) { confirmingDelete = true }
+        FormSheet(
+            title: state.name,
+            canSubmit: handler.isEmpty || !skillId.isEmpty,
+            onClose: { dismiss() },
+            onSubmit: {
+                let fields = fieldsToSave()
+                _Concurrency.Task {
+                    await onSave(fields)
+                    dismiss()
                 }
             }
-            .navigationTitle(state.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+        ) {
+            Section("Name") {
+                TextField("Name", text: $name)
+            }
+            Section("Handler") {
+                Picker("Handler", selection: $handler) {
+                    Text("Nobody — a person decides").tag("")
+                    Text("Owner").tag("owner")
+                    ForEach(agents) { Text($0.name).tag("agent:\($0.id)") }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let fields = fieldsToSave()
-                        _Concurrency.Task {
-                            await onSave(fields)
-                            dismiss()
-                        }
-                    }
-                    // The server refuses a line with a handler and no skill.
-                    .disabled(!handler.isEmpty && skillId.isEmpty)
+                Picker("Skill", selection: $skillId) {
+                    Text(handler.isEmpty ? "—" : "Choose a skill").tag("")
+                    ForEach(skills) { Text($0.name).tag($0.id) }
+                }
+                .disabled(handler.isEmpty)
+            }
+            Section {
+                Picker("Next", selection: $nextId) {
+                    Text("—").tag("")
+                    ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
+                }
+                Picker("Back", selection: $backId) {
+                    Text("—").tag("")
+                    ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
+                }
+            } header: {
+                Text("Moves")
+            } footer: {
+                Text("Done moves the issue to Next; changes sends it Back.")
+            }
+            Section {
+                Button("Delete state", role: .destructive) { confirmingDelete = true }
+            } footer: {
+                // The server refuses a line with a handler and no skill.
+                if !handler.isEmpty && skillId.isEmpty {
+                    Text("Choose a skill for the handler to save.")
                 }
             }
-            .confirmationDialog("Delete \(state.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    _Concurrency.Task {
-                        await onDelete()
-                        dismiss()
-                    }
+        }
+        .confirmationDialog("Delete \(state.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                _Concurrency.Task {
+                    await onDelete()
+                    dismiss()
                 }
             }
-            .onAppear {
-                name = state.name
-                handler = state.handler == "agent" ? "agent:\(state.agentId ?? "")" : state.handler
-                skillId = state.skillId ?? ""
-                nextId = state.nextStateId ?? ""
-                backId = state.backStateId ?? ""
-            }
+        }
+        .onAppear {
+            name = state.name
+            handler = state.handler == "agent" ? "agent:\(state.agentId ?? "")" : state.handler
+            skillId = state.skillId ?? ""
+            nextId = state.nextStateId ?? ""
+            backId = state.backStateId ?? ""
         }
     }
 

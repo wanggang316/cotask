@@ -186,99 +186,94 @@ struct ScheduleEditor: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).font(.callout).foregroundStyle(.red)
+        FormSheet(
+            title: schedule == nil ? "New schedule" : "Edit schedule",
+            submitIcon: schedule == nil ? "arrow.up" : "checkmark",
+            submitLabel: schedule == nil ? "Create" : "Save",
+            canSubmit: valid && !busy,
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: save
+        ) {
+            if let errorMessage {
+                Section {
+                    Text(errorMessage).font(.callout).foregroundStyle(.red)
+                }
+            }
+            Section {
+                TextField("Name, e.g. Weekly report", text: $name)
+                Picker("Project", selection: $projectId) {
+                    if projectId.isEmpty { Text("Choose a project").tag("") }
+                    ForEach(projects) { p in
+                        Text("\(p.name) (\(p.key))").tag(p.id)
                     }
                 }
+                .disabled(schedule != nil)
+                Picker("Each run", selection: $mode) {
+                    Text("Creates a task").tag("create_task")
+                    Text("Wakes the bot").tag("run_only")
+                }
+                .disabled(schedule != nil)
+            } footer: {
+                if mode == "run_only" {
+                    Text("The bot gets the instructions in the channel of the project. A project without a bot fails the run.")
+                }
+            }
+
+            ForEach($triggers) { $trigger in
+                TriggerSection(
+                    trigger: $trigger,
+                    number: (triggers.firstIndex { $0.id == trigger.id } ?? 0) + 1,
+                    canRemove: triggers.count > 1
+                ) {
+                    triggers.removeAll { $0.id == trigger.id }
+                }
+            }
+            if triggers.count < 10 {
                 Section {
-                    TextField("Name, e.g. Weekly report", text: $name)
-                    Picker("Project", selection: $projectId) {
-                        if projectId.isEmpty { Text("Choose a project").tag("") }
-                        ForEach(projects) { p in
-                            Text("\(p.name) (\(p.key))").tag(p.id)
+                    Button {
+                        var t = TriggerForm()
+                        t.timezone = triggers.first?.timezone ?? TimeZone.current.identifier
+                        triggers.append(t)
+                    } label: {
+                        SwiftUI.Label("Add a time", systemImage: "plus")
+                    }
+                }
+            }
+
+            Section {
+                TextEditor(text: $instructions)
+                    .frame(minHeight: 140)
+                    .font(.callout)
+            } header: {
+                Text("Instructions in Markdown")
+            } footer: {
+                Text(mode == "run_only"
+                     ? "What the bot does at each run, e.g. triage the new tasks."
+                     : "What the agents do at each run. It becomes the description of the task.")
+            }
+
+            if mode == "create_task" {
+                Section {
+                    Picker("State", selection: $initialStateId) {
+                        Text("The first todo state").tag("")
+                        ForEach(app.data.states(for: projectId)) { state in
+                            Text(state.name).tag(state.id)
                         }
                     }
-                    .disabled(schedule != nil)
-                    Picker("Each run", selection: $mode) {
-                        Text("Creates a task").tag("create_task")
-                        Text("Wakes the bot").tag("run_only")
-                    }
-                    .disabled(schedule != nil)
-                } footer: {
-                    if mode == "run_only" {
-                        Text("The bot gets the instructions in the channel of the project. A project without a bot fails the run.")
-                    }
-                }
-
-                ForEach($triggers) { $trigger in
-                    TriggerSection(
-                        trigger: $trigger,
-                        number: (triggers.firstIndex { $0.id == trigger.id } ?? 0) + 1,
-                        canRemove: triggers.count > 1
-                    ) {
-                        triggers.removeAll { $0.id == trigger.id }
-                    }
-                }
-                if triggers.count < 10 {
-                    Section {
-                        Button {
-                            var t = TriggerForm()
-                            t.timezone = triggers.first?.timezone ?? TimeZone.current.identifier
-                            triggers.append(t)
-                        } label: {
-                            SwiftUI.Label("Add a time", systemImage: "plus")
-                        }
-                    }
-                }
-
-                Section {
-                    TextEditor(text: $instructions)
-                        .frame(minHeight: 140)
-                        .font(.callout)
+                    TextField("{{name}} · {{date}}", text: $titleTemplate)
+                        .textInputAutocapitalization(.never)
                 } header: {
-                    Text("Instructions in Markdown")
+                    Text("The task of each run")
                 } footer: {
-                    Text(mode == "run_only"
-                         ? "What the bot does at each run, e.g. triage the new tasks."
-                         : "What the agents do at each run. It becomes the description of the task.")
-                }
-
-                if mode == "create_task" {
-                    Section {
-                        Picker("State", selection: $initialStateId) {
-                            Text("The first todo state").tag("")
-                            ForEach(app.data.states(for: projectId)) { state in
-                                Text(state.name).tag(state.id)
-                            }
-                        }
-                        TextField("{{name}} · {{date}}", text: $titleTemplate)
-                            .textInputAutocapitalization(.never)
-                    } header: {
-                        Text("The task of each run")
-                    } footer: {
-                        Text("The state table decides who works on the task. The title can use {{name}}, {{date}} and {{time}}.")
-                    }
+                    Text("The state table decides who works on the task. The title can use {{name}}, {{date}} and {{time}}.")
                 }
             }
-            .navigationTitle(schedule == nil ? "New schedule" : "Edit schedule")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(schedule == nil ? "Create" : "Save") { save() }
-                        .disabled(!valid || busy)
-                }
-            }
-            .onAppear(perform: start)
-            .onChange(of: projectId) { old, new in
-                if !old.isEmpty && old != new { initialStateId = "" }
-                _Concurrency.Task { await app.data.loadStates(projectId: new.isEmpty ? nil : new) }
-            }
+        }
+        .onAppear(perform: start)
+        .onChange(of: projectId) { old, new in
+            if !old.isEmpty && old != new { initialStateId = "" }
+            _Concurrency.Task { await app.data.loadStates(projectId: new.isEmpty ? nil : new) }
         }
     }
 
