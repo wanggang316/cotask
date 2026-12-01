@@ -188,6 +188,7 @@ struct CreateProjectView: View {
     @State private var description = ""
     @State private var color = "#3B6FE0"
     @State private var icon = ""
+    @State private var repoUrl = ""
     @State private var submitting = false
     @FocusState private var focus: Field?
 
@@ -241,6 +242,13 @@ struct CreateProjectView: View {
                     autocapitalization: .characters,
                     transform: { String($0.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6)) }
                 )
+                TextPill(
+                    title: "GitHub repo",
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    placeholder: "owner/name or a git URL",
+                    text: $repoUrl,
+                    message: "Optional. The repository the agents of this project work in."
+                )
             }
         }
         .task {
@@ -258,7 +266,8 @@ struct CreateProjectView: View {
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color,
-            icon: icon
+            icon: icon,
+            repoUrl: repoUrl
         )
         _Concurrency.Task {
             let ok = await data.createProject(req)
