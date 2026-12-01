@@ -309,81 +309,32 @@ struct EditProjectView: View {
     @State private var icon = ""
     @State private var submitting = false
 
-    private let palette = ["#3B6FE0", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
-
     private var data: TaskStore { store.data }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Name")
-                            TextField("", text: $name, prompt: Text("Project name").foregroundColor(Theme.textSecondary.opacity(0.6)))
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12).panel()
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Description")
-                            TextField("", text: $description, prompt: Text("Optional").foregroundColor(Theme.textSecondary.opacity(0.6)), axis: .vertical)
-                                .lineLimit(2...5)
-                                .foregroundStyle(Theme.textPrimary)
-                                .padding(12).panel()
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Color")
-                            HStack(spacing: 12) {
-                                ForEach(palette, id: \.self) { hex in
-                                    Circle()
-                                        .fill(Color(hex: hex))
-                                        .frame(width: 28, height: 28)
-                                        .overlay(
-                                            Circle().strokeBorder(
-                                                Theme.textPrimary,
-                                                lineWidth: color.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 0
-                                            )
-                                        )
-                                        .onTapGesture { color = hex }
-                                }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            FieldLabel("Icon")
-                            ProjectIconPicker(icon: $icon, color: color)
-                        }
-
-                        if let error = data.errorMessage {
-                            ErrorBanner(message: error) { data.errorMessage = nil }
-                                .padding(.horizontal, -16)
-                        }
-                    }
-                    .padding(16)
-                }
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Save",
+            canSubmit: !name.trimmingCharacters(in: .whitespaces).isEmpty && !submitting,
+            submitting: submitting,
+            onClose: { dismiss() },
+            onSubmit: submit
+        ) {
+            ComposerCapsule(text: project.key) {
+                ProjectDot(color: color, icon: icon, size: 12)
             }
-            .navigationTitle("Edit project")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        submit()
-                    } label: {
-                        if submitting { ProgressView() } else { Text("Save").bold() }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || submitting)
-                }
+        } content: {
+            ComposerTitleField(prompt: "Project name", text: $name)
+            ComposerBodyField(prompt: "Add a short summary…", text: $description)
+            if let error = data.errorMessage {
+                ErrorBanner(message: error) { data.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+        } bar: {
+            PillBar {
+                ProjectLookPill(color: $color, icon: $icon)
             }
         }
-        .presentationDragIndicator(.visible)
         .onAppear {
             name = project.name
             description = project.description

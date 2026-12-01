@@ -187,7 +187,7 @@ struct CreateProjectView: View {
     @State private var key = ""
     @State private var description = ""
     @State private var color = "#3B6FE0"
-    @State private var choosingColor = false
+    @State private var icon = ""
     @State private var submitting = false
     @FocusState private var focus: Field?
 
@@ -218,7 +218,7 @@ struct CreateProjectView: View {
         ) {
             ComposerCapsule(text: key.isEmpty ? (name.isEmpty ? "New project" : suggestedKey) : key,
                             active: !name.isEmpty || !key.isEmpty) {
-                ProjectDot(color: color, size: 12)
+                ProjectDot(color: color, icon: icon, size: 12)
             }
         } content: {
             ComposerTitleField(prompt: "Project name", text: $name) { focus = .description }
@@ -231,7 +231,7 @@ struct CreateProjectView: View {
             }
         } bar: {
             PillBar {
-                colorPill
+                ProjectLookPill(color: $color, icon: $icon)
                 TextPill(
                     title: "Key",
                     systemImage: "number",
@@ -250,20 +250,6 @@ struct CreateProjectView: View {
         }
     }
 
-    private var colorPill: some View {
-        Button {
-            choosingColor = true
-        } label: {
-            PropertyPill(text: "Color") {
-                Circle().fill(Color(hex: color)).frame(width: 14, height: 14)
-            }
-        }
-        .popover(isPresented: $choosingColor) {
-            ColorSwatches(selection: $color) { choosingColor = false }
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
     private func submit() {
         guard canSubmit else { return }
         submitting = true
@@ -272,7 +258,7 @@ struct CreateProjectView: View {
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
             color: color,
-            icon: ""
+            icon: icon
         )
         _Concurrency.Task {
             let ok = await data.createProject(req)
@@ -286,10 +272,12 @@ struct CreateProjectView: View {
 struct ColorSwatches: View {
     @Binding var selection: String
     var palette = CreateProjectView.palette
+    var columns = 4
+    var size: CGFloat = 32
     var onPick: () -> Void = {}
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(32), spacing: 12), count: 4), spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(size), spacing: 10), count: columns), spacing: 10) {
             ForEach(palette, id: \.self) { hex in
                 Button {
                     selection = hex
@@ -297,9 +285,9 @@ struct ColorSwatches: View {
                 } label: {
                     Circle()
                         .fill(Color(hex: hex))
-                        .frame(width: 32, height: 32)
+                        .frame(width: size, height: size)
                         .overlay {
-                            if selection == hex {
+                            if selection.caseInsensitiveCompare(hex) == .orderedSame {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(.white)
@@ -310,5 +298,33 @@ struct ColorSwatches: View {
             }
         }
         .padding(16)
+    }
+}
+
+/// The look of a project as a pill: a tap opens its color and its icon.
+struct ProjectLookPill: View {
+    @Binding var color: String
+    @Binding var icon: String
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            PropertyPill(text: icon.isEmpty ? "Icon" : (ProjectIcon.all.first { $0.key == icon }?.label ?? "Icon"),
+                         active: !icon.isEmpty) {
+                ProjectDot(color: color, icon: icon, size: 11)
+            }
+        }
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 4) {
+                ColorSwatches(selection: $color, columns: 8, size: 26)
+                Rectangle().fill(Theme.border).frame(height: 1).padding(.horizontal, 16)
+                ProjectIconPicker(icon: $icon, color: color)
+                    .padding(16)
+            }
+            .frame(width: 320)
+            .presentationCompactAdaptation(.popover)
+        }
     }
 }
