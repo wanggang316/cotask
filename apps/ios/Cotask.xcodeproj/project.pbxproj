@@ -47,6 +47,7 @@
 		E9E59A9D8DF96BD25E0E90F5 /* MeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 279998A979C57345D61306E8 /* MeView.swift */; };
 		FAEE9BD1DE26FC12C9111E6C /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B57D05357901D391F7DC81 /* ChatModels.swift */; };
 		FFB1486E1E882D15468A6725 /* IssuesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */; };
+		700172D8AA8495771788FD6D /* ScheduleEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45DBFF03821090F6B6ED3468 /* ScheduleEditor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -91,6 +92,7 @@
 		F87665981795D2C89EBF2680 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
 		FA6D16A0BFF0B5F78AB01552 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
 		FA9A52B92A5AE7C5855ECCF1 /* Cotask.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cotask.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		45DBFF03821090F6B6ED3468 /* ScheduleEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleEditor.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -109,6 +111,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				45DBFF03821090F6B6ED3468 /* ScheduleEditor.swift */,
 				3A480ACEB58EEDBDDB311C60 /* AgentsViews.swift */,
 				BD8641D42837D61BEE61BBDB /* AuthView.swift */,
 				44312581E0A34CFEC66EEA8B /* ChannelView.swift */,
@@ -301,6 +304,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				700172D8AA8495771788FD6D /* ScheduleEditor.swift in Sources */,
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,
 				DB50C63C48EB0FF39AED68DA /* AgentsViews.swift in Sources */,
