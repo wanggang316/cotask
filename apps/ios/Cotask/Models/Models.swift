@@ -126,6 +126,11 @@ struct Project: Codable, Identifiable, Hashable {
     let ownerMayMerge: Bool?
     /// The agent that manages the project from its channel (ADR 0015).
     let botAgentId: String?
+    /// The git repository of the project, e.g. https://github.com/owner/name.
+    /// A machine without a path of its own for it clones it. Empty: none.
+    let repoUrl: String?
+    /// The base branch of repoUrl; empty is the default branch of the remote.
+    let repoBranch: String?
     let position: Double
     let createdAt: String
     let updatedAt: String
@@ -278,6 +283,8 @@ struct ProjectCreateRequest: Encodable {
     var description: String
     var color: String
     var icon: String
+    /// owner/name on GitHub, an https or an ssh URL; empty for none.
+    var repoUrl: String = ""
 }
 
 // MARK: - Helpers

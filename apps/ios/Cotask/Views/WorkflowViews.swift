@@ -169,7 +169,7 @@ struct WorkflowView: View {
             step("Connect a machine", done: runtimes.contains { $0.isOnline })
             step("Give a state a handler", done: usesTable)
             step("Choose an owner", done: project?.ownerAgentId != nil)
-            step("Set the repository path (optional)", done: !repos.isEmpty)
+            step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty)
         }
         .listRowBackground(Theme.panel)
     }
@@ -298,6 +298,17 @@ struct WorkflowView: View {
 
     private var repoSection: some View {
         Section {
+            if let project {
+                GitHubRepoRow(project: project) { url, branch in
+                    await save {
+                        _ = try await api.updateProject(
+                            id: projectId,
+                            fields: ["repoUrl": AnyEncodable(url), "repoBranch": AnyEncodable(branch)]
+                        )
+                    }
+                }
+                .id("\(project.repoUrl ?? ""):\(project.repoBranch ?? "")")
+            }
             if machines.isEmpty {
                 Text("No machine is connected.")
                     .font(.footnote)
@@ -318,7 +329,7 @@ struct WorkflowView: View {
         } header: {
             Text("Repository")
         } footer: {
-            Text("Where the code of this project is on each of your machines. Each issue gets a git worktree of it.")
+            Text("Each issue gets a git worktree of the code. A machine clones the GitHub repository with its own git credentials; a local folder of a machine wins on that machine.")
         }
         .listRowBackground(Theme.panel)
     }
@@ -522,6 +533,45 @@ private struct StateLineEditor: View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty && trimmed != state.name { fields["name"] = trimmed }
         return fields
+    }
+}
+
+/// The GitHub repository of the project: owner/name, an https or an ssh URL.
+private struct GitHubRepoRow: View {
+    let project: Project
+    let onSave: (String, String) async -> Void
+
+    @State private var url = ""
+    @State private var base = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SwiftUI.Label("GitHub repository", systemImage: "chevron.left.forwardslash.chevron.right")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.textPrimary)
+            TextField("owner/name or a git URL", text: $url)
+                .font(.footnote.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            HStack {
+                TextField("base branch", text: $base)
+                    .font(.footnote.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save") {
+                    let u = url.trimmingCharacters(in: .whitespaces)
+                    let b = base.trimmingCharacters(in: .whitespaces)
+                    _Concurrency.Task { await onSave(u, b) }
+                }
+                .font(.footnote.weight(.medium))
+                .disabled(url == (project.repoUrl ?? "") && base == (project.repoBranch ?? ""))
+            }
+        }
+        .onAppear {
+            url = project.repoUrl ?? ""
+            base = project.repoBranch ?? ""
+        }
     }
 }
 

@@ -8,6 +8,7 @@ test("a new project gets its state table, owner and repository in one step", asy
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Engineering").fill("Operations");
   await expect(page.getByLabel(/Let agents work on this project/)).toBeChecked();
+  await page.getByRole("radio", { name: "Local folder" }).click();
   await page.getByPlaceholder(/path\/to\/the\/repository/).fill(readWorld().repo);
   await page.getByRole("button", { name: "Create project" }).click();
   // The modal closes when the state table and the repository are set.
@@ -28,6 +29,36 @@ test("a new project gets its state table, owner and repository in one step", asy
   await expect(page.getByLabel(`Repository path on`)).toHaveValue(readWorld().repo);
   // The library of workflows is not a part of the page of a state table project.
   await expect(page.getByText("Advanced: workflow library")).toHaveCount(0);
+});
+
+test("a new project takes a GitHub repository, and the Workflow page changes it", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /Engineering/ }).first()).toBeVisible();
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByPlaceholder("Engineering").fill("Shop");
+  // GitHub is the first choice of where the code is.
+  await expect(page.getByRole("radio", { name: "GitHub repository" })).toHaveAttribute("aria-checked", "true");
+  await page.getByLabel("GitHub repository", { exact: true }).fill("acme/shop");
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await openWorkflow(page, "Shop");
+  // The repository is enough for the checklist.
+  await expect(page.getByText("Before agents can work on this project")).toHaveCount(0);
+  const repo = page.getByLabel("GitHub repository", { exact: true });
+  await expect(repo).toHaveValue("https://github.com/acme/shop");
+
+  await repo.fill("git@github.com:acme/shop-api.git");
+  await page.getByLabel("Base branch of the GitHub repository").fill("develop");
+  await repo.press("Enter");
+  await page.reload();
+  await expect(page.getByLabel("GitHub repository", { exact: true })).toHaveValue("git@github.com:acme/shop-api.git");
+  await expect(page.getByLabel("Base branch of the GitHub repository")).toHaveValue("develop");
+
+  // A value that git cannot clone is refused.
+  await page.getByLabel("GitHub repository", { exact: true }).fill("not a repository");
+  await page.getByLabel("GitHub repository", { exact: true }).press("Enter");
+  await expect(page.getByText(/the repository must be owner\/name/)).toBeVisible();
 });
 
 test("a line of the state table, the owner and the states are changed on the Workflow page", async ({ page }) => {

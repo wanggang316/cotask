@@ -8,7 +8,7 @@ Terms: [`glossary.md`](glossary.md). Decisions: [`adrs/`](adrs/).
 
 ## Set up a project
 
-The short way: start the daemon, then create a project. With an agent connected, the **New project** form has "Let agents work on this project" checked; choose the agent and enter the repository path, and the project is ready.
+The short way: start the daemon, then create a project. With an agent connected, the **New project** form has "Let agents work on this project" checked; choose the agent and enter the GitHub repository (or the path of a local folder), and the project is ready. See [Where the code is](process.md#where-the-code-is).
 
 For an existing project, or to change the setup:
 

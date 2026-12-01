@@ -57,7 +57,7 @@ func newProjectListCmd(st *appState) *cobra.Command {
 }
 
 func newProjectCreateCmd(st *appState) *cobra.Command {
-	var name, key, color, icon, desc string
+	var name, key, color, icon, desc, repo, branch string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a project",
@@ -74,6 +74,8 @@ func newProjectCreateCmd(st *appState) *cobra.Command {
 				Description: desc,
 				Color:       color,
 				Icon:        icon,
+				RepoURL:     repo,
+				RepoBranch:  branch,
 			})
 			if err != nil {
 				return err
@@ -87,8 +89,13 @@ func newProjectCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&color, "color", "", "hex color, e.g. #5e6ad2")
 	cmd.Flags().StringVar(&icon, "icon", "", "built-in icon: "+strings.Join(models.ProjectIcons, ", "))
 	cmd.Flags().StringVar(&desc, "desc", "", "project description")
+	cmd.Flags().StringVar(&repo, "repo", "", repoFlagHelp)
+	cmd.Flags().StringVar(&branch, "branch", "", "base branch of --repo (default: the default branch of the remote)")
 	return cmd
 }
+
+const repoFlagHelp = "git repository of the project: owner/name on GitHub, an https or an ssh URL. " +
+	"A machine without a path of its own for it clones it"
 
 func header(s string) string { return colorize(ansiGray, s) }
 

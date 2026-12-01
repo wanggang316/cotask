@@ -144,6 +144,21 @@ export const projectSchema = z.object({
     .boolean()
     .optional()
     .transform((v) => v ?? false),
+  /**
+   * The git repository of the project, e.g. https://github.com/owner/name. A
+   * machine without a path of its own for it clones it. "" when none.
+   */
+  repoUrl: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** The base branch of repoUrl; "" is the default branch of the remote. */
+  repoBranch: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),

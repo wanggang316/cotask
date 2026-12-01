@@ -84,7 +84,7 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		return result{}, err
 	}
 	if repo != nil {
-		op.Root, op.Base = repo.Root, repo.Base
+		op.Root, op.URL, op.Base = repo.Root, repo.URL, repo.Base
 		op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
 	} else {
 		// An empty directory is correct only for a project without a
