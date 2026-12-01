@@ -345,7 +345,7 @@ function LookSettings({ project }: { project: Project }) {
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={sectionTitle}>Icon</h2>
+        <h2 className={sectionTitle}>Icon and color</h2>
         <span className="text-[12.5px] text-[var(--color-muted)]">
           Shown with the name of the project in the sidebar, the lists and the board.
         </span>
