@@ -1,20 +1,11 @@
+import { useId } from "react";
 import { cn } from "@/lib/cn";
 
 /**
- * The cotask mark: six tiles laid out as a kanban board (columns of 3, 2 and 1
- * cards). It shares the tile grid of its sibling product Codans, recoloured in
- * the deep-blue accent, with one coral card carried over from the old mark.
+ * The cotask mark: three task cards fanned out (amber, green, blue), and the
+ * front card has the two eyes of an agent — tasks that agents work on.
  * Keep it in step with public/favicon.svg and the iOS AppIcon.
  */
-const TILES = [
-  { x: 0, y: 0, fill: "#1a3a9c" },
-  { x: 0, y: 118, fill: "#1d4ed8" },
-  { x: 0, y: 236, fill: "#3b6fe0" },
-  { x: 118, y: 0, fill: "#1d4ed8" },
-  { x: 118, y: 118, fill: "#7ea6f5" },
-  { x: 236, y: 0, fill: "#e88a61" },
-];
-
 export function LogoMark({
   size = 24,
   className,
@@ -24,6 +15,11 @@ export function LogoMark({
   className?: string;
   glow?: boolean;
 }) {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const back = `${id}-back`;
+  const middle = `${id}-middle`;
+  const front = `${id}-front`;
+  const shadow = `${id}-shadow`;
   return (
     <span
       className={cn("relative inline-flex shrink-0", className)}
@@ -39,22 +35,66 @@ export function LogoMark({
       <svg
         width={size}
         height={size}
-        viewBox="-10 -10 362 362"
+        viewBox="0 0 100 100"
         fill="none"
         role="img"
         aria-label="Cotask"
       >
-        {TILES.map((t) => (
+        <defs>
+          <linearGradient id={back} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#ffd34d" />
+            <stop offset="1" stopColor="#ff9f1a" />
+          </linearGradient>
+          <linearGradient id={middle} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#4ade80" />
+            <stop offset="1" stopColor="#10b981" />
+          </linearGradient>
+          <linearGradient id={front} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#5b9cff" />
+            <stop offset="1" stopColor="#2554e8" />
+          </linearGradient>
+          <filter id={shadow} x="-40%" y="-40%" width="180%" height="180%">
+            <feDropShadow
+              dx="0"
+              dy="2.5"
+              stdDeviation="2.5"
+              floodColor="#101030"
+              floodOpacity="0.35"
+            />
+          </filter>
+        </defs>
+        <rect
+          x="20"
+          y="14"
+          width="62"
+          height="52"
+          rx="12"
+          fill={`url(#${back})`}
+          transform="rotate(12 51 70)"
+        />
+        <rect
+          x="18"
+          y="22"
+          width="62"
+          height="52"
+          rx="12"
+          fill={`url(#${middle})`}
+          filter={`url(#${shadow})`}
+          transform="rotate(2 49 70)"
+        />
+        <g transform="rotate(-6 45 70)">
           <rect
-            key={`${t.x}-${t.y}`}
-            x={t.x}
-            y={t.y}
-            width="106"
-            height="106"
-            rx="18"
-            fill={t.fill}
+            x="12"
+            y="34"
+            width="66"
+            height="54"
+            rx="13"
+            fill={`url(#${front})`}
+            filter={`url(#${shadow})`}
           />
-        ))}
+          <rect x="28" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+          <rect x="53" y="51" width="9" height="17" rx="4.5" fill="#fff" />
+        </g>
       </svg>
     </span>
   );
