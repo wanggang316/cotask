@@ -166,69 +166,49 @@ private struct SkillEditor: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if readOnly {
-                    Section {
-                        Text("Only its creator, an owner or an admin of the team changes this skill.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
-                if skill?.slug == "owner" {
-                    Section {
-                        Text("The owner follows this skill in every task. It is not a skill for a state.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
-                Section("Name") {
-                    TextField("Name", text: $name)
-                }
-                Section("Description") {
-                    TextField("When to use it", text: $description, axis: .vertical)
-                        .lineLimit(1...4)
-                }
-                Section("Instructions (Markdown)") {
-                    TextEditor(text: $content)
-                        .font(.footnote.monospaced())
-                        .frame(minHeight: 320)
-                }
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).foregroundStyle(Color(hex: "#E5675A"))
-                    }
-                }
-                if let skill, !skill.builtin, !readOnly {
-                    Section {
-                        Button("Delete skill", role: .destructive) { confirmingDelete = true }
-                    }
-                }
+        ComposerSheet(
+            submitIcon: skill == nil ? "arrow.up" : "checkmark",
+            submitLabel: skill == nil ? "Create skill" : "Save",
+            canSubmit: readOnly ? nil : (!busy && !name.trimmingCharacters(in: .whitespaces).isEmpty),
+            submitting: busy,
+            onClose: { dismiss() },
+            onSubmit: save
+        ) {
+            ComposerCapsule(text: skill.map { $0.slug.isEmpty ? "Skill" : $0.slug } ?? "New skill") {
+                Image(systemName: "book.closed").foregroundStyle(Theme.accent)
+            }
+        } content: {
+            if readOnly {
+                ComposerNote(text: "Only its creator, an owner or an admin of the team changes this skill.", icon: "lock")
+            }
+            if skill?.slug == "owner" {
+                ComposerNote(text: "The owner follows this skill in every task. It is not a skill for a state.")
+            }
+            Group {
+                ComposerTitleField(prompt: "Skill name", text: $name)
+                ComposerSubtitleField(prompt: "When to use it", text: $description)
+                Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 2)
+                ComposerBodyField(prompt: "Instructions in Markdown…", text: $content, minLines: 14, monospaced: true)
             }
             .disabled(readOnly)
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(skill?.name ?? "New skill")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(readOnly ? "Done" : "Cancel") { dismiss() }
+            if let errorMessage {
+                ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    .padding(.horizontal, -16)
+            }
+            if let skill, !skill.builtin, !readOnly {
+                Button { confirmingDelete = true } label: {
+                    PropertyPill("Delete skill", systemImage: "trash", tint: Color(hex: "#E5675A"))
                 }
-                if !readOnly {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save() }
-                            .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+                .padding(.top, 12)
             }
-            .confirmationDialog("Delete this skill?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { delete() }
-            }
-            .onAppear {
-                name = skill?.name ?? ""
-                description = skill?.description ?? ""
-                content = skill?.content ?? ""
-            }
+        }
+        .confirmationDialog("Delete this skill?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { delete() }
+        }
+        .onAppear {
+            name = skill?.name ?? ""
+            description = skill?.description ?? ""
+            content = skill?.content ?? ""
         }
     }
 

@@ -148,61 +148,66 @@ private struct NewChatSheet: View {
     @State private var title = ""
     @State private var submitting = false
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                VStack(alignment: .leading, spacing: 16) {
-                    if agents.isEmpty {
-                        Text("You have no agent. Connect a machine and create an agent on the Agents page of the web app.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
-                    } else {
-                        FieldLabel("Agent")
-                        Picker("Agent", selection: $agentId) {
-                            ForEach(agents) { Text($0.label).tag($0.id) }
-                        }
-                        .pickerStyle(.menu)
-                        .tint(Theme.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .panel()
+    @FocusState private var focused: Bool
 
-                        FieldLabel("Title")
-                        TextField("", text: $title, prompt: Text("Optional").foregroundColor(Theme.textSecondary.opacity(0.6)))
-                            .foregroundStyle(Theme.textPrimary)
-                            .padding(12)
-                            .panel()
-                    }
-                    Spacer()
-                }
-                .padding(16)
-            }
-            .navigationTitle("New chat")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Start") {
-                        submitting = true
-                        _Concurrency.Task {
-                            await onCreate(agentId, title.trimmingCharacters(in: .whitespacesAndNewlines))
-                            submitting = false
+    private var agent: Agent? { agents.first { $0.id == agentId } }
+
+    var body: some View {
+        ComposerSheet(
+            submitLabel: "Start chat",
+            canSubmit: !agentId.isEmpty && !submitting,
+            submitting: submitting,
+            onClose: { dismiss() },
+            onSubmit: start
+        ) {
+            if agents.isEmpty {
+                ComposerCapsule("New chat")
+            } else {
+                Menu {
+                    ForEach(agents) { a in
+                        Button { agentId = a.id } label: {
+                            if a.id == agentId { SwiftUI.Label(a.label, systemImage: "checkmark") } else { Text(a.label) }
                         }
                     }
-                    .disabled(agentId.isEmpty || submitting)
+                } label: {
+                    ComposerCapsule(text: agent?.name ?? "Agent", active: agent != nil) {
+                        Circle()
+                            .fill(agent?.isOnline == true ? Color(hex: "#5E9E6E") : Theme.textSecondary.opacity(0.5))
+                            .frame(width: 8, height: 8)
+                    }
                 }
             }
-            .onAppear {
-                // The agent to offer first: one whose machine is online.
-                if agentId.isEmpty {
-                    agentId = (agents.first { $0.isOnline } ?? agents.first)?.id ?? ""
+        } content: {
+            if agents.isEmpty {
+                ComposerNote(text: "You have no agent. Connect a machine and create an agent on the Agents page.")
+            } else {
+                ComposerTitleField(prompt: "Chat title (optional)", text: $title) { start() }
+                    .focused($focused)
+                if let agent, !agent.isOnline {
+                    ComposerNote(text: "The machine of \(agent.name) is offline.", icon: "moon.zzz")
                 }
             }
         }
+        .onAppear {
+            // The agent to offer first: one whose machine is online.
+            if agentId.isEmpty {
+                agentId = (agents.first { $0.isOnline } ?? agents.first)?.id ?? ""
+            }
+        }
+        .task {
+            try? await _Concurrency.Task.sleep(for: .milliseconds(400))
+            if !agents.isEmpty { focused = true }
+        }
         .presentationDetents([.medium])
+    }
+
+    private func start() {
+        guard !agentId.isEmpty, !submitting else { return }
+        submitting = true
+        _Concurrency.Task {
+            await onCreate(agentId, title.trimmingCharacters(in: .whitespacesAndNewlines))
+            submitting = false
+        }
     }
 }
 
