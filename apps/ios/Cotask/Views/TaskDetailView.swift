@@ -468,7 +468,7 @@ struct TaskDetailView: View {
             onClose: { editingText = false },
             onSubmit: saveEdits
         ) {
-            ComposerCapsule(text: task?.identifier ?? "Edit issue")
+            ComposerCapsule(task?.identifier ?? "Edit issue")
         } content: {
             ComposerTitleField(prompt: "Issue title", text: $draftTitle)
             ComposerBodyField(prompt: "Description…", text: $draftDescription, minLines: 6)
