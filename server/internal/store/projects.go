@@ -16,6 +16,8 @@ type ProjectInput struct {
 	Description string
 	Color       string
 	Icon        string
+	RepoURL     string // normalized by the caller
+	RepoBranch  string
 	CreatedBy   string // the user who creates the project
 }
 
@@ -39,9 +41,9 @@ func (s *Store) CreateProject(ctx context.Context, teamID string, in ProjectInpu
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO projects (id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?)`,
-		id, teamID, in.Key, in.Name, in.Description, color, in.Icon, pos, now, now, nullIfEmpty(in.CreatedBy)); err != nil {
+		`INSERT INTO projects (id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, created_by, repo_url, repo_branch)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?)`,
+		id, teamID, in.Key, in.Name, in.Description, color, in.Icon, pos, now, now, nullIfEmpty(in.CreatedBy), in.RepoURL, in.RepoBranch); err != nil {
 		return nil, err
 	}
 	if err := ensureStates(ctx, tx, id, defaultStates); err != nil {
@@ -139,13 +141,13 @@ func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string
 	return n, nil
 }
 
-const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id FROM projects`
+const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id, repo_url, repo_branch FROM projects`
 
 func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
 	var owner, createdBy, bot sql.NullString
-	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot)
+	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -162,7 +164,7 @@ func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
 	var owner, createdBy, bot sql.NullString
-	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot); err != nil {
+	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch); err != nil {
 		return nil, err
 	}
 	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)

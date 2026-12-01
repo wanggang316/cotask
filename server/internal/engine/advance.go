@@ -353,7 +353,7 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 		}
 		op := &WorkspaceOp{Op: "cleanup", Path: ws.Path, Branch: ws.Branch}
 		if repo != nil {
-			op.Root = repo.Root
+			op.Root, op.URL = repo.Root, repo.URL
 		}
 		// Without an agent on the machine nobody can remove the workspace;
 		// the task closes all the same and the directory stays.

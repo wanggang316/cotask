@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 
 /// Task detail: shows all fields and allows editing status, priority, done,
 /// title/description, plus delete. Every change PATCHes the server.
@@ -15,6 +16,9 @@ struct TaskDetailView: View {
     @State private var subTasks: [Task] = []
     @State private var parent: Task?
     @State private var creatingSubTask = false
+    @State private var files: [Attachment] = []
+    @State private var previewURL: URL?
+    @State private var gallery: ImageGallery?
 
     private var data: TaskStore { store.data }
     private var task: Task? { data.tasks.first { $0.id == taskId } }
@@ -68,6 +72,10 @@ struct TaskDetailView: View {
             }
         }
         .task { await loadRelations() }
+        .quickLookPreview($previewURL)
+        .fullScreenCover(item: $gallery) { gallery in
+            ImageViewer(sources: gallery.sources, start: gallery.start)
+        }
     }
 
     /// Reads the states of the project, the sub-tasks and the parent.
@@ -75,6 +83,7 @@ struct TaskDetailView: View {
         guard let task else { return }
         await data.loadStates(projectId: task.projectId)
         subTasks = await data.subTasks(of: task.id)
+        files = await data.attachments(of: task.id)
         if let parentId = task.parentId {
             parent = await data.fetchTask(id: parentId)
         }
@@ -116,14 +125,20 @@ struct TaskDetailView: View {
                 roomLink(task)
 
                 if !task.description.isEmpty {
-                    Text(task.description)
-                        .font(.body)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MarkdownText(content: task.description, style: .body)
                 } else {
                     Text("No description")
                         .font(.body)
                         .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                }
+
+                if !files.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Attachments")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        AttachmentList(files: files, onOpen: open)
+                    }
                 }
 
                 Divider().overlay(Theme.border)
@@ -177,6 +192,24 @@ struct TaskDetailView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+    // MARK: - Files
+
+    /// An image opens full screen with the other images; another file opens
+    /// in Quick Look.
+    private func open(_ file: Attachment) {
+        if file.isImage {
+            gallery = ImageGallery(files: files, start: file)
+            return
+        }
+        _Concurrency.Task {
+            do {
+                previewURL = try await AttachmentFiles.localURL(for: file)
+            } catch {
+                data.errorMessage = "Could not open \(file.name)."
+            }
         }
     }
 

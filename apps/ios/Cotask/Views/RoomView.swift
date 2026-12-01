@@ -22,8 +22,7 @@ struct RoomView: View {
     @State private var draft = ""
     @State private var openTurn: TurnRef?
     @State private var previewURL: URL?
-    @State private var photoItem: PhotosPickerItem?
-    @State private var importingFile = false
+    @State private var gallery: ImageGallery?
     @State private var linkingPR = false
     @State private var prURL = ""
     @State private var subTasksOpen = false
@@ -65,14 +64,8 @@ struct RoomView: View {
             TurnDetailView(store: store, jobId: turn.id)
         }
         .quickLookPreview($previewURL)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            _Concurrency.Task { await uploadPhoto(item) }
-        }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            _Concurrency.Task { await uploadFiles(urls) }
+        .fullScreenCover(item: $gallery) { gallery in
+            ImageViewer(sources: gallery.sources, start: gallery.start)
         }
         .alert("Link a pull request", isPresented: $linkingPR) {
             TextField("https://github.com/owner/repo/pull/1", text: $prURL)
@@ -137,9 +130,7 @@ struct RoomView: View {
                             store: store,
                             onOpenTurn: { openTurn = TurnRef(id: $0) },
                             onOpenFile: { id in
-                                if let file = store.files.first(where: { $0.id == id }) {
-                                    _Concurrency.Task { await preview(file) }
-                                }
+                                if let file = store.files.first(where: { $0.id == id }) { open(file) }
                             }
                         )
                         .id(ev.seq)
@@ -270,39 +261,9 @@ struct RoomView: View {
         if !store.files.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle("Files")
-                VStack(spacing: 0) {
-                    ForEach(store.files) { file in
-                        Button {
-                            _Concurrency.Task { await preview(file) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: fileIcon(file.contentType))
-                                    .foregroundStyle(Theme.textSecondary)
-                                Text(file.name)
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(ByteFormatting.string(file.size))
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.textSecondary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                        }
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                _Concurrency.Task { await store.deleteFile(file) }
-                            } label: {
-                                SwiftUI.Label("Delete file", systemImage: "trash")
-                            }
-                        }
-                        if file.id != store.files.last?.id {
-                            Divider().overlay(Theme.border)
-                        }
-                    }
+                AttachmentList(files: store.files, onOpen: open) { file in
+                    _Concurrency.Task { await store.deleteFile(file) }
                 }
-                .panel()
             }
         }
     }
@@ -404,15 +365,10 @@ struct RoomView: View {
     }
 
     private var attachMenu: some View {
-        Menu {
-            PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) {
-                SwiftUI.Label("Photo or video", systemImage: "photo")
-            }
-            Button {
-                importingFile = true
-            } label: {
-                SwiftUI.Label("File", systemImage: "doc")
-            }
+        AttachmentMenu(disabled: store.isUploading) { files in
+            _Concurrency.Task { await store.upload(files) }
+        } onError: { message in
+            store.errorMessage = message
         } label: {
             Group {
                 if store.isUploading {
@@ -425,7 +381,6 @@ struct RoomView: View {
             }
             .frame(width: 28, height: 34)
         }
-        .disabled(store.isUploading)
         .accessibilityLabel("Attach files")
     }
 
@@ -444,44 +399,21 @@ struct RoomView: View {
 
     // MARK: - Files
 
+    /// An image opens full screen with the other images; another file opens
+    /// in Quick Look.
+    private func open(_ file: Attachment) {
+        if file.isImage {
+            gallery = ImageGallery(files: store.files, start: file)
+        } else {
+            _Concurrency.Task { await preview(file) }
+        }
+    }
+
     private func preview(_ file: Attachment) async {
-        guard let data = await store.fileContent(file) else {
-            store.errorMessage = "Could not open \(file.name)."
-            return
-        }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(file.id, isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(file.name.isEmpty ? "file" : file.name)
         do {
-            try data.write(to: url, options: .atomic)
-            previewURL = url
+            previewURL = try await AttachmentFiles.localURL(for: file)
         } catch {
-            store.errorMessage = error.localizedDescription
-        }
-    }
-
-    private func uploadPhoto(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
-            store.errorMessage = "Could not read the photo."
-            return
-        }
-        let type = item.supportedContentTypes.first ?? .jpeg
-        let ext = type.preferredFilenameExtension ?? "jpg"
-        let name = "photo-\(Int(Date().timeIntervalSince1970)).\(ext)"
-        await store.upload(data: data, name: name, contentType: type.preferredMIMEType ?? "application/octet-stream")
-    }
-
-    private func uploadFiles(_ urls: [URL]) async {
-        for url in urls {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                store.errorMessage = "Could not read \(url.lastPathComponent)."
-                return
-            }
-            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            await store.upload(data: data, name: url.lastPathComponent, contentType: type)
-            if store.errorMessage != nil { return }
+            store.errorMessage = "Could not open \(file.name)."
         }
     }
 }
@@ -642,24 +574,15 @@ enum RoleColor {
     }
 }
 
-/// Markdown of an agent, rendered inline: emphasis, code and links. Blocks
-/// keep their lines.
+/// Markdown of an agent or a person, as wide as the space: headings, lists,
+/// code, quotes, tables and images, as the web app renders them.
 struct MarkdownText: View {
     let content: String
+    var style: Font.TextStyle = .subheadline
 
     var body: some View {
-        Text(attributed)
-            .font(.subheadline)
-            .foregroundStyle(Theme.textPrimary)
-            .tint(Theme.accent)
+        MarkdownView(content: content, style: style)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var attributed: AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace
-        )
-        return (try? AttributedString(markdown: content, options: options)) ?? AttributedString(content)
     }
 }

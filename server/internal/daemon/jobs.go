@@ -196,6 +196,13 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspace
 		return nil, fmt.Errorf("the workspace has no name")
 	}
 	op.Root = expandHome(op.Root)
+	if op.Root == "" && op.URL != "" {
+		root, err := ensureClone(ctx, base, op.URL)
+		if err != nil {
+			return nil, err
+		}
+		op.Root = root
+	}
 	if op.Root == "" {
 		dir := filepath.Join(base, "scratch", name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -262,7 +269,10 @@ func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 	if _, err := os.Stat(op.Path); os.IsNotExist(err) {
 		return nil
 	}
-	if op.Root = expandHome(op.Root); op.Root != "" {
+	if op.Root = expandHome(op.Root); op.Root == "" && op.URL != "" {
+		op.Root = clonePath(base, op.URL)
+	}
+	if op.Root != "" {
 		if _, err := os.Stat(filepath.Join(op.Path, ".git")); err == nil {
 			_, err := git(ctx, op.Root, "worktree", "remove", op.Path)
 			return err

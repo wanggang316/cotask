@@ -16,6 +16,8 @@ type projectCreateRequest struct {
 	Description string `json:"description"`
 	Color       string `json:"color"`
 	Icon        string `json:"icon"`
+	RepoURL     string `json:"repoUrl"`
+	RepoBranch  string `json:"repoBranch"`
 }
 
 func (a *API) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -52,12 +54,19 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unknown project icon")
 		return
 	}
+	repoURL, err := models.NormalizeRepoURL(req.RepoURL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	p, err := a.store.CreateProject(r.Context(), teamIDFrom(r.Context()), store.ProjectInput{
 		Key:         req.Key,
 		Name:        req.Name,
 		Description: req.Description,
 		Color:       req.Color,
 		Icon:        req.Icon,
+		RepoURL:     repoURL,
+		RepoBranch:  strings.TrimSpace(req.RepoBranch),
 		CreatedBy:   userIDFrom(r.Context()),
 	})
 	if err != nil {
@@ -86,6 +95,9 @@ type projectUpdateRequest struct {
 	Color       *string `json:"color"`
 	Icon        *string `json:"icon"`
 	Status      *string `json:"status"`
+	// RepoURL is the repository of the project; "" removes it.
+	RepoURL    *string `json:"repoUrl"`
+	RepoBranch *string `json:"repoBranch"`
 	// OwnerAgentID is the agent that owns the tasks; "" removes the owner.
 	OwnerAgentID  *string `json:"ownerAgentId"`
 	OwnerMayMerge *bool   `json:"ownerMayMerge"`
@@ -108,7 +120,8 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Status != nil {
+	if req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Status != nil ||
+		req.RepoURL != nil || req.RepoBranch != nil {
 		if !a.mayManageProject(w, r) {
 			return
 		}
@@ -134,6 +147,17 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fields["icon"] = icon
+	}
+	if req.RepoURL != nil {
+		url, err := models.NormalizeRepoURL(*req.RepoURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		fields["repo_url"] = url
+	}
+	if req.RepoBranch != nil {
+		fields["repo_branch"] = strings.TrimSpace(*req.RepoBranch)
 	}
 	if req.Status != nil {
 		st := models.ProjectStatus(*req.Status)

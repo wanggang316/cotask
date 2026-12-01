@@ -206,8 +206,10 @@ type ClaimedTask struct {
 // WorkspaceOp asks the daemon to prepare or remove the working directory of
 // a task.
 type WorkspaceOp struct {
-	Op     string `json:"op"` // provision | cleanup
-	Root   string `json:"root,omitempty"`
+	Op   string `json:"op"` // provision | cleanup
+	Root string `json:"root,omitempty"`
+	// URL is the repository to clone when the machine has no Root of it.
+	URL    string `json:"url,omitempty"`
 	Base   string `json:"base,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Path   string `json:"path,omitempty"`

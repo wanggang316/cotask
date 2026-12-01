@@ -121,6 +121,11 @@ final class TaskStore {
         (try? await api.subTasks(parentId: id)) ?? []
     }
 
+    /// The files of a task, or none when they cannot be read.
+    func attachments(of id: String) async -> [Attachment] {
+        (try? await api.attachments(taskId: id)) ?? []
+    }
+
     /// The task with this id, from the list or from the server.
     func fetchTask(id: String) async -> Task? {
         if let task = tasks.first(where: { $0.id == id }) { return task }
@@ -129,16 +134,40 @@ final class TaskStore {
 
     // MARK: - Mutations
 
-    func createTask(_ req: TaskCreateRequest) async -> Bool {
-        var ok = false
+    /// Creates a task. Returns it, or nil when it failed.
+    func createTask(_ req: TaskCreateRequest) async -> Task? {
+        var created: Task?
         await withTaskErrorHandling {
             let task = try await self.api.createTask(req)
             self.tasks.insert(task, at: 0)
-            ok = true
+            created = task
             // Resync against server-side ordering/filtering.
             await self.refreshTasks()
         }
-        return ok
+        return created
+    }
+
+    /// Uploads files to a task one after another, as the web app does. It
+    /// stops at the first file that fails, sets `errorMessage`, and returns
+    /// false; `onUploaded` names each file that is uploaded.
+    func uploadFiles(taskId: String, files: [PickedFile], onUploaded: (PickedFile) -> Void) async -> Bool {
+        errorMessage = nil
+        for file in files {
+            do {
+                _ = try await api.uploadAttachment(
+                    taskId: taskId, data: file.data, name: file.name, contentType: file.contentType
+                )
+                onUploaded(file)
+            } catch APIError.unauthorized {
+                sessionExpired = true
+                return false
+            } catch {
+                let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
+                errorMessage = "\(file.name) failed to upload: \(message)"
+                return false
+            }
+        }
+        return true
     }
 
     /// Applies a presence-map PATCH and replaces the task in place.

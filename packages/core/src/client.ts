@@ -146,6 +146,9 @@ export interface CreateProjectInput {
   description?: string;
   color?: string;
   icon?: string;
+  /** owner/name on GitHub, an https or an ssh URL of a git repository. */
+  repoUrl?: string;
+  repoBranch?: string;
 }
 
 export interface UpdateProjectInput {
@@ -159,6 +162,9 @@ export interface UpdateProjectInput {
   ownerMayMerge?: boolean;
   /** An empty string removes the bot. Only an owner or an admin sets it. */
   botAgentId?: string;
+  /** An empty string removes the repository. */
+  repoUrl?: string;
+  repoBranch?: string;
 }
 
 export interface CreateTaskInput {

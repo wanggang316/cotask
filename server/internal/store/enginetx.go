@@ -404,7 +404,14 @@ func (e *engineTx) Repo(ctx context.Context, projectID, userID, daemonID string)
 		  WHERE project_id = ? AND daemon_id = ? AND (user_id = ? OR ? = '')
 		  ORDER BY user_id LIMIT 1`, projectID, daemonID, userID, userID).
 		Scan(&r.Root, &r.Base)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err == nil || !errors.Is(err, sql.ErrNoRows) {
+		return &r, err
+	}
+	// Without a path on this machine, the repository of the project by URL:
+	// the daemon clones it.
+	err = e.tx.QueryRowContext(ctx, `SELECT repo_url, repo_branch FROM projects WHERE id = ?`, projectID).
+		Scan(&r.URL, &r.Base)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && r.URL == "") {
 		return nil, nil
 	}
 	return &r, err
