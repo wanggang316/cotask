@@ -7,7 +7,14 @@ A task is the one place where a person and agents work together. Each task has a
 ## Set up a project
 
 1. Connect the machine that has the repository: open the Agents page, copy the connect command, and run it on that machine (`cotask connect <server> --token <code>`). The command gives the machine a credential of its own and starts the daemon. No password is necessary. The daemon registers the agent CLIs that run on the machine.
-2. Create the project in the web app. Keep "Let agents work on this project" on, choose an agent and type the path of the repository. This gives the project the standard state table, makes the agent the owner, and stores the repository path for the machine of the agent.
+2. Create the project in the web app. Keep "Let agents work on this project" on, choose an agent and say where the code is: a **GitHub repository** (`owner/name`, an https or an ssh URL) or a **local folder** on the machine of the agent. This gives the project the standard state table and makes the agent the owner.
+
+### Where the code is
+
+- A **GitHub repository** belongs to the project, so every machine can work on it. A machine that has no local folder of it clones it once into `~/cotask_workspaces/.repos/<host>/<owner>/<name>`, with the git credentials of the machine (ssh keys, or `gh auth login` for https), and makes the worktree of each task from the clone. A private repository needs credentials on the machine; git never asks for a password there. The base branch is the default branch of the remote unless the project names one.
+- A **local folder** is the path of a repository on one machine. On that machine it wins over the GitHub repository.
+
+Change both on the Workflow page of the project, or with `cotask project set <key> --repo owner/name --branch main`.
 
 For an existing project, open its Workflow page and use "Use the standard process".
 

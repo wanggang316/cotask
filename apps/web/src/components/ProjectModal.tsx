@@ -7,6 +7,8 @@ import { useAgents, useCreateProject } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import { api } from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { RepoUrlInput } from "./RepoUrlInput";
 import {
   PROJECT_SWATCHES,
   ProjectColorPicker,
@@ -52,6 +54,10 @@ export function ProjectModal({
   const [useAgentsHere, setUseAgentsHere] = useState(true);
   const [agentId, setAgentId] = useState("");
   const [repoRoot, setRepoRoot] = useState("");
+  // Where the code is: a git repository by URL, which each machine clones,
+  // or a folder on the machine of the agent.
+  const [codeFrom, setCodeFrom] = useState<"github" | "local">("github");
+  const [repoUrl, setRepoUrl] = useState("");
   const [working, setWorking] = useState(false);
   // The state table is a setting of the project: a member cannot set it up.
   const { canManageTeam } = usePermissions();
@@ -62,6 +68,8 @@ export function ProjectModal({
     setUseAgentsHere(true);
     setAgentId("");
     setRepoRoot("");
+    setCodeFrom("github");
+    setRepoUrl("");
     setName("");
     setKey("");
     setKeyTouched(false);
@@ -70,6 +78,8 @@ export function ProjectModal({
     setIcon("");
     setError(null);
   }, [open]);
+
+  const wantsAgents = canManageTeam && useAgentsHere && !!chosenAgent;
 
   function onNameChange(v: string) {
     setName(v);
@@ -90,12 +100,13 @@ export function ProjectModal({
         description: description.trim() || undefined,
         color,
         icon: icon || undefined,
+        repoUrl: wantsAgents && codeFrom === "github" ? repoUrl.trim() || undefined : undefined,
       });
       // The project exists from here on. A failure of the agent setup is
       // reported, and the Workflow page of the project can repeat it.
-      if (canManageTeam && useAgentsHere && chosenAgent) {
+      if (wantsAgents && chosenAgent) {
         await api.projects.installTable(project.id, chosenAgent.id);
-        if (repoRoot.trim()) {
+        if (codeFrom === "local" && repoRoot.trim()) {
           await api.projects.setRepo(project.id, {
             daemonId: chosenAgent.daemonId,
             root: repoRoot.trim(),
@@ -214,18 +225,65 @@ export function ProjectModal({
                   </select>
                 </div>
                 <div>
-                  <FieldLabel>Repository path on that machine</FieldLabel>
-                  <Input
-                    value={repoRoot}
-                    onChange={(e) => setRepoRoot(e.target.value)}
-                    placeholder="/path/to/the/repository (optional)"
-                    className="font-mono text-[12px]"
-                    spellCheck={false}
-                  />
-                  <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                    Each issue gets a git worktree of it. Without a path, agents work in an empty
-                    directory.
-                  </p>
+                  <FieldLabel>Code</FieldLabel>
+                  <div
+                    role="radiogroup"
+                    aria-label="Where the code is"
+                    className="mb-1.5 inline-flex rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] p-0.5"
+                  >
+                    {(
+                      [
+                        ["github", "GitHub repository"],
+                        ["local", "Local folder"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={codeFrom === value}
+                        onClick={() => setCodeFrom(value)}
+                        className={cn(
+                          "h-6 rounded-[calc(var(--radius-md)-2px)] px-2.5 text-[12px] focus-ring",
+                          codeFrom === value
+                            ? "bg-[var(--color-surface)] text-[var(--color-fg)] shadow-sm"
+                            : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {codeFrom === "github" ? (
+                    <>
+                      <RepoUrlInput
+                        value={repoUrl}
+                        onChange={(e) => setRepoUrl(e.target.value)}
+                        placeholder="owner/name or a git URL (optional)"
+                        aria-label="GitHub repository"
+                      />
+                      <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                        The machine of the agent clones it with its own git credentials, and each
+                        issue gets a git worktree of it. Without a repository, agents work in an
+                        empty directory.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <Input
+                        value={repoRoot}
+                        onChange={(e) => setRepoRoot(e.target.value)}
+                        placeholder="/path/to/the/repository (optional)"
+                        aria-label="Repository path on that machine"
+                        className="font-mono text-[12px]"
+                        spellCheck={false}
+                      />
+                      <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                        A git repository on the machine of the agent. Each issue gets a git worktree
+                        of it. Without a path, agents work in an empty directory.
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
             )}
