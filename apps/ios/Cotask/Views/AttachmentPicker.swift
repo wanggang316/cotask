@@ -20,20 +20,25 @@ struct PickedFile: Identifiable, Equatable {
     }
 }
 
+/// Where the person picks files to attach.
+enum AttachmentSource: Identifiable {
+    case photos, camera, files
+    var id: Self { self }
+
+    /// The camera is missing on a simulator and on some iPads.
+    static var hasCamera: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+}
+
 /// The menu that attaches files: photos and videos of the library, a photo
-/// of the camera, or files of the Files app. It reads what the person chose
-/// and hands it to `onPick`; a file it cannot read, or one over 100 MB,
-/// goes to `onError` instead.
+/// of the camera, or files of the Files app. It hands what the person chose
+/// to `onPick`; a file it cannot read, or one over 100 MB, goes to `onError`.
 struct AttachmentMenu<MenuLabel: View>: View {
     var disabled = false
     let onPick: ([PickedFile]) -> Void
     let onError: (String) -> Void
     let label: () -> MenuLabel
 
-    @State private var photoItems: [PhotosPickerItem] = []
-    @State private var choosingPhotos = false
-    @State private var takingPhoto = false
-    @State private var importingFile = false
+    @State private var source: AttachmentSource?
 
     init(
         disabled: Bool = false,
@@ -50,19 +55,19 @@ struct AttachmentMenu<MenuLabel: View>: View {
     var body: some View {
         Menu {
             Button {
-                choosingPhotos = true
+                source = .photos
             } label: {
                 SwiftUI.Label("Photo library", systemImage: "photo.on.rectangle")
             }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            if AttachmentSource.hasCamera {
                 Button {
-                    takingPhoto = true
+                    source = .camera
                 } label: {
                     SwiftUI.Label("Take photo", systemImage: "camera")
                 }
             }
             Button {
-                importingFile = true
+                source = .files
             } label: {
                 SwiftUI.Label("Choose file", systemImage: "folder")
             }
@@ -70,38 +75,69 @@ struct AttachmentMenu<MenuLabel: View>: View {
             label()
         }
         .disabled(disabled)
-        .photosPicker(
-            isPresented: $choosingPhotos,
-            selection: $photoItems,
-            maxSelectionCount: 20,
-            selectionBehavior: .ordered,
-            matching: .any(of: [.images, .videos])
+        .attachmentPickers($source, onPick: onPick, onError: onError)
+    }
+}
+
+extension View {
+    /// Presents the picker of `source` while it is set, and reads what the
+    /// person chose into files for `onPick`.
+    func attachmentPickers(
+        _ source: Binding<AttachmentSource?>,
+        onPick: @escaping ([PickedFile]) -> Void,
+        onError: @escaping (String) -> Void
+    ) -> some View {
+        modifier(AttachmentPickers(source: source, onPick: onPick, onError: onError))
+    }
+}
+
+private struct AttachmentPickers: ViewModifier {
+    @Binding var source: AttachmentSource?
+    let onPick: ([PickedFile]) -> Void
+    let onError: (String) -> Void
+
+    @State private var photoItems: [PhotosPickerItem] = []
+
+    private func showing(_ kind: AttachmentSource) -> Binding<Bool> {
+        Binding(
+            get: { source == kind },
+            set: { if !$0, source == kind { source = nil } }
         )
-        .onChange(of: photoItems) { _, items in
-            guard !items.isEmpty else { return }
-            photoItems = []
-            _Concurrency.Task { await readPhotos(items) }
-        }
-        .fullScreenCover(isPresented: $takingPhoto) {
-            CameraPicker { image in
-                takingPhoto = false
-                guard let image else { return }
-                guard let data = image.jpegData(compressionQuality: 0.85) else {
-                    onError("Could not read the photo.")
-                    return
-                }
-                deliver([PickedFile(data: data, name: "photo-\(Self.stamp()).jpg", contentType: "image/jpeg")])
-            }
-            .ignoresSafeArea()
-        }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): readFiles(urls)
-            case .failure(let error): onError(error.localizedDescription)
-            }
-        }
     }
 
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(
+                isPresented: showing(.photos),
+                selection: $photoItems,
+                maxSelectionCount: 20,
+                selectionBehavior: .ordered,
+                matching: .any(of: [.images, .videos])
+            )
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                photoItems = []
+                _Concurrency.Task { await readPhotos(items) }
+            }
+            .fullScreenCover(isPresented: showing(.camera)) {
+                CameraPicker { image in
+                    source = nil
+                    guard let image else { return }
+                    guard let data = image.jpegData(compressionQuality: 0.85) else {
+                        onError("Could not read the photo.")
+                        return
+                    }
+                    deliver([PickedFile(data: data, name: "photo-\(Self.stamp()).jpg", contentType: "image/jpeg")])
+                }
+                .ignoresSafeArea()
+            }
+            .fileImporter(isPresented: showing(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): readFiles(urls)
+                case .failure(let error): onError(error.localizedDescription)
+                }
+            }
+    }
     private func readPhotos(_ items: [PhotosPickerItem]) async {
         var files: [PickedFile] = []
         let stamp = Self.stamp()
