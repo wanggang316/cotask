@@ -376,7 +376,13 @@ export type RuntimeStatus = z.infer<typeof runtimeStatusSchema>;
 export const runtimeSchema = z.object({
   id: z.string(),
   daemonId: z.string(),
+  /** The name of the machine: the name a person gave it, or else its device name. */
   name: z.string(),
+  /** The name that the daemon reports for its machine. */
+  deviceName: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   provider: z.string(),
   version: z.string(),
   status: runtimeStatusSchema,

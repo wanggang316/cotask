@@ -238,6 +238,7 @@ GET    /github                 -> { appSlug, installUrl, webhook, verify, instal
 GET    /github/setup           (the callback URL of the GitHub App; verifies the installation, redirects to Settings)
 POST   /daemon/connect-codes   -> { code, expiresAt }  (the code of a connect command)
 POST   /daemon/connect         { code, daemonId, deviceName } -> { token, user }  (no bearer; the code authorizes)
+PATCH  /machines/{daemonId}    { name } -> runtimes  (rename a machine; "" goes back to its device name)
 DELETE /machines/{daemonId}    (revoke the token of a machine)
 POST   /deliver                (bearer = the turn token of an agent turn)
 ```

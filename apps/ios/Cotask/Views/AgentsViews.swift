@@ -10,6 +10,8 @@ struct AgentsView: View {
     @State private var creating = false
     @State private var errorMessage: String?
     @State private var loaded = false
+    @State private var renaming: MachineGroup?
+    @State private var newName = ""
 
     private let api = APIClient.shared
 
@@ -26,37 +28,44 @@ struct AgentsView: View {
                     ConnectMachineCard()
                         .listRowBackground(Theme.panel)
                 }
-                Section("Agents") {
-                    if visibleAgents.isEmpty && loaded {
-                        Text("No agents. Connect a machine, then create an agent on it.")
+                if machines.isEmpty && loaded {
+                    Section {
+                        Text("No machine is connected. Connect a machine, then its coding CLIs show here as agents.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    ForEach(visibleAgents) { agent in
-                        NavigationLink {
-                            AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }
-                        } label: {
-                            AgentRow(agent: agent)
+                    .listRowBackground(Theme.panel)
+                }
+                ForEach(machines) { machine in
+                    Section {
+                        MachineRow(
+                            machine: machine,
+                            onRename: { renaming = machine; newName = machine.name },
+                            onDisconnect: { await disconnect(machine) }
+                        )
+                        ForEach(machine.agents) { agent in
+                            NavigationLink {
+                                AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }
+                            } label: {
+                                AgentRow(agent: agent)
+                            }
+                        }
+                        if machine.agents.isEmpty {
+                            Text(showArchived ? "No agents on this machine." : "No active agents on this machine.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
                         }
                     }
-                    Toggle("Show archived", isOn: $showArchived)
-                        .font(.footnote)
-                        .tint(Theme.accent)
+                    .listRowBackground(Theme.panel)
                 }
-                .listRowBackground(Theme.panel)
-                Section("Machines") {
-                    if runtimes.isEmpty && loaded {
-                        Text("No machine is connected.")
+                if agents.contains(where: \.isArchived) {
+                    Section {
+                        Toggle("Show archived", isOn: $showArchived)
                             .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
+                            .tint(Theme.accent)
                     }
-                    ForEach(runtimes) { runtime in
-                        RuntimeRow(runtime: runtime) {
-                            await disconnect(runtime)
-                        }
-                    }
+                    .listRowBackground(Theme.panel)
                 }
-                .listRowBackground(Theme.panel)
             }
             .scrollContentBackground(.hidden)
         }
@@ -86,12 +95,31 @@ struct AgentsView: View {
                 }
             }
         }
+        .alert("Rename machine", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { machine in
+            TextField(machine.deviceName.isEmpty ? "Machine name" : machine.deviceName, text: $newName)
+            Button("Save") {
+                _Concurrency.Task { await rename(machine, to: newName) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { machine in
+            Text(machine.deviceName.isEmpty
+                ? "The name shows on this machine's agents."
+                : "Leave it empty to use the device name, \(machine.deviceName).")
+        }
         .task { await load() }
         .refreshable { await load() }
     }
 
     private var visibleAgents: [Agent] {
         agents.filter { showArchived || !$0.isArchived }
+    }
+
+    /// The agents, grouped by the machine that they run on.
+    private var machines: [MachineGroup] {
+        MachineGroup.group(runtimes: runtimes, agents: visibleAgents)
     }
 
     private func load() async {
@@ -108,9 +136,21 @@ struct AgentsView: View {
         loaded = true
     }
 
-    private func disconnect(_ runtime: Runtime) async {
+    private func disconnect(_ machine: MachineGroup) async {
         do {
-            try await api.disconnectMachine(daemonId: runtime.daemonId)
+            try await api.disconnectMachine(daemonId: machine.id)
+            await load()
+        } catch {
+            errorMessage = message(error)
+        }
+    }
+
+    private func rename(_ machine: MachineGroup, to name: String) async {
+        do {
+            runtimes = try await api.renameMachine(
+                daemonId: machine.id,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             await load()
         } catch {
             errorMessage = message(error)
@@ -149,7 +189,7 @@ private struct AgentRow: View {
                         .foregroundStyle(Theme.textPrimary)
                     if !agent.isArchived { OnlineDot(online: agent.isOnline) }
                 }
-                Text([agent.provider, agent.runtimeName].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(agent.provider)
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -162,31 +202,57 @@ private struct AgentRow: View {
     }
 }
 
-private struct RuntimeRow: View {
-    let runtime: Runtime
+/// The first row of a machine: its name, its agent CLIs, whether it is
+/// online, and what its owner can do with it.
+private struct MachineRow: View {
+    let machine: MachineGroup
+    let onRename: () -> Void
     let onDisconnect: () async -> Void
     @State private var confirming = false
 
     var body: some View {
         HStack(spacing: 10) {
-            OnlineDot(online: runtime.isOnline)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(runtime.name.isEmpty ? runtime.daemonId : runtime.name)
-                    .font(.callout)
-                    .foregroundStyle(Theme.textPrimary)
-                Text([runtime.provider, runtime.version.isEmpty ? "" : "v\(runtime.version)"]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+            Image(systemName: "desktopcomputer")
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(machine.displayName)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    OnlineDot(online: machine.isOnline)
+                }
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 4)
-            Text(runtime.isOnline ? "online" : "last seen \(TimeFormatting.short(runtime.lastSeenAt ?? ""))")
-                .font(.caption)
-                .foregroundStyle(runtime.isOnline ? Theme.status(.done) : Theme.textSecondary)
-        }
-        .swipeActions {
-            if runtime.connected {
-                Button("Disconnect", role: .destructive) { confirming = true }
+            if machine.isMine {
+                Text(machine.isOnline ? "online" : "last seen \(TimeFormatting.short(machine.lastSeenAt ?? ""))")
+                    .font(.caption)
+                    .foregroundStyle(machine.isOnline ? Theme.status(.done) : Theme.textSecondary)
+                Menu {
+                    Button {
+                        onRename()
+                    } label: {
+                        SwiftUI.Label("Rename", systemImage: "pencil")
+                    }
+                    if machine.isConnected {
+                        Button(role: .destructive) {
+                            confirming = true
+                        } label: {
+                            SwiftUI.Label("Disconnect", systemImage: "powerplug")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Machine actions")
             }
         }
         .confirmationDialog(
@@ -200,6 +266,14 @@ private struct RuntimeRow: View {
         } message: {
             Text("Its daemon stops working until you connect the machine again.")
         }
+    }
+
+    /// The agent CLIs of the machine with their versions.
+    private var subtitle: String {
+        guard machine.isMine else { return "Shared with the team" }
+        return machine.runtimes
+            .map { $0.version.isEmpty ? $0.provider : "\($0.provider) v\($0.version)" }
+            .joined(separator: " · ")
     }
 }
 
