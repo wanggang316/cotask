@@ -8,6 +8,7 @@ import { RoomStatus } from "./RoomStatus";
 import { PullRequestChip } from "./PullRequestChip";
 import { formatDueDate, isOverdue } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { ProjectIcon } from "@/components/ProjectIcon";
 
 export function TaskRow({
   task,
@@ -87,10 +88,7 @@ export function TaskRow({
 
       {project && (
         <span className="hidden shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 px-2 py-0.5 text-[11px] text-[var(--color-muted)] sm:inline-flex">
-          <span
-            className="h-2 w-2 rounded-[2px]"
-            style={{ backgroundColor: project.color || "#8b8178" }}
-          />
+          <ProjectIcon project={project} size={11} dotClassName="h-2 w-2 rounded-[2px]" />
           {project.key}
         </span>
       )}

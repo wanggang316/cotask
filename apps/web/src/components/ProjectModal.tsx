@@ -7,20 +7,12 @@ import { useAgents, useCreateProject } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/cn";
-
-const SWATCHES = [
-  "#3b6fe0",
-  "#d97757",
-  "#6c8fe0",
-  "#5fa873",
-  "#e5934b",
-  "#e3c24a",
-  "#b06ad8",
-  "#4aa3a3",
-  "#d85a8a",
-  "#8b8178",
-];
+import {
+  PROJECT_SWATCHES,
+  ProjectColorPicker,
+  ProjectIcon,
+  ProjectIconPicker,
+} from "./ProjectIcon";
 
 function deriveKey(name: string): string {
   const words = name
@@ -49,7 +41,8 @@ export function ProjectModal({
   const [key, setKey] = useState("");
   const [keyTouched, setKeyTouched] = useState(false);
   const [description, setDescription] = useState("");
-  const [color, setColor] = useState(SWATCHES[0]);
+  const [color, setColor] = useState(PROJECT_SWATCHES[0]);
+  const [icon, setIcon] = useState("");
   const [error, setError] = useState<string | null>(null);
   // Agents: one decision here sets up the state table of the project.
   const qc = useQueryClient();
@@ -73,7 +66,8 @@ export function ProjectModal({
     setKey("");
     setKeyTouched(false);
     setDescription("");
-    setColor(SWATCHES[0]);
+    setColor(PROJECT_SWATCHES[0]);
+    setIcon("");
     setError(null);
   }, [open]);
 
@@ -95,6 +89,7 @@ export function ProjectModal({
         key: key.trim() || undefined,
         description: description.trim() || undefined,
         color,
+        icon: icon || undefined,
       });
       // The project exists from here on. A failure of the agent setup is
       // reported, and the Workflow page of the project can repeat it.
@@ -173,21 +168,16 @@ export function ProjectModal({
         </div>
         <div>
           <FieldLabel>Color</FieldLabel>
-          <div className="flex flex-wrap gap-1.5">
-            {SWATCHES.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setColor(c)}
-                className={cn(
-                  "h-6 w-6 rounded-full transition-transform hover:scale-110 focus-ring",
-                  color === c && "ring-2 ring-white/80 ring-offset-2 ring-offset-[var(--color-panel)]",
-                )}
-                style={{ backgroundColor: c }}
-                aria-label={c}
-              />
-            ))}
-          </div>
+          <ProjectColorPicker value={color} onChange={setColor} />
+        </div>
+        <div>
+          <FieldLabel>
+            <span className="inline-flex items-center gap-1.5">
+              Icon
+              <ProjectIcon project={{ color, icon }} size={13} />
+            </span>
+          </FieldLabel>
+          <ProjectIconPicker value={icon} color={color} onChange={setIcon} />
         </div>
         {canManageTeam && agentList.length > 0 && (
           <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
