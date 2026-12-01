@@ -7,7 +7,7 @@ import { useCreateLabel, useDeleteLabel, useLabels } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 
 const SWATCHES = [
-  "#7c78e6",
+  "#3b6fe0",
   "#d97757",
   "#6c8fe0",
   "#5fa873",

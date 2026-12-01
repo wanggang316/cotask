@@ -24,7 +24,7 @@ func (s *Store) CreateProject(ctx context.Context, teamID string, in ProjectInpu
 	now := nowStr()
 	color := in.Color
 	if color == "" {
-		color = "#6e6ad8"
+		color = "#3b6fe0"
 	}
 	// Append to the end of the project ordering.
 	var maxPos sql.NullFloat64
