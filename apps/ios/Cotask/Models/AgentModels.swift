@@ -8,6 +8,11 @@ struct Runtime: Decodable, Hashable, Identifiable {
     let name: String
     /// The name that the daemon reports for its machine.
     let deviceName: String
+    /// The kind of the machine that the daemon reports (macbook, mac-mini,
+    /// imac, mac-studio, mac-pro, mac, laptop, pc, server) and its OS
+    /// (macos, linux, windows); empty when not known.
+    let deviceKind: String
+    let deviceOs: String
     let provider: String
     let version: String
     /// "online" or "offline".
@@ -16,7 +21,7 @@ struct Runtime: Decodable, Hashable, Identifiable {
     let connected: Bool
     let lastSeenAt: String?
 
-    enum CodingKeys: String, CodingKey { case id, daemonId, name, deviceName, provider, version, status, connected, lastSeenAt }
+    enum CodingKeys: String, CodingKey { case id, daemonId, name, deviceName, deviceKind, deviceOs, provider, version, status, connected, lastSeenAt }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -25,6 +30,8 @@ struct Runtime: Decodable, Hashable, Identifiable {
         daemonId = text(.daemonId)
         name = text(.name)
         deviceName = text(.deviceName)
+        deviceKind = text(.deviceKind)
+        deviceOs = text(.deviceOs)
         provider = text(.provider)
         version = text(.version)
         status = text(.status)
@@ -44,6 +51,9 @@ struct MachineGroup: Identifiable {
     var runtimes: [Runtime] = []
     var agents: [Agent] = []
     var isOnline = false
+    /// The kind of the machine and its OS; empty when not known.
+    var kind = ""
+    var os = ""
 
     /// The machine belongs to the user, who can rename or disconnect it.
     var isMine: Bool { !runtimes.isEmpty }
@@ -69,6 +79,8 @@ struct MachineGroup: Identifiable {
         for runtime in runtimes {
             let i = slot(runtime.daemonId, runtime.name)
             groups[i].runtimes.append(runtime)
+            if groups[i].kind.isEmpty { groups[i].kind = runtime.deviceKind }
+            if groups[i].os.isEmpty { groups[i].os = runtime.deviceOs }
             groups[i].isOnline = groups[i].isOnline || runtime.isOnline
         }
         for agent in agents {
@@ -76,11 +88,44 @@ struct MachineGroup: Identifiable {
             let key = agent.daemonId.isEmpty ? "runtime:\(agent.runtimeId)" : agent.daemonId
             let i = slot(key, agent.runtimeName)
             groups[i].agents.append(agent)
+            if groups[i].kind.isEmpty { groups[i].kind = agent.machineKind }
+            if groups[i].os.isEmpty { groups[i].os = agent.machineOs }
             if !groups[i].isMine {
                 groups[i].isOnline = groups[i].isOnline || agent.isOnline
             }
         }
         return groups
+    }
+}
+
+extension MachineGroup {
+    /// The SF Symbol of the machine by its kind; a generic computer when the
+    /// kind is not known.
+    var symbolName: String {
+        switch kind {
+        case "macbook", "laptop": return "laptopcomputer"
+        case "mac-mini": return "macmini"
+        case "imac": return "desktopcomputer"
+        case "mac-studio": return "macstudio"
+        case "mac-pro": return "macpro.gen3"
+        case "pc": return "pc"
+        case "server": return "server.rack"
+        default: return "display"
+        }
+    }
+
+    /// What the machine is, in words: "Mac mini", "Linux server", "Windows PC".
+    var kindLabel: String {
+        let names = [
+            "macbook": "MacBook", "mac-mini": "Mac mini", "imac": "iMac", "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro", "mac": "Mac", "laptop": "laptop", "pc": "PC", "server": "server",
+        ]
+        let system = ["macos": "macOS", "linux": "Linux", "windows": "Windows"][os]
+        guard let name = names[kind] else { return system.map { "\($0) machine" } ?? "Machine" }
+        // A Mac says its kind, which already says macOS.
+        if kind.hasPrefix("mac") || kind == "imac" { return name }
+        guard let system else { return name.prefix(1).uppercased() + name.dropFirst() }
+        return "\(system) \(name)"
     }
 }
 

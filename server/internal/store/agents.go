@@ -46,6 +46,14 @@ func defaultAgentName(provider string) string {
 // these. Each team of the user gets a default agent for each runtime that
 // the user has no agent for in that team. It returns the registered runtimes.
 func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceName string, runtimes []models.RuntimeRegister) ([]models.Runtime, error) {
+	return s.RegisterDaemon(ctx, userID, models.RegisterRequest{DaemonID: daemonID, DeviceName: deviceName, Runtimes: runtimes})
+}
+
+// RegisterDaemon is RegisterRuntimes with the kind and the OS of the machine,
+// which the daemon reports each time it registers.
+func (s *Store) RegisterDaemon(ctx context.Context, userID string, req models.RegisterRequest) ([]models.Runtime, error) {
+	daemonID, deviceName, runtimes := req.DaemonID, req.DeviceName, req.Runtimes
+	kind, osName := NormalizeDeviceKind(req.DeviceKind), NormalizeDeviceOS(req.DeviceOS)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -66,17 +74,17 @@ func (s *Store) RegisterRuntimes(ctx context.Context, userID, daemonID, deviceNa
 		case errors.Is(err, sql.ErrNoRows):
 			id = newID()
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO runtimes (id, user_id, daemon_id, name, provider, version, status, last_seen_at, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
-				id, userID, daemonID, deviceName, provider, rr.Version, now, now, now); err != nil {
+				`INSERT INTO runtimes (id, user_id, daemon_id, name, device_kind, device_os, provider, version, status, last_seen_at, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?)`,
+				id, userID, daemonID, deviceName, kind, osName, provider, rr.Version, now, now, now); err != nil {
 				return nil, err
 			}
 		case err != nil:
 			return nil, err
 		default:
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE runtimes SET name = ?, version = ?, status = 'online', last_seen_at = ?, updated_at = ? WHERE id = ?`,
-				deviceName, rr.Version, now, now, id); err != nil {
+				`UPDATE runtimes SET name = ?, device_kind = ?, device_os = ?, version = ?, status = 'online', last_seen_at = ?, updated_at = ? WHERE id = ?`,
+				deviceName, kind, osName, rr.Version, now, now, id); err != nil {
 				return nil, err
 			}
 		}
@@ -155,7 +163,7 @@ func (s *Store) HeartbeatRuntimes(ctx context.Context, userID string, ids []stri
 // connected: the machine of the runtime has a token that is not revoked.
 // The name of the machine is the name that the user gave it, or else the device
 // name that the daemon reported.
-const runtimeSelect = `SELECT id, daemon_id, COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = runtimes.user_id AND n.daemon_id = runtimes.daemon_id), name), name, provider, version, last_seen_at, created_at, updated_at,
+const runtimeSelect = `SELECT id, daemon_id, COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = runtimes.user_id AND n.daemon_id = runtimes.daemon_id), name), name, device_kind, device_os, provider, version, last_seen_at, created_at, updated_at,
 	EXISTS (SELECT 1 FROM machine_tokens m WHERE m.user_id = runtimes.user_id AND m.daemon_id = runtimes.daemon_id AND m.revoked_at IS NULL)
 	FROM runtimes`
 
@@ -163,7 +171,7 @@ func scanRuntime(scan func(...any) error) (models.Runtime, error) {
 	var rt models.Runtime
 	var lastSeen sql.NullString
 	var created, updated string
-	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.DeviceName, &rt.Provider, &rt.Version, &lastSeen, &created, &updated, &rt.Connected); err != nil {
+	if err := scan(&rt.ID, &rt.DaemonID, &rt.Name, &rt.DeviceName, &rt.DeviceKind, &rt.DeviceOS, &rt.Provider, &rt.Version, &lastSeen, &created, &updated, &rt.Connected); err != nil {
 		return models.Runtime{}, err
 	}
 	rt.LastSeenAt = parseTimePtr(lastSeen)
@@ -219,7 +227,7 @@ func (s *Store) runtimesByIDs(ctx context.Context, userID string, ids []string) 
 
 const agentSelect = `SELECT a.id, COALESCE(a.team_id, ''), a.user_id, a.visibility, a.runtime_id, a.name, a.description, a.instructions, a.model, a.thinking_level, a.custom_args, a.max_concurrent_tasks, a.created_at, a.updated_at, r.provider, r.last_seen_at,
 	       a.archived_at, a.custom_env,
-	       COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = r.user_id AND n.daemon_id = r.daemon_id), r.name), r.daemon_id,
+	       COALESCE((SELECT n.name FROM machine_names n WHERE n.user_id = r.user_id AND n.daemon_id = r.daemon_id), r.name), r.daemon_id, r.device_kind, r.device_os,
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status IN ('dispatched', 'running')),
 	       (SELECT COUNT(*) FROM agent_tasks t WHERE t.agent_id = a.id AND t.kind = 'turn' AND t.status = 'queued')
 	FROM agents a JOIN runtimes r ON r.id = a.runtime_id`
@@ -231,7 +239,7 @@ func scanAgent(scan func(...any) error) (models.Agent, error) {
 	var lastSeen, archived sql.NullString
 	if err := scan(&ag.ID, &ag.TeamID, &ag.OwnerID, &ag.Visibility, &ag.RuntimeID, &ag.Name, &ag.Description, &ag.Instructions, &ag.Model,
 		&ag.ThinkingLevel, &customArgs, &ag.MaxConcurrentTasks, &created, &updated, &ag.Provider, &lastSeen,
-		&archived, &customEnv, &ag.RuntimeName, &ag.DaemonID, &ag.RunningTasks, &ag.QueuedTasks); err != nil {
+		&archived, &customEnv, &ag.RuntimeName, &ag.DaemonID, &ag.MachineKind, &ag.MachineOS, &ag.RunningTasks, &ag.QueuedTasks); err != nil {
 		return models.Agent{}, err
 	}
 	ag.ArchivedAt = parseTimePtr(archived)

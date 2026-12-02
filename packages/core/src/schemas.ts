@@ -398,6 +398,19 @@ export const runtimeSchema = z.object({
     .string()
     .optional()
     .transform((v) => v ?? ""),
+  /**
+   * The kind of the machine that the daemon reports: macbook, mac-mini, imac,
+   * mac-studio, mac-pro, mac, laptop, pc or server. Empty when not known.
+   */
+  deviceKind: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** macos, linux or windows; empty when not known. */
+  deviceOs: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   provider: z.string(),
   version: z.string(),
   status: runtimeStatusSchema,
@@ -479,6 +492,15 @@ export const agentSchema = z.object({
     .optional()
     .transform((v) => v ?? ""),
   daemonId: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** The kind and the OS of the machine of the agent, as on its runtime. */
+  machineKind: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  machineOs: z
     .string()
     .optional()
     .transform((v) => v ?? ""),

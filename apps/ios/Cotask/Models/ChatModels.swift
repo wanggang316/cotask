@@ -23,6 +23,9 @@ struct Agent: Decodable, Hashable, Identifiable {
     let runtimeStatus: String
     let runtimeName: String
     let daemonId: String
+    /// The kind and the OS of the machine of the agent; empty when not known.
+    let machineKind: String
+    let machineOs: String
     /// Set for an agent that no longer takes work.
     let archivedAt: String?
     let envKeys: [String]
@@ -35,7 +38,7 @@ struct Agent: Decodable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, ownerId, visibility, canBind, runtimeId, name, description, instructions, model, thinkingLevel
-        case maxConcurrentTasks, provider, runtimeStatus, runtimeName, daemonId, archivedAt, envKeys
+        case maxConcurrentTasks, provider, runtimeStatus, runtimeName, daemonId, machineKind, machineOs, archivedAt, envKeys
         case status, runningTasks, queuedTasks, createdAt, updatedAt
     }
 
@@ -58,6 +61,8 @@ struct Agent: Decodable, Hashable, Identifiable {
         runtimeStatus = text(.runtimeStatus)
         runtimeName = text(.runtimeName)
         daemonId = text(.daemonId)
+        machineKind = text(.machineKind)
+        machineOs = text(.machineOs)
         archivedAt = (try? c.decodeIfPresent(String.self, forKey: .archivedAt)) ?? nil
         envKeys = ((try? c.decodeIfPresent([String].self, forKey: .envKeys)) ?? nil) ?? []
         let s = text(.status)

@@ -208,9 +208,10 @@ private struct MachineRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: machine.symbolName)
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 28, height: 28)
+                .accessibilityLabel(machine.kindLabel)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(machine.displayName)
