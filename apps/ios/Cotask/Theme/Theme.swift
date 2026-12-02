@@ -82,6 +82,13 @@ enum Theme {
     static let panel = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#1B1B1B"))
     static let border = Color(light: Color.black.opacity(0.09), dark: Color.white.opacity(0.08))
 
+    // Grouped pages (settings-like lists and forms), as in iOS: a grey page
+    // with white groups in light mode; in dark mode the near-black page of
+    // the theme with lighter groups (the web's "elevated" grey), so the
+    // groups always stand out from the page.
+    static let groupedBackground = Color(light: Color(hex: "#F2F2F7"), dark: Color(hex: "#121212"))
+    static let groupedRow = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#222222"))
+
     // Text
     static let textPrimary = Color(light: Color(hex: "#1C1C1F"), dark: Color(hex: "#E8E8E8"))
     static let textSecondary = Color(light: Color(hex: "#5F6168"), dark: Color(hex: "#8E8E93"))
@@ -140,11 +147,12 @@ enum Theme {
 
 // MARK: - Reusable view styling
 
-/// Card-style panel background used throughout the app.
+/// Card-style panel background used throughout the app. It takes the colour
+/// of the rows of a grouped list, so a card on a grouped page looks like a group.
 struct PanelBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .background(Theme.panel)
+            .background(Theme.groupedRow)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -155,4 +163,16 @@ struct PanelBackground: ViewModifier {
 
 extension View {
     func panel() -> some View { modifier(PanelBackground()) }
+}
+
+extension View {
+    /// The look of a grouped list or form: the system inset grouped style on
+    /// the grouped page colour of the theme. Give the rows
+    /// `.listRowBackground(Theme.groupedRow)`.
+    func groupedListStyle() -> some View {
+        self
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.groupedBackground.ignoresSafeArea())
+    }
 }

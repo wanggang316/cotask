@@ -408,16 +408,16 @@ struct FormSheet<Content: View>: View {
             }
             Form {
                 content()
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
             }
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .tint(Theme.accent)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .background(Theme.groupedBackground.ignoresSafeArea())
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(28)
-        .presentationBackground(Theme.background)
+        .presentationBackground(Theme.groupedBackground)
     }
 }
 

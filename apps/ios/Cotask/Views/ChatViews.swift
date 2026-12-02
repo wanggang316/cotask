@@ -243,8 +243,6 @@ struct ChatSessionView: View {
         .safeAreaInset(edge: .bottom) { composer }
         .navigationTitle(session.title.isEmpty ? "Untitled chat" : session.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if let agent {
                 ToolbarItem(placement: .principal) {

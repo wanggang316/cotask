@@ -40,6 +40,12 @@ final class AppStore {
         self.data = TaskStore(api: api)
     }
 
+    /// Reads the signed-in user again, such as after the profile changed.
+    func refreshUser() async {
+        guard case .authenticated = phase, let user = try? await api.me() else { return }
+        phase = .authenticated(user)
+    }
+
     /// Determines the launch route: validate any stored token, otherwise check
     /// whether the instance has been initialized to pick login vs register.
     func bootstrap() async {

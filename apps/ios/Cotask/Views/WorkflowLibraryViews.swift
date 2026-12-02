@@ -171,7 +171,7 @@ struct WorkflowLibrarySection: View {
                 } footer: {
                     Text("A workflow starts when an issue enters its state. A state with no workflow waits for you.")
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
         }
         .task { await load() }
@@ -249,7 +249,7 @@ struct WorkflowLibraryDetail: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
@@ -272,7 +272,7 @@ struct WorkflowLibraryDetail: View {
                 } header: {
                     Text(binding != nil ? "Enabled in this project" : "Not enabled")
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
 
                 if !workflow.roles.isEmpty { rolesSection }
                 if !workflow.inputs.isEmpty { inputsSection }
@@ -284,8 +284,6 @@ struct WorkflowLibraryDetail: View {
         }
         .navigationTitle(workflow.slug)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
     }
 
     private var rolesSection: some View {
@@ -311,7 +309,7 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Roles")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var inputsSection: some View {
@@ -341,7 +339,7 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Inputs")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var promptsSection: some View {
@@ -371,7 +369,7 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Prompts")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var stepsSection: some View {
@@ -382,7 +380,7 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Steps")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private struct FlatStep: Identifiable {

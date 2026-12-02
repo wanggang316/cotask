@@ -196,7 +196,7 @@ struct SchedulesView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
@@ -223,15 +223,13 @@ struct SchedulesView: View {
                     } label: {
                         ScheduleRow(schedule: schedule, projectKey: projectKey(schedule.projectId))
                     }
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
                 }
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Schedules")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -274,7 +272,7 @@ private struct ScheduleRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(schedule.name)
-                    .font(.callout.weight(.medium))
+                    .font(.body)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 if !projectKey.isEmpty {
@@ -355,111 +353,113 @@ private struct ScheduleDetailView: View {
 
     var body: some View {
         Form {
-            if let errorMessage {
-                Section {
-                    Text(errorMessage).foregroundStyle(Theme.danger)
-                }
-            }
-            Section("When") {
-                ForEach(schedule.triggers) { t in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ScheduleText.describe(cron: t.cron))
-                            .foregroundStyle(t.enabled ? Theme.textPrimary : Theme.textSecondary)
-                        Text("\(t.cron) · \(t.timezone)\(t.enabled ? "" : " · off")")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(Theme.textSecondary)
+            Group {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).foregroundStyle(Theme.danger)
                     }
                 }
-                LabeledContent("Next run") {
-                    Text(schedule.nextRunAt == nil ? "Not scheduled" : ScheduleText.time(schedule.nextRunAt, zone: schedule.zone))
-                }
-                LabeledContent("Each run") {
-                    Text(schedule.wakesBot ? "Wakes the bot" : "Creates a task")
-                }
-            }
-            if schedule.isPaused && !schedule.pausedReason.isEmpty {
-                Section("Paused") {
-                    Text(schedule.pausedReason)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            if !schedule.instructions.isEmpty {
-                Section("Instructions") {
-                    Text(schedule.instructions)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textPrimary)
-                        .textSelection(.enabled)
-                }
-            }
-            if canManage {
-                Section {
-                    Button {
-                        runNow()
-                    } label: {
-                        SwiftUI.Label("Run now", systemImage: "play.fill")
-                    }
-                    .disabled(busy)
-                    Button {
-                        setPaused(!schedule.isPaused)
-                    } label: {
-                        if schedule.isPaused {
-                            SwiftUI.Label("Resume", systemImage: "arrow.clockwise")
-                        } else {
-                            SwiftUI.Label("Pause", systemImage: "pause.fill")
-                        }
-                    }
-                    .disabled(busy)
-                    Button(role: .destructive) {
-                        confirmingArchive = true
-                    } label: {
-                        SwiftUI.Label("Archive", systemImage: "archivebox")
-                    }
-                    .disabled(busy)
-                } footer: {
-                    if let notice {
-                        Text(notice)
-                    }
-                }
-            } else {
-                Section {
-                    Text("Only its creator, an owner or an admin of the team changes this schedule.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            Section("Last runs") {
-                if runs.isEmpty {
-                    Text("No runs yet.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                ForEach(runs) { run in
-                    HStack(spacing: 8) {
-                        RunBadge(run: run)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(ScheduleText.time(run.plannedAt ?? run.createdAt, zone: schedule.zone))
-                                .font(.caption)
-                                .foregroundStyle(Theme.textPrimary)
-                            if !run.reason.isEmpty {
-                                Text(run.reason)
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .lineLimit(2)
-                            }
-                        }
-                        Spacer()
-                        if !run.taskIdentifier.isEmpty {
-                            Text(run.taskIdentifier)
+                Section("When") {
+                    ForEach(schedule.triggers) { t in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ScheduleText.describe(cron: t.cron))
+                                .foregroundStyle(t.enabled ? Theme.textPrimary : Theme.textSecondary)
+                            Text("\(t.cron) · \(t.timezone)\(t.enabled ? "" : " · off")")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(Theme.textSecondary)
                         }
                     }
+                    LabeledContent("Next run") {
+                        Text(schedule.nextRunAt == nil ? "Not scheduled" : ScheduleText.time(schedule.nextRunAt, zone: schedule.zone))
+                    }
+                    LabeledContent("Each run") {
+                        Text(schedule.wakesBot ? "Wakes the bot" : "Creates a task")
+                    }
+                }
+                if schedule.isPaused && !schedule.pausedReason.isEmpty {
+                    Section("Paused") {
+                        Text(schedule.pausedReason)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                if !schedule.instructions.isEmpty {
+                    Section("Instructions") {
+                        Text(schedule.instructions)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                            .textSelection(.enabled)
+                    }
+                }
+                if canManage {
+                    Section {
+                        Button {
+                            runNow()
+                        } label: {
+                            SwiftUI.Label("Run now", systemImage: "play.fill")
+                        }
+                        .disabled(busy)
+                        Button {
+                            setPaused(!schedule.isPaused)
+                        } label: {
+                            if schedule.isPaused {
+                                SwiftUI.Label("Resume", systemImage: "arrow.clockwise")
+                            } else {
+                                SwiftUI.Label("Pause", systemImage: "pause.fill")
+                            }
+                        }
+                        .disabled(busy)
+                        Button(role: .destructive) {
+                            confirmingArchive = true
+                        } label: {
+                            SwiftUI.Label("Archive", systemImage: "archivebox")
+                        }
+                        .disabled(busy)
+                    } footer: {
+                        if let notice {
+                            Text(notice)
+                        }
+                    }
+                } else {
+                    Section {
+                        Text("Only its creator, an owner or an admin of the team changes this schedule.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                Section("Last runs") {
+                    if runs.isEmpty {
+                        Text("No runs yet.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    ForEach(runs) { run in
+                        HStack(spacing: 8) {
+                            RunBadge(run: run)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ScheduleText.time(run.plannedAt ?? run.createdAt, zone: schedule.zone))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.textPrimary)
+                                if !run.reason.isEmpty {
+                                    Text(run.reason)
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            if !run.taskIdentifier.isEmpty {
+                                Text(run.taskIdentifier)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
                 }
             }
+            .listRowBackground(Theme.groupedRow)
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
+        .groupedListStyle()
         .navigationTitle(schedule.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

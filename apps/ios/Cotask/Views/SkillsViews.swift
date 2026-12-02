@@ -72,7 +72,7 @@ struct SkillsView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
@@ -92,7 +92,7 @@ struct SkillsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(skill.name)
-                                    .font(.callout.weight(.medium))
+                                    .font(.body)
                                     .foregroundStyle(Theme.textPrimary)
                                 if skill.builtin {
                                     Text("built-in")
@@ -111,15 +111,13 @@ struct SkillsView: View {
                             }
                         }
                     }
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
                 }
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Skills")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {

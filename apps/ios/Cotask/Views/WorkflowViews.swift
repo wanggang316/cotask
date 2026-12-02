@@ -100,7 +100,7 @@ struct WorkflowView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             if loaded {
                 form
             } else {
@@ -109,8 +109,6 @@ struct WorkflowView: View {
         }
         .navigationTitle("Workflow")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .task { await load() }
         .refreshable { await load() }
         .sheet(item: $editingLine) { state in
@@ -150,7 +148,7 @@ struct WorkflowView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
             if !usesTable && !readOnly { startSection }
             ownerSection
@@ -171,7 +169,7 @@ struct WorkflowView: View {
             step("Choose an owner", done: project?.ownerAgentId != nil)
             step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty)
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private func step(_ title: String, done: Bool) -> some View {
@@ -201,7 +199,7 @@ struct WorkflowView: View {
             }
             .disabled(standardAgentId.isEmpty)
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     @ViewBuilder
@@ -241,7 +239,7 @@ struct WorkflowView: View {
                 Text("The owner answers you in the room and takes over when an agent is blocked. Without approval, a task in a state that the owner handles waits for you to move it.")
             }
             .disabled(readOnly)
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
 
             Section {
                 Picker("Bot", selection: Binding(
@@ -266,7 +264,7 @@ struct WorkflowView: View {
                 Text("The bot manages the project from its channel: it creates and moves issues and proposes changes of these settings. It does not write code.")
             }
             .disabled(readOnly)
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
         }
     }
 
@@ -293,7 +291,7 @@ struct WorkflowView: View {
         } footer: {
             Text("Who works on an issue in each state. A state with no handler waits for you.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var repoSection: some View {
@@ -331,7 +329,7 @@ struct WorkflowView: View {
         } footer: {
             Text("Each issue gets a git worktree of the code. A machine clones the GitHub repository with its own git credentials; a local folder of a machine wins on that machine.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     /// The machines of the user, one per daemon.
@@ -403,7 +401,7 @@ private struct StateLineRow: View {
             HStack(spacing: 6) {
                 StatusIcon(status: state.category, size: 13)
                 Text(state.name)
-                    .font(.callout.weight(.medium))
+                    .font(.body)
                     .foregroundStyle(Theme.textPrimary)
                 Spacer(minLength: 4)
                 Text(handlerText)

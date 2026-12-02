@@ -147,15 +147,12 @@ extension APIClient {
 
 // MARK: - Settings
 
-/// The settings of the user and of the team: profile, members, join links and
-/// integrations.
+/// The settings of the app and of the team: appearance, members, join links
+/// and integrations. The profile of the person is on the account page.
 struct SettingsView: View {
     @Environment(AppStore.self) private var app
     @Environment(\.openURL) private var openURL
 
-    @State private var displayName = ""
-    @State private var profileDescription = ""
-    @State private var profileSaved = false
     @State private var members: [Member] = []
     @State private var links: [JoinLink] = []
     @State private var github: GitHubConnection?
@@ -177,14 +174,13 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
-                profileSection
                 appearanceSection
                 membersSection
                 if app.canManageTeam { joinLinksSection }
@@ -193,14 +189,12 @@ struct SettingsView: View {
                 Section {
                     Button("Leave \(team?.name ?? "the team")", role: .destructive) { confirmingLeave = true }
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $creatingLink) {
@@ -254,40 +248,16 @@ struct SettingsView: View {
 
     // MARK: Sections
 
-    private var profileSection: some View {
-        Section {
-            TextField("Display name", text: $displayName)
-            TextField("About you", text: $profileDescription, axis: .vertical)
-                .lineLimit(2...5)
-            Button(profileSaved ? "Saved" : "Save profile") {
-                _Concurrency.Task {
-                    await act {
-                        _ = try await api.updateProfile(displayName: displayName, profileDescription: profileDescription)
-                        profileSaved = true
-                    }
-                }
-            }
-            .disabled(profileSaved)
-        } header: {
-            Text("Profile")
-        } footer: {
-            Text("Agents see your name and what you wrote about you.")
-        }
-        .onChange(of: displayName) { _, _ in profileSaved = false }
-        .onChange(of: profileDescription) { _, _ in profileSaved = false }
-        .listRowBackground(Theme.panel)
-    }
-
     private var membersSection: some View {
         Section("Members of \(team?.name ?? "the team")") {
             ForEach(members) { member in
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(member.name + (member.userId == meId ? " (you)" : ""))
-                            .font(.callout)
+                            .font(.body)
                             .foregroundStyle(Theme.textPrimary)
                         Text(member.email)
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                     }
                     Spacer()
@@ -315,17 +285,17 @@ struct SettingsView: View {
                                 Text(member.role.title)
                                 Image(systemName: "chevron.up.chevron.down").font(.caption2)
                             }
-                            .font(.caption)
+                            .font(.body)
                         }
                     } else {
                         Text(member.role.title)
-                            .font(.caption)
+                            .font(.body)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var joinLinksSection: some View {
@@ -388,7 +358,7 @@ struct SettingsView: View {
         } footer: {
             Text("Anyone with a link joins the team with its role. Long-press to copy or share; swipe to disable.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private func linkDetail(_ link: JoinLink) -> String {
@@ -415,12 +385,12 @@ struct SettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(inst.account)
-                                        .font(.callout)
+                                        .font(.body)
                                         .foregroundStyle(Theme.textPrimary)
                                     Text(inst.suspended ? "suspended"
                                          : inst.allRepos ? "all repositories"
                                          : "\((inst.repos ?? []).count) repositories")
-                                        .font(.caption)
+                                        .font(.subheadline)
                                         .foregroundStyle(Theme.textSecondary)
                                 }
                                 Spacer()
@@ -441,25 +411,20 @@ struct SettingsView: View {
             } header: {
                 Text("GitHub")
             }
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
         }
     }
 
     private var appearanceSection: some View {
         Section {
-            Picker("Appearance", selection: $appearance) {
-                ForEach(Appearance.allCases) { option in
-                    SwiftUI.Label(option.label, systemImage: option.icon).tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+            AppearancePicker(selection: $appearance)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
         } header: {
             Text("Appearance")
         } footer: {
             Text("System follows the appearance of this device.")
         }
-        .listRowBackground(Theme.panel)
     }
 
     private var larkSection: some View {
@@ -468,10 +433,10 @@ struct SettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(binding.name?.isEmpty == false ? binding.name! : binding.appId)
-                            .font(.callout)
+                            .font(.body)
                             .foregroundStyle(Theme.textPrimary)
                         Text("\(binding.region == "lark" ? "Lark" : "Feishu") · \(binding.status) · \(binding.appId)")
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                         if let url = binding.webhookUrl, !url.isEmpty {
                             Text(url)
@@ -515,18 +480,13 @@ struct SettingsView: View {
                  ? "Messages to the bot go to a chat with the chosen agent. Set the webhook address as the Request URL of the app's event subscription."
                  : "An owner or an admin of the team connects Feishu.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     // MARK: Data
 
     private func load() async {
         guard let team else { return }
-        if let s = try? await api.settings() {
-            displayName = s.displayName ?? ""
-            profileDescription = s.profileDescription ?? ""
-            profileSaved = true
-        }
         do {
             members = try await api.members(teamId: team.id)
         } catch APIError.unauthorized {
@@ -711,4 +671,48 @@ private struct NewLarkBindingSheet: View {
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// The choice of the appearance: three cards side by side, each with an icon
+/// and its name; the selected one has the accent border.
+struct AppearancePicker: View {
+    @Binding var selection: Appearance
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // In the order of the web settings.
+            ForEach([Appearance.light, .dark, .system]) { option in
+                let selected = option == selection
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { selection = option }
+                } label: {
+                    VStack(spacing: 8) {
+                        Image(systemName: option.icon)
+                            .font(.title2)
+                            .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+                            .frame(height: 28)
+                        Text(option.label)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background {
+                        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        ZStack {
+                            shape.fill(Theme.groupedRow)
+                            if selected { shape.fill(Theme.accent.opacity(0.12)) }
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(selected ? Theme.accent : Color.clear, lineWidth: 2)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
 }
