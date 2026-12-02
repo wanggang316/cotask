@@ -424,7 +424,7 @@ export function AgentsPage() {
       <div className="mx-auto max-w-3xl px-6 py-8">
         <header className="mb-6 flex items-start justify-between gap-4">
           <div>
-            <h1 className="font-display text-[22px] font-medium tracking-tight text-[var(--color-fg-strong)]">
+            <h1 className="font-display text-[22px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
               Agents
             </h1>
             <p className="mt-1 text-[13px] text-[var(--color-muted)]">
@@ -486,7 +486,7 @@ export function AgentsPage() {
                 <div className="flex h-14 w-14 items-center justify-center rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-panel)] text-[var(--color-faint)] shadow-[var(--shadow-md)]">
                   <Bot size={24} />
                 </div>
-                <div className="font-display text-[18px] font-medium text-[var(--color-fg-strong)]">
+                <div className="font-display text-[18px] font-semibold text-[var(--color-fg-strong)]">
                   No agents connected yet
                 </div>
                 <p className="max-w-sm text-[13px] leading-relaxed text-[var(--color-faint)]">

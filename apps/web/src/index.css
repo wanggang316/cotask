@@ -1,53 +1,54 @@
 @import "tailwindcss";
 
 /* ───────────────────────────────────────────────────────────────────────────
-   cotask — "Warm Graphite"
-   Linear's dense, keyboard-first calm, re-tuned with Anthropic's warmth:
-   warm-tinted graphite neutrals, an editorial serif for identity moments,
-   a humanist grotesque for the dense UI, layered depth and quiet motion.
+   cotask — "Clear Sky"
+   Cool, clean neutrals so the logo's three cards (blue, green, amber) are the
+   only colour on the page. Logo blue is the accent, amber the second accent,
+   and the status colours come from the same three cards. One geometric sans
+   (Plus Jakarta Sans) for the UI and the wordmark, a mono for identifiers.
    ─────────────────────────────────────────────────────────────────────────── */
 
 @theme {
-  /* Surfaces — warm graphite, near-black to elevated */
-  --color-bg: #0c0b0a;
-  --color-surface: #121010;
-  --color-panel: #1a1614;
-  --color-elevated: #221d1a;
-  --color-overlay: #2a2421;
+  /* Surfaces — cool graphite, near-black to elevated */
+  --color-bg: #0b0d12;
+  --color-surface: #0f1218;
+  --color-panel: #151922;
+  --color-elevated: #1c212b;
+  --color-overlay: #232935;
   --color-border: #ffffff14;
   --color-hairline: #ffffff0a;
-  --color-line-strong: #ffffff24;
+  --color-line-strong: #ffffff26;
 
-  /* Text — warm off-white scale */
-  --color-fg: #ece8e3;
-  --color-fg-strong: #faf7f4;
-  --color-muted: #9d958c;
-  --color-faint: #6f675f;
+  /* Text — cool off-white scale */
+  --color-fg: #e4e7ee;
+  --color-fg-strong: #f7f8fb;
+  --color-muted: #8a92a3;
+  --color-faint: #5d6473;
 
-  /* Accents — deep blue primary, coral secondary (Anthropic) */
-  --color-accent: #3b6fe0;
-  --color-accent-hover: #5a86ec;
-  --color-accent-ring: #3b6fe0;
-  --color-warm: #d97757;
-  --color-warm-hover: #e3886a;
+  /* Accents — logo blue primary, logo amber secondary */
+  --color-accent: #3b72ff;
+  --color-accent-hover: #5b8bff;
+  --color-accent-ring: #5b8bff;
+  --color-warm: #f59e1b;
+  --color-warm-hover: #ffb340;
 
-  /* Status */
-  --color-status-backlog: #8b8178;
-  --color-status-todo: #6c8fe0;
-  --color-status-in_progress: #e8b53f;
-  --color-status-done: #5fa873;
-  --color-status-canceled: #6f675f;
+  /* Status — from the logo's cards */
+  --color-status-backlog: #7d8597;
+  --color-status-todo: #5b8bff;
+  --color-status-in_progress: #f5a524;
+  --color-status-done: #22c27a;
+  --color-status-canceled: #5d6473;
 
   /* Priority */
-  --color-prio-urgent: #d97757;
-  --color-prio-high: #e5934b;
-  --color-prio-medium: #e3c24a;
-  --color-prio-low: #8a8178;
-  --color-prio-none: #5f584f;
+  --color-prio-urgent: #f2545b;
+  --color-prio-high: #ff8a1f;
+  --color-prio-medium: #f5b82e;
+  --color-prio-low: #7d8597;
+  --color-prio-none: #4f5563;
 
   /* Feedback */
-  --color-danger: #e5675a;
-  --color-danger-fg: #ed9489;
+  --color-danger: #f2545b;
+  --color-danger-fg: #ff8a8f;
 
   /* Scrollbar */
   --color-scrollbar: #ffffff1f;
@@ -56,25 +57,26 @@
   /* Track — the "empty/off" fill for glyphs (e.g. unfilled priority bars) */
   --color-track: #ffffff2e;
 
-  /* Radius */
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 10px;
-  --radius-xl: 14px;
+  /* Radius — a little rounder, like the cards of the logo */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 11px;
+  --radius-xl: 15px;
   --radius-2xl: 20px;
 
-  /* Elevation — warm-tinted, layered shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
-  --shadow-md: 0 4px 14px -3px rgba(0, 0, 0, 0.55), 0 2px 5px -2px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 22px 50px -12px rgba(0, 0, 0, 0.66), 0 6px 16px -6px rgba(0, 0, 0, 0.5);
-  --shadow-pop: 0 12px 32px -8px rgba(0, 0, 0, 0.6), 0 2px 8px -3px rgba(0, 0, 0, 0.45);
+  /* Elevation — neutral, layered shadows */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 14px -3px rgba(0, 0, 0, 0.5), 0 2px 5px -2px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 22px 50px -12px rgba(0, 0, 0, 0.6), 0 6px 16px -6px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 12px 32px -8px rgba(0, 0, 0, 0.55), 0 2px 8px -3px rgba(0, 0, 0, 0.4);
   --shadow-glow-accent: 0 0 0 1px color-mix(in srgb, var(--color-accent) 40%, transparent),
     0 8px 28px -10px color-mix(in srgb, var(--color-accent) 55%, transparent);
 
-  /* Type — humanist grotesque UI, editorial serif display, mono identifiers */
-  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, system-ui, -apple-system,
+  /* Type — one geometric sans for the UI and the wordmark, mono identifiers */
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system,
     "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-display: "Fraunces Variable", "Hanken Grotesk Variable", Georgia, serif;
+  --font-display: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system,
+    sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
@@ -100,22 +102,11 @@
     font-family: var(--font-sans);
     font-size: 13px;
     line-height: 1.5;
-    font-feature-settings: "ss01", "cv01";
+    /* The space of Plus Jakarta Sans is narrow at small sizes. */
+    word-spacing: 0.1em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
-  }
-
-  /* Film grain — a single fixed overlay above all surfaces, very low opacity. */
-  body::after {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    pointer-events: none;
-    opacity: 0.04;
-    mix-blend-mode: soft-light;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   }
 
   ::selection {
@@ -161,77 +152,71 @@
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
-   Light theme — "Warm Paper": the daylight counterpart to Warm Graphite.
+   Light theme — the daylight side of Clear Sky: cool white with white panels.
    Unlayered + `:root[...]` so it overrides the @theme defaults reliably.
    Default (no data-theme / data-theme="dark") stays dark.
    ─────────────────────────────────────────────────────────────────────────── */
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces — warm paper, paper-white panels */
-  --color-bg: #faf8f3;
-  --color-surface: #f3efe7;
+  /* Surfaces — cool white, white panels */
+  --color-bg: #f7f8fa;
+  --color-surface: #f0f2f6;
   --color-panel: #ffffff;
-  --color-elevated: #efeae1;
+  --color-elevated: #eceff4;
   --color-overlay: #ffffff;
-  --color-border: #2a211b1f;
-  --color-hairline: #2a211b12;
-  --color-line-strong: #2a211b30;
+  --color-border: #0f172a17;
+  --color-hairline: #0f172a0d;
+  --color-line-strong: #0f172a29;
 
-  /* Text — warm near-black scale */
-  --color-fg: #2b2620;
-  --color-fg-strong: #18140e;
-  --color-muted: #6e655b;
-  --color-faint: #9a9088;
+  /* Text — cool near-black scale */
+  --color-fg: #1f2533;
+  --color-fg-strong: #0b1020;
+  --color-muted: #5b6475;
+  --color-faint: #8d95a5;
 
   /* Accents — deepened for contrast on light */
-  --color-accent: #1d4ed8;
-  --color-accent-hover: #1e40af;
-  --color-accent-ring: #1d4ed8;
-  --color-warm: #c5673f;
-  --color-warm-hover: #b85c36;
+  --color-accent: #2554e8;
+  --color-accent-hover: #3d6cf5;
+  --color-accent-ring: #2554e8;
+  --color-warm: #e88a0c;
+  --color-warm-hover: #f59e1b;
 
   /* Status */
-  --color-status-backlog: #847b71;
-  --color-status-todo: #4f74cf;
-  --color-status-in_progress: #cf991e;
-  --color-status-done: #4f9466;
-  --color-status-canceled: #9a9088;
+  --color-status-backlog: #8a92a3;
+  --color-status-todo: #2f62f0;
+  --color-status-in_progress: #e8960c;
+  --color-status-done: #16a866;
+  --color-status-canceled: #a3aab8;
 
   /* Priority */
-  --color-prio-urgent: #c5673f;
-  --color-prio-high: #c47d34;
-  --color-prio-medium: #b8972a;
-  --color-prio-low: #847b71;
-  --color-prio-none: #9a9088;
+  --color-prio-urgent: #e5484d;
+  --color-prio-high: #f07d12;
+  --color-prio-medium: #e0a516;
+  --color-prio-low: #8a92a3;
+  --color-prio-none: #b3b9c5;
 
   /* Feedback */
-  --color-danger: #c4493d;
-  --color-danger-fg: #ac3a2f;
+  --color-danger: #e5484d;
+  --color-danger-fg: #c9353a;
 
   /* Scrollbar */
-  --color-scrollbar: #2a211b2e;
-  --color-scrollbar-hover: #2a211b4d;
+  --color-scrollbar: #0f172a29;
+  --color-scrollbar-hover: #0f172a47;
 
   /* Track — dark-alpha so unfilled glyph segments read on a light ground */
-  --color-track: #2a211b2b;
+  --color-track: #0f172a24;
 
-  /* Elevation — softer, warm-tinted shadows on a light ground */
-  --shadow-sm: 0 1px 2px rgba(60, 45, 30, 0.1);
-  --shadow-md: 0 4px 14px -3px rgba(60, 45, 30, 0.14), 0 2px 5px -2px rgba(60, 45, 30, 0.1);
-  --shadow-lg: 0 22px 50px -12px rgba(60, 45, 30, 0.2), 0 6px 16px -6px rgba(60, 45, 30, 0.14);
-  --shadow-pop: 0 12px 32px -8px rgba(60, 45, 30, 0.18), 0 2px 8px -3px rgba(60, 45, 30, 0.12);
+  /* Elevation — soft, slate-tinted shadows on a light ground */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.07);
+  --shadow-md: 0 4px 14px -3px rgba(15, 23, 42, 0.1), 0 2px 5px -2px rgba(15, 23, 42, 0.07);
+  --shadow-lg: 0 22px 50px -12px rgba(15, 23, 42, 0.18), 0 6px 16px -6px rgba(15, 23, 42, 0.1);
+  --shadow-pop: 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 2px 8px -3px rgba(15, 23, 42, 0.08);
 }
 
 /* The native date indicator is dark-on-light by default; drop the dark-mode invert. */
 :root[data-theme="light"] input[type="date"]::-webkit-calendar-picker-indicator {
   filter: none;
-}
-
-/* Grain reads better via multiply on a light ground. */
-:root[data-theme="light"] body::after {
-  mix-blend-mode: multiply;
-  opacity: 0.03;
 }
 
 @layer utilities {
@@ -244,19 +229,18 @@
     outline-offset: 1px;
   }
 
-  /* Display type — Fraunces with optical sizing dialed up */
+  /* Display type — the sans, set tight like the wordmark */
   .font-display {
     font-family: var(--font-display);
-    font-variation-settings: "opsz" 40;
-    letter-spacing: -0.012em;
+    letter-spacing: -0.02em;
   }
 
-  /* Atmosphere — warm coral + blue glows behind a surface */
+  /* Atmosphere — soft glows in the colours of the logo's cards */
   .atmosphere {
     background-color: var(--color-bg);
     background-image: radial-gradient(
-        680px 440px at 14% -10%,
-        color-mix(in srgb, var(--color-warm) 10%, transparent),
+        700px 420px at 12% -10%,
+        color-mix(in srgb, var(--color-status-done) 7%, transparent),
         transparent 60%
       ),
       radial-gradient(
@@ -269,12 +253,12 @@
     background-color: var(--color-bg);
     background-image: radial-gradient(
         620px 520px at 50% -8%,
-        color-mix(in srgb, var(--color-warm) 16%, transparent),
+        color-mix(in srgb, var(--color-accent) 16%, transparent),
         transparent 60%
       ),
       radial-gradient(
         720px 620px at 88% 110%,
-        color-mix(in srgb, var(--color-accent) 16%, transparent),
+        color-mix(in srgb, var(--color-warm) 12%, transparent),
         transparent 62%
       );
   }

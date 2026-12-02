@@ -96,9 +96,10 @@ struct AuthView: View {
 
     private var header: some View {
         VStack(spacing: 10) {
-            Image(systemName: "checkmark.square.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(Theme.accent)
+            Image("LogoMark")
+                .resizable()
+                .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
             Text("Cotask")
                 .font(.largeTitle.bold())
                 .foregroundStyle(Theme.textPrimary)

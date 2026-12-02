@@ -3,15 +3,15 @@
  * fixed colors; any other role gets a stable color from its name.
  */
 const KNOWN: Record<string, string> = {
-  dispatcher: "#3b6fe0",
-  owner: "#3b6fe0",
-  implementer: "#d97757",
-  reviewer: "#5fa873",
-  merger: "#6c8fe0",
-  bot: "#4aa3a3",
+  dispatcher: "#2f62f0",
+  owner: "#2f62f0",
+  implementer: "#f2704a",
+  reviewer: "#22b573",
+  merger: "#5b8bff",
+  bot: "#14b8a6",
 };
 
-const PALETTE = ["#e5934b", "#b06ad8", "#4aa3a3", "#d85a8a"];
+const PALETTE = ["#f59e1b", "#8b5cf6", "#14b8a6", "#ec4899"];
 
 export function roleColor(role: string): string {
   if (KNOWN[role]) return KNOWN[role];

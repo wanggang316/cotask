@@ -76,7 +76,7 @@ export function ListView() {
         <div className="flex h-14 w-14 items-center justify-center rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-panel)] text-[var(--color-faint)] shadow-[var(--shadow-md)]">
           <Inbox size={24} />
         </div>
-        <div className="font-display text-[18px] font-medium text-[var(--color-fg-strong)]">
+        <div className="font-display text-[18px] font-semibold text-[var(--color-fg-strong)]">
           Nothing here yet
         </div>
         <div className="max-w-xs text-[13px] leading-relaxed text-[var(--color-faint)]">

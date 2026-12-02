@@ -6,14 +6,14 @@ import { useUsers } from "@/hooks/queries";
 /** Deterministic accent color from a string id. */
 function colorFor(seed: string): string {
   const palette = [
-    "#3b6fe0",
-    "#d97757",
-    "#6c8fe0",
-    "#5fa873",
-    "#e5934b",
-    "#b06ad8",
-    "#4aa3a3",
-    "#d85a8a",
+    "#2f62f0",
+    "#f2704a",
+    "#5b8bff",
+    "#22b573",
+    "#f59e1b",
+    "#8b5cf6",
+    "#14b8a6",
+    "#ec4899",
   ];
   let h = 0;
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;

@@ -18,7 +18,7 @@ const GOOGLE_DATA = [
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-2.5">
-      <h2 className="font-display text-[18px] font-medium text-[var(--color-fg-strong)]">{title}</h2>
+      <h2 className="font-display text-[18px] font-semibold text-[var(--color-fg-strong)]">{title}</h2>
       <div className="space-y-2.5 text-[13.5px] leading-relaxed text-[var(--color-muted)]">{children}</div>
     </section>
   );
@@ -45,7 +45,7 @@ export function PrivacyPage() {
             <LogoMark size={36} />
           </Link>
           <div className="space-y-1.5">
-            <h1 className="font-display text-[28px] font-medium leading-tight text-[var(--color-fg-strong)]">
+            <h1 className="font-display text-[28px] font-semibold leading-tight text-[var(--color-fg-strong)]">
               Privacy policy
             </h1>
             <p className="text-[12.5px] text-[var(--color-faint)]">Effective {EFFECTIVE_DATE}</p>

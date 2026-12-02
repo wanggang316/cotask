@@ -48,9 +48,9 @@ struct RootView: View {
 struct LoadingView: View {
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "checkmark.square.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(Theme.accent)
+            // The mark of the launch screen, at the same size.
+            Image("LogoMark")
+                .accessibilityLabel("Cotask")
             ProgressView()
                 .tint(Theme.textSecondary)
         }

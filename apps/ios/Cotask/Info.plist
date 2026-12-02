@@ -55,6 +55,8 @@
 	<dict>
 		<key>UIColorName</key>
 		<string></string>
+		<key>UIImageName</key>
+		<string>LogoMark</string>
 	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

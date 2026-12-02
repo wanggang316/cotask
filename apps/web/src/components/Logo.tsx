@@ -4,7 +4,8 @@ import { cn } from "@/lib/cn";
 /**
  * The cotask mark: three task cards fanned out (amber, green, blue), and the
  * front card has the two eyes of an agent — tasks that agents work on.
- * Keep it in step with public/favicon.svg and the iOS AppIcon.
+ * Keep it in step with public/favicon.svg, the PNG icons and og-image.png in
+ * public/, and the iOS AppIcon and LogoMark images.
  */
 export function LogoMark({
   size = 24,
@@ -101,7 +102,7 @@ export function LogoMark({
 }
 
 /**
- * Horizontal lockup: mark + the editorial Fraunces wordmark.
+ * Horizontal lockup: mark + the bold sans wordmark.
  */
 export function Logo({
   size = 24,
@@ -119,7 +120,7 @@ export function Logo({
       <LogoMark size={size} glow={glow} />
       <span
         className={cn(
-          "font-display font-medium tracking-tight text-[var(--color-fg-strong)]",
+          "font-display font-bold tracking-tight text-[var(--color-fg-strong)]",
           wordmarkClassName,
         )}
         style={{ fontSize: size * 0.72 }}

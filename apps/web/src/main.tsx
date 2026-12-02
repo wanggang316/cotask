@@ -5,10 +5,9 @@ import { BrowserRouter } from "react-router-dom";
 import { rootQueryClient } from "./lib/queryClient";
 import { App } from "./App";
 import { AuthProvider } from "./auth/AuthContext";
-// Self-hosted variable fonts: editorial serif (identity), humanist grotesque
-// (UI), and a mono for identifiers — no external CDN dependency.
-import "@fontsource-variable/fraunces/opsz.css";
-import "@fontsource-variable/hanken-grotesk/index.css";
+// Self-hosted variable fonts: a geometric sans for the UI and the wordmark,
+// and a mono for identifiers — no external CDN dependency.
+import "@fontsource-variable/plus-jakarta-sans/index.css";
 import "@fontsource-variable/jetbrains-mono/index.css";
 import "./index.css";
 
