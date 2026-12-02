@@ -177,7 +177,7 @@ struct SettingsView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
@@ -193,14 +193,12 @@ struct SettingsView: View {
                 Section {
                     Button("Leave \(team?.name ?? "the team")", role: .destructive) { confirmingLeave = true }
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $creatingLink) {
@@ -275,7 +273,7 @@ struct SettingsView: View {
         }
         .onChange(of: displayName) { _, _ in profileSaved = false }
         .onChange(of: profileDescription) { _, _ in profileSaved = false }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var membersSection: some View {
@@ -284,10 +282,10 @@ struct SettingsView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(member.name + (member.userId == meId ? " (you)" : ""))
-                            .font(.callout)
+                            .font(.body)
                             .foregroundStyle(Theme.textPrimary)
                         Text(member.email)
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                     }
                     Spacer()
@@ -315,17 +313,17 @@ struct SettingsView: View {
                                 Text(member.role.title)
                                 Image(systemName: "chevron.up.chevron.down").font(.caption2)
                             }
-                            .font(.caption)
+                            .font(.body)
                         }
                     } else {
                         Text(member.role.title)
-                            .font(.caption)
+                            .font(.body)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var joinLinksSection: some View {
@@ -388,7 +386,7 @@ struct SettingsView: View {
         } footer: {
             Text("Anyone with a link joins the team with its role. Long-press to copy or share; swipe to disable.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private func linkDetail(_ link: JoinLink) -> String {
@@ -415,12 +413,12 @@ struct SettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(inst.account)
-                                        .font(.callout)
+                                        .font(.body)
                                         .foregroundStyle(Theme.textPrimary)
                                     Text(inst.suspended ? "suspended"
                                          : inst.allRepos ? "all repositories"
                                          : "\((inst.repos ?? []).count) repositories")
-                                        .font(.caption)
+                                        .font(.subheadline)
                                         .foregroundStyle(Theme.textSecondary)
                                 }
                                 Spacer()
@@ -441,7 +439,7 @@ struct SettingsView: View {
             } header: {
                 Text("GitHub")
             }
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
         }
     }
 
@@ -459,7 +457,7 @@ struct SettingsView: View {
         } footer: {
             Text("System follows the appearance of this device.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     private var larkSection: some View {
@@ -468,10 +466,10 @@ struct SettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(binding.name?.isEmpty == false ? binding.name! : binding.appId)
-                            .font(.callout)
+                            .font(.body)
                             .foregroundStyle(Theme.textPrimary)
                         Text("\(binding.region == "lark" ? "Lark" : "Feishu") · \(binding.status) · \(binding.appId)")
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
                         if let url = binding.webhookUrl, !url.isEmpty {
                             Text(url)
@@ -515,7 +513,7 @@ struct SettingsView: View {
                  ? "Messages to the bot go to a chat with the chosen agent. Set the webhook address as the Request URL of the app's event subscription."
                  : "An owner or an admin of the team connects Feishu.")
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
     }
 
     // MARK: Data

@@ -17,7 +17,7 @@ struct AgentsView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             List {
                 if let errorMessage {
                     ErrorBanner(message: errorMessage) { self.errorMessage = nil }
@@ -26,7 +26,7 @@ struct AgentsView: View {
                 }
                 Section {
                     ConnectMachineCard()
-                        .listRowBackground(Theme.panel)
+                        .listRowBackground(Theme.groupedRow)
                 }
                 if machines.isEmpty && loaded {
                     Section {
@@ -34,7 +34,7 @@ struct AgentsView: View {
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
                 }
                 ForEach(machines) { machine in
                     Section {
@@ -56,23 +56,20 @@ struct AgentsView: View {
                                 .foregroundStyle(Theme.textSecondary)
                         }
                     }
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
                 }
                 if agents.contains(where: \.isArchived) {
                     Section {
                         Toggle("Show archived", isOn: $showArchived)
-                            .font(.footnote)
                             .tint(Theme.accent)
                     }
-                    .listRowBackground(Theme.panel)
+                    .listRowBackground(Theme.groupedRow)
                 }
             }
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("Agents")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -181,7 +178,7 @@ private struct AgentRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(agent.name)
-                        .font(.callout.weight(.medium))
+                        .font(.body)
                         .foregroundStyle(Theme.textPrimary)
                     if !agent.isArchived { OnlineDot(online: agent.isOnline) }
                 }
@@ -215,7 +212,7 @@ private struct MachineRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(machine.displayName)
-                        .font(.callout.weight(.semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                     OnlineDot(online: machine.isOnline)
@@ -371,7 +368,7 @@ struct AgentDetailView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             if let agent {
                 content(agent)
             } else {
@@ -380,8 +377,6 @@ struct AgentDetailView: View {
         }
         .navigationTitle(agent?.name ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if let agent {
                 ToolbarItem(placement: .primaryAction) {
@@ -466,7 +461,7 @@ struct AgentDetailView: View {
                     row("Environment", agent.envKeys.joined(separator: ", "))
                 }
             }
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
             if !agent.description.isEmpty || !agent.instructions.isEmpty {
                 Section("Instructions") {
                     if !agent.description.isEmpty {
@@ -476,7 +471,7 @@ struct AgentDetailView: View {
                         MarkdownText(content: agent.instructions)
                     }
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
             if let usage {
                 Section("Last \(usage.days) days") {
@@ -484,7 +479,7 @@ struct AgentDetailView: View {
                     row("Tokens in / out", "\(compactNumber(usage.inputTokens)) / \(compactNumber(usage.outputTokens))")
                     row("Cache read / write", "\(compactNumber(usage.cacheReadTokens)) / \(compactNumber(usage.cacheWriteTokens))")
                 }
-                .listRowBackground(Theme.panel)
+                .listRowBackground(Theme.groupedRow)
             }
             Section("Activity") {
                 if jobs.isEmpty {
@@ -494,7 +489,7 @@ struct AgentDetailView: View {
                     JobRow(job: job)
                 }
             }
-            .listRowBackground(Theme.panel)
+            .listRowBackground(Theme.groupedRow)
         }
         .scrollContentBackground(.hidden)
     }

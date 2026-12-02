@@ -19,7 +19,7 @@ struct ProjectsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Theme.background.ignoresSafeArea()
+                Theme.groupedBackground.ignoresSafeArea()
                 content
             }
             .navigationTitle("Projects")
@@ -73,9 +73,7 @@ struct ProjectsView: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
+            .groupedListStyle()
             .refreshable { await data.reloadProjects() }
         }
     }
@@ -92,7 +90,7 @@ struct ProjectsView: View {
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
-                        .font(.callout.weight(.medium))
+                        .font(.body)
                         .foregroundStyle(Theme.textPrimary)
                     HStack(spacing: 6) {
                         Text(project.key)
@@ -129,7 +127,7 @@ struct ProjectsView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .listRowBackground(Theme.panel)
+        .listRowBackground(Theme.groupedRow)
         .contextMenu {
             Button {
                 editingProject = project

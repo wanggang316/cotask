@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Account screen: shows the signed-in user, the team, a few team stats, and logout.
+/// Account screen: the signed-in user, the team, a few team stats, and the
+/// pages of the team. A system grouped list, like the Settings app.
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
@@ -11,18 +12,43 @@ struct MeView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 20) {
-                        profileHeader
-                        teamRow
-                        statsGrid
-                        workspaceLinks
-                    }
-                    .padding(16)
+            List {
+                Section {
+                    profileRow
                 }
+                Section {
+                    teamRow
+                }
+                Section("Overview") {
+                    statRow(title: "Issues", value: data.tasks.count, icon: "tray.full")
+                    statRow(title: "Open", value: openCount, icon: "circle")
+                    statRow(title: "Projects", value: data.projects.filter { !$0.isArchived }.count, icon: "folder")
+                }
+                Section {
+                    NavigationLink {
+                        AgentsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Agents", icon: "cpu")
+                    }
+                    NavigationLink {
+                        SkillsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Skills", icon: "book.pages")
+                    }
+                    NavigationLink {
+                        SchedulesView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Schedules", icon: "calendar.badge.clock")
+                    }
+                    NavigationLink {
+                        SettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Settings", icon: "gearshape")
+                    }
+                }
+                .listRowBackground(Theme.groupedRow)
             }
+            .groupedListStyle()
             .navigationTitle("Me")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showingTeams) {
@@ -31,92 +57,16 @@ struct MeView: View {
         }
     }
 
-    private var teamRow: some View {
-        Button {
-            showingTeams = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "person.3")
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 20)
-                Text("Team")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer()
-                Text(store.currentTeam?.name ?? "—")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .panel()
-    }
-
-    /// The pages of the team beyond the issues: agents, skills, schedules and settings.
-    private var workspaceLinks: some View {
-        VStack(spacing: 0) {
-            NavigationLink {
-                AgentsView().hidesTabBar()
-            } label: {
-                linkRow(icon: "cpu", title: "Agents")
-            }
-            Divider().overlay(Theme.border).padding(.leading, 44)
-            NavigationLink {
-                SkillsView().hidesTabBar()
-            } label: {
-                linkRow(icon: "book.pages", title: "Skills")
-            }
-            Divider().overlay(Theme.border).padding(.leading, 44)
-            NavigationLink {
-                SchedulesView().hidesTabBar()
-            } label: {
-                linkRow(icon: "calendar.badge.clock", title: "Schedules")
-            }
-            Divider().overlay(Theme.border).padding(.leading, 44)
-            NavigationLink {
-                SettingsView().hidesTabBar()
-            } label: {
-                linkRow(icon: "gearshape", title: "Settings")
-            }
-        }
-        .panel()
-    }
-
-    private func linkRow(icon: String, title: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(Theme.accent)
-                .frame(width: 20)
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(Theme.textSecondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-    }
-
     /// The person: a tap opens the account page with the email and sign out.
-    private var profileHeader: some View {
+    private var profileRow: some View {
         NavigationLink {
             ProfileView(user: user).hidesTabBar()
         } label: {
             HStack(spacing: 14) {
-                UserAvatar(name: user.name.isEmpty ? user.email : user.name, avatarUrl: user.avatarUrl, size: 56)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(user.name.isEmpty ? user.email : user.name)
-                        .font(.title3.bold())
+                UserAvatar(name: displayName, avatarUrl: user.avatarUrl, size: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName)
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                     Text(user.email)
@@ -124,45 +74,64 @@ struct MeView: View {
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
             }
-            .padding(14)
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(Theme.groupedRow)
+    }
+
+    private var teamRow: some View {
+        Button {
+            showingTeams = true
+        } label: {
+            HStack {
+                MenuRowLabel(title: "Team", icon: "person.3")
+                Spacer()
+                Text(store.currentTeam?.name ?? "—")
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .panel()
+        .foregroundStyle(Theme.textPrimary)
+        .listRowBackground(Theme.groupedRow)
     }
 
-    private var statsGrid: some View {
-        HStack(spacing: 12) {
-            statCard(title: "Issues", value: "\(data.tasks.count)", icon: "tray.full")
-            statCard(title: "Open", value: "\(openCount)", icon: "circle")
-            statCard(title: "Projects", value: "\(data.projects.filter { !$0.isArchived }.count)", icon: "folder")
-        }
-    }
-
-    private func statCard(title: String, value: String, icon: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 18))
-                .foregroundStyle(Theme.accent)
-            Text(value)
-                .font(.title3.bold())
-                .foregroundStyle(Theme.textPrimary)
-            Text(title)
-                .font(.caption)
+    private func statRow(title: String, value: Int, icon: String) -> some View {
+        LabeledContent {
+            Text("\(value)")
+                .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
+        } label: {
+            MenuRowLabel(title: title, icon: icon)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-        .panel()
+        .listRowBackground(Theme.groupedRow)
     }
+
+    private var displayName: String { user.name.isEmpty ? user.email : user.name }
 
     private var openCount: Int {
         data.tasks.filter { !$0.status.isTerminal }.count
+    }
+}
+
+/// The label of a row of a grouped list: an icon in the accent colour and the
+/// title in the body font, as in the Settings app.
+struct MenuRowLabel: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        SwiftUI.Label {
+            Text(title)
+                .foregroundStyle(Theme.textPrimary)
+        } icon: {
+            Image(systemName: icon)
+                .foregroundStyle(Theme.accent)
+        }
     }
 }
 
@@ -173,45 +142,44 @@ struct ProfileView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 20) {
-                    VStack(spacing: 12) {
-                        UserAvatar(name: user.name.isEmpty ? user.email : user.name, avatarUrl: user.avatarUrl, size: 84)
-                        Text(user.name.isEmpty ? user.email : user.name)
-                            .font(.title2.bold())
-                            .foregroundStyle(Theme.textPrimary)
-                    }
-                    .padding(.top, 8)
-
-                    VStack(spacing: 0) {
-                        infoRow(icon: "envelope", label: "Email", value: user.email)
-                        Divider().overlay(Theme.border).padding(.leading, 44)
-                        infoRow(icon: "calendar", label: "Joined",
-                                value: DateFormatting.shortDate(from: user.createdAt) ?? "—")
-                    }
-                    .panel()
-
-                    Button(role: .destructive) {
-                        confirmingSignOut = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
-                            Text("Sign out")
-                        }
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Theme.panel)
-                        .foregroundStyle(Theme.danger)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
-                    }
+        List {
+            Section {
+                VStack(spacing: 10) {
+                    UserAvatar(name: displayName, avatarUrl: user.avatarUrl, size: 84)
+                    Text(displayName)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .multilineTextAlignment(.center)
                 }
-                .padding(16)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             }
+            Section {
+                LabeledContent {
+                    Text(user.email)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } label: {
+                    MenuRowLabel(title: "Email", icon: "envelope")
+                }
+                LabeledContent {
+                    Text(DateFormatting.shortDate(from: user.createdAt) ?? "—")
+                } label: {
+                    MenuRowLabel(title: "Joined", icon: "calendar")
+                }
+            }
+            .listRowBackground(Theme.groupedRow)
+            Section {
+                Button("Sign out", role: .destructive) {
+                    confirmingSignOut = true
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(Theme.danger)
+            }
+            .listRowBackground(Theme.groupedRow)
         }
+        .groupedListStyle()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Sign out of Cotask?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
@@ -221,22 +189,5 @@ struct ProfileView: View {
         }
     }
 
-    private func infoRow(icon: String, label: String, value: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 20)
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-            Spacer()
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-    }
+    private var displayName: String { user.name.isEmpty ? user.email : user.name }
 }

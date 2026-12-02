@@ -49,8 +49,6 @@ struct RoomView: View {
         .safeAreaInset(edge: .bottom) { footer }
         .navigationTitle(store.task?.identifier ?? "Room")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { stateMenu }
         }

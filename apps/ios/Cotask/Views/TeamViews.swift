@@ -77,23 +77,26 @@ private struct TeamPickerScreen: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 20) {
-                        Text("Select the team to work in. You can change it later in Me.")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        TeamList { team in
-                            _Concurrency.Task { await store.selectTeam(team) }
-                        }
-                        SignOutButton()
+            List {
+                Section {
+                    TeamRows { team in
+                        _Concurrency.Task { await store.selectTeam(team) }
                     }
-                    .padding(16)
+                } footer: {
+                    Text("Select the team to work in. You can change it later in Me.")
                 }
-                .refreshable { await store.refreshTeams() }
+                .listRowBackground(Theme.groupedRow)
+                Section {
+                    Button("Sign out", role: .destructive) {
+                        _Concurrency.Task { await store.logout() }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.danger)
+                }
+                .listRowBackground(Theme.groupedRow)
             }
+            .groupedListStyle()
+            .refreshable { await store.refreshTeams() }
             .navigationTitle("Teams")
             .navigationBarTitleDisplayMode(.large)
         }
@@ -107,21 +110,19 @@ struct TeamSwitcherSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    TeamList { team in
+            List {
+                Section {
+                    TeamRows { team in
                         dismiss()
                         _Concurrency.Task { await store.selectTeam(team) }
                     }
-                    .padding(16)
                 }
-                .refreshable { await store.refreshTeams() }
+                .listRowBackground(Theme.groupedRow)
             }
+            .groupedListStyle()
+            .refreshable { await store.refreshTeams() }
             .navigationTitle("Teams")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -132,50 +133,34 @@ struct TeamSwitcherSheet: View {
     }
 }
 
-/// The teams of the user; the selected team has a checkmark.
-private struct TeamList: View {
+/// The teams of the user, as rows of a list; the selected team has a checkmark.
+private struct TeamRows: View {
     @Environment(AppStore.self) private var store
     let onSelect: (Team) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(store.teams.enumerated()), id: \.element.id) { index, team in
-                if index > 0 {
-                    Divider().overlay(Theme.border).padding(.leading, 44)
+        ForEach(store.teams) { team in
+            Button {
+                onSelect(team)
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(team.name)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(team.role.map { "\(team.slug) · \($0.title)" } ?? team.slug)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer()
+                    if store.currentTeam?.id == team.id {
+                        Image(systemName: "checkmark")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.accent)
+                    }
                 }
-                Button {
-                    onSelect(team)
-                } label: {
-                    row(team)
-                }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
             }
         }
-        .panel()
-    }
-
-    private func row(_ team: Team) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "person.3")
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(team.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(team.role.map { "\(team.slug) · \($0.title)" } ?? team.slug)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            Spacer()
-            if store.currentTeam?.id == team.id {
-                Image(systemName: "checkmark")
-                    .foregroundStyle(Theme.accent)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
     }
 }
 

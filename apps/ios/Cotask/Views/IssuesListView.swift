@@ -19,8 +19,6 @@ struct IssuesListView: View {
             }
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { toolbarContent }
             .onChange(of: searchText) { _, newValue in
                 data.query.search = newValue
@@ -196,7 +194,7 @@ struct IssuesListView: View {
         .overlay(Capsule().strokeBorder(Theme.border))
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .background(Theme.surface)
+        .background(Theme.background)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
@@ -280,7 +278,7 @@ private struct FilterBar: View {
             .padding(.horizontal, 16)
         }
         .padding(.vertical, 8)
-        .background(Theme.surface)
+        .background(Theme.background)
     }
 
     private func chip<Icon: View>(_ text: String, active: Bool, @ViewBuilder icon: () -> Icon) -> some View {

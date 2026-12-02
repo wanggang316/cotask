@@ -25,7 +25,7 @@ struct TaskDetailView: View {
 
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.groupedBackground.ignoresSafeArea()
             if let task {
                 content(task)
             } else {
@@ -34,8 +34,6 @@ struct TaskDetailView: View {
         }
         .navigationTitle(task?.identifier ?? "Issue")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.surface, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let task {
