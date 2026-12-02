@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Bot } from "lucide-react";
+import { AgentIconTile } from "@/components/agents/AgentIcon";
 import { useAgents } from "@/hooks/queries";
 import { useCreateSession } from "@/hooks/chatQueries";
 import { Modal } from "@/components/ui/Modal";
@@ -118,9 +119,7 @@ export function NewSessionModal({
                         : "border-[var(--color-border)] hover:bg-[var(--color-elevated)]/50",
                     )}
                   >
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
-                      <Bot size={14} />
-                    </span>
+                    <AgentIconTile provider={a.provider} size={14} className="h-7 w-7" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
                         {a.name}
