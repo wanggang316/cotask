@@ -183,3 +183,64 @@ func TestAPersonRenamesAMachine(t *testing.T) {
 		}
 	}
 }
+
+func TestADaemonReportsTheKindOfItsMachine(t *testing.T) {
+	srv := newTestServer(t)
+	base := srv.URL + "/api"
+	person := &client{t: t, base: base}
+	_, data := person.do(http.MethodPost, "/auth/register", map[string]string{
+		"email": "k@example.com", "password": "secret123", "name": "Kay",
+	})
+	var auth struct{ Token string }
+	person.mustJSON(data, &auth)
+	person.token = auth.Token
+	person.useFirstTeam()
+
+	register := func(daemonID, kind, os string) {
+		t.Helper()
+		resp, data := person.do(http.MethodPost, "/daemon/register", map[string]any{
+			"daemonId": daemonID, "deviceName": daemonID, "deviceKind": kind, "deviceOs": os,
+			"runtimes": []map[string]string{{"provider": "claude", "version": "1.0"}},
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("register: %d %s", resp.StatusCode, data)
+		}
+	}
+	register("mini", "Mac-Mini", "macos")
+	register("box", "server", "linux")
+	register("odd", "toaster", "plan9") // An unknown kind is a generic machine.
+	register("old", "", "")             // An older daemon says nothing.
+
+	want := map[string][2]string{
+		"mini": {"mac-mini", "macos"}, "box": {"server", "linux"}, "odd": {"", ""}, "old": {"", ""},
+	}
+	_, data = person.do(http.MethodGet, "/runtimes", nil)
+	var runtimes []struct{ DaemonID, DeviceKind, DeviceOS string }
+	person.mustJSON(data, &runtimes)
+	if len(runtimes) != len(want) {
+		t.Fatalf("runtimes: %s", data)
+	}
+	for _, rt := range runtimes {
+		if w := want[rt.DaemonID]; rt.DeviceKind != w[0] || rt.DeviceOS != w[1] {
+			t.Fatalf("runtime %s: kind %q os %q, want %v", rt.DaemonID, rt.DeviceKind, rt.DeviceOS, w)
+		}
+	}
+
+	// The kind changes when the daemon registers again, and the agents carry it.
+	register("box", "pc", "windows")
+	_, data = person.do(http.MethodGet, "/agents", nil)
+	var agents []struct{ DaemonID, MachineKind, MachineOS string }
+	person.mustJSON(data, &agents)
+	found := false
+	for _, a := range agents {
+		if a.DaemonID == "box" {
+			found = true
+			if a.MachineKind != "pc" || a.MachineOS != "windows" {
+				t.Fatalf("agent on box: %+v", a)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no agent on box: %s", data)
+	}
+}

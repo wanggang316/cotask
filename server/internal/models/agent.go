@@ -15,9 +15,15 @@ type Runtime struct {
 	Name string `json:"name"`
 	// DeviceName is the name that the daemon reports for its machine.
 	DeviceName string `json:"deviceName"`
-	Provider   string `json:"provider"` // claude | codex | cursor | opencode
-	Version    string `json:"version"`
-	Status     string `json:"status"` // online | offline
+	// DeviceKind is the kind of the machine that the daemon reports:
+	// macbook | mac-mini | imac | mac-studio | mac-pro | mac | laptop | pc |
+	// server, or empty when it is not known.
+	DeviceKind string `json:"deviceKind"`
+	// DeviceOS is macos | linux | windows, or empty.
+	DeviceOS string `json:"deviceOs"`
+	Provider string `json:"provider"` // claude | codex | cursor | opencode
+	Version  string `json:"version"`
+	Status   string `json:"status"` // online | offline
 	// Connected: the machine has a token from a connect command, which a
 	// person can revoke.
 	Connected  bool       `json:"connected"`
@@ -65,6 +71,9 @@ type Agent struct {
 	RuntimeStatus string `json:"runtimeStatus"` // online | offline
 	RuntimeName   string `json:"runtimeName"`
 	DaemonID      string `json:"daemonId"`
+	// MachineKind and MachineOS are the DeviceKind and DeviceOS of the runtime.
+	MachineKind string `json:"machineKind"`
+	MachineOS   string `json:"machineOs"`
 	// Derived from the job queue.
 	Status       string `json:"status"` // archived | offline | working | idle
 	RunningTasks int    `json:"runningTasks"`
@@ -153,6 +162,8 @@ type TaskUsage struct {
 type RegisterRequest struct {
 	DaemonID   string            `json:"daemonId"`
 	DeviceName string            `json:"deviceName"`
+	DeviceKind string            `json:"deviceKind,omitempty"`
+	DeviceOS   string            `json:"deviceOs,omitempty"`
 	CLIVersion string            `json:"cliVersion"`
 	Runtimes   []RuntimeRegister `json:"runtimes"`
 }

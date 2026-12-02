@@ -62,6 +62,8 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 		Token:      st.client.Token,
 		DaemonID:   id,
 		DeviceName: host,
+		DeviceKind: deviceKind(),
+		DeviceOS:   deviceOS(),
 		CLIVersion: cmd.Root().Version,
 		Log:        logger,
 	})

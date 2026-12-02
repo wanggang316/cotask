@@ -33,6 +33,9 @@ export function ownAgents(agents: Agent[], userId: string | undefined): Agent[] 
 export interface MachineGroup {
   daemonId: string;
   name: string;
+  /** The kind of the machine (macbook, mac-mini, server, ...) and its OS; empty when not known. */
+  kind: string;
+  os: string;
   /** The runtimes of the user on the machine; empty for a machine of another user. */
   runtimes: Runtime[];
   agents: Agent[];
@@ -51,9 +54,11 @@ export function groupByMachine(runtimes: Runtime[], agents: Agent[]): MachineGro
   for (const r of runtimes) {
     let g = groups.get(r.daemonId);
     if (!g) {
-      g = { daemonId: r.daemonId, name: r.name, runtimes: [], agents: [], online: false, mine: true };
+      g = { daemonId: r.daemonId, name: r.name, kind: "", os: "", runtimes: [], agents: [], online: false, mine: true };
       groups.set(r.daemonId, g);
     }
+    g.kind ||= r.deviceKind;
+    g.os ||= r.deviceOs;
     g.runtimes.push(r);
     g.online ||= r.status === "online";
   }
@@ -62,9 +67,11 @@ export function groupByMachine(runtimes: Runtime[], agents: Agent[]): MachineGro
     const key = a.daemonId || `runtime:${a.runtimeId}`;
     let g = groups.get(key);
     if (!g) {
-      g = { daemonId: key, name: a.runtimeName, runtimes: [], agents: [], online: false, mine: false };
+      g = { daemonId: key, name: a.runtimeName, kind: "", os: "", runtimes: [], agents: [], online: false, mine: false };
       groups.set(key, g);
     }
+    g.kind ||= a.machineKind;
+    g.os ||= a.machineOs;
     g.agents.push(a);
     if (!g.mine) g.online ||= a.runtimeStatus === "online";
   }

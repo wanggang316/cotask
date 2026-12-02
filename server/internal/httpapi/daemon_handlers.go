@@ -17,7 +17,7 @@ func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := userIDFrom(r.Context())
-	runtimes, err := a.store.RegisterRuntimes(r.Context(), userID, req.DaemonID, req.DeviceName, req.Runtimes)
+	runtimes, err := a.store.RegisterDaemon(r.Context(), userID, req)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
