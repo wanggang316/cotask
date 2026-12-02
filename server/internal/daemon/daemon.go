@@ -38,6 +38,9 @@ type Options struct {
 	Token      string
 	DaemonID   string
 	DeviceName string
+	// DeviceKind and DeviceOS say what the machine is, for its icon.
+	DeviceKind string
+	DeviceOS   string
 	CLIVersion string
 	Log        *log.Logger
 }
@@ -84,6 +87,8 @@ func Run(ctx context.Context, opts Options) error {
 	resp, err := client.Register(runCtx, models.RegisterRequest{
 		DaemonID:   opts.DaemonID,
 		DeviceName: opts.DeviceName,
+		DeviceKind: opts.DeviceKind,
+		DeviceOS:   opts.DeviceOS,
 		CLIVersion: opts.CLIVersion,
 		Runtimes:   regs,
 	})

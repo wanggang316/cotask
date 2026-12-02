@@ -8,7 +8,6 @@ import {
   Pencil,
   Plug,
   Plus,
-  Server,
   Terminal,
   Users,
   X,
@@ -24,6 +23,7 @@ import {
 import { groupByMachine, type MachineGroup } from "@/lib/agents";
 import { serverAddress } from "@/lib/api";
 import { AgentModal } from "@/components/agents/AgentModal";
+import { MachineIcon } from "@/components/machines/MachineIcon";
 import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { formatRelative } from "@/lib/format";
@@ -227,7 +227,7 @@ function MachineSection({
     <section className="panel-raised overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)]">
       <div className="flex items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-3">
         <StatusDot online={group.online} />
-        <Server size={15} className="shrink-0 text-[var(--color-faint)]" />
+        <MachineIcon kind={group.kind} os={group.os} className="text-[var(--color-faint)]" />
         <div className="min-w-0 flex-1">
           <MachineName group={group} />
           {group.runtimes.length > 0 ? (
