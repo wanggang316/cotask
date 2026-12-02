@@ -600,5 +600,5 @@ func (h *harness) wantAttention(kind string) *Attention {
 	return r.State.Attention
 }
 
-const handoff = "## Changes\nAdded export.\n## Verification\ngo test ok.\n## Open questions\nNone.\n"
-const review = "## Findings\nNone.\n## Spec\nAC1 met.\n"
+const handoff = "## PR\nhttps://example.test/pr/1\n## Verification\ngo test ok.\n## Adjacent issues\nNone.\n"
+const review = "## Standards\nNone.\n## Spec\nAC1 met.\n"

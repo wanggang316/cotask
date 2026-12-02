@@ -146,7 +146,7 @@ func TestTableRunsATaskFromBacklogToDoneWithTheOwner(t *testing.T) {
 	if !strings.Contains(review.Prompt, "## Your instructions (Review)") || !strings.Contains(review.Prompt, "<done|changes|blocked>") {
 		t.Fatalf("review prompt:\n%s", review.Prompt)
 	}
-	f.deliver(review, "changes", "## Findings\n1. No test for an empty board.\n")
+	f.deliver(review, "changes", "## Standards\n1. No test for an empty board.\n")
 	f.complete(review, "", "sess-agent")
 	if got := f.task(id); got.State != "In Progress" {
 		t.Fatalf("after the review with changes: %+v", got)
@@ -158,7 +158,7 @@ func TestTableRunsATaskFromBacklogToDoneWithTheOwner(t *testing.T) {
 	f.deliver(fix, "done", "## Changes\nAdded the test.\n")
 	f.complete(fix, "", "sess-agent")
 	again := f.mustClaim("turn")
-	f.deliver(again, "done", "## Findings\nNone.\n")
+	f.deliver(again, "done", "## Standards\nNone.\n")
 	f.complete(again, "", "sess-agent")
 
 	// The owner accepts in Reviewed.

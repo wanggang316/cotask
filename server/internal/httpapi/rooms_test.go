@@ -144,7 +144,7 @@ func (f *roomFixture) deliver(j *claimedJob, verdict, body string) (int, string)
 	return resp.StatusCode, string(data)
 }
 
-const testHandoff = "## Changes\nAdded export.\n## Verification\ngo test ok.\n## Open questions\nNone.\n"
+const testHandoff = "## PR\nhttps://example.test/pr/1\n## Verification\ngo test ok.\n## Adjacent issues\nNone.\n"
 
 func TestRoomRunsATaskFromTodoToDone(t *testing.T) {
 	f := newRoomFixture(t)
@@ -219,7 +219,7 @@ func TestRoomRunsATaskFromTodoToDone(t *testing.T) {
 	if review.PriorSessionID != "" || !strings.Contains(review.Prompt, "You are an unattended reviewer") {
 		t.Fatalf("review turn: %+v", review)
 	}
-	if code, body := f.deliver(review, "clean", "## Findings\nNone.\n## Spec\nAC1 met.\n"); code != 200 {
+	if code, body := f.deliver(review, "clean", "## Standards\nNone.\n## Spec\nAC1 met.\n"); code != 200 {
 		t.Fatalf("deliver review: %d %s", code, body)
 	}
 	f.complete(review, "", "sess-review")
@@ -273,7 +273,7 @@ func TestRoomRunsATaskFromTodoToDone(t *testing.T) {
 	if !strings.Contains(merge.Prompt, "You land the change") {
 		t.Fatalf("merge turn: %s", merge.Prompt)
 	}
-	if code, body := f.deliver(merge, "merged", "## Merge\nMerged with rebase.\n"); code != 200 {
+	if code, body := f.deliver(merge, "merged", "## PR\nhttps://example.test/pr/1\n## Merge\nMerged with rebase.\n"); code != 200 {
 		t.Fatalf("deliver land: %d %s", code, body)
 	}
 	f.complete(merge, "", "sess-merge")

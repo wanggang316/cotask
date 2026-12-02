@@ -57,7 +57,7 @@ func TestReviewFindingsGoBackToTheImplementerSession(t *testing.T) {
 	h.workspace()
 	h.deliver(h.theJob(JobTurn), "done", handoff)
 
-	h.deliver(h.theJob(JobTurn), "issues", "## Findings\n1. Labels with a semicolon break the column.\n## Spec\nAC2 not met.\n")
+	h.deliver(h.theJob(JobTurn), "issues", "## Standards\n1. Labels with a semicolon break the column.\n## Spec\nAC2 not met.\n")
 
 	fix := h.theJob(JobTurn)
 	if fix.Spec.Role != "implementer" || fix.Spec.PriorSessionID != "session-implementer" {
@@ -404,7 +404,7 @@ func TestMergeReturnedGoesBackToTheImplementerWithANote(t *testing.T) {
 	h := newHarness(t, "Merging", templates(t, "merge", "implement")...)
 	h.s.contexts[taskID] = `{"daemonId":"daemon-1","workspace":{"path":"/ws/ENG-42","base":"main","git":true},"roles":{"implementer":{"agentId":"agent-implementer","sessionId":"session-implementer"}},"deliveries":{}}`
 	h.reconcile()
-	h.deliver(h.theJob(JobTurn), "returned", "## Merge\nConflict in export.go.\n")
+	h.deliver(h.theJob(JobTurn), "returned", "## PR\nhttps://example.test/pr/1\n## Merge\nConflict in export.go.\n")
 
 	h.wantState("In Progress")
 	turn := h.theJob(JobTurn)

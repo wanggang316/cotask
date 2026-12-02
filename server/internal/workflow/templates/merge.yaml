@@ -21,7 +21,7 @@ steps:
     timeout-minutes: 90
     expect:
       delivery: land
-      sections: ["## Merge"]
+      sections: ["## PR", "## Merge"]
       verdicts: [merged, returned, blocked]
   - if: steps.land.outcome == 'merged'
     transition:

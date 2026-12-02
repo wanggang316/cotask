@@ -40,7 +40,7 @@ func TestTableTaskGoesFromTodoToTheGateOfThePerson(t *testing.T) {
 	if !strings.Contains(review.Spec.Prompt, "Added export.") || !strings.Contains(review.Spec.Prompt, "From coder") {
 		t.Fatalf("the reviewer needs the result of the builder:\n%s", review.Spec.Prompt)
 	}
-	h.deliver(review, workflow.VerdictDone, "## Findings\nNone.\n")
+	h.deliver(review, workflow.VerdictDone, "## Standards\nNone.\n")
 
 	// Without an owner, the state of the owner is a gate for the person.
 	h.wantState("Reviewed")
@@ -53,7 +53,7 @@ func TestTableReviewSendsTheTaskBackToTheSessionOfTheBuilder(t *testing.T) {
 	h.reconcile()
 	h.workspace()
 	h.deliver(h.workJob(), workflow.VerdictDone, built)
-	h.deliver(h.workJob(), workflow.VerdictChanges, "## Findings\n1. The export has no test.\n")
+	h.deliver(h.workJob(), workflow.VerdictChanges, "## Standards\n1. The export has no test.\n")
 	h.wantState("In Progress")
 
 	fix := h.workJob()
@@ -76,11 +76,11 @@ func TestTableBackLimitAsksForAttention(t *testing.T) {
 	h.workspace()
 	for i := 0; i < workflow.MaxBackMoves; i++ {
 		h.deliver(h.workJob(), workflow.VerdictDone, built)
-		h.deliver(h.workJob(), workflow.VerdictChanges, "## Findings\n1. Still wrong.\n")
+		h.deliver(h.workJob(), workflow.VerdictChanges, "## Standards\n1. Still wrong.\n")
 		h.wantState("In Progress")
 	}
 	h.deliver(h.workJob(), workflow.VerdictDone, built)
-	h.deliver(h.workJob(), workflow.VerdictChanges, "## Findings\n1. Still wrong.\n")
+	h.deliver(h.workJob(), workflow.VerdictChanges, "## Standards\n1. Still wrong.\n")
 	h.wantState("In Review")
 	h.wantAttention(AttentionLoop)
 
@@ -137,7 +137,7 @@ func TestOwnerAcceptsInReviewedAndTheMergeStarts(t *testing.T) {
 	h.reconcile()
 	h.workspace()
 	h.deliver(h.workJob(), workflow.VerdictDone, built)
-	h.deliver(h.workJob(), workflow.VerdictDone, "## Findings\nNone.\n")
+	h.deliver(h.workJob(), workflow.VerdictDone, "## Standards\nNone.\n")
 	h.wantState("Reviewed")
 
 	turn := h.ownerJob()
@@ -198,7 +198,7 @@ func TestOwnerEscalationShowsItsTextToThePerson(t *testing.T) {
 	h.reconcile()
 	h.workspace()
 	h.deliver(h.workJob(), workflow.VerdictDone, built)
-	h.deliver(h.workJob(), workflow.VerdictDone, "## Findings\nNone.\n")
+	h.deliver(h.workJob(), workflow.VerdictDone, "## Standards\nNone.\n")
 	h.deliver(h.ownerJob(), OwnerEscalate, "The change has a data migration. Please look at it before the merge.")
 
 	h.wantState("Reviewed")
