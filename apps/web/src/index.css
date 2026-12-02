@@ -2,28 +2,28 @@
 
 /* ───────────────────────────────────────────────────────────────────────────
    cotask — "Clear Sky"
-   Cool, clean neutrals so the logo's three cards (blue, green, amber) are the
+   Plain neutrals (white, near-black grey) so the logo's three cards (blue, green, amber) are the
    only colour on the page. Logo blue is the accent, amber the second accent,
    and the status colours come from the same three cards. One geometric sans
    (Plus Jakarta Sans) for the UI and the wordmark, a mono for identifiers.
    ─────────────────────────────────────────────────────────────────────────── */
 
 @theme {
-  /* Surfaces — cool graphite, near-black to elevated */
-  --color-bg: #0b0d12;
-  --color-surface: #0f1218;
-  --color-panel: #151922;
-  --color-elevated: #1c212b;
-  --color-overlay: #232935;
+  /* Surfaces — neutral grey close to black, to elevated */
+  --color-bg: #121212;
+  --color-surface: #161616;
+  --color-panel: #1b1b1b;
+  --color-elevated: #222222;
+  --color-overlay: #2a2a2a;
   --color-border: #ffffff14;
   --color-hairline: #ffffff0a;
   --color-line-strong: #ffffff26;
 
-  /* Text — cool off-white scale */
-  --color-fg: #e4e7ee;
-  --color-fg-strong: #f7f8fb;
-  --color-muted: #8a92a3;
-  --color-faint: #5d6473;
+  /* Text — neutral off-white scale */
+  --color-fg: #e8e8e8;
+  --color-fg-strong: #fafafa;
+  --color-muted: #8e8e93;
+  --color-faint: #5f5f64;
 
   /* Accents — logo blue primary, logo amber secondary */
   --color-accent: #3b72ff;
@@ -37,7 +37,7 @@
   --color-status-todo: #5b8bff;
   --color-status-in_progress: #f5a524;
   --color-status-done: #22c27a;
-  --color-status-canceled: #5d6473;
+  --color-status-canceled: #5f5f64;
 
   /* Priority */
   --color-prio-urgent: #f2545b;
@@ -152,28 +152,28 @@
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
-   Light theme — the daylight side of Clear Sky: cool white with white panels.
+   Light theme — the daylight side of Clear Sky: white and near-white.
    Unlayered + `:root[...]` so it overrides the @theme defaults reliably.
    Default (no data-theme / data-theme="dark") stays dark.
    ─────────────────────────────────────────────────────────────────────────── */
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces — cool white, white panels */
-  --color-bg: #f7f8fa;
-  --color-surface: #f0f2f6;
+  /* Surfaces — white, with near-white greys for the side areas */
+  --color-bg: #ffffff;
+  --color-surface: #fafafa;
   --color-panel: #ffffff;
-  --color-elevated: #eceff4;
+  --color-elevated: #f4f4f5;
   --color-overlay: #ffffff;
-  --color-border: #0f172a17;
-  --color-hairline: #0f172a0d;
-  --color-line-strong: #0f172a29;
+  --color-border: #00000014;
+  --color-hairline: #0000000b;
+  --color-line-strong: #00000026;
 
-  /* Text — cool near-black scale */
-  --color-fg: #1f2533;
-  --color-fg-strong: #0b1020;
-  --color-muted: #5b6475;
-  --color-faint: #8d95a5;
+  /* Text — neutral near-black scale */
+  --color-fg: #1c1c1f;
+  --color-fg-strong: #0a0a0b;
+  --color-muted: #5f6168;
+  --color-faint: #97989d;
 
   /* Accents — deepened for contrast on light */
   --color-accent: #2554e8;
@@ -201,7 +201,7 @@
   --color-danger-fg: #c9353a;
 
   /* Scrollbar */
-  --color-scrollbar: #0f172a29;
+  --color-scrollbar: #00000026;
   --color-scrollbar-hover: #0f172a47;
 
   /* Track — dark-alpha so unfilled glyph segments read on a light ground */
