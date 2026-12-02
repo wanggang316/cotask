@@ -272,8 +272,9 @@ func scanSkill(scan func(...any) error) (*models.Skill, error) {
 }
 
 // EnsureBuiltinSkills adds to each team the skills that ship with cotask
-// and that the team does not have yet. It does not change a skill that a
-// person edited.
+// and that the team does not have yet, and brings the built-in skills that
+// no person changed to the text of this release. It does not change a skill
+// that a person edited.
 func (s *Store) EnsureBuiltinSkills(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM teams`)
 	if err != nil {
@@ -311,7 +312,12 @@ func ensureBuiltinSkills(ctx context.Context, q dbtx, teamID string) error {
 			`INSERT INTO skills (id, team_id, slug, name, description, content, builtin, created_at, updated_at, created_by)
 			 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, (SELECT user_id FROM members WHERE team_id = ? AND role = 'owner'
 			                                     ORDER BY created_at, user_id LIMIT 1))
-			 ON CONFLICT(team_id, slug) DO NOTHING`,
+			 ON CONFLICT(team_id, slug) DO UPDATE
+			   SET name = excluded.name, description = excluded.description,
+			       content = excluded.content, updated_at = excluded.updated_at
+			 WHERE skills.builtin = 1 AND skills.customized = 0
+			   AND (skills.name <> excluded.name OR skills.description <> excluded.description
+			        OR skills.content <> excluded.content)`,
 			newID(), teamID, sk.Slug, sk.Name, sk.Description, sk.Content, now, now, teamID); err != nil {
 			return err
 		}
@@ -409,9 +415,12 @@ func (s *Store) UpdateSkill(ctx context.Context, teamID, id string, name, descri
 	if content != nil {
 		sk.Content = *content
 	}
+	// A person who changes a built-in skill keeps the text: later releases
+	// no longer replace it.
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE skills SET name = ?, description = ?, content = ?, updated_at = ? WHERE id = ?`,
-		sk.Name, sk.Description, sk.Content, nowStr(), sk.ID); err != nil {
+		`UPDATE skills SET customized = customized OR name <> ? OR description <> ? OR content <> ?,
+		                   name = ?, description = ?, content = ?, updated_at = ? WHERE id = ?`,
+		sk.Name, sk.Description, sk.Content, sk.Name, sk.Description, sk.Content, nowStr(), sk.ID); err != nil {
 		return nil, err
 	}
 	return s.GetSkill(ctx, teamID, sk.ID)
