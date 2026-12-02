@@ -345,7 +345,7 @@ private struct DeliveryCard: View {
 
     private func verdictColor(_ verdict: String) -> Color {
         if ["done", "clean", "merged", "spec", "success"].contains(verdict) { return Theme.status(.done) }
-        if ["blocked", "incomplete"].contains(verdict) { return Color(hex: "#E5675A") }
+        if ["blocked", "incomplete"].contains(verdict) { return Theme.danger }
         return Theme.status(.inProgress)
     }
 }
@@ -367,7 +367,7 @@ private struct Line: View {
             }
             Text(text)
                 .font(.caption)
-                .foregroundStyle(danger ? Color(hex: "#E5675A") : Theme.textSecondary)
+                .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
             Spacer(minLength: 4)
             if let time { Time(time) }
         }

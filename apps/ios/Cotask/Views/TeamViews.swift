@@ -194,7 +194,7 @@ struct SignOutButton: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
             .background(Theme.panel)
-            .foregroundStyle(Theme.warmAccent)
+            .foregroundStyle(Theme.danger)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border))
         }

@@ -133,7 +133,7 @@ struct RoomWakeups: View {
             if let errorMessage {
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundStyle(Color(hex: "#E5675A"))
+                    .foregroundStyle(Theme.danger)
             }
         }
         .task(id: refresh) { await load() }

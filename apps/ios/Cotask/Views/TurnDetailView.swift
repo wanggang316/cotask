@@ -48,7 +48,7 @@ struct TurnDetailView: View {
                         Button("Stop turn", role: .destructive) {
                             _Concurrency.Task { await store.cancelTurn(jobId: jobId) }
                         }
-                        .tint(Color(hex: "#E5675A"))
+                        .tint(Theme.danger)
                     }
                 }
             }
@@ -93,7 +93,7 @@ struct TurnItem: View {
         case "error":
             Text(message.content)
                 .font(.footnote)
-                .foregroundStyle(Color(hex: "#E5675A"))
+                .foregroundStyle(Theme.danger)
                 .frame(maxWidth: .infinity, alignment: .leading)
         default:
             EmptyView()

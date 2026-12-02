@@ -547,9 +547,9 @@ private struct PullRequestRow: View {
 
     private var color: Color {
         switch pr.state {
-        case .merged: return Color(hex: "#A371F7")
-        case .closed: return Color(hex: "#E5675A")
-        case .open: return pr.draft ? Theme.textSecondary : Color(hex: "#5E9E6E")
+        case .merged: return Color(hex: "#8B5CF6")
+        case .closed: return Theme.danger
+        case .open: return pr.draft ? Theme.textSecondary : Theme.success
         }
     }
 }
@@ -557,14 +557,14 @@ private struct PullRequestRow: View {
 /// The color of a role in a room, as in the web app.
 enum RoleColor {
     private static let known: [String: String] = [
-        "dispatcher": "#3b6fe0",
-        "owner": "#3b6fe0",
-        "implementer": "#d97757",
-        "reviewer": "#5fa873",
-        "merger": "#6c8fe0",
-        "bot": "#4aa3a3",
+        "dispatcher": "#2f62f0",
+        "owner": "#2f62f0",
+        "implementer": "#f2704a",
+        "reviewer": "#22b573",
+        "merger": "#5b8bff",
+        "bot": "#14b8a6",
     ]
-    private static let palette = ["#e5934b", "#b06ad8", "#4aa3a3", "#d85a8a"]
+    private static let palette = ["#f59e1b", "#8b5cf6", "#14b8a6", "#ec4899"]
 
     static func color(_ role: String) -> Color {
         if let hex = known[role] { return Color(hex: hex) }

@@ -142,7 +142,7 @@ struct RoomDecisionView: View {
         } label: {
             Text(title)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(primary ? Color.white : (destructive ? Color(hex: "#E5675A") : Theme.textPrimary))
+                .foregroundStyle(primary ? Color.white : (destructive ? Theme.danger : Theme.textPrimary))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(primary ? Theme.accent : Theme.panel)

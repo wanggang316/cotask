@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Centralized Linear-style dark palette. All colors are defined from hex so the
+/// Colors from hex. All colors are defined from hex so the
 /// app renders identically regardless of asset catalogs.
 extension Color {
     init(hex: String) {
@@ -72,53 +72,58 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// App theme tokens. The dark values are the app's own; the light values are
-/// those of the web app's light theme.
+/// App theme tokens: "Clear Sky", the theme of the web app. White and a grey
+/// close to black, with the blue, green and amber of the logo's cards as the
+/// only colours. Keep them in step with apps/web/src/index.css.
 enum Theme {
     // Surfaces
-    static let background = Color(light: Color(hex: "#FAF8F3"), dark: Color(hex: "#08090A"))
-    static let surface = Color(light: Color(hex: "#F3EFE7"), dark: Color(hex: "#0D0E10"))
-    static let panel = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#141517"))
-    static let border = Color(light: Color.black.opacity(0.12), dark: Color.white.opacity(0.08))
+    static let background = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#121212"))
+    static let surface = Color(light: Color(hex: "#FAFAFA"), dark: Color(hex: "#161616"))
+    static let panel = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#1B1B1B"))
+    static let border = Color(light: Color.black.opacity(0.09), dark: Color.white.opacity(0.08))
 
     // Text
-    static let textPrimary = Color(light: Color(hex: "#2B2620"), dark: Color(hex: "#F0F0F1"))
-    static let textSecondary = Color(light: Color(hex: "#6E655B"), dark: Color(hex: "#8A8F98"))
+    static let textPrimary = Color(light: Color(hex: "#1C1C1F"), dark: Color(hex: "#E8E8E8"))
+    static let textSecondary = Color(light: Color(hex: "#5F6168"), dark: Color(hex: "#8E8E93"))
 
-    // Accents
-    static let accent = Color(light: Color(hex: "#1D4ED8"), dark: Color(hex: "#3B6FE0"))
-    static let warmAccent = Color(hex: "#D97757")
+    // Accents: the blue and the amber of the logo
+    static let accent = Color(light: Color(hex: "#2554E8"), dark: Color(hex: "#3B72FF"))
+    static let warmAccent = Color(light: Color(hex: "#E88A0C"), dark: Color(hex: "#F59E1B"))
 
-    // Status colors
+    // Feedback
+    static let danger = Color(light: Color(hex: "#E5484D"), dark: Color(hex: "#F2545B"))
+    static let success = Color(light: Color(hex: "#16A866"), dark: Color(hex: "#22C27A"))
+
+    // Status colors, from the logo's cards
     static func status(_ s: TaskStatus) -> Color {
         switch s {
-        case .backlog: return Color(hex: "#8A8F98")
-        case .todo: return Color(hex: "#5A82D6")
-        case .inProgress: return Color(hex: "#F2C94C")
-        case .done: return Color(hex: "#5E9E6E")
-        case .canceled: return Color(hex: "#62666D")
+        case .backlog: return Color(hex: "#8A92A3")
+        case .todo: return Color(hex: "#5B8BFF")
+        case .inProgress: return Color(hex: "#F5A524")
+        case .done: return Color(hex: "#22C27A")
+        case .canceled: return Color(hex: "#6B7385")
         }
     }
 
     // Room status colors, as in the web app.
     static func roomStatus(_ s: RoomStatus) -> Color {
         switch s {
-        case .idle: return Color(hex: "#8A8F98")
+        case .idle: return Color(hex: "#8A92A3")
         case .working: return accent
         case .needsInput: return warmAccent
-        case .error: return Color(hex: "#E5675A")
-        case .done: return Color(hex: "#5E9E6E")
+        case .error: return danger
+        case .done: return success
         }
     }
 
     // Priority colors
     static func priority(_ p: Priority) -> Color {
         switch p {
-        case .urgent: return Color(hex: "#D97757")
-        case .high: return Color(hex: "#E5A04B")
-        case .medium: return Color(hex: "#E0C44A")
-        case .low: return Color(hex: "#7A7F87")
-        case .none: return Color(hex: "#62666D")
+        case .urgent: return Color(hex: "#F2545B")
+        case .high: return Color(hex: "#FF8A1F")
+        case .medium: return Color(hex: "#F5B82E")
+        case .low: return Color(hex: "#7D8597")
+        case .none: return Color(hex: "#6B7385")
         }
     }
 

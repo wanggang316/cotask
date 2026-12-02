@@ -186,7 +186,7 @@ struct CreateProjectView: View {
     @State private var name = ""
     @State private var key = ""
     @State private var description = ""
-    @State private var color = "#3B6FE0"
+    @State private var color = "#2F62F0"
     @State private var icon = ""
     @State private var repoUrl = ""
     @State private var submitting = false
@@ -194,7 +194,7 @@ struct CreateProjectView: View {
 
     private enum Field { case name, description }
 
-    static let palette = ["#3B6FE0", "#D97757", "#5A82D6", "#5E9E6E", "#E5A04B", "#E0C44A", "#B07AD8", "#4AB0B0"]
+    static let palette = ["#2F62F0", "#F2704A", "#5B8BFF", "#22B573", "#F59E1B", "#EAB308", "#8B5CF6", "#14B8A6"]
 
     private var data: TaskStore { store.data }
 
