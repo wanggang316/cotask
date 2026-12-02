@@ -9,6 +9,7 @@ import {
   createTask,
   engineering,
   openBoard,
+  openProjectIssues,
   openRoom,
   room,
   say,
@@ -484,6 +485,7 @@ test.describe("on a phone", () => {
     await expect(nav).toBeVisible();
     await nav.getByRole("button", { name: /Engineering/ }).click();
     await expect(nav).toBeHidden();
+    await page.getByRole("button", { name: "Issues of the project" }).click();
 
     const fits = async () =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -562,12 +564,7 @@ async function openCrowdedRoom(page: Page, name: string): Promise<{ last: string
   });
 
   await page.goto("/");
-  if ((page.viewportSize()?.width ?? 1440) < 768) {
-    await page.getByRole("button", { name: "Open the navigation" }).click();
-    await page.getByRole("complementary", { name: "Navigation" }).getByRole("button", { name: /Engineering/ }).click();
-  } else {
-    await page.getByRole("button", { name: /Engineering/ }).first().click();
-  }
+  await openProjectIssues(page, "Engineering");
   await page.getByTitle("List view").click();
   await page.getByText(title, { exact: true }).click();
   const panel = room(page);

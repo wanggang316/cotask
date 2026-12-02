@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Projects list. Selecting a project filters the Issues tab to that project. Also
-/// supports creating and deleting projects.
+/// Projects list. Selecting a project opens the channel of its bot, whose
+/// header has a button to the issues of the project. Also supports creating
+/// and deleting projects.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
     var onSelectProject: () -> Void
@@ -19,7 +20,7 @@ struct ProjectsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Theme.groupedBackground.ignoresSafeArea()
+                Theme.background.ignoresSafeArea()
                 content
             }
             .navigationTitle("Projects")
@@ -39,7 +40,8 @@ struct ProjectsView: View {
                 WorkflowView(projectId: project.id).hidesTabBar()
             }
             .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project).hidesTabBar()
+                ChannelView(project: project, onOpenIssues: { openIssues(of: project) })
+                    .hidesTabBar()
             }
             .task {
                 if data.projects.isEmpty { await data.reloadProjects() }
@@ -73,61 +75,47 @@ struct ProjectsView: View {
                     }
                 }
             }
-            .groupedListStyle()
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .refreshable { await data.reloadProjects() }
         }
     }
 
+    /// Filters the Issues tab to a project and shows it.
+    private func openIssues(of project: Project) {
+        data.query.projectId = project.id
+        data.query.noProject = false
+        _Concurrency.Task { await data.refreshTasks() }
+        channelProject = nil
+        onSelectProject()
+    }
+
     private func projectRow(_ project: Project) -> some View {
         Button {
-            data.query.projectId = project.id
-            data.query.noProject = false
-            _Concurrency.Task { await data.refreshTasks() }
-            onSelectProject()
+            channelProject = project
         } label: {
-            HStack(spacing: 12) {
-                ProjectDot(color: project.color, icon: project.icon, size: 12)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 14) {
+                ProjectTile(color: project.color, icon: project.icon, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(project.name)
                         .font(.body)
                         .foregroundStyle(Theme.textPrimary)
-                    HStack(spacing: 6) {
-                        Text(project.key)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(Theme.textSecondary)
-                        if !project.description.isEmpty {
-                            Text("· \(project.description)")
-                                .font(.caption)
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
+                        .lineLimit(1)
+                    Text([project.key, project.lastActivityDisplay].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                // The channel of the bot of the project.
-                Button {
-                    channelProject = project
-                } label: {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.callout)
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Bot of \(project.name)")
-                Text("\(project.taskCounter)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 0)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .listRowBackground(Theme.groupedRow)
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the bot of the project")
+        .listRowBackground(Theme.background)
+        .listRowSeparator(.hidden)
         .contextMenu {
             Button {
                 editingProject = project
@@ -135,9 +123,9 @@ struct ProjectsView: View {
                 SwiftUI.Label("Edit", systemImage: "pencil")
             }
             Button {
-                channelProject = project
+                openIssues(of: project)
             } label: {
-                SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
+                SwiftUI.Label("Issues", systemImage: "checklist")
             }
             Button {
                 workflowProject = project
@@ -153,9 +141,9 @@ struct ProjectsView: View {
             }
             .tint(Theme.accent)
             Button {
-                channelProject = project
+                openIssues(of: project)
             } label: {
-                SwiftUI.Label("Bot", systemImage: "bubble.left.and.bubble.right")
+                SwiftUI.Label("Issues", systemImage: "checklist")
             }
             .tint(Theme.warmAccent)
         }

@@ -7,8 +7,12 @@ import QuickLook
 /// proposes.
 struct ChannelView: View {
     @Environment(AppStore.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var store: ChannelStore
     let project: Project
+    /// Shows the issues of the project. Nil: the issues are the page below,
+    /// and the button goes back to them.
+    var onOpenIssues: (() -> Void)?
 
     @State private var draft = ""
     /// Files of the next message.
@@ -17,8 +21,9 @@ struct ChannelView: View {
     @State private var previewURL: URL?
     @State private var gallery: ImageGallery?
 
-    init(project: Project) {
+    init(project: Project, onOpenIssues: (() -> Void)? = nil) {
         self.project = project
+        self.onOpenIssues = onOpenIssues
         _store = State(initialValue: ChannelStore(projectId: project.id))
     }
 
@@ -51,6 +56,14 @@ struct ChannelView: View {
                         .font(.caption2)
                         .foregroundStyle(statusColor)
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if let onOpenIssues { onOpenIssues() } else { dismiss() }
+                } label: {
+                    Image(systemName: "checklist")
+                }
+                .accessibilityLabel("Issues of \(project.name)")
             }
         }
         .quickLookPreview($previewURL)
@@ -310,11 +323,10 @@ struct ChannelView: View {
                 composer
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
         .padding(.bottom, 8)
-        .background(Theme.surface)
-        .overlay(alignment: .top) { Divider().overlay(Theme.border) }
+        .background(Theme.background)
     }
 
     /// The question that the bot waits on. An option answers it as a message.
@@ -366,59 +378,107 @@ struct ChannelView: View {
         (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) && !store.isPosting
     }
 
+    /// The composer is a capsule until it is used; then it is a card with
+    /// the text on top and its buttons in a row below.
+    private var composerExpanded: Bool {
+        composerFocused || !draft.isEmpty || !files.isEmpty
+    }
+
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let expanded = composerExpanded
+        return VStack(alignment: .leading, spacing: 10) {
             if !files.isEmpty {
                 PendingFilesList(files: files, disabled: store.isPosting) { file in
                     files.removeAll { $0.id == file.id }
                 }
-                .padding(.top, 6)
+                .padding(.top, 4)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                AttachmentMenu(
-                    disabled: store.isPosting,
-                    onPick: { files.append(contentsOf: $0) },
-                    onError: { store.errorMessage = $0 }
-                ) {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 30, height: 34)
-                }
-                .accessibilityLabel("Attach files")
+            HStack(alignment: .center, spacing: 10) {
+                if !expanded { attachButton }
                 TextField("Write to the bot…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
+                    .lineLimit(expanded ? 1...8 : 1...1)
                     .textFieldStyle(.plain)
+                    .font(.body)
                     .foregroundStyle(Theme.textPrimary)
                     .focused($composerFocused)
-                    .padding(.vertical, 6)
-                if store.isUploading {
-                    ProgressView()
-                        .tint(Theme.textSecondary)
-                        .frame(width: 28, height: 34)
-                } else {
-                    Button {
-                        let text = draft
-                        let sending = files
-                        _Concurrency.Task {
-                            if await store.post(text, files: sending) {
-                                draft = ""
-                                files.removeAll { file in sending.contains { $0.id == file.id } }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
-                    }
-                    .disabled(!canSend)
-                    .accessibilityLabel("Send")
+                    .padding(.vertical, expanded ? 4 : 0)
+                    .padding(.horizontal, expanded ? 6 : 0)
+                if !expanded { sendButton }
+            }
+            if expanded {
+                HStack(spacing: 10) {
+                    attachButton
+                    Spacer(minLength: 0)
+                    sendButton
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .panel()
+        .padding(expanded ? 10 : 6)
+        .background {
+            RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
+                        .fill(Theme.panel.opacity(0.55))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { composerFocused = true }
+        .animation(.snappy(duration: 0.25), value: expanded)
+    }
+
+    /// A round button of the composer.
+    private func composerCircle(_ systemName: String, fill: Color, tint: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 40, height: 40)
+            .background(Circle().fill(fill))
+    }
+
+    private var attachButton: some View {
+        AttachmentMenu(
+            disabled: store.isPosting,
+            onPick: { files.append(contentsOf: $0) },
+            onError: { store.errorMessage = $0 }
+        ) {
+            composerCircle("plus", fill: Theme.textPrimary.opacity(0.08), tint: Theme.textPrimary)
+        }
+        .accessibilityLabel("Attach files")
+    }
+
+    @ViewBuilder
+    private var sendButton: some View {
+        if store.isUploading {
+            ProgressView()
+                .tint(Theme.textSecondary)
+                .frame(width: 40, height: 40)
+        } else {
+            Button {
+                let text = draft
+                let sending = files
+                _Concurrency.Task {
+                    if await store.post(text, files: sending) {
+                        draft = ""
+                        files.removeAll { file in sending.contains { $0.id == file.id } }
+                    }
+                }
+            } label: {
+                composerCircle(
+                    "arrow.up",
+                    fill: canSend ? Theme.accent : Theme.textPrimary.opacity(0.08),
+                    tint: canSend ? .white : Theme.textSecondary.opacity(0.6)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
+        }
     }
 }
 

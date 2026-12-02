@@ -155,6 +155,33 @@ struct ProjectDot: View {
     }
 }
 
+/// The mark of a project on a rounded square of a light tint of its color,
+/// as in the list of the projects.
+struct ProjectTile: View {
+    let color: String
+    var icon: String = ""
+    /// The side of the square.
+    var size: CGFloat = 36
+
+    var body: some View {
+        let tint = Theme.custom(color, fallback: Theme.accent)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(tint.opacity(0.15))
+            if let symbol = ProjectIcon.symbol(for: icon) {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundStyle(tint)
+            } else {
+                Circle()
+                    .fill(tint)
+                    .frame(width: size * 0.36, height: size * 0.36)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 /// A built-in icon of a project. The keys are the ones of the server and of
 /// the web app (PROJECT_ICONS in packages/core), which draws them with Lucide.
 struct ProjectIcon: Identifiable, Hashable {

@@ -88,6 +88,9 @@ type Project struct {
 	Position  float64   `json:"position"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// LastActivityAt is the latest of UpdatedAt, of the update of one of the
+	// tasks of the project and of an event of its channel. Read only.
+	LastActivityAt time.Time `json:"lastActivityAt"`
 }
 
 type Label struct {
