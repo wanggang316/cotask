@@ -69,10 +69,27 @@ export async function showNav(page: Page): Promise<void> {
   if (await menu.isVisible()) await menu.click();
 }
 
+/**
+ * Shows the issues of a project: a project of the navigation opens the
+ * channel of its bot, whose header has a button to its issues.
+ */
+export async function openProjectIssues(page: Page, project: string): Promise<void> {
+  // On a small screen the navigation is a drawer; wait for its button, which
+  // shows once the page has loaded.
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "Open the navigation" }).click();
+  }
+  await page
+    .getByRole("complementary", { name: "Navigation" })
+    .getByRole("button", { name: new RegExp(project) })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Issues of the project" }).click();
+}
+
 export async function openBoard(page: Page, project = "Engineering"): Promise<void> {
   await page.goto("/");
-  await showNav(page);
-  await page.getByRole("button", { name: new RegExp(project) }).first().click();
+  await openProjectIssues(page, project);
   await page.getByTitle("Board view").click();
   await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
 }
@@ -80,8 +97,7 @@ export async function openBoard(page: Page, project = "Engineering"): Promise<vo
 /** Opens the Workflow page of a project. */
 export async function openWorkflow(page: Page, project: string): Promise<void> {
   await page.goto("/");
-  await showNav(page);
-  await page.getByRole("button", { name: new RegExp(project) }).first().click();
+  await openProjectIssues(page, project);
   await page.getByRole("link", { name: "Workflow" }).click();
   await expect(page.getByRole("heading", { name: "States" })).toBeVisible();
 }

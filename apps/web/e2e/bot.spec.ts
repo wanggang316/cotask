@@ -2,13 +2,16 @@ import { expect, test, type Page } from "@playwright/test";
 import { createProject, openWorkflow, showNav } from "./helpers";
 import { call, readWorld } from "./world";
 
-/** Opens the channel of a project from its board. */
+/** Opens the channel of a project: a project of the navigation opens it. */
 async function openChannel(page: Page, project: string): Promise<void> {
   await page.goto("/");
   await showNav(page);
-  await page.getByRole("button", { name: new RegExp(project) }).first().click();
-  await page.getByRole("link", { name: "Bot" }).click();
-  await expect(page.getByRole("heading", { name: `${project} · Channel` })).toBeVisible();
+  await page
+    .getByRole("complementary", { name: "Navigation" })
+    .getByRole("button", { name: new RegExp(project) })
+    .first()
+    .click();
+  await expect(page.getByRole("heading", { name: project, exact: true })).toBeVisible();
 }
 
 async function write(page: Page, text: string): Promise<void> {

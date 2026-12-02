@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -141,13 +142,16 @@ func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string
 	return n, nil
 }
 
-const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id, repo_url, repo_branch FROM projects`
+const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id, repo_url, repo_branch,
+	(SELECT MAX(t.updated_at) FROM tasks t WHERE t.project_id = projects.id),
+	(SELECT e.created_at FROM project_events e WHERE e.project_id = projects.id ORDER BY e.seq DESC LIMIT 1)
+	FROM projects`
 
 func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy, bot sql.NullString
-	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch)
+	var owner, createdBy, bot, lastTask, lastEvent sql.NullString
+	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -157,18 +161,32 @@ func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
+	p.LastActivityAt = lastActivity(p.UpdatedAt, lastTask, lastEvent)
 	return &p, nil
 }
 
 func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy, bot sql.NullString
-	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch); err != nil {
+	var owner, createdBy, bot, lastTask, lastEvent sql.NullString
+	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent); err != nil {
 		return nil, err
 	}
 	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
+	p.LastActivityAt = lastActivity(p.UpdatedAt, lastTask, lastEvent)
 	return &p, nil
+}
+
+// lastActivity is the latest of the update of a project, of the update of
+// one of its tasks and of an event of its channel.
+func lastActivity(updated time.Time, more ...sql.NullString) time.Time {
+	latest := updated
+	for _, ns := range more {
+		if t := parseTimePtr(ns); t != nil && t.After(latest) {
+			latest = *t
+		}
+	}
+	return latest
 }

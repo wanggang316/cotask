@@ -134,8 +134,16 @@ struct Project: Codable, Identifiable, Hashable {
     let position: Double
     let createdAt: String
     let updatedAt: String
+    /// The latest of updatedAt, of the update of one of the tasks of the
+    /// project and of an event of its channel. Older servers leave it out.
+    let lastActivityAt: String?
 
     var isArchived: Bool { status == .archived }
+
+    /// When something last happened in the project, e.g. "5 min. ago".
+    var lastActivityDisplay: String {
+        DateFormatting.relative(from: lastActivityAt ?? updatedAt) ?? ""
+    }
 }
 
 struct Label: Codable, Identifiable, Hashable {
@@ -329,5 +337,19 @@ enum DateFormatting {
     static func shortDate(from string: String) -> String? {
         guard let d = date(from: string) else { return nil }
         return display.string(from: d)
+    }
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        f.dateTimeStyle = .named
+        return f
+    }()
+
+    /// The time from now, e.g. "5 min. ago" or "yesterday".
+    static func relative(from string: String) -> String? {
+        guard let d = date(from: string) else { return nil }
+        if abs(d.timeIntervalSinceNow) < 60 { return "just now" }
+        return relativeFormatter.localizedString(for: d, relativeTo: Date())
     }
 }

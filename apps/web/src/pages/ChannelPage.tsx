@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowUp,
   Bot,
   Check,
   ChevronLeft,
   CircleAlert,
+  ListTodo,
   Clock,
   Download,
   Lightbulb,
-  Paperclip,
+  Plus,
   Pause,
   Wrench,
   X,
@@ -35,6 +36,8 @@ import {
 import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 import { useTeamPath } from "@/team/TeamScope";
+import { useFilterStore } from "@/store/useFilterStore";
+import { ProjectTile } from "@/components/ProjectIcon";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
@@ -76,6 +79,13 @@ export function ChannelPage() {
   const bot = useProjectBot(projectId);
   const channel = useChannel(projectId);
   useChannelStream(projectId);
+  const navigate = useNavigate();
+  const setScope = useFilterStore((s) => s.setScope);
+
+  function openIssues() {
+    setScope({ kind: "project", id: projectId });
+    navigate(path());
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -87,18 +97,30 @@ export function ChannelPage() {
         >
           <ChevronLeft size={16} />
         </Link>
+        {project && <ProjectTile project={project} size={28} />}
         <div className="min-w-0">
           <h1 className="truncate text-[14px] font-semibold text-[var(--color-fg-strong)]">
-            {project ? `${project.name} · Channel` : "Channel"}
+            {project ? project.name : "Channel"}
           </h1>
           <BotStatus bot={bot.data} />
         </div>
-        <Link
-          to={path(`/projects/${projectId}/workflow`)}
-          className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-        >
-          Settings
-        </Link>
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={openIssues}
+            title="Issues of the project"
+            aria-label="Issues of the project"
+            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+          >
+            <ListTodo size={17} />
+          </button>
+          <Link
+            to={path(`/projects/${projectId}/workflow`)}
+            className="px-1.5 text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+          >
+            Settings
+          </Link>
+        </div>
       </header>
 
       <Timeline
@@ -545,7 +567,7 @@ function Composer({ projectId }: { projectId: string }) {
     <div className="mx-auto max-w-[760px]">
       <div
         className={cn(
-          "rounded-[var(--radius-lg)] border bg-[var(--color-panel)] px-3 py-2 focus-within:border-[var(--color-accent)]",
+          "rounded-[22px] border bg-[var(--color-panel)] px-2 py-2 shadow-[var(--shadow-sm)] focus-within:border-[var(--color-accent)]",
           dragging ? "border-[var(--color-accent)]" : "border-[var(--color-border)]",
         )}
         onPaste={(e) => {
@@ -610,9 +632,9 @@ function Composer({ projectId }: { projectId: string }) {
             disabled={post.isPending}
             title="Attach files, or paste or drop them here"
             aria-label="Attach files"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-elevated)] text-[var(--color-fg)] transition-colors hover:brightness-95 focus-ring disabled:pointer-events-none disabled:opacity-40"
           >
-            <Paperclip size={15} />
+            <Plus size={16} />
           </button>
           <textarea
             ref={ref}
@@ -627,7 +649,7 @@ function Composer({ projectId }: { projectId: string }) {
             rows={1}
             aria-label="Message the bot"
             placeholder="Write to the bot…"
-            className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+            className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent px-1 text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
           />
           <button
             onClick={submit}
@@ -635,7 +657,7 @@ function Composer({ projectId }: { projectId: string }) {
             title="Send"
             aria-label="Send"
             className={cn(
-              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-white transition-[filter,opacity] focus-ring",
+              "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition-[filter,opacity] focus-ring",
               "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] hover:brightness-110",
               "disabled:pointer-events-none disabled:opacity-40",
             )}
