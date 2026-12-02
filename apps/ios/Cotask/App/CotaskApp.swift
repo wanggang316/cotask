@@ -9,7 +9,10 @@ struct CotaskApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
-                .tint(Theme.accent)
+                // Navigation bar buttons, the tab bar and other system chrome
+                // use the text colour; blue is kept for the controls that set
+                // the accent themselves.
+                .tint(Theme.textPrimary)
                 .preferredColorScheme(appearance.colorScheme)
                 .onOpenURL { GoogleAuth.handle($0) }
         }

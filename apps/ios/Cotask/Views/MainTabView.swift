@@ -27,7 +27,7 @@ struct MainTabView: View {
                 .tabItem { SwiftUI.Label("Me", systemImage: "person.circle") }
                 .tag(Tab.me)
         }
-        .tint(Theme.accent)
+        .tint(Theme.textPrimary)
         .task {
             // Initial load shared across tabs.
             if store.data.tasks.isEmpty && store.data.projects.isEmpty {
