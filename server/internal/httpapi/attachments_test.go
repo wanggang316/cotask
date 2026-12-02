@@ -12,6 +12,12 @@ import (
 // upload posts one file to a task as multipart/form-data.
 func upload(t *testing.T, c *client, taskID, name, contentType string, content []byte) (*http.Response, []byte) {
 	t.Helper()
+	return uploadTo(t, c, "/tasks/"+taskID+"/attachments", name, contentType, content)
+}
+
+// uploadTo posts one file as multipart/form-data to a path of the API.
+func uploadTo(t *testing.T, c *client, path, name, contentType string, content []byte) (*http.Response, []byte) {
+	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	hdr := make(map[string][]string)
@@ -25,7 +31,7 @@ func upload(t *testing.T, c *client, taskID, name, contentType string, content [
 	}
 	part.Write(content)
 	form.Close()
-	req, _ := http.NewRequest(http.MethodPost, c.base+"/tasks/"+taskID+"/attachments", &body)
+	req, _ := http.NewRequest(http.MethodPost, c.base+path, &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if c.turn != "" {

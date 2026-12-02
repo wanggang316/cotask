@@ -59,6 +59,30 @@ test("the bot of a project creates an issue, proposes a change and asks with opt
   await expect(page.getByText("The bot asks you")).toHaveCount(0);
 });
 
+test("a person sends a file to the bot, which reads it", async ({ page }, testInfo) => {
+  await createProject("Bot Files", "BOTF");
+  const channel = page.getByRole("log", { name: "Channel" });
+  await openChannel(page, "Bot Files");
+
+  await page.getByLabel("Files to attach").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Ship on Friday\nsecond line\n"),
+  });
+  const pending = page.getByRole("list", { name: "Files to send" });
+  await expect(pending.getByText("notes.txt")).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  await box.fill("Read the file");
+  await page.screenshot({ path: testInfo.outputPath("composer-files.png"), animations: "disabled" });
+  await box.press("Enter");
+  await expect(pending).toHaveCount(0);
+
+  // The message shows its file, and the bot answers from its content.
+  await expect(channel.getByRole("link", { name: /notes\.txt/ })).toBeVisible();
+  await expect(channel.getByText("I read notes.txt: Ship on Friday")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("channel-files.png"), animations: "disabled" });
+});
+
 test("the workflow page sets and removes the bot of a project", async ({ page }) => {
   const project = await createProject("Bot Setting", "BOTS");
   await openWorkflow(page, "Bot Setting");

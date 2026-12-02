@@ -146,7 +146,7 @@ func newFilesCmd(st *appState) *cobra.Command {
 	var out string
 	get := &cobra.Command{
 		Use:   "get <file id>",
-		Short: "Download a file of a task",
+		Short: "Download a file of a task or of the channel of a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := st.requireToken(); err != nil {

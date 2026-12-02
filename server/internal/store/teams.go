@@ -264,7 +264,7 @@ const (
 var teamOfQueries = map[string]string{
 	KindProject:     `SELECT team_id FROM projects WHERE id = ?`,
 	KindState:       `SELECT p.team_id FROM project_states s JOIN projects p ON p.id = s.project_id WHERE s.id = ?`,
-	KindAttachment:  `SELECT t.team_id FROM attachments a JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`,
+	KindAttachment:  `SELECT COALESCE(t.team_id, p.team_id, '') FROM attachments a LEFT JOIN tasks t ON t.id = a.task_id LEFT JOIN projects p ON p.id = a.project_id WHERE a.id = ?`,
 	KindPullRequest: `SELECT t.team_id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id WHERE pr.id = ?`,
 	KindSchedule:    `SELECT team_id FROM schedules WHERE id = ?`,
 }

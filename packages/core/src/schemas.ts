@@ -242,10 +242,11 @@ export const pullRequestSchema = z.object({
 });
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
-/** A file that belongs to a task. */
+/** A file that belongs to a task, or to the channel of a project (taskId is empty then). */
 export const attachmentSchema = z.object({
   id: z.string(),
   taskId: z.string(),
+  projectId: z.string().optional(),
   name: z.string(),
   contentType: z
     .string()

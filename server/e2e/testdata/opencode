@@ -20,6 +20,8 @@
 #   Create an issue: <title>   it creates the task in Backlog
 #   Ask before a merge         it proposes the change of the setting
 #   Plan the week              it asks with two options
+#   Read the file              it downloads the first file of the message
+#                              and answers with its first line
 if [ "$1" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi
 prompt="$2"
 role="$COTASK_ROLE"
@@ -132,6 +134,15 @@ bot() {
     echo "I proposed the change: an owner or an admin applies it." | deliver handled
   elif [[ "$news" == *"Plan the week"* ]]; then
     cotask deliver --verdict waiting --option "Bugs first" --option "Features first" --recommended 1 - <<<"What comes first this week?"
+  elif [[ "$news" == *"Read the file"* ]]; then
+    local fid
+    fid="$(grep -o '(`[^`]*`, ' <<<"$news" | head -n1 | sed 's/^(`//; s/`, $//')"
+    [ -n "$fid" ] || exit 1
+    local out
+    out="$(cotask files get "$fid")" || exit 1
+    local saved="${out#saved }"
+    saved="${saved%%  (*}"
+    echo "I read $saved: $(head -n1 "$saved")" | deliver handled
   elif [[ "$news" == *"Features first"* ]]; then
     echo "Features first, then." | deliver handled
   else
