@@ -12,6 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { AgentIconTile } from "@/components/agents/AgentIcon";
 import type { Agent, Runtime } from "@cotask/core";
 import {
   useAllAgents,
@@ -334,9 +335,7 @@ function AgentCard({
       )}
     >
       <div className="flex items-start gap-3">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
-          <Bot size={16} />
-        </div>
+        <AgentIconTile provider={agent.provider} size={16} className="h-8 w-8" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate text-[13.5px] font-semibold text-[var(--color-fg-strong)]">

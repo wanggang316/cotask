@@ -358,3 +358,48 @@ struct EditProjectView: View {
         }
     }
 }
+
+// MARK: - Agent icon
+
+/// The brand mark of an agent's provider (from LobeHub Icons,
+/// https://lobehub.com/icons, MIT) in a rounded tile; a provider with no mark
+/// keeps the generic `cpu` symbol in accent blue.
+struct AgentIconTile: View {
+    let provider: String?
+    var size: CGFloat = 28
+
+    /// The asset of the brand mark, and whether it is a one-colour template.
+    private var mark: (name: String, template: Bool)? {
+        switch (provider ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "claude", "claude-code", "claudecode": return ("AgentClaude", false)
+        case "codex": return ("AgentCodex", false)
+        case "cursor", "cursor-agent": return ("AgentCursor", true)
+        case "opencode": return ("AgentOpenCode", true)
+        case "gemini", "gemini-cli", "geminicli": return ("AgentGemini", false)
+        case "copilot", "github-copilot", "githubcopilot", "copilot-cli": return ("AgentCopilot", true)
+        case "grok", "grok-build", "grok-cli": return ("AgentGrok", true)
+        case "pi", "pi-coding-agent": return ("AgentPi", true)
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let mark {
+                Image(mark.name)
+                    .resizable()
+                    .renderingMode(mark.template ? .template : .original)
+                    .scaledToFit()
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: size * 0.57, height: size * 0.57)
+            } else {
+                Image(systemName: "cpu")
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .frame(width: size, height: size)
+        .background(mark == nil ? Theme.accent.opacity(0.12) : Theme.textPrimary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: size / 4, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}

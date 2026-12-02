@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronLeft, MessageSquare } from "lucide-react";
+import { AgentIconTile } from "@/components/agents/AgentIcon";
 import { useAgents, useSettings } from "@/hooks/queries";
 import {
   chatKeys,
@@ -69,9 +70,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
         >
           <ChevronLeft size={18} />
         </Link>
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-elevated)] text-[var(--color-accent)]">
-          <Bot size={15} />
-        </div>
+        <AgentIconTile provider={agent?.provider} size={15} className="h-7 w-7" />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-[14px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
             {session?.title || "Untitled chat"}
