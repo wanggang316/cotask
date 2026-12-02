@@ -41,6 +41,12 @@ enum APIError: Error, LocalizedError, Equatable {
 /// Server error envelope: `{ "error": string }`.
 private struct ErrorEnvelope: Decodable { let error: String }
 
+/// A message of a person in the channel of a project.
+private struct ChannelMessageBody: Encodable {
+    let text: String
+    let fileIds: [String]?
+}
+
 /// Centralized async networking against the cotask REST API.
 ///
 /// The client is an `actor` so the auth token is mutated and read in a
@@ -346,8 +352,18 @@ actor APIClient {
     }
 
     /// Writes in the channel and wakes the bot.
-    func postChannelMessage(projectId: String, text: String) async throws {
-        try await sendNoContent(.POST, "/projects/\(projectId)/channel/messages", body: ["text": text])
+    /// Writes a message in the channel; `fileIds` are files uploaded for it
+    /// with `uploadChannelFile`.
+    func postChannelMessage(projectId: String, text: String, fileIds: [String] = []) async throws {
+        try await sendNoContent(
+            .POST, "/projects/\(projectId)/channel/messages",
+            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds)
+        )
+    }
+
+    /// Uploads a file for a message of the channel of a project.
+    func uploadChannelFile(projectId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
+        try await uploadFile(path: "/projects/\(projectId)/channel/files", data: data, name: name, contentType: contentType)
     }
 
     /// Applies a proposal of the bot with the role of the caller, an owner or an admin.
@@ -392,8 +408,13 @@ actor APIClient {
     }
 
     func uploadAttachment(taskId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
+        try await uploadFile(path: "/tasks/\(taskId)/attachments", data: data, name: name, contentType: contentType)
+    }
+
+    /// Sends one file as multipart/form-data in the field "file".
+    private func uploadFile(path: String, data: Data, name: String, contentType: String) async throws -> Attachment {
         let boundary = "cotask-\(UUID().uuidString)"
-        var request = try makeRequest(.POST, "/tasks/\(taskId)/attachments")
+        var request = try makeRequest(.POST, path)
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 300
         let safeName = name.replacingOccurrences(of: "\"", with: "_")

@@ -84,18 +84,34 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 
 type channelMessageRequest struct {
 	Text string `json:"text"`
+	// FileIDs are files of the channel that the person uploaded for this
+	// message (POST /projects/{id}/channel/files).
+	FileIDs []string `json:"fileIds"`
 }
 
 // handlePostChannelMessage writes a message of a person in the channel and
 // wakes the bot. The bot itself answers with `cotask deliver`.
 func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 	var req channelMessageRequest
-	if err := decode(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
-		writeErr(w, http.StatusBadRequest, "text is required")
+	if err := decode(r, &req); err != nil || (strings.TrimSpace(req.Text) == "" && len(req.FileIDs) == 0) {
+		writeErr(w, http.StatusBadRequest, "text or a file is required")
+		return
+	}
+	if len(req.FileIDs) > 20 {
+		writeErr(w, http.StatusBadRequest, "a message can have 20 files at most")
 		return
 	}
 	projectID := chi.URLParam(r, "id")
-	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text)); err != nil {
+	var files []engine.File
+	for _, id := range req.FileIDs {
+		att, err := a.store.GetAttachment(r.Context(), id)
+		if err != nil || att.ProjectID != projectID || att.TaskID != "" {
+			writeErr(w, http.StatusBadRequest, "the file "+id+" is not a file of the channel of this project")
+			return
+		}
+		files = append(files, engine.File{ID: att.ID, Name: att.Name, ContentType: att.ContentType, Size: att.Size})
+	}
+	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -220,6 +236,7 @@ var (
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
 	reState       = regexp.MustCompile(`^/states/([^/]+)$`)
+	reFileContent = regexp.MustCompile(`^/attachments/([^/]+)/content$`)
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
 )
 
@@ -276,6 +293,13 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				q := r.URL.Query()
 				q.Set("projectId", bt.ProjectID)
 				r.URL.RawQuery = q.Encode()
+			case reFileContent.MatchString(path):
+				// A file of the channel, or of a task, of its project.
+				pid, err := a.store.AttachmentProject(ctx, reFileContent.FindStringSubmatch(path)[1])
+				if err != nil || pid != bt.ProjectID {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
 			case path == "/schedules/preview":
 			case reSchedule.MatchString(path):
 				if !a.botOwnsSchedule(r, bt, reSchedule.FindStringSubmatch(path)[1]) {

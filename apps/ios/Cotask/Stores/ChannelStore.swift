@@ -74,17 +74,50 @@ final class ChannelStore {
 
     // MARK: - Acting
 
-    /// Writes a message in the channel. Returns whether it was sent.
-    func post(_ text: String) async -> Bool {
+    /// The server ids of the files of the next message that are uploaded
+    /// already, so that a retry after a failure sends only the rest.
+    private var uploaded: [UUID: String] = [:]
+    /// Set while the files of a message go up.
+    var isUploading = false
+
+    /// Writes a message in the channel, with files. The files go up one
+    /// after another first. Returns whether the message was sent.
+    func post(_ text: String, files: [PickedFile] = []) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isPosting else { return false }
+        guard !trimmed.isEmpty || !files.isEmpty, !isPosting else { return false }
         isPosting = true
-        defer { isPosting = false }
+        defer {
+            isPosting = false
+            isUploading = false
+        }
+        errorMessage = nil
         var ok = false
         let api = self.api
         let id = projectId
         await run {
-            try await api.postChannelMessage(projectId: id, text: trimmed)
+            var ids: [String] = []
+            for file in files {
+                if let done = self.uploaded[file.id] {
+                    ids.append(done)
+                    continue
+                }
+                self.isUploading = true
+                do {
+                    let att = try await api.uploadChannelFile(
+                        projectId: id, data: file.data, name: file.name, contentType: file.contentType
+                    )
+                    self.uploaded[file.id] = att.id
+                    ids.append(att.id)
+                } catch APIError.unauthorized {
+                    throw APIError.unauthorized
+                } catch {
+                    let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
+                    throw ChannelUploadError(message: "\(file.name) failed to upload: \(message)")
+                }
+            }
+            self.isUploading = false
+            try await api.postChannelMessage(projectId: id, text: trimmed, fileIds: ids)
+            self.uploaded = [:]
             ok = true
         }
         await load()
@@ -116,8 +149,14 @@ final class ChannelStore {
             try await block()
         } catch APIError.unauthorized {
             sessionExpired = true
+        } catch let error as ChannelUploadError {
+            errorMessage = error.message
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
     }
+}
+
+private struct ChannelUploadError: Error {
+    let message: String
 }

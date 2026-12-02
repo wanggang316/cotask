@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 
 /// The channel of a project (ADR 0015): the people of the team talk to the
 /// bot of the project, see what it did and what woke it, answer its
@@ -10,7 +11,11 @@ struct ChannelView: View {
     let project: Project
 
     @State private var draft = ""
+    /// Files of the next message.
+    @State private var files: [PickedFile] = []
     @FocusState private var composerFocused: Bool
+    @State private var previewURL: URL?
+    @State private var gallery: ImageGallery?
 
     init(project: Project) {
         self.project = project
@@ -49,6 +54,10 @@ struct ChannelView: View {
                         .foregroundStyle(statusColor)
                 }
             }
+        }
+        .quickLookPreview($previewURL)
+        .fullScreenCover(item: $gallery) { gallery in
+            ImageViewer(sources: gallery.sources, start: gallery.start)
         }
         .task { await store.load() }
         .task { await store.listen() }
@@ -189,14 +198,17 @@ struct ChannelView: View {
 
     private func myMessage(_ event: ChannelEvent) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(event.payload.str("text"))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Theme.accent.opacity(0.25))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if !event.payload.str("text").isEmpty {
+                Text(event.payload.str("text"))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Theme.accent.opacity(0.25))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            messageFiles(event.files, trailing: true)
             ChannelTime(event.createdAt).padding(.trailing, 4)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -209,16 +221,71 @@ struct ChannelView: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(Theme.textPrimary)
                 .padding(.leading, 4)
-            Text(event.payload.str("text"))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .panel()
+            if !event.payload.str("text").isEmpty {
+                Text(event.payload.str("text"))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .panel()
+            }
+            messageFiles(event.files, trailing: false)
             ChannelTime(event.createdAt).padding(.leading, 4)
         }
         .padding(.trailing, 48)
+    }
+
+    // MARK: - Files
+
+    /// The files of a message: the images as thumbnails, the other files as
+    /// rows with their size. A tap opens a file.
+    @ViewBuilder
+    private func messageFiles(_ files: [Attachment], trailing: Bool) -> some View {
+        if !files.isEmpty {
+            VStack(alignment: trailing ? .trailing : .leading, spacing: 6) {
+                ForEach(files) { file in
+                    Button {
+                        open(file, among: files)
+                    } label: {
+                        if file.isImage {
+                            AttachmentThumbnail(source: ImageSource(file), maxHeight: 180)
+                        } else {
+                            HStack(spacing: 8) {
+                                Image(systemName: fileIcon(file.contentType))
+                                    .foregroundStyle(Theme.textSecondary)
+                                Text(file.name).lineLimit(1).truncationMode(.middle)
+                                Text(ByteFormatting.string(file.size))
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .panel()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(file.isImage ? "Image \(file.name)" : file.name)
+                }
+            }
+        }
+    }
+
+    /// An image opens full screen with the other images of the message;
+    /// another file opens in Quick Look.
+    private func open(_ file: Attachment, among files: [Attachment]) {
+        if file.isImage {
+            gallery = ImageGallery(files: files, start: file)
+        } else {
+            _Concurrency.Task {
+                do {
+                    previewURL = try await AttachmentFiles.localURL(for: file)
+                } catch {
+                    store.errorMessage = "Could not open \(file.name)."
+                }
+            }
+        }
     }
 
     // MARK: - Footer
@@ -298,29 +365,58 @@ struct ChannelView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isPosting
+        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) && !store.isPosting
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Write to the bot…", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .foregroundStyle(Theme.textPrimary)
-                .focused($composerFocused)
-                .padding(.vertical, 6)
-            Button {
-                let text = draft
-                _Concurrency.Task {
-                    if await store.post(text) { draft = "" }
+        VStack(alignment: .leading, spacing: 8) {
+            if !files.isEmpty {
+                PendingFilesList(files: files, disabled: store.isPosting) { file in
+                    files.removeAll { $0.id == file.id }
                 }
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
+                .padding(.top, 6)
             }
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
+            HStack(alignment: .bottom, spacing: 8) {
+                AttachmentMenu(
+                    disabled: store.isPosting,
+                    onPick: { files.append(contentsOf: $0) },
+                    onError: { store.errorMessage = $0 }
+                ) {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 30, height: 34)
+                }
+                .accessibilityLabel("Attach files")
+                TextField("Write to the bot…", text: $draft, axis: .vertical)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(Theme.textPrimary)
+                    .focused($composerFocused)
+                    .padding(.vertical, 6)
+                if store.isUploading {
+                    ProgressView()
+                        .tint(Theme.textSecondary)
+                        .frame(width: 28, height: 34)
+                } else {
+                    Button {
+                        let text = draft
+                        let sending = files
+                        _Concurrency.Task {
+                            if await store.post(text, files: sending) {
+                                draft = ""
+                                files.removeAll { file in sending.contains { $0.id == file.id } }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
+                    }
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send")
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)

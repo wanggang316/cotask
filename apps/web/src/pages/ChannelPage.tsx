@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowUp,
@@ -7,7 +7,9 @@ import {
   ChevronLeft,
   CircleAlert,
   Clock,
+  Download,
   Lightbulb,
+  Paperclip,
   Pause,
   Wrench,
   X,
@@ -18,6 +20,8 @@ import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
 import { roleColor } from "@/components/room/roles";
+import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
+import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
@@ -25,6 +29,7 @@ import {
   useChannelStream,
   useDecideProposal,
   usePostChannelMessage,
+  usePostChannelMessageWithFiles,
   useProjectBot,
 } from "@/hooks/botQueries";
 import { cn } from "@/lib/cn";
@@ -33,6 +38,23 @@ import { useTeamPath } from "@/team/TeamScope";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
+}
+
+function num(v: unknown): number {
+  return typeof v === "number" ? v : 0;
+}
+
+type MessageFile = { id: string; name: string; contentType: string; size: number };
+
+/** The files of a message of the channel. */
+function messageFiles(payload: Record<string, unknown>): MessageFile[] {
+  const list = Array.isArray(payload.files) ? payload.files : [];
+  return list.flatMap((f) => {
+    if (!f || typeof f !== "object") return [];
+    const o = f as Record<string, unknown>;
+    const id = str(o.id);
+    return id ? [{ id, name: str(o.name) || "file", contentType: str(o.contentType), size: num(o.size) }] : [];
+  });
 }
 
 function capitalize(s: string): string {
@@ -267,12 +289,17 @@ function BotMessage({ ev, name }: { ev: ChannelEvent; name: string }) {
 }
 
 function MyMessage({ ev }: { ev: ChannelEvent }) {
+  const text = str(ev.payload.text);
+  const files = messageFiles(ev.payload);
   return (
     <div className="flex justify-end">
-      <div className="max-w-[82%]">
-        <div className="rounded-[var(--radius-lg)] rounded-tr-[4px] bg-[color-mix(in_srgb,var(--color-accent)_18%,var(--color-elevated))] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-          <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
-        </div>
+      <div className="flex max-w-[82%] flex-col items-end">
+        {text && (
+          <div className="rounded-[var(--radius-lg)] rounded-tr-[4px] bg-[color-mix(in_srgb,var(--color-accent)_18%,var(--color-elevated))] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
+            <span className="whitespace-pre-wrap">{text}</span>
+          </div>
+        )}
+        {files.length > 0 && <MessageFiles files={files} align="end" />}
         <div className="mt-1 pr-1 text-right text-[10.5px] text-[var(--color-faint)]">
           {formatTime(ev.createdAt)}
         </div>
@@ -290,12 +317,67 @@ function PersonMessage({ ev }: { ev: ChannelEvent }) {
           <UserAvatar name={name} id={str(ev.payload.userId) || name} size={16} />
           <span className="font-medium text-[var(--color-fg)]">{name}</span>
         </div>
-        <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-          <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
-        </div>
+        {str(ev.payload.text) && (
+          <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
+            <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
+          </div>
+        )}
+        {messageFiles(ev.payload).length > 0 && <MessageFiles files={messageFiles(ev.payload)} align="start" />}
         <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
       </div>
     </div>
+  );
+}
+
+/** The files of a message: images as pictures, other files as rows to download. */
+function MessageFiles({ files, align }: { files: MessageFile[]; align: "start" | "end" }) {
+  return (
+    <ul
+      aria-label="Files"
+      className={cn("mt-1.5 flex flex-wrap gap-1.5", align === "end" ? "justify-end" : "justify-start")}
+    >
+      {files.map((f) => (
+        <li key={f.id}>
+          <MessageFileItem file={f} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function MessageFileItem({ file }: { file: MessageFile }) {
+  const url = fileUrl(file.id);
+  const [enlarged, setEnlarged] = useState(false);
+  const close = useCallback(() => setEnlarged(false), []);
+  if (fileKind(file.contentType) === "image") {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setEnlarged(true)}
+          aria-label={`Enlarge ${file.name}`}
+          title={file.name}
+          className="block cursor-zoom-in overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] focus-ring"
+        >
+          <img src={url} alt={file.name} loading="lazy" className="block max-h-[180px] max-w-[260px] object-contain" />
+        </button>
+        {enlarged && <ImageViewer src={url} alt={file.name} onClose={close} />}
+      </>
+    );
+  }
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      download={file.name}
+      className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 text-[12.5px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-line-strong)] focus-ring"
+    >
+      <FileKindIcon contentType={file.contentType} size={13} />
+      <span className="max-w-[220px] truncate">{file.name}</span>
+      <span className="text-[11px] text-[var(--color-faint)]">{formatSize(file.size)}</span>
+      <Download size={12} className="text-[var(--color-faint)]" />
+    </a>
   );
 }
 
@@ -416,10 +498,17 @@ function NoBot({ project }: { project: Project | undefined }) {
   );
 }
 
+type PendingFile = { file: File; id?: string };
+
 function Composer({ projectId }: { projectId: string }) {
   const [draft, setDraft] = useState("");
-  const post = usePostChannelMessage(projectId);
+  // Files of the next message. A file that is up keeps its id, so that a
+  // retry after a failure sends only the rest.
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const post = usePostChannelMessageWithFiles(projectId);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -428,44 +517,136 @@ function Composer({ projectId }: { projectId: string }) {
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [draft]);
 
+  function attach(list: FileList | null | undefined) {
+    const picked = Array.from(list ?? []);
+    if (picked.length > 0) setFiles((fs) => [...fs, ...picked.map((file) => ({ file }))]);
+  }
+
+  const canSend = (draft.trim() !== "" || files.length > 0) && !post.isPending;
+
   function submit() {
-    const text = draft.trim();
-    if (!text || post.isPending) return;
-    post.mutate(text, { onSuccess: () => setDraft("") });
+    if (!canSend) return;
+    post.mutate(
+      {
+        text: draft.trim(),
+        files,
+        onUploaded: (file, id) => setFiles((fs) => fs.map((f) => (f.file === file ? { ...f, id } : f))),
+      },
+      {
+        onSuccess: () => {
+          setDraft("");
+          setFiles([]);
+        },
+      },
+    );
   }
 
   return (
     <div className="mx-auto max-w-[760px]">
-      <div className="flex items-end gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 focus-within:border-[var(--color-accent)]">
-        <textarea
-          ref={ref}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-          rows={1}
-          aria-label="Message the bot"
-          placeholder="Write to the bot…"
-          className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
-        />
-        <button
-          onClick={submit}
-          disabled={!draft.trim() || post.isPending}
-          title="Send"
-          aria-label="Send"
-          className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-white transition-[filter,opacity] focus-ring",
-            "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] hover:brightness-110",
-            "disabled:pointer-events-none disabled:opacity-40",
-          )}
-        >
-          <ArrowUp size={16} />
-        </button>
+      <div
+        className={cn(
+          "rounded-[var(--radius-lg)] border bg-[var(--color-panel)] px-3 py-2 focus-within:border-[var(--color-accent)]",
+          dragging ? "border-[var(--color-accent)]" : "border-[var(--color-border)]",
+        )}
+        onPaste={(e) => {
+          // Pasted text stays text; pasted files are attached.
+          if (e.clipboardData.files.length === 0) return;
+          e.preventDefault();
+          attach(e.clipboardData.files);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          setDragging(false);
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          attach(e.dataTransfer.files);
+        }}
+      >
+        {files.length > 0 && (
+          <ul aria-label="Files to send" className="mb-2 flex flex-wrap gap-1.5">
+            {files.map((f, i) => (
+              <li
+                key={`${i}-${f.file.name}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 py-0.5 pl-2 pr-1 text-[11.5px]"
+              >
+                <FileKindIcon contentType={f.file.type} />
+                <span className="max-w-[180px] truncate text-[var(--color-fg)]">{f.file.name}</span>
+                <span className="shrink-0 text-[10.5px] text-[var(--color-faint)]">{formatSize(f.file.size)}</span>
+                <button
+                  type="button"
+                  onClick={() => setFiles((fs) => fs.filter((x) => x !== f))}
+                  disabled={post.isPending}
+                  aria-label={`Remove ${f.file.name}`}
+                  title="Remove"
+                  className="rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <X size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex items-end gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            aria-label="Files to attach"
+            onChange={(e) => {
+              attach(e.target.files);
+              // The same file can be chosen again.
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={post.isPending}
+            title="Attach files, or paste or drop them here"
+            aria-label="Attach files"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
+          >
+            <Paperclip size={15} />
+          </button>
+          <textarea
+            ref={ref}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            rows={1}
+            aria-label="Message the bot"
+            placeholder="Write to the bot…"
+            className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+          />
+          <button
+            onClick={submit}
+            disabled={!canSend}
+            title="Send"
+            aria-label="Send"
+            className={cn(
+              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-white transition-[filter,opacity] focus-ring",
+              "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] hover:brightness-110",
+              "disabled:pointer-events-none disabled:opacity-40",
+            )}
+          >
+            <ArrowUp size={16} />
+          </button>
+        </div>
       </div>
+      {post.isPending && files.some((f) => !f.id) && (
+        <p className="mt-1.5 text-[12px] text-[var(--color-faint)]">Uploading files…</p>
+      )}
       {post.error && <p className="mt-1.5 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
     </div>
   );

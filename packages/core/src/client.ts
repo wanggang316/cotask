@@ -676,8 +676,26 @@ export class ApiClient {
         `/projects/${encodeURIComponent(projectId)}/channel?after=${after}`,
         z.array(channelEventSchema),
       ),
-    post: (projectId: string, text: string): Promise<void> =>
-      this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/messages`, null, { text }),
+    /** Writes a message; fileIds are files uploaded with `uploadFile` for it. */
+    post: (projectId: string, text: string, fileIds: string[] = []): Promise<void> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/messages`,
+        null,
+        fileIds.length > 0 ? { text, fileIds } : { text },
+      ),
+    /** Uploads a file for a message of the channel. Its content URL is `attachments.contentUrl`. */
+    uploadFile: (projectId: string, file: Blob, name?: string): Promise<Attachment> => {
+      const form = new FormData();
+      const fileName = name ?? (file instanceof File ? file.name : "file");
+      form.append("file", file, fileName);
+      return this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/files`,
+        attachmentSchema,
+        form,
+      );
+    },
     apply: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>

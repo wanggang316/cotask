@@ -8,12 +8,12 @@ import (
 	"github.com/gump/cotask/server/internal/models"
 )
 
-const attachmentSelect = `SELECT id, task_id, name, content_type, size, storage_key, created_by, created_at FROM attachments`
+const attachmentSelect = `SELECT id, COALESCE(task_id, ''), COALESCE(project_id, ''), name, content_type, size, storage_key, created_by, created_at FROM attachments`
 
 func scanAttachment(scan func(...any) error) (*models.Attachment, error) {
 	var a models.Attachment
 	var created string
-	if err := scan(&a.ID, &a.TaskID, &a.Name, &a.ContentType, &a.Size, &a.StorageKey, &a.CreatedBy, &created); err != nil {
+	if err := scan(&a.ID, &a.TaskID, &a.ProjectID, &a.Name, &a.ContentType, &a.Size, &a.StorageKey, &a.CreatedBy, &created); err != nil {
 		return nil, err
 	}
 	a.CreatedAt = parseTime(created)
@@ -27,9 +27,9 @@ func NewAttachmentID() string { return newID() }
 // CreateAttachment records a file whose content is already in the storage.
 func (s *Store) CreateAttachment(ctx context.Context, a models.Attachment) (*models.Attachment, error) {
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO attachments (id, task_id, name, content_type, size, storage_key, created_by, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.TaskID, a.Name, a.ContentType, a.Size, a.StorageKey, a.CreatedBy, nowStr()); err != nil {
+		`INSERT INTO attachments (id, task_id, project_id, name, content_type, size, storage_key, created_by, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, nullIfEmpty(a.TaskID), nullIfEmpty(a.ProjectID), a.Name, a.ContentType, a.Size, a.StorageKey, a.CreatedBy, nowStr()); err != nil {
 		return nil, err
 	}
 	return s.GetAttachment(ctx, a.ID)
@@ -59,6 +59,18 @@ func (s *Store) ListAttachments(ctx context.Context, taskID string) ([]models.At
 		out = append(out, *a)
 	}
 	return out, rows.Err()
+}
+
+// AttachmentProject returns the project of a file: the project of the
+// channel that has it, or the project of its task ("" for none).
+func (s *Store) AttachmentProject(ctx context.Context, id string) (string, error) {
+	var pid string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(a.project_id, t.project_id, '') FROM attachments a LEFT JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`, id).Scan(&pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return pid, err
 }
 
 func (s *Store) DeleteAttachment(ctx context.Context, id string) error {

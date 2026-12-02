@@ -99,6 +99,7 @@ func (a *API) buildRouter() http.Handler {
 		// browser reads the content without an Authorization header.
 		r.With(a.authAny, a.botGuard, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)
 		r.With(a.authAny, a.botGuard, a.requireTeam, a.inTeam(store.KindAttachment)).Get("/attachments/{id}/content", a.handleAttachmentContent)
+		r.With(a.authAny, a.botGuard, a.requireTeam, a.inTeam(store.KindProject)).Post("/projects/{id}/channel/files", a.handleUploadChannelFile)
 		// Public Lark/Feishu inbound webhook (no JWT).
 		r.Post("/lark/events", a.handleLarkEvents)
 		// Public GitHub webhook; the signature of the shared secret authorizes it.

@@ -174,7 +174,14 @@ func channelDigest(events []ChannelEvent) string {
 			if str(ev, "by") == BotRole {
 				fmt.Fprintf(&b, "- You wrote:\n\n%s\n\n", indent(clip(str(ev, "text"))))
 			} else {
-				fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", personName(ev.Author), indent(fence(clip(str(ev, "text")))))
+				if text := strings.TrimSpace(str(ev, "text")); text != "" {
+					fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", personName(ev.Author), indent(fence(clip(text))))
+				} else {
+					fmt.Fprintf(&b, "- %s sent files.\n", personName(ev.Author))
+				}
+				if files := channelFiles(ev); files != "" {
+					b.WriteString(files)
+				}
 			}
 		case ChannelNotice:
 			fmt.Fprintf(&b, "- %s\n", str(ev, "text"))
@@ -194,6 +201,51 @@ func channelDigest(events []ChannelEvent) string {
 		}
 	}
 	return b.String()
+}
+
+// channelFiles lists the files of a message of the channel, with the
+// command that downloads each one.
+func channelFiles(ev ChannelEvent) string {
+	list, _ := ev.Payload["files"].([]any)
+	if typed, ok := ev.Payload["files"].([]map[string]any); ok {
+		for _, f := range typed {
+			list = append(list, f)
+		}
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("  Files of the message (download one with `cotask files get <id>`; it saves the file in the current directory):\n")
+	for _, item := range list {
+		f, _ := item.(map[string]any)
+		id, _ := f["id"].(string)
+		name, _ := f["name"].(string)
+		ct, _ := f["contentType"].(string)
+		var size int64
+		switch n := f["size"].(type) {
+		case float64:
+			size = int64(n)
+		case int64:
+			size = n
+		}
+		if id == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "  - %s (`%s`, %s, %s)\n", name, id, ct, humanSize(size))
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 func priorityName(p int) string {

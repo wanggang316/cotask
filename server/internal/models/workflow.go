@@ -47,10 +47,12 @@ type PullRequest struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// Attachment is a file of a task.
+// Attachment is a file of a task, or of the channel of a project (TaskID
+// is empty then).
 type Attachment struct {
 	ID          string    `json:"id"`
 	TaskID      string    `json:"taskId"`
+	ProjectID   string    `json:"projectId,omitempty"`
 	Name        string    `json:"name"`
 	ContentType string    `json:"contentType"`
 	Size        int64     `json:"size"`

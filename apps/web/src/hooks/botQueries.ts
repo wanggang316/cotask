@@ -63,6 +63,35 @@ export function usePostChannelMessage(projectId: string) {
   });
 }
 
+/**
+ * Writes a message with files. The files go up one after another first;
+ * `onUploaded` gives the id of each one that is up, so that a retry after a
+ * failure does not upload it again.
+ */
+export function usePostChannelMessageWithFiles(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: {
+      text: string;
+      files: { file: File; id?: string }[];
+      onUploaded: (file: File, id: string) => void;
+    }) => {
+      const ids: string[] = [];
+      for (const f of v.files) {
+        if (f.id) {
+          ids.push(f.id);
+          continue;
+        }
+        const att = await api.channel.uploadFile(projectId, f.file);
+        v.onUploaded(f.file, att.id);
+        ids.push(att.id);
+      }
+      await api.channel.post(projectId, v.text, ids);
+    },
+    onSettled: () => invalidateChannel(qc, projectId),
+  });
+}
+
 /** Applies or dismisses a proposal of the bot. An applied change can touch the states and the settings. */
 export function useDecideProposal(projectId: string) {
   const qc = useQueryClient();

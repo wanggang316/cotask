@@ -380,6 +380,17 @@ struct Attachment: Decodable, Hashable, Identifiable {
         createdAt = c.text(.createdAt)
     }
 
+    /// A file named by a message of the channel of a project.
+    init(id: String, name: String, contentType: String, size: Int) {
+        self.id = id
+        self.taskId = ""
+        self.name = name
+        self.contentType = contentType
+        self.size = size
+        self.createdBy = "user"
+        self.createdAt = ""
+    }
+
     var isImage: Bool { contentType.hasPrefix("image/") }
 }
 

@@ -15,6 +15,21 @@ struct ChannelEvent: Decodable, Hashable, Identifiable {
 
     var id: Int { seq }
 
+    /// The files that a person added to a message.
+    var files: [Attachment] {
+        guard case .array(let list)? = payload["files"] else { return [] }
+        return list.compactMap { item in
+            guard case .object(let f) = item, !f.str("id").isEmpty else { return nil }
+            let name = f.str("name")
+            return Attachment(
+                id: f.str("id"),
+                name: name.isEmpty ? "file" : name,
+                contentType: f.str("contentType"),
+                size: f.int("size")
+            )
+        }
+    }
+
     enum CodingKeys: String, CodingKey { case seq, type, payload, author, createdAt }
 
     init(from decoder: Decoder) throws {

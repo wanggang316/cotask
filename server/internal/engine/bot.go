@@ -242,9 +242,17 @@ func (e *Engine) SweepBots(ctx context.Context) error {
 }
 
 // PostChannel writes a message of a person in the channel of a project and
-// wakes the bot.
-func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string) error {
-	return e.AppendChannelEvent(ctx, projectID, Event{Type: ChannelMessage, Payload: by.Stamp(map[string]any{"text": text})})
+// wakes the bot. files are the files that the person added to the message.
+func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string, files []File) error {
+	payload := map[string]any{"text": text}
+	if len(files) > 0 {
+		list := make([]map[string]any, 0, len(files))
+		for _, f := range files {
+			list = append(list, map[string]any{"id": f.ID, "name": f.Name, "contentType": f.ContentType, "size": f.Size})
+		}
+		payload["files"] = list
+	}
+	return e.AppendChannelEvent(ctx, projectID, Event{Type: ChannelMessage, Payload: by.Stamp(payload)})
 }
 
 // AppendChannelEvent writes an event in the channel of a project and gives

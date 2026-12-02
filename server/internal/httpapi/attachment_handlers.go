@@ -89,21 +89,51 @@ func (a *API) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
+	by := a.actor(r)
+	att, ok := a.receiveFile(w, r, "tasks/"+task.ID, models.Attachment{TaskID: task.ID, CreatedBy: by.By})
+	if !ok {
+		return
+	}
+	ev := engine.Event{Type: engine.EventAttachment, Payload: by.Stamp(map[string]any{
+		"id": att.ID, "name": att.Name, "contentType": att.ContentType, "size": att.Size,
+	})}
+	if err := a.engine.Emit(r.Context(), task.ID, ev); err != nil {
+		slog.Warn("reconcile", "task", task.ID, "err", err)
+	}
+	writeJSON(w, http.StatusCreated, att)
+}
+
+// handleUploadChannelFile stores one file of a multipart form (field
+// "file") for the channel of a project. A message of the channel names it
+// after, with fileIds; the bot reads it with `cotask files get`.
+func (a *API) handleUploadChannelFile(w http.ResponseWriter, r *http.Request) {
+	projectID := chi.URLParam(r, "id")
+	att, ok := a.receiveFile(w, r, "projects/"+projectID+"/channel", models.Attachment{ProjectID: projectID, CreatedBy: a.actor(r).By})
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusCreated, att)
+}
+
+// receiveFile reads the field "file" of a multipart form into the storage,
+// under prefix/<id>/<name>, and records it with the task or the project of
+// rec. On a failure it writes the error and returns false.
+func (a *API) receiveFile(w http.ResponseWriter, r *http.Request, prefix string, rec models.Attachment) (*models.Attachment, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAttachment+1<<20)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "send the file as multipart/form-data in the field \"file\"")
-		return
+		return nil, false
 	}
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
 			writeErr(w, http.StatusBadRequest, "the form has no field \"file\"")
-			return
+			return nil, false
 		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "the upload is not readable or larger than 100 MB")
-			return
+			return nil, false
 		}
 		if part.FormName() != "file" {
 			continue
@@ -121,36 +151,26 @@ func (a *API) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		id := store.NewAttachmentID()
-		key := "tasks/" + task.ID + "/" + id + "/" + name
+		key := prefix + "/" + id + "/" + name
 		counter := &countingReader{r: io.LimitReader(part, maxAttachment+1)}
 		if err := a.files.Put(r.Context(), key, counter, -1, contentType); err != nil {
 			slog.Error("store an attachment", "err", err)
 			writeErr(w, http.StatusBadGateway, "the file storage refused the file: "+err.Error())
-			return
+			return nil, false
 		}
 		if counter.n > maxAttachment {
 			_ = a.files.Delete(r.Context(), key)
 			writeErr(w, http.StatusRequestEntityTooLarge, "a file can have 100 MB at most")
-			return
+			return nil, false
 		}
-		by := a.actor(r)
-		att, err := a.store.CreateAttachment(r.Context(), models.Attachment{
-			ID: id, TaskID: task.ID, Name: name, ContentType: contentType, Size: counter.n,
-			StorageKey: key, CreatedBy: by.By,
-		})
+		rec.ID, rec.Name, rec.ContentType, rec.Size, rec.StorageKey = id, name, contentType, counter.n, key
+		att, err := a.store.CreateAttachment(r.Context(), rec)
 		if err != nil {
 			_ = a.files.Delete(r.Context(), key)
 			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
+			return nil, false
 		}
-		ev := engine.Event{Type: engine.EventAttachment, Payload: by.Stamp(map[string]any{
-			"id": att.ID, "name": att.Name, "contentType": att.ContentType, "size": att.Size,
-		})}
-		if err := a.engine.Emit(r.Context(), task.ID, ev); err != nil {
-			slog.Warn("reconcile", "task", task.ID, "err", err)
-		}
-		writeJSON(w, http.StatusCreated, att)
-		return
+		return att, true
 	}
 }
 
