@@ -24,9 +24,12 @@ ${{ task.description }}
 
 Deliver a handoff with these sections:
 
-- `## Changes`: what you changed, the branch, and the pull request URL if one exists.
-- `## Verification`: the commands you ran and what they showed.
-- `## Open questions`: assumptions, limits, and adjacent problems you found. Write "None." if there are none.
+- `## PR`: the pull request URL, or the branch when the repository has no
+  remote. When blocked: `Blocked at: <step>`.
+- `## Verification`: one line on what passed, each command you ran, and the
+  evidence files (`cotask attach <file>` adds a screenshot to the task).
+- `## Adjacent issues`: real problems you saw and did not fix, one line
+  each, or "none". Record your assumptions here too.
 
 Use the verdict `done` when the work is complete and verified. Use `blocked`
 when you cannot complete it, and say what a person must do.

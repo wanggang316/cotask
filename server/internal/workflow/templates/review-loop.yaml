@@ -22,7 +22,7 @@ steps:
     resume_prompt_file: prompts/review-resume.md
     expect:
       delivery: review
-      sections: ["## Findings", "## Spec"]
+      sections: ["## Standards", "## Spec"]
       verdicts: [clean, issues, incomplete]
   - set: { review: "${{ steps.review.outcome }}" }
   - if: state.review == 'issues'
@@ -34,7 +34,7 @@ steps:
     resume_prompt_file: prompts/fix.md
     expect:
       delivery: handoff
-      sections: ["## Changes", "## Verification", "## Open questions"]
+      sections: ["## PR", "## Verification", "## Adjacent issues"]
       verdicts: [done, blocked]
   - while: state.review == 'issues' && (deliveries.handoff.verdict ?? '') == 'done'
     max-iterations: 10
@@ -44,21 +44,23 @@ steps:
         prompt_file: prompts/rereview.md
         expect:
           delivery: review
-          sections: ["## Findings", "## Spec"]
+          sections: ["## Standards", "## Spec"]
           verdicts: [clean, issues, incomplete]
       - set: { review: "${{ steps.rereview.outcome }}" }
       - if: state.review == 'issues' && state.round >= inputs.max_rounds
         set: { review: exhausted }
+      # Count the fix round before refix, so that the fix prompt and the
+      # re-review that answers it name the same round.
+      - if: state.review == 'issues'
+        set: { round: "${{ state.round + 1 }}" }
       - if: state.review == 'issues'
         id: refix
         message: implementer
         prompt_file: prompts/fix.md
         expect:
           delivery: handoff
-          sections: ["## Changes", "## Verification", "## Open questions"]
+          sections: ["## PR", "## Verification", "## Adjacent issues"]
           verdicts: [done, blocked]
-      - if: state.review == 'issues'
-        set: { round: "${{ state.round + 1 }}" }
   - if: state.review == 'issues' && (deliveries.handoff.verdict ?? '') == 'blocked'
     attention: The implementer is blocked while it fixes the review findings. Read the handoff in the room.
   - if: state.review == 'exhausted'

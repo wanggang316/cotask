@@ -19,7 +19,7 @@ steps:
     resume_prompt_file: prompts/resume.md
     expect:
       delivery: handoff
-      sections: ["## Changes", "## Verification", "## Open questions"]
+      sections: ["## PR", "## Verification", "## Adjacent issues"]
       verdicts: [done, blocked]
   - if: steps.work.outcome == 'done'
     transition:

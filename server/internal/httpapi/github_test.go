@@ -204,7 +204,7 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 
 	// Let the review pass so that no agent works when the checks fail.
 	review := f.mustClaim("turn")
-	f.deliver(review, "done", "## Findings\nNone.\n")
+	f.deliver(review, "done", "## Standards\nNone.\n")
 	f.complete(review, "", "sess")
 	accept := f.mustClaim("turn") // the owner, in Reviewed
 	f.deliver(accept, "escalate", "Please look at this before the merge.")
