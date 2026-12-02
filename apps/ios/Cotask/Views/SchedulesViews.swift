@@ -64,9 +64,9 @@ struct ScheduleRun: Decodable, Hashable, Identifiable {
     var statusColor: Color {
         switch status {
         case "running": return Theme.accent
-        case "completed": return Color(hex: "#4CB782")
+        case "completed": return Theme.success
         case "skipped": return Theme.warmAccent
-        case "failed": return Color(hex: "#E5675A")
+        case "failed": return Theme.danger
         default: return Theme.textSecondary
         }
     }
@@ -357,7 +357,7 @@ private struct ScheduleDetailView: View {
         Form {
             if let errorMessage {
                 Section {
-                    Text(errorMessage).foregroundStyle(Color(hex: "#E5675A"))
+                    Text(errorMessage).foregroundStyle(Theme.danger)
                 }
             }
             Section("When") {

@@ -273,7 +273,7 @@ struct ErrorBanner: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.warmAccent)
+                .foregroundStyle(Theme.danger)
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(Theme.textPrimary)
@@ -291,7 +291,7 @@ struct ErrorBanner: View {
         .padding(10)
         .background(Theme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.warmAccent.opacity(0.4)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.danger.opacity(0.4)))
         .padding(.horizontal)
     }
 }

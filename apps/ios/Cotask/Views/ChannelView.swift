@@ -404,7 +404,7 @@ private struct ChannelLine: View {
                 .foregroundStyle(Theme.textSecondary)
             Text(text)
                 .font(.caption)
-                .foregroundStyle(danger ? Color(hex: "#E5675A") : Theme.textSecondary)
+                .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
             Spacer(minLength: 4)
             ChannelTime(time)
         }

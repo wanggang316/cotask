@@ -47,12 +47,16 @@ struct RootView: View {
 
 struct LoadingView: View {
     var body: some View {
-        VStack(spacing: 16) {
-            // The mark of the launch screen, at the same size.
-            Image("LogoMark")
-                .accessibilityLabel("Cotask")
-            ProgressView()
-                .tint(Theme.textSecondary)
-        }
+        // The mark of the launch screen, at the same size and place, so the
+        // launch screen carries straight on into this view.
+        Image("LogoMark")
+            .accessibilityLabel("Cotask")
+            .overlay(alignment: .bottom) {
+                ProgressView()
+                    .tint(Theme.textSecondary)
+                    .offset(y: 44)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
     }
 }

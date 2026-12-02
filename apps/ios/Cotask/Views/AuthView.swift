@@ -51,7 +51,7 @@ struct AuthView: View {
                 if let error = store.authError {
                     Text(error)
                         .font(.footnote)
-                        .foregroundStyle(Theme.warmAccent)
+                        .foregroundStyle(Theme.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 

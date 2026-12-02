@@ -173,7 +173,7 @@ private struct NewChatSheet: View {
                 } label: {
                     ComposerCapsule(text: agent?.name ?? "Agent", active: agent != nil) {
                         Circle()
-                            .fill(agent?.isOnline == true ? Color(hex: "#5E9E6E") : Theme.textSecondary.opacity(0.5))
+                            .fill(agent?.isOnline == true ? Theme.success : Theme.textSecondary.opacity(0.5))
                             .frame(width: 8, height: 8)
                     }
                 }
@@ -301,7 +301,7 @@ struct ChatSessionView: View {
                     } else if store.pending.status == "failed" {
                         Text("The agent could not answer. Try again.")
                             .font(.footnote)
-                            .foregroundStyle(Color(hex: "#E5675A"))
+                            .foregroundStyle(Theme.danger)
                     }
                     if let error = store.errorMessage {
                         ErrorBanner(message: error) { store.errorMessage = nil }
@@ -349,7 +349,7 @@ struct ChatSessionView: View {
                 } label: {
                     Image(systemName: "stop.circle.fill")
                         .font(.system(size: 28))
-                        .foregroundStyle(Color(hex: "#E5675A"))
+                        .foregroundStyle(Theme.danger)
                 }
                 .accessibilityLabel("Stop")
             } else {
@@ -401,7 +401,7 @@ private struct MessageBubble: View {
                 if let reason = message.failureReason, !reason.isEmpty, message.content.isEmpty {
                     Text(reason)
                         .font(.footnote)
-                        .foregroundStyle(Color(hex: "#E5675A"))
+                        .foregroundStyle(Theme.danger)
                 } else {
                     MarkdownText(content: message.content)
                 }

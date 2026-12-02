@@ -197,7 +197,7 @@ private struct SkillEditor: View {
             }
             if let skill, !skill.builtin, !readOnly {
                 Button { confirmingDelete = true } label: {
-                    PropertyPill("Delete skill", systemImage: "trash", tint: Color(hex: "#E5675A"))
+                    PropertyPill("Delete skill", systemImage: "trash", tint: Theme.danger)
                 }
                 .padding(.top, 12)
             }

@@ -47,7 +47,7 @@ targets:
         NSCameraUsageDescription: Cotask uses the camera to take a photo and attach it to an issue.
         NSPhotoLibraryAddUsageDescription: Cotask saves an image of an issue to your photos when you ask it to.
         UILaunchScreen:
-          UIColorName: ""
+          UIColorName: LaunchBackground
           UIImageName: LogoMark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

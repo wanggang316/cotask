@@ -333,7 +333,7 @@ private struct ConnectMachineCard: View {
             if failed {
                 Text("The server did not make a connect command. Try again.")
                     .font(.caption)
-                    .foregroundStyle(Color(hex: "#E5675A"))
+                    .foregroundStyle(Theme.danger)
             }
         }
         .padding(.vertical, 6)
@@ -576,7 +576,7 @@ private struct JobRow: View {
                 if !job.failureReason.isEmpty {
                     Text(job.failureReason)
                         .font(.caption)
-                        .foregroundStyle(Color(hex: "#E5675A"))
+                        .foregroundStyle(Theme.danger)
                         .lineLimit(2)
                 }
             }
@@ -590,7 +590,7 @@ private struct JobRow: View {
     private var color: Color {
         switch job.status {
         case "completed": return Theme.status(.done)
-        case "failed": return Color(hex: "#E5675A")
+        case "failed": return Theme.danger
         case "running", "dispatched": return Theme.accent
         default: return Theme.textSecondary
         }
@@ -699,7 +699,7 @@ private struct AgentEditSheet: View {
         } label: {
             PropertyPill(text: runtime.map { $0.name.isEmpty ? $0.daemonId : $0.name } ?? "Machine", active: runtime != nil) {
                 Circle()
-                    .fill(runtime?.isOnline == true ? Color(hex: "#5E9E6E") : Theme.textSecondary.opacity(0.5))
+                    .fill(runtime?.isOnline == true ? Theme.success : Theme.textSecondary.opacity(0.5))
                     .frame(width: 8, height: 8)
             }
         }
