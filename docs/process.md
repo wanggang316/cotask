@@ -96,6 +96,17 @@ People talk to the bot in the channel of the project: the Bot link of a project 
 
 The bot acts with the same commands as a person: `cotask task create`, `cotask task update`, `cotask task move`, `cotask room say`, `cotask project view`, `cotask task wakeup`, `cotask schedule run`. The server keeps it to its project. A change of the settings (`cotask project state`, `cotask project set`, `cotask schedule create|update|pause|resume`) becomes a proposal in the channel; an owner or an admin applies it, with the role of that person. The bot cannot delete, cannot change members, integrations or agents, and cannot move a task out of a state that the owner handles, except out of Backlog.
 
+### From a requirement to merged work
+
+The rules of the bot follow `grill-tickets` and `grill-spec-tickets` of harness-stack. When a person brings a requirement, the bot:
+
+1. Interviews in rounds: numbered questions, each with a recommended answer. A question that needs the code stays open for the owner of the task.
+2. Summarizes the goal, the decisions and the scope, and asks the person to confirm.
+3. Writes the spec and sizes it: one task, a parent with sub-tasks (each with `## Blocked by`), or separate tasks.
+4. Shows what it will create and waits for approval, unless the person said to create the tasks directly.
+5. Creates the tasks, blockers first. Only tasks that nothing blocks start; the owner of the parent starts each sub-task when its blockers are done.
+6. Reports, then follows the work through events: a task that it created ends, or an owner needs a person.
+
 It ends each turn with a reply and a status: `handled`, `waiting`, `escalate`, or `quiet` when the event needs nothing. A question can offer 2 to 4 answers to pick.
 
 The bot takes at most 12 turns in an hour and 50 in a day. After 5 turns in a row that no person asked for, it pauses until a person writes in the channel. The skill `bot` holds the notes of the team for the bot; cotask ships its rules.
@@ -103,6 +114,18 @@ The bot takes at most 12 turns in an hour and 50 in a day. After 5 turns in a ro
 ## Skills
 
 A skill is a text of instructions in Markdown. cotask ships seven: Implement, Review, Land, Clarify, Accept, Owner and Project bot. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
+
+A built-in skill that nobody changed follows each release of cotask. When a person changes a built-in skill, the team keeps its text and later releases do not replace it.
+
+The built-in skills carry the methods of the harness-stack skills:
+
+| Skill | Method |
+|---|---|
+| Implement | `implement`: plan small steps, test first, run every check, attach visual evidence, open a pull request with Summary, Evidence and Merge Danger, deliver `## PR`, `## Verification`, `## Adjacent issues`; fix feedback item by item |
+| Review | `code-review`: pin the head SHA, review Standards and Spec separately, check the earlier findings first in a re-review |
+| Land | `pr-land`: wait for the checks, update a branch that is behind, merge with rebase, then merge commit, then squash, and trust only `MERGED` |
+| Clarify | `grill-with-docs` and `write-spec`: interview in rounds with a recommended answer for each question, write the spec, split it into sub-tasks with `## Blocked by` |
+| Accept, Owner | `shepherd-tickets`: the evidence gate before a merge, answers with sources, the same problem twice goes to the person, follow-up work as separate tasks |
 
 The engine writes the prompt around the skill: the task, the files of the task, the skill, the last result, the workspace, the new messages of the room, and how to deliver with the meaning of each verdict. A skill says only how to do the work.
 
@@ -154,7 +177,7 @@ An event of a repository webhook names no installation, so it changes nothing. I
 
 ## Sub-tasks
 
-A task can have a parent. The owner creates sub-tasks when work is too large for one implementer, or when something important shows up that the task did not plan for. The room of a task lists its sub-tasks. When a sub-task reaches an end state, the owner of the parent wakes.
+A task can have a parent. The owner or the bot creates sub-tasks when work is too large for one implementer. Each sub-task names the sub-tasks that must be done first in its `## Blocked by` section. The room of a task lists its sub-tasks. When a sub-task reaches an end state, the owner of the parent wakes and starts each sub-task whose blockers are all done. Important work that a task did not plan for becomes a separate task, not a sub-task.
 
 ## Schedules
 
