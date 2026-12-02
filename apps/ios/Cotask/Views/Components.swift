@@ -375,6 +375,10 @@ struct AgentIconTile: View {
         case "codex": return ("AgentCodex", false)
         case "cursor", "cursor-agent": return ("AgentCursor", true)
         case "opencode": return ("AgentOpenCode", true)
+        case "gemini", "gemini-cli", "geminicli": return ("AgentGemini", false)
+        case "copilot", "github-copilot", "githubcopilot", "copilot-cli": return ("AgentCopilot", true)
+        case "grok", "grok-build", "grok-cli": return ("AgentGrok", true)
+        case "pi", "pi-coding-agent": return ("AgentPi", true)
         default: return nil
         }
     }
