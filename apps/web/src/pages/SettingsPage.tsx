@@ -489,7 +489,7 @@ export function SettingsPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-6 py-8">
         <header className="mb-6">
-          <h1 className="font-display text-[22px] font-medium tracking-tight text-[var(--color-fg-strong)]">
+          <h1 className="font-display text-[22px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
             Settings
           </h1>
           <p className="mt-1 text-[13px] text-[var(--color-muted)]">

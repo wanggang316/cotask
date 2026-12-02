@@ -294,7 +294,7 @@ export function LabelsPicker({
               <span className="flex items-center gap-2">
                 <span
                   className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: l.color || "#8b8178" }}
+                  style={{ backgroundColor: l.color || "#8a92a3" }}
                 />
                 {l.name}
               </span>

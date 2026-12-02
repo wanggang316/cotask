@@ -3,15 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0b0a" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf8f3" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0d12" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f8fa" />
     <meta
       name="description"
-      content="cotask — a fast, keyboard-first task manager. Issues, projects, list & board views."
+      content="Cotask — a fast, keyboard-first task manager. Issues, projects, list & board views."
     />
-    <title>cotask</title>
+    <meta name="apple-mobile-web-app-title" content="Cotask" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Cotask" />
+    <meta property="og:title" content="Cotask" />
+    <meta property="og:description" content="Tasks that people and agents work on together." />
+    <meta property="og:image" content="https://cotask.gumpw.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://cotask.gumpw.com/og-image.png" />
+    <title>Cotask</title>
     <script>
       // Apply the theme before first paint to avoid a flash. Explicit user
       // choice (localStorage) wins; otherwise follow the OS preference.

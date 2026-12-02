@@ -15,8 +15,8 @@ project, the team asks it for work, and it creates, starts and follows the
 tasks without doing them. See [`docs/process.md`](docs/process.md).
 
 > Inspired by [multica](https://github.com/multica-ai/multica)'s monorepo
-> architecture. Theme: Linear-primary (dark, compact, purple accent) with
-> Anthropic warm accents.
+> architecture. Theme: "Clear Sky" — Linear-style dense layout on cool neutrals,
+> with the blue, green and amber of the logo's cards as the only colours.
 
 ## Architecture
 

@@ -7,16 +7,16 @@ import { useCreateLabel, useDeleteLabel, useLabels } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 
 const SWATCHES = [
-  "#3b6fe0",
-  "#d97757",
-  "#6c8fe0",
-  "#5fa873",
-  "#e5934b",
-  "#e3c24a",
-  "#b06ad8",
-  "#4aa3a3",
-  "#d85a8a",
-  "#8b8178",
+  "#2f62f0",
+  "#f2704a",
+  "#5b8bff",
+  "#22b573",
+  "#f59e1b",
+  "#eab308",
+  "#8b5cf6",
+  "#14b8a6",
+  "#ec4899",
+  "#8a92a3",
 ];
 
 export function LabelModal({
@@ -105,7 +105,7 @@ export function LabelModal({
               >
                 <span
                   className="h-3 w-3 rounded-full"
-                  style={{ backgroundColor: l.color || "#8b8178" }}
+                  style={{ backgroundColor: l.color || "#8a92a3" }}
                 />
                 <span className="flex-1 text-[13px] text-[var(--color-fg)]">
                   {l.name}

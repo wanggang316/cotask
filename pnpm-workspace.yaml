@@ -35,10 +35,9 @@ catalog:
   # Icons
   lucide-react: "^0.469.0"
 
-  # Fonts (self-hosted variable fonts — editorial serif + humanist grotesque + mono)
-  "@fontsource-variable/fraunces": "^5.1.0"
-  "@fontsource-variable/hanken-grotesk": "^5.1.0"
+  # Fonts (self-hosted variable fonts — geometric sans + mono)
   "@fontsource-variable/jetbrains-mono": "^5.1.0"
+  "@fontsource-variable/plus-jakarta-sans": "^5.1.0"
 
   # Drag and drop (kanban)
   "@dnd-kit/core": "^6.3.1"

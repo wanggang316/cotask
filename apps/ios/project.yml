@@ -48,6 +48,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: Cotask saves an image of an issue to your photos when you ask it to.
         UILaunchScreen:
           UIColorName: ""
+          UIImageName: LogoMark
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:

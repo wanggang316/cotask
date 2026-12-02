@@ -8,7 +8,7 @@ export function LabelChip({
   label: Label;
   className?: string;
 }) {
-  const color = label.color || "#8b8178";
+  const color = label.color || "#8a92a3";
   return (
     <span
       className={cn(

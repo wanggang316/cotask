@@ -56,7 +56,7 @@ export function CreateTeamPage() {
         <div className="mb-7 flex flex-col items-center gap-4 text-center">
           <LogoMark size={48} glow />
           <div className="space-y-1.5">
-            <h1 className="font-display text-[26px] font-medium leading-tight text-[var(--color-fg-strong)]">
+            <h1 className="font-display text-[26px] font-semibold leading-tight text-[var(--color-fg-strong)]">
               {first ? "Create your team" : "Create a team"}
             </h1>
             <p className="text-[13px] text-[var(--color-muted)]">

@@ -57,7 +57,7 @@ export const PROJECT_ICON_COMPONENTS: Record<string, LucideIcon> = {
   star: Star,
 };
 
-export const DEFAULT_PROJECT_COLOR = "#8b8178";
+export const DEFAULT_PROJECT_COLOR = "#8a92a3";
 
 /**
  * The mark of a project: its icon in its color, or a square of its color when
@@ -101,16 +101,16 @@ export function ProjectIcon({
 
 /** The colors that a project can take. */
 export const PROJECT_SWATCHES = [
-  "#3b6fe0",
-  "#d97757",
-  "#6c8fe0",
-  "#5fa873",
-  "#e5934b",
-  "#e3c24a",
-  "#b06ad8",
-  "#4aa3a3",
-  "#d85a8a",
-  "#8b8178",
+  "#2f62f0",
+  "#f2704a",
+  "#5b8bff",
+  "#22b573",
+  "#f59e1b",
+  "#eab308",
+  "#8b5cf6",
+  "#14b8a6",
+  "#ec4899",
+  "#8a92a3",
 ];
 
 export function ProjectColorPicker({
