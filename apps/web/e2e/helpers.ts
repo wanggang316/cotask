@@ -74,7 +74,11 @@ export async function showNav(page: Page): Promise<void> {
  * channel of its bot, whose header has a button to its issues.
  */
 export async function openProjectIssues(page: Page, project: string): Promise<void> {
-  await showNav(page);
+  // On a small screen the navigation is a drawer; wait for its button, which
+  // shows once the page has loaded.
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByRole("button", { name: "Open the navigation" }).click();
+  }
   await page
     .getByRole("complementary", { name: "Navigation" })
     .getByRole("button", { name: new RegExp(project) })
