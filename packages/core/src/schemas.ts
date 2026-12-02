@@ -162,6 +162,11 @@ export const projectSchema = z.object({
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /**
+   * The latest of updatedAt, of the update of one of the tasks of the project
+   * and of an event of its channel.
+   */
+  lastActivityAt: z.string().optional(),
 });
 export type Project = z.infer<typeof projectSchema>;
 

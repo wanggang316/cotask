@@ -311,6 +311,41 @@ export function ProjectIcon({
   );
 }
 
+/**
+ * The mark of a project on a rounded square of a light tint of its color, as
+ * in the list of the projects.
+ */
+export function ProjectTile({
+  project,
+  size = 28,
+  className,
+}: {
+  project: { color?: string | null; icon?: string | null };
+  /** The side of the square. */
+  size?: number;
+  className?: string;
+}) {
+  const color = project.color || DEFAULT_PROJECT_COLOR;
+  return (
+    <span
+      aria-hidden
+      className={cn("flex shrink-0 items-center justify-center", className)}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.28),
+        backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
+      }}
+    >
+      <ProjectIcon
+        project={project}
+        size={Math.round(size * 0.55)}
+        dotClassName="h-[38%] w-[38%] rounded-full"
+      />
+    </span>
+  );
+}
+
 /** The colors that a project can take. */
 export const PROJECT_SWATCHES = [
   "#2f62f0",

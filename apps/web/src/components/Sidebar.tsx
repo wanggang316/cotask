@@ -28,7 +28,8 @@ import { ResizeHandle } from "./ui/ResizeHandle";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
 import { TeamSwitcher } from "./TeamSwitcher";
-import { ProjectIcon } from "@/components/ProjectIcon";
+import { ProjectTile } from "@/components/ProjectIcon";
+import { formatRelative } from "@/lib/format";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -227,26 +228,30 @@ export function Sidebar() {
               </button>
             ) : (
               activeProjects.map((p) => {
+                // A project opens the channel of its bot; its issues are a
+                // button of the header there.
+                const botPath = path(`/projects/${p.id}/bot`);
                 const active =
-                  onIssues && scopeEquals(scope, { kind: "project", id: p.id });
+                  location.pathname === botPath ||
+                  (onIssues && scopeEquals(scope, { kind: "project", id: p.id }));
                 return (
                   <button
                     key={p.id}
-                    onClick={() => goScope({ kind: "project", id: p.id })}
+                    onClick={() => {
+                      closeNav();
+                      navigate(botPath);
+                    }}
                     className={cn(
-                      "group relative flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-[13px] transition-colors focus-ring",
+                      "group relative flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2 py-1.5 text-[13px] transition-colors focus-ring",
                       active
                         ? "bg-[var(--color-elevated)] font-medium text-[var(--color-fg-strong)]"
                         : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]",
                     )}
                   >
-                    {active && (
-                      <span className="absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-[var(--color-accent)]" />
-                    )}
-                    <ProjectIcon project={p} size={15} glow />
+                    <ProjectTile project={p} size={24} />
                     <span className="flex-1 truncate text-left">{p.name}</span>
-                    <span className="font-mono text-[10px] text-[var(--color-faint)]">
-                      {p.key}
+                    <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--color-faint)]">
+                      {formatRelative(p.lastActivityAt ?? p.updatedAt)}
                     </span>
                   </button>
                 );
