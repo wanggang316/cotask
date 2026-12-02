@@ -35,11 +35,11 @@ deliver() { cotask deliver --verdict "$1" -; }
 implement() {
   [[ "$title" == *"[silent]"* ]] && exit 0
   if [[ "$title" == *"[incomplete]"* ]]; then
-    printf '## Changes\nOnly this section.\n' | deliver done
+    printf '## PR\nOnly this section.\n' | deliver done
     exit 0
   fi
   if [[ "$title" == *"[blocked]"* && "$prompt" != *"Use CSV"* ]]; then
-    printf '## Changes\nNone.\n## Verification\nNot run.\n## Open questions\nCSV or JSON?\n' | deliver blocked
+    printf '## PR\nNone.\n## Verification\nNot run.\n## Adjacent issues\nCSV or JSON?\n' | deliver blocked
     exit 0
   fi
   if [[ "$title" == *"[slow]"* && ! -f .slow-started ]]; then
@@ -58,22 +58,22 @@ implement() {
   # The base branch can already have the same file from an earlier task.
   git add -A && git commit -q --allow-empty -m "feat: work on $id" ||
     { echo "the commit failed" >&2; exit 1; }
-  printf '## Changes\nCommitted on %s.\n## Verification\nThe file is committed.\n## Open questions\nNone.\n' "$WORKSPACE_BRANCH" | deliver done
+  printf '## PR\nCommitted on %s.\n## Verification\nThe file is committed.\n## Adjacent issues\nNone.\n' "$WORKSPACE_BRANCH" | deliver done
 }
 
 # review <clean verdict> <verdict for findings>
 review() {
   if [[ "$title" == *"[review-once]"* && ! -f FIXED ]]; then
-    printf '## Findings\n1. The fix marker is missing.\n## Spec\nAC1 not met.\n' | deliver "$2"
+    printf '## Standards\n1. The fix marker is missing.\n## Spec\nAC1 not met.\n' | deliver "$2"
   else
-    printf '## Findings\nNone.\n## Spec\nAC1 met.\n' | deliver "$1"
+    printf '## Standards\nNone.\n## Spec\nAC1 met.\n' | deliver "$1"
   fi
 }
 
 # land <merged verdict> <verdict for a refused push>
 land() {
-  git push -q origin "HEAD:$WORKSPACE_BASE" || { printf '## Merge\nThe push was refused.\n' | deliver "$2"; exit 0; }
-  printf '## Merge\nPushed %s to %s.\n' "$WORKSPACE_BRANCH" "$WORKSPACE_BASE" | deliver "$1"
+  git push -q origin "HEAD:$WORKSPACE_BASE" || { printf '## PR\nnone\n## Merge\nThe push was refused.\n' | deliver "$2"; exit 0; }
+  printf '## PR\nnone\n## Merge\nPushed %s to %s.\n' "$WORKSPACE_BRANCH" "$WORKSPACE_BASE" | deliver "$1"
 }
 
 # own: one turn of the owner of the task. It acts on why it was woken.
