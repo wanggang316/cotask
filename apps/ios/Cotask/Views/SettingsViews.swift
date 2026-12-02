@@ -147,15 +147,12 @@ extension APIClient {
 
 // MARK: - Settings
 
-/// The settings of the user and of the team: profile, members, join links and
-/// integrations.
+/// The settings of the app and of the team: appearance, members, join links
+/// and integrations. The profile of the person is on the account page.
 struct SettingsView: View {
     @Environment(AppStore.self) private var app
     @Environment(\.openURL) private var openURL
 
-    @State private var displayName = ""
-    @State private var profileDescription = ""
-    @State private var profileSaved = false
     @State private var members: [Member] = []
     @State private var links: [JoinLink] = []
     @State private var github: GitHubConnection?
@@ -184,7 +181,6 @@ struct SettingsView: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
-                profileSection
                 appearanceSection
                 membersSection
                 if app.canManageTeam { joinLinksSection }
@@ -251,30 +247,6 @@ struct SettingsView: View {
     }
 
     // MARK: Sections
-
-    private var profileSection: some View {
-        Section {
-            TextField("Display name", text: $displayName)
-            TextField("About you", text: $profileDescription, axis: .vertical)
-                .lineLimit(2...5)
-            Button(profileSaved ? "Saved" : "Save profile") {
-                _Concurrency.Task {
-                    await act {
-                        _ = try await api.updateProfile(displayName: displayName, profileDescription: profileDescription)
-                        profileSaved = true
-                    }
-                }
-            }
-            .disabled(profileSaved)
-        } header: {
-            Text("Profile")
-        } footer: {
-            Text("Agents see your name and what you wrote about you.")
-        }
-        .onChange(of: displayName) { _, _ in profileSaved = false }
-        .onChange(of: profileDescription) { _, _ in profileSaved = false }
-        .listRowBackground(Theme.groupedRow)
-    }
 
     private var membersSection: some View {
         Section("Members of \(team?.name ?? "the team")") {
@@ -445,19 +417,14 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section {
-            Picker("Appearance", selection: $appearance) {
-                ForEach(Appearance.allCases) { option in
-                    SwiftUI.Label(option.label, systemImage: option.icon).tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
+            AppearancePicker(selection: $appearance)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
         } header: {
             Text("Appearance")
         } footer: {
             Text("System follows the appearance of this device.")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var larkSection: some View {
@@ -520,11 +487,6 @@ struct SettingsView: View {
 
     private func load() async {
         guard let team else { return }
-        if let s = try? await api.settings() {
-            displayName = s.displayName ?? ""
-            profileDescription = s.profileDescription ?? ""
-            profileSaved = true
-        }
         do {
             members = try await api.members(teamId: team.id)
         } catch APIError.unauthorized {
@@ -709,4 +671,48 @@ private struct NewLarkBindingSheet: View {
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// The choice of the appearance: three cards side by side, each with an icon
+/// and its name; the selected one has the accent border.
+struct AppearancePicker: View {
+    @Binding var selection: Appearance
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // In the order of the web settings.
+            ForEach([Appearance.light, .dark, .system]) { option in
+                let selected = option == selection
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { selection = option }
+                } label: {
+                    VStack(spacing: 8) {
+                        Image(systemName: option.icon)
+                            .font(.title2)
+                            .foregroundStyle(selected ? Theme.accent : Theme.textSecondary)
+                            .frame(height: 28)
+                        Text(option.label)
+                            .font(.subheadline.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background {
+                        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        ZStack {
+                            shape.fill(Theme.groupedRow)
+                            if selected { shape.fill(Theme.accent.opacity(0.12)) }
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(selected ? Theme.accent : Color.clear, lineWidth: 2)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
 }

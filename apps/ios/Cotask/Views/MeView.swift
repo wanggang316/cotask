@@ -1,14 +1,12 @@
 import SwiftUI
 
-/// Account screen: the signed-in user, the team, a few team stats, and the
-/// pages of the team. A system grouped list, like the Settings app.
+/// Account screen: the signed-in user, the team, and the pages of the team.
+/// A system grouped list, like the Settings app.
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
 
     @State private var showingTeams = false
-
-    private var data: TaskStore { store.data }
 
     var body: some View {
         NavigationStack {
@@ -18,11 +16,6 @@ struct MeView: View {
                 }
                 Section {
                     teamRow
-                }
-                Section("Overview") {
-                    statRow(title: "Issues", value: data.tasks.count, icon: "tray.full")
-                    statRow(title: "Open", value: openCount, icon: "circle")
-                    statRow(title: "Projects", value: data.projects.filter { !$0.isArchived }.count, icon: "folder")
                 }
                 Section {
                     NavigationLink {
@@ -100,22 +93,7 @@ struct MeView: View {
         .listRowBackground(Theme.groupedRow)
     }
 
-    private func statRow(title: String, value: Int, icon: String) -> some View {
-        LabeledContent {
-            Text("\(value)")
-                .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
-        } label: {
-            MenuRowLabel(title: title, icon: icon)
-        }
-        .listRowBackground(Theme.groupedRow)
-    }
-
     private var displayName: String { user.name.isEmpty ? user.email : user.name }
-
-    private var openCount: Int {
-        data.tasks.filter { !$0.status.isTerminal }.count
-    }
 }
 
 /// The label of a row of a grouped list: an icon in the accent colour and the
@@ -135,34 +113,54 @@ struct MenuRowLabel: View {
     }
 }
 
-/// The account of the person: the email, the day they joined, and sign out.
+/// The account of the person: the profile that agents see (name and about
+/// you), the email, the day they joined, and sign out.
 struct ProfileView: View {
     let user: User
-    @State private var confirmingSignOut = false
     @Environment(AppStore.self) private var store
+    @State private var confirmingSignOut = false
+    @State private var displayName = ""
+    @State private var profileDescription = ""
+    @State private var savedName = ""
+    @State private var savedDescription = ""
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
 
     var body: some View {
         List {
             Section {
                 VStack(spacing: 10) {
-                    UserAvatar(name: displayName, avatarUrl: user.avatarUrl, size: 84)
-                    Text(displayName)
+                    UserAvatar(name: shownName, avatarUrl: user.avatarUrl, size: 84)
+                    Text(shownName)
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .multilineTextAlignment(.center)
+                    Text(user.email)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textSecondary)
                 }
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             }
+            if let errorMessage {
+                ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
             Section {
-                LabeledContent {
-                    Text(user.email)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } label: {
-                    MenuRowLabel(title: "Email", icon: "envelope")
-                }
+                TextField("Display name", text: $displayName)
+                TextField("About you", text: $profileDescription, axis: .vertical)
+                    .lineLimit(2...6)
+            } header: {
+                Text("Profile")
+            } footer: {
+                Text("Agents see your name and what you wrote about you.")
+            }
+            .listRowBackground(Theme.groupedRow)
+            Section {
                 LabeledContent {
                     Text(DateFormatting.shortDate(from: user.createdAt) ?? "—")
                 } label: {
@@ -182,6 +180,18 @@ struct ProfileView: View {
         .groupedListStyle()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if saving {
+                    ProgressView()
+                } else {
+                    Button("Save") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!changed)
+                }
+            }
+        }
+        .task { await load() }
         .confirmationDialog("Sign out of Cotask?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) {
                 _Concurrency.Task { await store.logout() }
@@ -189,5 +199,40 @@ struct ProfileView: View {
         }
     }
 
-    private var displayName: String { user.name.isEmpty ? user.email : user.name }
+    /// The user as the app knows it now: the name changes after a save.
+    private var current: User {
+        if case .authenticated(let u) = store.phase { return u }
+        return user
+    }
+
+    private var shownName: String { current.name.isEmpty ? current.email : current.name }
+
+    private var changed: Bool {
+        displayName != savedName || profileDescription != savedDescription
+    }
+
+    private func load() async {
+        guard let s = try? await api.settings() else { return }
+        savedName = s.displayName ?? ""
+        savedDescription = s.profileDescription ?? ""
+        displayName = savedName
+        profileDescription = savedDescription
+    }
+
+    private func save() {
+        saving = true
+        _Concurrency.Task {
+            do {
+                let s = try await api.updateProfile(displayName: displayName, profileDescription: profileDescription)
+                savedName = s.displayName ?? displayName
+                savedDescription = s.profileDescription ?? profileDescription
+                displayName = savedName
+                profileDescription = savedDescription
+                await store.refreshUser()
+            } catch {
+                errorMessage = message(error)
+            }
+            saving = false
+        }
+    }
 }
