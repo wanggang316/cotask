@@ -37,7 +37,12 @@ function scopeTitle(): string {
   return "Project";
 }
 
-export function Toolbar() {
+/**
+ * The header of the issues: the title, the view switch, New issue, and the
+ * filters. Embedded in the page of a project, it leaves out the title, the
+ * links of the project and the project filter, which the page shows itself.
+ */
+export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
   const path = useTeamPath();
   const view = useFilterStore((s) => s.view);
   const setView = useFilterStore((s) => s.setView);
@@ -98,7 +103,7 @@ export function Toolbar() {
   return (
     <div className="relative z-30 flex flex-col gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className={cn("flex min-w-0 items-center gap-2.5", embedded && "hidden")}>
           {currentProject && (
             <ProjectIcon project={currentProject} size={17} dotClassName="h-3 w-3 rounded-[4px]" glow />
           )}
@@ -107,8 +112,8 @@ export function Toolbar() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-2">
-          {currentProject && (
+        <div className={cn("flex items-center gap-2", embedded && "ml-auto")}>
+          {currentProject && !embedded && (
             <Link
               to={path(`/projects/${currentProject.id}/bot`)}
               className={cn(pill, pillIdle, "text-[12px]")}
@@ -119,7 +124,7 @@ export function Toolbar() {
               <span className="hidden sm:inline">Bot</span>
             </Link>
           )}
-          {currentProject && (
+          {currentProject && !embedded && (
             <Link
               to={path(`/projects/${currentProject.id}/workflow`)}
               className={cn(pill, pillIdle, "text-[12px]")}
@@ -211,6 +216,7 @@ export function Toolbar() {
         </Dropdown>
 
         {/* Project select */}
+        {!embedded && (
         <Dropdown
           trigger={
             <button
@@ -266,6 +272,7 @@ export function Toolbar() {
             </>
           )}
         </Dropdown>
+        )}
 
         {/* Sort */}
         <Dropdown

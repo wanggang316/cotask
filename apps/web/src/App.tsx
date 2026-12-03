@@ -73,6 +73,7 @@ function TeamRoutes() {
         <Route path="chat" element={<ChatPage />} />
         <Route path="chat/:sessionId" element={<ChatPage />} />
         <Route path="projects/:projectId/workflow" element={<WorkflowPage />} />
+        <Route path="projects/:projectId" element={<ChannelPage />} />
         <Route path="projects/:projectId/bot" element={<ChannelPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<TeamHome />} />

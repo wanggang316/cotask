@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import {
   ArrowUp,
   Bot,
   Check,
   ChevronLeft,
   CircleAlert,
-  ListTodo,
+  Settings,
   Clock,
   Download,
   Lightbulb,
@@ -38,6 +38,15 @@ import { formatTime } from "@/lib/format";
 import { useTeamPath } from "@/team/TeamScope";
 import { useFilterStore } from "@/store/useFilterStore";
 import { ProjectTile } from "@/components/ProjectIcon";
+import { Toolbar } from "@/components/Toolbar";
+import { RoomPanel } from "@/components/room/RoomPanel";
+import { ProjectSettingsModal } from "@/components/project/ProjectSettingsModal";
+import { ScheduleModal } from "@/components/schedules/ScheduleModal";
+import { ScheduleRow } from "@/pages/SchedulesPage";
+import { ListView } from "@/views/ListView";
+import { BoardView } from "@/views/BoardView";
+import { useSchedules } from "@/hooks/scheduleQueries";
+import { useUIStore } from "@/store/useUIStore";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
@@ -67,9 +76,12 @@ function capitalize(s: string): string {
 const BOT_COLOR = roleColor("bot");
 
 /**
- * The channel of a project (ADR 0015): the people of the team talk to the bot
- * of the project, see what it did and what woke it, and apply or dismiss the
- * changes of the settings that it proposes.
+ * The page of a project. On the left, the channel (ADR 0015): the people of
+ * the team talk to the bot of the project, see what it did and what woke it,
+ * and apply or dismiss the changes of the settings that it proposes. On the
+ * right, the issues and the schedules of the project in two tabs; an issue
+ * or a schedule opens in a drawer over the page. The gear opens the settings
+ * of the project. A small screen shows one of the three at a time.
  */
 export function ChannelPage() {
   const path = useTeamPath();
@@ -79,13 +91,26 @@ export function ChannelPage() {
   const bot = useProjectBot(projectId);
   const channel = useChannel(projectId);
   useChannelStream(projectId);
-  const navigate = useNavigate();
   const setScope = useFilterStore((s) => s.setScope);
+  const view = useFilterStore((s) => s.view);
+  const roomTaskId = useUIStore((s) => s.roomTaskId);
+  const closeRoom = useUIStore((s) => s.closeRoom);
+  // A small screen shows one pane at a time; a wide one shows the bot on
+  // the left and the issues or the schedules on the right.
+  const [pane, setPane] = useState<ProjectPane>("bot");
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  function openIssues() {
-    setScope({ kind: "project", id: projectId });
-    navigate(path());
-  }
+  // The issues on the right are those of this project.
+  useEffect(() => {
+    if (projectId) setScope({ kind: "project", id: projectId });
+  }, [projectId, setScope]);
+
+  // A room of another page does not stay open over this one.
+  useEffect(() => {
+    closeRoom();
+  }, [projectId, closeRoom]);
+
+  const sideTab: "issues" | "schedules" = pane === "schedules" ? "schedules" : "issues";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -107,33 +132,178 @@ export function ChannelPage() {
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            onClick={openIssues}
-            title="Issues of the project"
-            aria-label="Issues of the project"
-            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+            onClick={() => setSettingsOpen(true)}
+            disabled={!project}
+            title="Project settings"
+            aria-label="Project settings"
+            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
           >
-            <ListTodo size={17} />
+            <Settings size={17} />
           </button>
-          <Link
-            to={path(`/projects/${projectId}/workflow`)}
-            className="px-1.5 text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-          >
-            Settings
-          </Link>
         </div>
       </header>
 
-      <Timeline
-        projectId={projectId}
-        events={channel.data ?? []}
-        loading={channel.isLoading}
-        bot={bot.data}
-      />
-
-      <div className="shrink-0 px-4 pb-4">
-        {bot.data?.ask && <AskCard projectId={projectId} bot={bot.data} />}
-        {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} />}
+      {/* The panes of a small screen. */}
+      <div className="shrink-0 border-b border-[var(--color-hairline)] px-4 py-2 md:hidden">
+        <PaneTabs
+          value={pane}
+          onChange={setPane}
+          options={[
+            { value: "bot", label: "Bot" },
+            { value: "issues", label: "Issues", aria: "Issues of the project" },
+            { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
+          ]}
+        />
       </div>
+
+      <div className="flex min-h-0 flex-1">
+        <section
+          aria-label="Bot"
+          className={cn("min-w-0 flex-1 flex-col", pane === "bot" ? "flex" : "hidden md:flex")}
+        >
+          <Timeline
+            projectId={projectId}
+            events={channel.data ?? []}
+            loading={channel.isLoading}
+            bot={bot.data}
+          />
+
+          <div className="shrink-0 px-4 pb-4">
+            {bot.data?.ask && <AskCard projectId={projectId} bot={bot.data} />}
+            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} />}
+          </div>
+        </section>
+
+        <section
+          aria-label={sideTab === "issues" ? "Issues" : "Schedules"}
+          className={cn(
+            "min-w-0 flex-1 flex-col border-[var(--color-hairline)] md:max-w-[min(720px,58%)] md:border-l",
+            pane === "bot" ? "hidden md:flex" : "flex",
+          )}
+        >
+          <div className="hidden shrink-0 items-center border-b border-[var(--color-hairline)] px-4 py-2 md:flex">
+            <PaneTabs
+              value={sideTab}
+              onChange={setPane}
+              options={[
+                { value: "issues", label: "Issues", aria: "Issues of the project" },
+                { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
+              ]}
+            />
+          </div>
+          {sideTab === "issues" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <Toolbar embedded />
+              <div className="min-h-0 flex-1">{view === "list" ? <ListView /> : <BoardView />}</div>
+            </div>
+          ) : (
+            <ProjectSchedules projectId={projectId} />
+          )}
+        </section>
+      </div>
+
+      {roomTaskId && <RoomPanel taskId={roomTaskId} floating />}
+      {settingsOpen && project && (
+        <ProjectSettingsModal project={project} onClose={() => setSettingsOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+type ProjectPane = "bot" | "issues" | "schedules";
+
+/** A segmented control of the panes of the page of a project. */
+function PaneTabs<T extends ProjectPane>({
+  value,
+  onChange,
+  options,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  options: { value: T; label: string; aria?: string }[];
+}) {
+  return (
+    <div
+      role="tablist"
+      className="flex w-full items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-0.5 md:w-auto"
+    >
+      {options.map((o) => {
+        const on = o.value === value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            aria-label={o.aria}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "h-7 flex-1 rounded-[var(--radius-sm)] px-3 text-[12.5px] font-medium transition-colors focus-ring md:flex-none",
+              on
+                ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)] shadow-sm"
+                : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+            )}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The schedules of one project; a click opens one in a drawer. */
+function ProjectSchedules({ projectId }: { projectId: string }) {
+  const schedules = useSchedules();
+  const projects = useProjects();
+  const project = (projects.data ?? []).find((p) => p.id === projectId);
+  // undefined: closed. null: create. An id: that schedule.
+  const [editing, setEditing] = useState<string | null | undefined>(undefined);
+  const list = (schedules.data ?? []).filter((s) => s.projectId === projectId);
+  const editingSchedule = editing ? (list.find((s) => s.id === editing) ?? null) : null;
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex flex-col gap-3 px-4 py-4">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[12.5px] text-[var(--color-muted)]">
+            Work that starts at set times. Each run creates an issue here, or wakes the bot.
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!project || project.status !== "active"}
+            onClick={() => setEditing(null)}
+          >
+            <Plus size={14} />
+            New schedule
+          </Button>
+        </div>
+        {schedules.isLoading ? (
+          <p className="text-[12.5px] text-[var(--color-faint)]">Loading schedules…</p>
+        ) : schedules.error ? (
+          <p className="text-[12.5px] text-[var(--color-danger-fg)]">{schedules.error.message}</p>
+        ) : list.length === 0 ? (
+          <p className="py-8 text-center text-[12.5px] text-[var(--color-faint)]">
+            No schedules yet. A schedule can write the weekly report or triage the new issues every morning.
+          </p>
+        ) : (
+          <div className="divide-y divide-[var(--color-hairline)] overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)]">
+            {list.map((s) => (
+              <ScheduleRow key={s.id} schedule={s} project={undefined} onOpen={() => setEditing(s.id)} />
+            ))}
+          </div>
+        )}
+      </div>
+      {editing !== undefined && (
+        <ScheduleModal
+          key={editing ?? "new"}
+          drawer
+          schedule={editingSchedule}
+          defaultProjectId={projectId}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
     </div>
   );
 }

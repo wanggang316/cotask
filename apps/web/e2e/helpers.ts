@@ -70,8 +70,8 @@ export async function showNav(page: Page): Promise<void> {
 }
 
 /**
- * Shows the issues of a project: a project of the navigation opens the
- * channel of its bot, whose header has a button to its issues.
+ * Shows the issues of a project: a project of the navigation opens its page,
+ * with the channel of its bot and a tab of its issues.
  */
 export async function openProjectIssues(page: Page, project: string): Promise<void> {
   // On a small screen the navigation is a drawer; wait for its button, which
@@ -84,12 +84,14 @@ export async function openProjectIssues(page: Page, project: string): Promise<vo
     .getByRole("button", { name: new RegExp(project) })
     .first()
     .click();
-  await page.getByRole("button", { name: "Issues of the project" }).click();
+  await page.getByRole("tab", { name: "Issues of the project" }).click();
 }
 
 export async function openBoard(page: Page, project = "Engineering"): Promise<void> {
   await page.goto("/");
   await openProjectIssues(page, project);
+  // The issues page keeps the project, and shows the room beside the board.
+  await page.getByRole("link", { name: "Back to the issues" }).click();
   await page.getByTitle("Board view").click();
   await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
 }
@@ -98,8 +100,14 @@ export async function openBoard(page: Page, project = "Engineering"): Promise<vo
 export async function openWorkflow(page: Page, project: string): Promise<void> {
   await page.goto("/");
   await openProjectIssues(page, project);
-  await page.getByRole("link", { name: "Workflow" }).click();
+  await openProjectWorkflow(page);
   await expect(page.getByRole("heading", { name: "States" })).toBeVisible();
+}
+
+/** Opens the Workflow page from the settings of the project page. */
+export async function openProjectWorkflow(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Project settings" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /Workflow/ }).click();
 }
 
 /** Opens the room of an issue from the board, by its title. */

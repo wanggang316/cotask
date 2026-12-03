@@ -36,7 +36,15 @@ import { useTeamPath } from "@/team/TeamScope";
  * the timeline of the task, the decision that waits for the person, and a
  * composer. A click on a turn opens the detail of that turn in the panel.
  */
-export function RoomPanel({ taskId }: { taskId: string }) {
+export function RoomPanel({
+  taskId,
+  floating = false,
+}: {
+  taskId: string;
+  /** Floats over the page from the right edge, like a drawer, instead of
+   * taking a column of the page. */
+  floating?: boolean;
+}) {
   const qc = useQueryClient();
   const closeRoom = useUIStore((s) => s.closeRoom);
   const openEditTask = useUIStore((s) => s.openEditTask);
@@ -95,7 +103,12 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   return (
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[var(--room-w)] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
+      className={cn(
+        "fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full flex-col bg-[var(--color-surface)] md:w-[var(--room-w)] md:max-w-[62vw] md:border-l md:border-[var(--color-line-strong)]",
+        floating
+          ? "animate-drawer-md md:inset-x-auto md:right-0 md:top-0 md:h-dvh md:shadow-[var(--shadow-lg)]"
+          : "animate-fade md:relative md:inset-auto md:z-auto md:h-full md:shrink-0",
+      )}
       style={
         {
           "--room-w": `${resizable.width}px`,
