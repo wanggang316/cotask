@@ -80,7 +80,6 @@ test("the items of the account menu change the theme, open Settings and sign out
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await dialog.getByRole("button", { name: "Appearance" }).click();
   await expect(page).toHaveURL(/\/settings\?tab=appearance$/);
-  await dialog.getByRole("button", { name: "Settings", exact: true }).click();
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(before);
