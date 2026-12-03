@@ -106,6 +106,8 @@ struct MenuRowLabel: View {
         } icon: {
             Image(systemName: icon)
                 .foregroundStyle(Theme.accent)
+                // One width for every icon, so the titles line up.
+                .frame(width: 28)
         }
     }
 }

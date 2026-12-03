@@ -349,7 +349,6 @@ struct SettingsView: View {
                 creatingLink = true
             } label: {
                 SwiftUI.Label("New join link", systemImage: "plus")
-                    .font(.footnote)
             }
         } header: {
             Text("Join links")
