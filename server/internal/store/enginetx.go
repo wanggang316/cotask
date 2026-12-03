@@ -554,7 +554,11 @@ func appendRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event
 		`INSERT INTO room_events (task_id, seq, type, run_id, payload, created_at)
 		 VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM room_events WHERE task_id = ?), ?, ?, ?, ?)`,
 		taskID, taskID, ev.Type, nullIfEmpty(ev.RunID), string(body), nowStr())
-	return err
+	if err != nil {
+		return err
+	}
+	notifyRoomEvent(ctx, q, taskID, engine.Event{Type: ev.Type, RunID: ev.RunID, Payload: payload})
+	return nil
 }
 
 func (e *engineTx) MessageAfter(ctx context.Context, taskID string, seq int64) (*engine.Message, error) {

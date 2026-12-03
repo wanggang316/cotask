@@ -239,7 +239,22 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/{id}/wakeups", a.handleListWakeups)
 							r.Post("/{id}/wakeups", a.handleCreateWakeup)
 							r.Delete("/{id}/wakeups/{wid}", a.handleCancelWakeup)
+							// Whether the user follows the task in the inbox.
+							r.Get("/{id}/subscription", a.handleGetSubscription)
+							r.Put("/{id}/subscription", a.handleSetSubscription)
 						})
+					})
+
+					// The inbox of the user in the team.
+					r.Route("/notifications", func(r chi.Router) {
+						r.Get("/", a.handleListNotifications)
+						r.Get("/count", a.handleNotificationCount)
+						r.Post("/read-all", a.handleReadAllNotifications)
+						r.Post("/archive-read", a.handleArchiveReadNotifications)
+						r.Post("/{nid}/read", a.handleReadNotification)
+						r.Post("/{nid}/unread", a.handleUnreadNotification)
+						r.Post("/{nid}/archive", a.handleArchiveNotification)
+						r.Post("/{nid}/snooze", a.handleSnoozeNotification)
 					})
 
 					// Schedules of the projects of the team.

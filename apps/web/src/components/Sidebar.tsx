@@ -1,5 +1,6 @@
 import {
   Inbox,
+  CircleDashed,
   Layers,
   Plus,
   Tag,
@@ -30,6 +31,7 @@ import { useTeamPath } from "@/team/TeamScope";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ProjectTile } from "@/components/ProjectIcon";
 import { formatRelative } from "@/lib/format";
+import { useInboxCount } from "@/hooks/inboxQueries";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -109,6 +111,25 @@ function RouteNavItem({
   );
 }
 
+/** The inbox, with the count of its unread rows. */
+function InboxNavItem({ to }: { to: string }) {
+  const count = useInboxCount().data?.unread ?? 0;
+  return (
+    <NavLink to={to} className={({ isActive }) => navItemClass(isActive)}>
+      {({ isActive }) => (
+        <>
+          <NavItemInner icon={<Inbox size={15} />} label="Inbox" active={isActive} />
+          {count > 0 && (
+            <span className="ml-auto rounded-full bg-[var(--color-accent)] px-1.5 text-[10.5px] font-semibold leading-[16px] tabular-nums text-white">
+              {count > 99 ? "99+" : count}
+            </span>
+          )}
+        </>
+      )}
+    </NavLink>
+  );
+}
+
 export function Sidebar() {
   const projects = useProjects();
   const scope = useFilterStore((s) => s.scope);
@@ -172,6 +193,7 @@ export function Sidebar() {
 
       <div className="relative flex-1 overflow-y-auto px-2.5 pb-2">
         <nav className="space-y-0.5">
+          <InboxNavItem to={path("/inbox")} />
           <NavItem
             icon={<Layers size={15} />}
             label="All Issues"
@@ -179,8 +201,8 @@ export function Sidebar() {
             onClick={() => goScope({ kind: "all" })}
           />
           <NavItem
-            icon={<Inbox size={15} />}
-            label="Inbox"
+            icon={<CircleDashed size={15} />}
+            label="No project"
             active={onIssues && scopeEquals(scope, { kind: "noProject" })}
             onClick={() => goScope({ kind: "noProject" })}
           />

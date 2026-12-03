@@ -34,10 +34,13 @@ final class AppStore {
 
     let api: APIClient
     let data: TaskStore
+    /// The inbox of the user in the selected team.
+    let inbox: InboxStore
 
     init(api: APIClient = .shared) {
         self.api = api
         self.data = TaskStore(api: api)
+        self.inbox = InboxStore(api: api)
     }
 
     /// Reads the signed-in user again, such as after the profile changed.
@@ -170,6 +173,7 @@ final class AppStore {
         await api.setTeam(team.id)
         UserDefaults.standard.set(team.id, forKey: Self.teamKey(user))
         data.reset()
+        inbox.reset()
         teamPhase = .selected(team)
     }
 
@@ -187,6 +191,7 @@ final class AppStore {
         await api.setToken(nil)
         await clearTeam()
         data.reset()
+        inbox.reset()
         // Re-evaluate route (will land on login since instance is initialized).
         await bootstrap()
     }
@@ -196,6 +201,7 @@ final class AppStore {
         await api.setToken(nil)
         await clearTeam()
         data.reset()
+        inbox.reset()
         phase = .login
         authError = "Your session expired. Please sign in again."
     }

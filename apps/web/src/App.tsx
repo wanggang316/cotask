@@ -3,6 +3,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { AuthPage } from "@/pages/AuthPage";
 import { AppShell } from "@/components/AppShell";
 import { IssuesPage } from "@/pages/IssuesPage";
+import { InboxPage } from "@/pages/InboxPage";
 import { AgentsPage } from "@/pages/AgentsPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { SkillsPage } from "@/pages/SkillsPage";
@@ -67,6 +68,7 @@ function TeamRoutes() {
     <Routes>
       <Route element={<AppShell />}>
         <Route index element={<IssuesPage />} />
+        <Route path="inbox" element={<InboxPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="skills" element={<SkillsPage />} />
         <Route path="schedules" element={<SchedulesPage />} />

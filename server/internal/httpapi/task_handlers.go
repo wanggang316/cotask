@@ -144,6 +144,9 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			"identifier": t.Identifier, "title": t.Title, "state": t.State, "created": true, "by": by,
 		}})
 	}
+	if t.AssigneeID != nil {
+		a.store.NotifyAssigned(r.Context(), t.ID, *t.AssigneeID, a.actor(r).Stamp(nil))
+	}
 	a.reconcile(r, t.ID)
 	a.writeTask(w, r, http.StatusCreated, t.ID)
 }
@@ -281,6 +284,9 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeTaskErr(w, err)
 		return
+	}
+	if t.AssigneeID != nil && (before.AssigneeID == nil || *before.AssigneeID != *t.AssigneeID) {
+		a.store.NotifyAssigned(r.Context(), id, *t.AssigneeID, by.Stamp(nil))
 	}
 	// A move by a person is part of the room's history, and it can start or
 	// interrupt a workflow.
