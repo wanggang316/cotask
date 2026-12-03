@@ -1,49 +1,18 @@
-import { useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
-import { Archive, ArchiveRestore, ChevronRight, Hash, Trash2, Workflow as WorkflowIcon } from "lucide-react";
+import { useState } from "react";
+import { Archive, ArchiveRestore, ArrowUpRight, Trash2 } from "lucide-react";
 import type { Project } from "@cotask/core";
+import { Link, useNavigate } from "react-router-dom";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
-import { Input, Textarea } from "@/components/ui/Field";
-import { ProjectColorPicker, ProjectIconPicker, ProjectTile } from "@/components/ProjectIcon";
+import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
+import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
 import { useDeleteProject, useUpdateProject } from "@/hooks/queries";
 import { useTeamPath } from "@/team/TeamScope";
-import { cn } from "@/lib/cn";
-
-/** A group of rows on a rounded panel, as in the settings of the phone app. */
-function Group({ title, footer, children }: { title?: string; footer?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-1.5">
-      {title && (
-        <h3 className="px-3 text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--color-faint)]">{title}</h3>
-      )}
-      <div className="divide-y divide-[var(--color-hairline)] overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)]">
-        {children}
-      </div>
-      {footer && <p className="px-3 text-[12px] text-[var(--color-faint)]">{footer}</p>}
-    </section>
-  );
-}
-
-/** The coloured square of a row, with a white symbol. */
-function RowIcon({ color, children }: { color: string; children: ReactNode }) {
-  return (
-    <span
-      aria-hidden
-      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-white"
-      style={{ backgroundColor: color }}
-    >
-      {children}
-    </span>
-  );
-}
-
-const rowCls =
-  "flex w-full items-center gap-3 px-3 py-2.5 text-left text-[13px] text-[var(--color-fg)] transition-colors focus-ring";
 
 /**
- * The settings of a project, opened from the gear of its page: the name,
- * the summary, the icon and the colour, the workflow, and archive or delete.
+ * The settings of a project, opened from the gear of its page, laid out like
+ * the other forms of the web app: the name, the description, the colour and
+ * the icon; a link to the workflow; and archive or delete at the bottom.
  */
 export function ProjectSettingsModal({ project, onClose }: { project: Project; onClose: () => void }) {
   const navigate = useNavigate();
@@ -86,114 +55,112 @@ export function ProjectSettingsModal({ project, onClose }: { project: Project; o
         </>
       }
     >
-      <div className="flex flex-col gap-5">
-        <div className="flex flex-col items-center gap-1.5 pt-1">
-          <ProjectTile project={{ color, icon }} size={56} />
-          <div className="mt-1 max-w-full truncate text-[16px] font-semibold text-[var(--color-fg-strong)]">
-            {name.trim() || project.name}
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (changed && name.trim() && !busy) save();
+        }}
+      >
+        <div className="grid grid-cols-[1fr_auto] gap-3">
+          <div>
+            <FieldLabel>Name</FieldLabel>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Engineering" />
           </div>
-          <div className="font-mono text-[11.5px] text-[var(--color-faint)]">
-            {project.key}
-            {archived ? " · Archived" : ""}
+          <div>
+            <FieldLabel>Key</FieldLabel>
+            <div
+              className="flex h-8 items-center rounded-[var(--radius-md)] border border-[var(--color-border)] px-2.5 font-mono text-[12.5px] text-[var(--color-muted)]"
+              title={`Issues are named ${project.key}-1, ${project.key}-2, and so on. The key does not change.`}
+            >
+              {project.key}
+            </div>
           </div>
         </div>
-
-        <Group title="Name and summary">
-          <div className="flex flex-col gap-2 p-3">
-            <Input aria-label="Project name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Project name" />
-            <Textarea
-              aria-label="Summary"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Add a short summary…"
-              rows={3}
-            />
-          </div>
-        </Group>
-
-        <Group title="Icon and color">
-          <div className="flex flex-col gap-3 p-3">
-            <ProjectIconPicker value={icon} color={color} onChange={setIcon} />
-            <ProjectColorPicker value={color} onChange={setColor} />
-          </div>
-        </Group>
-
-        <Group footer={`Issues of this project are named ${project.key}-1, ${project.key}-2, and so on.`}>
-          <div className={rowCls}>
-            <RowIcon color="#8e8e93">
-              <Hash size={14} strokeWidth={2.4} />
-            </RowIcon>
-            <span className="flex-1">Key</span>
-            <span className="font-mono text-[12.5px] text-[var(--color-muted)]">{project.key}</span>
-          </div>
-          <button
-            type="button"
-            className={cn(rowCls, "hover:bg-[var(--color-elevated)]/60")}
-            onClick={() => {
-              onClose();
-              navigate(path(`/projects/${project.id}/workflow`));
-            }}
-          >
-            <RowIcon color="var(--color-accent)">
-              <WorkflowIcon size={14} strokeWidth={2.4} />
-            </RowIcon>
-            <span className="flex-1">
-              Workflow
-              <span className="block text-[11.5px] text-[var(--color-faint)]">
-                States, handlers, the owner, the bot and the repository
-              </span>
+        <div>
+          <FieldLabel>Description</FieldLabel>
+          <Textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Optional"
+            rows={2}
+          />
+        </div>
+        <div>
+          <FieldLabel>Color</FieldLabel>
+          <ProjectColorPicker value={color} onChange={setColor} />
+        </div>
+        <div>
+          <FieldLabel>
+            <span className="inline-flex items-center gap-1.5">
+              Icon
+              <ProjectIcon project={{ color, icon }} size={13} />
             </span>
-            <ChevronRight size={15} className="text-[var(--color-faint)]" />
-          </button>
-        </Group>
+          </FieldLabel>
+          <ProjectIconPicker value={icon} color={color} onChange={setIcon} />
+        </div>
 
-        <Group>
-          <button
-            type="button"
-            disabled={busy}
-            className={cn(rowCls, "hover:bg-[var(--color-elevated)]/60 disabled:opacity-50")}
-            onClick={() =>
-              update.mutate({ id: project.id, input: { status: archived ? "active" : "archived" } })
-            }
+        <div className="flex items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-[var(--color-fg)]">Workflow</div>
+            <p className="text-[12px] text-[var(--color-muted)]">
+              The states and their handlers, the owner, the bot and the repository.
+            </p>
+          </div>
+          <Link
+            to={path(`/projects/${project.id}/workflow`)}
+            onClick={onClose}
+            className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
           >
-            <RowIcon color="#8e8e93">
-              {archived ? <ArchiveRestore size={14} strokeWidth={2.4} /> : <Archive size={14} strokeWidth={2.4} />}
-            </RowIcon>
-            <span className="flex-1">{archived ? "Restore project" : "Archive project"}</span>
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            className={cn(rowCls, "text-[var(--color-danger-fg)] hover:bg-[var(--color-elevated)]/60 disabled:opacity-50")}
-            onClick={() => {
-              if (!confirmingDelete) {
-                setConfirmingDelete(true);
-                return;
-              }
-              remove.mutate(project.id, {
-                onSuccess: () => {
-                  onClose();
-                  navigate(path());
-                },
-              });
-            }}
-          >
-            <RowIcon color="var(--color-danger)">
-              <Trash2 size={14} strokeWidth={2.4} />
-            </RowIcon>
-            <span className="flex-1">
-              {confirmingDelete ? "Click again to delete the project" : "Delete project"}
-              {confirmingDelete && (
-                <span className="block text-[11.5px] text-[var(--color-faint)]">
-                  Its issues, schedules and channel are deleted too. This cannot be undone.
-                </span>
-              )}
-            </span>
-          </button>
-        </Group>
+            Open workflow
+            <ArrowUpRight size={13} />
+          </Link>
+        </div>
+
+        <div className="flex flex-col gap-2 border-t border-[var(--color-hairline)] pt-4">
+          <FieldLabel>Danger zone</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => update.mutate({ id: project.id, input: { status: archived ? "active" : "archived" } })}
+            >
+              {archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+              {archived ? "Restore project" : "Archive project"}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                if (!confirmingDelete) {
+                  setConfirmingDelete(true);
+                  return;
+                }
+                remove.mutate(project.id, {
+                  onSuccess: () => {
+                    onClose();
+                    navigate(path());
+                  },
+                });
+              }}
+            >
+              <Trash2 size={13} />
+              {confirmingDelete ? "Click again to delete" : "Delete project"}
+            </Button>
+          </div>
+          {confirmingDelete && (
+            <p className="text-[12px] text-[var(--color-muted)]">
+              Its issues, schedules and channel are deleted too. This cannot be undone.
+            </p>
+          )}
+        </div>
 
         {error && <p className="text-[12px] text-[var(--color-danger-fg)]">{error.message}</p>}
-      </div>
+      </form>
     </Modal>
   );
 }

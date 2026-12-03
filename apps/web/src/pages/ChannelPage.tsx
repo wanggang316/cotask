@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowUp,
   Bot,
   Check,
-  ChevronLeft,
   CircleAlert,
   Settings,
   Clock,
@@ -47,6 +46,8 @@ import { ListView } from "@/views/ListView";
 import { BoardView } from "@/views/BoardView";
 import { useSchedules } from "@/hooks/scheduleQueries";
 import { useUIStore } from "@/store/useUIStore";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
+import { ResizeHandle } from "@/components/ui/ResizeHandle";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
@@ -84,7 +85,6 @@ const BOT_COLOR = roleColor("bot");
  * of the project. A small screen shows one of the three at a time.
  */
 export function ChannelPage() {
-  const path = useTeamPath();
   const { projectId = "" } = useParams();
   const projects = useProjects();
   const project = (projects.data ?? []).find((p) => p.id === projectId);
@@ -111,56 +111,55 @@ export function ChannelPage() {
   }, [projectId, closeRoom]);
 
   const sideTab: "issues" | "schedules" = pane === "schedules" ? "schedules" : "issues";
+  // The width of the column of the issues and the schedules; the bot takes
+  // the rest.
+  const side = useResizableWidth({
+    storageKey: "cotask.width.project-side",
+    initial: 640,
+    min: 420,
+    max: Math.max(420, Math.round(window.innerWidth * 0.62)),
+  });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-3 border-b border-[var(--color-hairline)] px-4 py-2.5">
-        <Link
-          to={path("/")}
-          className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-          aria-label="Back to the issues"
-        >
-          <ChevronLeft size={16} />
-        </Link>
-        {project && <ProjectTile project={project} size={28} />}
-        <div className="min-w-0">
-          <h1 className="truncate text-[14px] font-semibold text-[var(--color-fg-strong)]">
-            {project ? project.name : "Channel"}
-          </h1>
-          <BotStatus bot={bot.data} />
-        </div>
-        <div className="ml-auto flex items-center gap-1">
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <section
+        aria-label="Bot"
+        className={cn("flex min-w-0 flex-col md:flex-1", pane === "bot" ? "min-h-0 flex-1" : "shrink-0")}
+      >
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--color-hairline)] px-4">
+          {project && <ProjectTile project={project} size={28} />}
+          <div className="min-w-0">
+            <h1 className="truncate text-[14px] font-semibold text-[var(--color-fg-strong)]">
+              {project ? project.name : "Channel"}
+            </h1>
+            <BotStatus bot={bot.data} />
+          </div>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
             disabled={!project}
             title="Project settings"
             aria-label="Project settings"
-            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
+            className="ml-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
           >
             <Settings size={17} />
           </button>
+        </header>
+
+        {/* The panes of a small screen. */}
+        <div className="shrink-0 border-b border-[var(--color-hairline)] px-4 py-2 md:hidden">
+          <PaneTabs
+            value={pane}
+            onChange={setPane}
+            options={[
+              { value: "bot", label: "Bot" },
+              { value: "issues", label: "Issues", aria: "Issues of the project" },
+              { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
+            ]}
+          />
         </div>
-      </header>
 
-      {/* The panes of a small screen. */}
-      <div className="shrink-0 border-b border-[var(--color-hairline)] px-4 py-2 md:hidden">
-        <PaneTabs
-          value={pane}
-          onChange={setPane}
-          options={[
-            { value: "bot", label: "Bot" },
-            { value: "issues", label: "Issues", aria: "Issues of the project" },
-            { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
-          ]}
-        />
-      </div>
-
-      <div className="flex min-h-0 flex-1">
-        <section
-          aria-label="Bot"
-          className={cn("min-w-0 flex-1 flex-col", pane === "bot" ? "flex" : "hidden md:flex")}
-        >
+        <div className={cn("min-h-0 flex-1 flex-col", pane === "bot" ? "flex" : "hidden md:flex")}>
           <Timeline
             projectId={projectId}
             events={channel.data ?? []}
@@ -172,35 +171,38 @@ export function ChannelPage() {
             {bot.data?.ask && <AskCard projectId={projectId} bot={bot.data} />}
             {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} />}
           </div>
-        </section>
+        </div>
+      </section>
 
-        <section
-          aria-label={sideTab === "issues" ? "Issues" : "Schedules"}
-          className={cn(
-            "min-w-0 flex-1 flex-col border-[var(--color-hairline)] md:max-w-[min(720px,58%)] md:border-l",
-            pane === "bot" ? "hidden md:flex" : "flex",
-          )}
-        >
-          <div className="hidden shrink-0 items-center border-b border-[var(--color-hairline)] px-4 py-2 md:flex">
-            <PaneTabs
-              value={sideTab}
-              onChange={setPane}
-              options={[
-                { value: "issues", label: "Issues", aria: "Issues of the project" },
-                { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
-              ]}
-            />
+      <section
+        aria-label={sideTab === "issues" ? "Issues" : "Schedules"}
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 flex-col border-[var(--color-hairline)] md:w-[var(--side-w)] md:max-w-[62vw] md:flex-none md:border-l",
+          pane === "bot" ? "hidden md:flex" : "flex",
+        )}
+        style={{ "--side-w": `${side.width}px` } as CSSProperties}
+      >
+        <ResizeHandle label="Resize the issues" edge="left" resizable={side} />
+        <div className="hidden h-14 shrink-0 items-center border-b border-[var(--color-hairline)] px-4 md:flex">
+          <PaneTabs
+            size="lg"
+            value={sideTab}
+            onChange={setPane}
+            options={[
+              { value: "issues", label: "Issues", aria: "Issues of the project" },
+              { value: "schedules", label: "Schedules", aria: "Schedules of the project" },
+            ]}
+          />
+        </div>
+        {sideTab === "issues" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <Toolbar embedded />
+            <div className="min-h-0 flex-1">{view === "list" ? <ListView /> : <BoardView />}</div>
           </div>
-          {sideTab === "issues" ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <Toolbar embedded />
-              <div className="min-h-0 flex-1">{view === "list" ? <ListView /> : <BoardView />}</div>
-            </div>
-          ) : (
-            <ProjectSchedules projectId={projectId} />
-          )}
-        </section>
-      </div>
+        ) : (
+          <ProjectSchedules projectId={projectId} />
+        )}
+      </section>
 
       {roomTaskId && <RoomPanel taskId={roomTaskId} floating />}
       {settingsOpen && project && (
@@ -217,10 +219,12 @@ function PaneTabs<T extends ProjectPane>({
   value,
   onChange,
   options,
+  size = "md",
 }: {
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: string; aria?: string }[];
+  size?: "md" | "lg";
 }) {
   return (
     <div
@@ -238,7 +242,8 @@ function PaneTabs<T extends ProjectPane>({
             aria-label={o.aria}
             onClick={() => onChange(o.value)}
             className={cn(
-              "h-7 flex-1 rounded-[var(--radius-sm)] px-3 text-[12.5px] font-medium transition-colors focus-ring md:flex-none",
+              "flex-1 rounded-[var(--radius-sm)] font-medium transition-colors focus-ring md:flex-none",
+              size === "lg" ? "h-8 px-4 text-[13.5px]" : "h-7 px-3 text-[12.5px]",
               on
                 ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)] shadow-sm"
                 : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
@@ -288,7 +293,7 @@ function ProjectSchedules({ projectId }: { projectId: string }) {
             No schedules yet. A schedule can write the weekly report or triage the new issues every morning.
           </p>
         ) : (
-          <div className="divide-y divide-[var(--color-hairline)] overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)]">
+          <div className="panel-raised divide-y divide-[var(--color-hairline)] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)]">
             {list.map((s) => (
               <ScheduleRow key={s.id} schedule={s} project={undefined} onOpen={() => setEditing(s.id)} />
             ))}

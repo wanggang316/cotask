@@ -88,10 +88,10 @@ export async function openProjectIssues(page: Page, project: string): Promise<vo
 }
 
 export async function openBoard(page: Page, project = "Engineering"): Promise<void> {
+  // The issues page of the project, where the room opens beside the board.
   await page.goto("/");
-  await openProjectIssues(page, project);
-  // The issues page keeps the project, and shows the room beside the board.
-  await page.getByRole("link", { name: "Back to the issues" }).click();
+  await page.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("button", { name: project, exact: true }).click();
   await page.getByTitle("Board view").click();
   await expect(page.getByText("Reviewed", { exact: true }).first()).toBeVisible();
 }
@@ -107,7 +107,7 @@ export async function openWorkflow(page: Page, project: string): Promise<void> {
 /** Opens the Workflow page from the settings of the project page. */
 export async function openProjectWorkflow(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Project settings" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /Workflow/ }).click();
+  await page.getByRole("dialog").getByRole("link", { name: "Open workflow" }).click();
 }
 
 /** Opens the room of an issue from the board, by its title. */

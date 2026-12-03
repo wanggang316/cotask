@@ -100,10 +100,37 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
     );
   }
 
+  // The view switch and New issue: in the title row, or at the end of the
+  // filter row when the page of a project embeds the toolbar.
+  const actions = (
+    <>
+      {/* View switch */}
+      <div className="flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-0.5">
+        {segBtn("list", "List view", <ListIcon size={15} />)}
+        {segBtn("board", "Board view", <LayoutGrid size={15} />)}
+      </div>
+
+      <Button
+        variant="primary"
+        size="sm"
+        onClick={() =>
+          openCreateTask({
+            projectId: scope.kind === "project" ? scope.id : null,
+          })
+        }
+      >
+        <Plus size={14} />
+        <span className={embedded ? "hidden" : "hidden sm:inline"}>New issue</span>
+        <span className={embedded ? undefined : "sm:hidden"}>New</span>
+      </Button>
+    </>
+  );
+
   return (
     <div className="relative z-30 flex flex-col gap-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/80 px-4 py-3 backdrop-blur-sm">
-      <div className="flex items-center justify-between gap-3">
-        <div className={cn("flex min-w-0 items-center gap-2.5", embedded && "hidden")}>
+      {!embedded && (
+        <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           {currentProject && (
             <ProjectIcon project={currentProject} size={17} dotClassName="h-3 w-3 rounded-[4px]" glow />
           )}
@@ -112,8 +139,8 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
           </h1>
         </div>
 
-        <div className={cn("flex items-center gap-2", embedded && "ml-auto")}>
-          {currentProject && !embedded && (
+        <div className="flex items-center gap-2">
+          {currentProject && (
             <Link
               to={path(`/projects/${currentProject.id}/bot`)}
               className={cn(pill, pillIdle, "text-[12px]")}
@@ -124,7 +151,7 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
               <span className="hidden sm:inline">Bot</span>
             </Link>
           )}
-          {currentProject && !embedded && (
+          {currentProject && (
             <Link
               to={path(`/projects/${currentProject.id}/workflow`)}
               className={cn(pill, pillIdle, "text-[12px]")}
@@ -135,27 +162,10 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
               <span className="hidden sm:inline">Workflow</span>
             </Link>
           )}
-          {/* View switch */}
-          <div className="flex items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 p-0.5">
-            {segBtn("list", "List view", <ListIcon size={15} />)}
-            {segBtn("board", "Board view", <LayoutGrid size={15} />)}
-          </div>
-
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() =>
-              openCreateTask({
-                projectId: scope.kind === "project" ? scope.id : null,
-              })
-            }
-          >
-            <Plus size={14} />
-            <span className="hidden sm:inline">New issue</span>
-            <span className="sm:hidden">New</span>
-          </Button>
+          {actions}
         </div>
       </div>
+      )}
 
       {/* Filter row */}
       <div className="flex flex-wrap items-center gap-2">
@@ -316,7 +326,7 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
         </Dropdown>
 
         {/* Search */}
-        <div className="relative w-full sm:ml-auto sm:w-auto">
+        <div className={cn("relative", embedded ? "ml-auto" : "w-full sm:ml-auto sm:w-auto")}>
           <Search
             size={13}
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
@@ -325,7 +335,10 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search…"
-            className="h-7 w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none transition-[border-color,box-shadow,width] duration-150 sm:w-48 sm:focus:w-56 focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]"
+            className={cn(
+              "h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/40 pl-7 pr-2 text-[13px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none transition-[border-color,box-shadow,width] duration-150 focus:border-[var(--color-accent)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]",
+              embedded ? "w-32 focus:w-44" : "w-full sm:w-48 sm:focus:w-56",
+            )}
           />
         </div>
 
@@ -337,6 +350,8 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
             <X size={12} /> Clear
           </button>
         )}
+
+        {embedded && <div className="flex items-center gap-2">{actions}</div>}
       </div>
     </div>
   );
