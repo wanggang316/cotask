@@ -7,7 +7,6 @@ import {
   CheckCheck,
   CircleAlert,
   CircleCheck,
-  CircleSlash,
   GitPullRequest,
   Github,
   Inbox as InboxIcon,
