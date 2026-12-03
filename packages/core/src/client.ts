@@ -88,6 +88,10 @@ import {
   type WorkflowDefinition,
   type WorkflowValidation,
   type TeamRole,
+  notificationSchema,
+  inboxCountSchema,
+  type Notification,
+  type InboxCount,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -632,6 +636,39 @@ export class ApiClient {
         `/tasks/${encodeURIComponent(taskId)}/wakeups/${encodeURIComponent(id)}`,
         wakeupSchema,
       ),
+  };
+
+  // ---- the inbox ----
+  readonly inbox = {
+    /** The inbox, newest first; with snoozed, also the snoozed rows. */
+    list: (snoozed = false): Promise<Notification[]> =>
+      this.request("GET", `/notifications${snoozed ? "?snoozed=true" : ""}`, z.array(notificationSchema)),
+    count: (): Promise<InboxCount> => this.request("GET", "/notifications/count", inboxCountSchema),
+    read: (id: string): Promise<void> =>
+      this.request("POST", `/notifications/${encodeURIComponent(id)}/read`, null),
+    unread: (id: string): Promise<void> =>
+      this.request("POST", `/notifications/${encodeURIComponent(id)}/unread`, null),
+    /** Deletes the row; new activity of the task brings it back. */
+    archive: (id: string): Promise<void> =>
+      this.request("POST", `/notifications/${encodeURIComponent(id)}/archive`, null),
+    /** Hides the row until a time; null ends the snooze. */
+    snooze: (id: string, until: string | null): Promise<void> =>
+      this.request("POST", `/notifications/${encodeURIComponent(id)}/snooze`, null, { until: until ?? "" }),
+    readAll: (): Promise<void> => this.request("POST", "/notifications/read-all", null),
+    archiveRead: (): Promise<void> => this.request("POST", "/notifications/archive-read", null),
+    subscribed: (taskId: string): Promise<boolean> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/subscription`,
+        z.object({ subscribed: z.boolean() }),
+      ).then((r) => r.subscribed),
+    setSubscribed: (taskId: string, subscribed: boolean): Promise<boolean> =>
+      this.request(
+        "PUT",
+        `/tasks/${encodeURIComponent(taskId)}/subscription`,
+        z.object({ subscribed: z.boolean() }),
+        { subscribed },
+      ).then((r) => r.subscribed),
   };
 
   // ---- skills ----

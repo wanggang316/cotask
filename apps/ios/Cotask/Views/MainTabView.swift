@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// Authenticated shell: Issues / Projects / Chat / Me.
+/// Authenticated shell: Inbox / Issues / Projects / Chat / Me.
 struct MainTabView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     let user: User
 
-    @State private var selection: Tab = .issues
+    @State private var selection: Tab = .inbox
 
-    enum Tab: Hashable { case issues, projects, chat, me }
+    enum Tab: Hashable { case inbox, issues, projects, chat, me }
 
     var body: some View {
         TabView(selection: $selection) {
+            InboxView()
+                .tabItem { tabLabel("Inbox", icon: "tray", tab: .inbox) }
+                .badge(store.inbox.unread)
+                .tag(Tab.inbox)
+
             IssuesListView()
                 .tabItem { tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues) }
                 .tag(Tab.issues)
@@ -32,6 +38,14 @@ struct MainTabView: View {
             // Initial load shared across tabs.
             if store.data.tasks.isEmpty && store.data.projects.isEmpty {
                 await store.data.loadInitial()
+            }
+        }
+        // The badge of the inbox stays current on the other tabs too.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !_Concurrency.Task.isCancelled {
+                await store.inbox.refreshCount()
+                try? await _Concurrency.Task.sleep(for: .seconds(60))
             }
         }
     }

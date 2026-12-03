@@ -127,3 +127,45 @@ type Task struct {
 	UpdatedAt    time.Time     `json:"updatedAt"`
 	CompletedAt  *time.Time    `json:"completedAt"`
 }
+
+// NotificationActor is who made the activity of a notification: a person, an
+// agent, or the system (a workflow, GitHub).
+type NotificationActor struct {
+	Kind      string `json:"kind"` // user | agent | system
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	// Provider is the provider of the runtime of an agent.
+	Provider string `json:"provider,omitempty"`
+}
+
+// NotificationTask is the task of a notification, as a row of the inbox
+// shows it.
+type NotificationTask struct {
+	ID         string     `json:"id"`
+	Identifier string     `json:"identifier"`
+	Title      string     `json:"title"`
+	Status     TaskStatus `json:"status"`
+	State      string     `json:"state"`
+	Priority   Priority   `json:"priority"`
+	ProjectID  *string    `json:"projectId"`
+}
+
+// Notification is one row of the inbox of a person: the latest activity of a
+// task that the person follows.
+type Notification struct {
+	ID     string            `json:"id"`
+	TaskID string            `json:"taskId"`
+	Type   string            `json:"type"`
+	Actor  NotificationActor `json:"actor"`
+	// Text is the text of the activity: a message, the reason of a wait, the
+	// new state, the pull request.
+	Text string           `json:"text"`
+	Task NotificationTask `json:"task"`
+	// CreatedAt is the time of the activity; SortAt the time the row shows at,
+	// later than CreatedAt after a snooze.
+	CreatedAt    time.Time  `json:"createdAt"`
+	SortAt       time.Time  `json:"sortAt"`
+	SnoozedUntil *time.Time `json:"snoozedUntil"`
+	ReadAt       *time.Time `json:"readAt"`
+}

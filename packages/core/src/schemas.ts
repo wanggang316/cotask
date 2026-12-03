@@ -1260,3 +1260,55 @@ export const wakeupSchema = z.object({
   updatedAt: z.string(),
 });
 export type Wakeup = z.infer<typeof wakeupSchema>;
+
+/** The kinds of activity that put a task in the inbox. */
+export const NOTIFICATION_TYPES = [
+  "needs_input",
+  "comment",
+  "assigned",
+  "completed",
+  "canceled",
+  "pull_request",
+  "subtask",
+] as const;
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+/**
+ * One row of the inbox: the latest activity of a task that the person
+ * follows. A task has one row; new activity updates it and makes it unread.
+ */
+export const notificationSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  /** A type this client does not know is shown as a comment. */
+  type: z.string(),
+  actor: z.object({
+    kind: z.enum(["user", "agent", "system"]).catch("system"),
+    id: z.string(),
+    name: z.string(),
+    avatarUrl: z.string().optional(),
+    /** The provider of the runtime of an agent. */
+    provider: z.string().optional(),
+  }),
+  text: z.string(),
+  task: z.object({
+    id: z.string(),
+    identifier: z.string(),
+    title: z.string(),
+    status: taskStatusSchema,
+    state: z.string(),
+    priority: z.number().int(),
+    projectId: z.string().nullable(),
+  }),
+  createdAt: z.string(),
+  sortAt: z.string(),
+  snoozedUntil: z.string().nullable(),
+  readAt: z.string().nullable(),
+});
+export type Notification = z.infer<typeof notificationSchema>;
+
+export const inboxCountSchema = z.object({
+  unread: z.number().int(),
+  needsInput: z.number().int(),
+});
+export type InboxCount = z.infer<typeof inboxCountSchema>;

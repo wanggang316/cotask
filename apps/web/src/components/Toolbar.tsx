@@ -33,7 +33,7 @@ const SORT_LABELS: Record<TaskSortBy, string> = {
 function scopeTitle(): string {
   const scope = useFilterStore.getState().scope;
   if (scope.kind === "all") return "All Issues";
-  if (scope.kind === "noProject") return "Inbox";
+  if (scope.kind === "noProject") return "No project";
   return "Project";
 }
 
@@ -262,7 +262,7 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
                   close();
                 }}
               >
-                No project (Inbox)
+                No project
               </DropdownItem>
               {activeProjects.map((p) => (
                 <DropdownItem
