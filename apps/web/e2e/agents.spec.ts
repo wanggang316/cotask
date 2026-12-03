@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { openWorkflow, room } from "./helpers";
+import { modal, openWorkflow, room } from "./helpers";
 import { API_URL, WEB_URL, call, readWorld } from "./world";
 
 /** COTASK_SHOTS=<directory> saves the screenshots of this test too. */
@@ -72,7 +72,7 @@ test("only its owner shares an agent; a shared agent is offered in the pickers, 
     // The owner of the team edits the agent of the admin, but cannot share it.
     await page.goto(`/t/${readWorld().teamSlug}/agents`);
     await page.getByRole("button", { name: /Ada agent/ }).click();
-    const dialog = page.getByRole("dialog");
+    const dialog = modal(page);
     await expect(dialog).toContainText("the machine of its owner");
     await expect(dialog.getByLabel("Visibility")).toHaveText("Only its owner");
     await expect(dialog.locator("select[aria-label=Visibility]")).toHaveCount(0);

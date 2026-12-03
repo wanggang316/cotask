@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/cn";
 
@@ -31,7 +32,9 @@ export function Modal({
 
   if (!open) return null;
 
-  return (
+  // On the body, so that a modal opened inside another dialog (such as an
+  // agent in Settings) covers the screen and not only that dialog.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-2 pt-3 sm:p-4 sm:pt-[10vh]">
       <div
         className="fixed inset-0 animate-fade bg-black/55 backdrop-blur-[3px]"
@@ -67,6 +70,7 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

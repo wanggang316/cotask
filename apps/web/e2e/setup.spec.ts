@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createProject, openWorkflow } from "./helpers";
+import { createProject, modal, openWorkflow } from "./helpers";
 import { call, readWorld } from "./world";
 
 test("a new project gets its state table, owner and repository in one step", async ({ page }) => {
@@ -131,8 +131,9 @@ test("a line of the state table, the owner and the states are changed on the Wor
 });
 
 test("a skill is created, edited and deleted; a built-in skill is not deleted", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("link", { name: "Skills", exact: true }).click();
+  // Skills are a section of Settings; the old page opens it.
+  await page.goto("/skills");
+  await expect(page).toHaveURL(/\/settings\?tab=skills$/);
   await expect(page.getByRole("button", { name: /Implement.*built-in/ })).toBeVisible();
 
   await page.getByRole("button", { name: "New skill" }).click();
@@ -140,7 +141,7 @@ test("a skill is created, edited and deleted; a built-in skill is not deleted", 
   await page.getByPlaceholder("What an agent does with this skill").fill("Looks for unsafe input handling");
   await page.getByLabel("Instructions").fill("# Security review\n\nRead the diff. Report each unsafe input.");
   await page.getByRole("button", { name: "Create skill" }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(modal(page)).toHaveCount(0);
   const row = page.getByRole("button", { name: /Security review/ });
   await expect(row).toBeVisible();
   await expect(row).not.toContainText("built-in");
@@ -149,14 +150,14 @@ test("a skill is created, edited and deleted; a built-in skill is not deleted", 
   await page.getByRole("button", { name: "New skill" }).click();
   await page.getByPlaceholder("Implement").fill("Security review");
   await page.getByRole("button", { name: "Create skill" }).click();
-  await expect(page.getByRole("dialog").getByText(/exist/i)).toBeVisible();
+  await expect(modal(page).getByText(/exist/i)).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 
   await row.click();
   await expect(page.getByLabel("Instructions")).toHaveValue(/Report each unsafe input/);
   await page.getByPlaceholder("What an agent does with this skill").fill("Finds unsafe input handling");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(modal(page)).toHaveCount(0);
   await expect(page.getByText("Finds unsafe input handling")).toBeVisible();
 
   // A state can use the new skill.
@@ -171,8 +172,8 @@ test("a skill is created, edited and deleted; a built-in skill is not deleted", 
   await expect(page.getByRole("button", { name: /Security review/ })).toHaveCount(0);
 
   await page.getByRole("button", { name: /Implement.*built-in/ }).click();
-  await expect(page.getByRole("dialog").getByRole("button", { name: "Save changes" })).toBeVisible();
-  await expect(page.getByRole("dialog").getByRole("button", { name: "Delete" })).toHaveCount(0);
+  await expect(modal(page).getByRole("button", { name: "Save changes" })).toBeVisible();
+  await expect(modal(page).getByRole("button", { name: "Delete" })).toHaveCount(0);
 });
 
 test("agents are created, limited, given variables and archived", async ({ page }) => {

@@ -3,13 +3,10 @@ import {
   CircleDashed,
   Layers,
   Plus,
-  Tag,
   LogOut,
   ChevronDown,
   Sun,
   Moon,
-  Bot,
-  BookOpen,
   MessageSquare,
   Settings,
   CalendarClock,
@@ -135,7 +132,6 @@ export function Sidebar() {
   const scope = useFilterStore((s) => s.scope);
   const setScope = useFilterStore((s) => s.setScope);
   const openProjectModal = useUIStore((s) => s.openProjectModal);
-  const openLabelModal = useUIStore((s) => s.openLabelModal);
   const { user, logout } = useAuth();
   const { resolved, toggle: toggleTheme } = useTheme();
   const navigate = useNavigate();
@@ -208,14 +204,12 @@ export function Sidebar() {
           />
         </nav>
 
-        {/* Workspace — agents & chat */}
+        {/* Workspace — schedules & chat. Agents, Skills and Labels are in Settings. */}
         <div className="mt-6">
           <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--color-faint)]">
             Workspace
           </div>
           <nav className="mt-0.5 space-y-0.5">
-            <RouteNavItem to={path("/agents")} icon={<Bot size={15} />} label="Agents" />
-            <RouteNavItem to={path("/skills")} icon={<BookOpen size={15} />} label="Skills" />
             <RouteNavItem to={path("/schedules")} icon={<CalendarClock size={15} />} label="Schedules" />
             <RouteNavItem
               to={path("/chat")}
@@ -283,15 +277,6 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* Labels affordance */}
-        <div className="mt-6">
-          <NavItem
-            icon={<Tag size={15} />}
-            label="Labels"
-            active={false}
-            onClick={openLabelModal}
-          />
-        </div>
       </div>
 
       {/* User footer */}

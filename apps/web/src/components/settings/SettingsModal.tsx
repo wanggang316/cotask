@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useLocation, useNavigate, useSearchParams, type Location } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
-  ArrowUpRight,
   Bell,
+  BookOpen,
   Bot,
   Check,
   MessageSquare,
@@ -12,6 +12,7 @@ import {
   Palette,
   Plug,
   Sun,
+  Tag,
   User as UserIcon,
   Users,
   X,
@@ -24,6 +25,14 @@ import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
 import { GitHubIntegration } from "@/components/settings/GitHubIntegration";
 import { LarkIntegration } from "@/components/settings/LarkIntegration";
 import { TeamMembers } from "@/components/settings/TeamMembers";
+import { AgentsSettings } from "@/components/settings/AgentsSettings";
+import { SkillsSettings } from "@/components/settings/SkillsSettings";
+import { LabelsSettings } from "@/components/settings/LabelsSettings";
+import {
+  SectionHeader,
+  SubHeader,
+  type SettingsLocationState,
+} from "@/components/settings/SettingsSection";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
 
@@ -40,12 +49,14 @@ type SectionId =
   | "notifications"
   | "chat"
   | "members"
+  | "agents"
+  | "skills"
+  | "labels"
   | "integrations"
   | "danger";
 
 interface NavItem {
-  /** A section of the dialog, or "agents" for the Agents page. */
-  id: SectionId | "agents";
+  id: SectionId;
   label: string;
   icon: ReactNode;
 }
@@ -64,8 +75,10 @@ const NAV: { title: string; items: NavItem[] }[] = [
     title: "Team",
     items: [
       { id: "members", label: "Members", icon: <Users size={15} /> },
-      { id: "integrations", label: "Integrations", icon: <Plug size={15} /> },
       { id: "agents", label: "Agents", icon: <Bot size={15} /> },
+      { id: "skills", label: "Skills", icon: <BookOpen size={15} /> },
+      { id: "labels", label: "Labels", icon: <Tag size={15} /> },
+      { id: "integrations", label: "Integrations", icon: <Plug size={15} /> },
     ],
   },
   {
@@ -80,6 +93,9 @@ const SECTIONS: SectionId[] = [
   "notifications",
   "chat",
   "members",
+  "agents",
+  "skills",
+  "labels",
   "integrations",
   "danger",
 ];
@@ -100,34 +116,6 @@ function prefBool(
 }
 
 // ── Shared bits ───────────────────────────────────────────────────────────────
-
-/** The heading of a section: a title, a line on what it is for, a rule. */
-function SectionHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <header className="mb-6 border-b border-[var(--color-hairline)] pb-5">
-      <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
-        {title}
-      </h1>
-      <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
-        {description}
-      </p>
-    </header>
-  );
-}
-
-/** A sub-heading inside a section. */
-function SubHeader({ title, description }: { title: string; description?: string }) {
-  return (
-    <div className="mb-3">
-      <h2 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">{title}</h2>
-      {description && (
-        <p className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
-          {description}
-        </p>
-      )}
-    </div>
-  );
-}
 
 function Toggle({
   checked,
@@ -536,19 +524,11 @@ function NavButton({
         {item.icon}
       </span>
       <span className="flex-1 text-left">{item.label}</span>
-      {item.id === "agents" && (
-        <ArrowUpRight size={13} className="hidden text-[var(--color-faint)] md:block" />
-      )}
     </button>
   );
 }
 
 // ── The dialog ────────────────────────────────────────────────────────────────
-
-/** The state of the location that opened the dialog: the page behind it. */
-export interface SettingsLocationState {
-  background?: Location;
-}
 
 export function SettingsModal() {
   const [params, setParams] = useSearchParams();
@@ -571,11 +551,7 @@ export function SettingsModal() {
     else navigate(path(), { replace: true });
   }
 
-  function open(id: NavItem["id"]) {
-    if (id === "agents") {
-      navigate(path("/agents"), { replace: true });
-      return;
-    }
+  function open(id: SectionId) {
     setParams(id === DEFAULT_SECTION ? {} : { tab: id }, {
       replace: true,
       state: location.state,
@@ -587,6 +563,8 @@ export function SettingsModal() {
       if (e.key !== "Escape") return;
       // A field keeps its own Escape.
       if ((e.target as HTMLElement)?.closest?.("input,textarea,select")) return;
+      // A dialog opened over Settings (an agent, a skill) closes first.
+      if (document.querySelectorAll('[role="dialog"]').length > 1) return;
       close();
     }
     window.addEventListener("keydown", onKey);
@@ -639,12 +617,15 @@ export function SettingsModal() {
           >
             <X size={16} />
           </button>
-          <div key={active} className="max-w-[640px] animate-fade px-5 pb-10 pt-6 md:px-10 md:pt-8">
+          <div key={active} className="max-w-[720px] animate-fade px-5 pb-10 pt-6 md:px-10 md:pt-8">
             {active === "profile" && <ProfileSection />}
             {active === "appearance" && <AppearanceSection />}
             {active === "notifications" && <NotificationsSection />}
             {active === "chat" && <ChatSection />}
             {active === "members" && <MembersSection />}
+            {active === "agents" && <AgentsSettings />}
+            {active === "skills" && <SkillsSettings />}
+            {active === "labels" && <LabelsSettings />}
             {active === "integrations" && <IntegrationsSection />}
             {active === "danger" && <DangerSection />}
           </div>

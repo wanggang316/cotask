@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { call, readWorld } from "./world";
 
 export interface Task {
@@ -135,3 +135,8 @@ export const PIXEL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
+
+/** A dialog over the page that is not Settings itself, such as an agent opened in Settings. */
+export function modal(page: Page): Locator {
+  return page.locator('[role="dialog"]:not([aria-label="Settings"])');
+}

@@ -53,8 +53,8 @@ test("a user in two teams switches team and sees only the projects of the select
   await shot(page, "team-research.png");
 
   // An old URL without a team goes to the same page in the last used team.
-  await page.goto("/agents");
-  await expect(page).toHaveURL(/\/t\/research\/agents$/);
+  await page.goto("/schedules");
+  await expect(page).toHaveURL(/\/t\/research\/schedules$/);
 
   // Back to the first team: only its projects again.
   await showNav(page);
@@ -66,8 +66,8 @@ test("a user in two teams switches team and sees only the projects of the select
   await expect(project(page, "Atlas")).toHaveCount(0);
 
   // A team that the user is not a member of opens the default team.
-  await page.goto("/t/nobody/agents");
-  await expect(page).toHaveURL(new RegExp(`/t/${world.teamSlug}/agents$`));
+  await page.goto("/t/nobody/schedules");
+  await expect(page).toHaveURL(new RegExp(`/t/${world.teamSlug}/schedules$`));
 });
 
 test("a user with no team creates a team and enters it", async ({ page }) => {
