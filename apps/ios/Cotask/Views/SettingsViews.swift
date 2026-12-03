@@ -36,6 +36,8 @@ struct JoinLink: Decodable, Hashable, Identifiable {
 struct UserSettings: Decodable {
     let displayName: String?
     let profileDescription: String?
+    /// The notification and chat preferences; nil from an older server.
+    let preferences: Preferences?
 }
 
 struct GitHubInstallation: Decodable, Hashable, Identifiable {
@@ -97,6 +99,30 @@ extension APIClient {
         )
     }
 
+    /// Sets some preferences; the server keeps the others.
+    func setPreferences(_ values: [PreferenceKey: Bool]) async throws -> UserSettings {
+        let prefs = Dictionary(uniqueKeysWithValues: values.map { ($0.key.rawValue, $0.value) })
+        return try await send(.PATCH, "/settings", body: ["preferences": prefs], as: UserSettings.self)
+    }
+
+    /// Sets every preference back to its default. The profile and the
+    /// appearance are kept.
+    func resetPreferences() async throws -> UserSettings {
+        try await setPreferences(Dictionary(uniqueKeysWithValues: PreferenceKey.allCases.map { ($0, $0.defaultValue) }))
+    }
+
+    func updateTeam(id: String, name: String, slug: String) async throws -> Team {
+        try await send(.PATCH, "/teams/\(id)", body: ["name": name, "slug": slug], as: Team.self)
+    }
+
+    func createLabel(name: String, color: String) async throws -> Label {
+        try await send(.POST, "/labels", body: ["name": name, "color": color], as: Label.self)
+    }
+
+    func deleteLabel(id: String) async throws {
+        try await sendNoContent(.DELETE, "/labels/\(id)")
+    }
+
     func members(teamId: String) async throws -> [Member] {
         try await send(.GET, "/teams/\(teamId)/members", as: [Member].self)
     }
@@ -145,31 +171,35 @@ extension APIClient {
     }
 }
 
-// MARK: - Settings
+// MARK: - Members
 
-/// The settings of the app and of the team: appearance, members, join links
-/// and integrations. The profile of the person is on the account page.
-struct SettingsView: View {
+/// The team: its name and slug, its members, the join links, and leaving it.
+/// As Settings > Members on the web.
+struct TeamSettingsView: View {
     @Environment(AppStore.self) private var app
-    @Environment(\.openURL) private var openURL
 
     @State private var members: [Member] = []
     @State private var links: [JoinLink] = []
-    @State private var github: GitHubConnection?
-    @State private var lark: [LarkBinding] = []
     @State private var errorMessage: String?
     @State private var creatingLink = false
-    @State private var connectingLark = false
-    @State private var agents: [Agent] = []
     @State private var confirmingLeave = false
     @State private var removing: Member?
-    @AppStorage(Appearance.storageKey) private var appearance = Appearance.dark
+    @State private var teamName = ""
+    @State private var teamSlug = ""
+    @State private var savingTeam = false
 
     private let api = APIClient.shared
     private var team: Team? { app.currentTeam }
     private var meId: String? {
         if case .authenticated(let user) = app.phase { return user.id }
         return nil
+    }
+
+    private var teamChanged: Bool {
+        guard let team else { return false }
+        let name = teamName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slug = teamSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && !slug.isEmpty && (name != team.name || slug != team.slug)
     }
 
     var body: some View {
@@ -181,19 +211,34 @@ struct SettingsView: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
-                appearanceSection
+                teamSection
                 membersSection
                 if app.canManageTeam { joinLinksSection }
-                githubSection
-                if !lark.isEmpty || app.canManageTeam { larkSection }
                 GroupSection {
                     Button("Leave \(team?.name ?? "the team")", role: .destructive) { confirmingLeave = true }
                 }
             }
             .groupedListStyle()
         }
-        .navigationTitle("Settings")
+        .navigationTitle("Members")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if app.canManageTeam {
+                ToolbarItem(placement: .confirmationAction) {
+                    if savingTeam {
+                        ProgressView()
+                    } else {
+                        Button("Save") { saveTeam() }
+                            .fontWeight(.semibold)
+                            .disabled(!teamChanged)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            teamName = team?.name ?? ""
+            teamSlug = team?.slug ?? ""
+        }
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $creatingLink) {
@@ -206,16 +251,6 @@ struct SettingsView: View {
                     let link = try await api.createJoinLink(teamId: team.id, role: role, expiresAt: expires, maxUses: maxUses)
                     links.insert(link, at: 0)
                     UIPasteboard.general.string = link.url
-                }
-            }
-        }
-        .sheet(isPresented: $connectingLark) {
-            NewLarkBindingSheet(agents: agents.filter { $0.ownerId == meId && !$0.isArchived }) { input in
-                do {
-                    lark.append(try await api.createLarkBinding(input))
-                    return nil
-                } catch {
-                    return message(error)
                 }
             }
         }
@@ -246,6 +281,35 @@ struct SettingsView: View {
     }
 
     // MARK: Sections
+
+    /// The name and the slug of the team; an owner or an admin edits them.
+    private var teamSection: some View {
+        GroupSection {
+            if app.canManageTeam {
+                LabeledContent("Name") {
+                    TextField("Team name", text: $teamName)
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                LabeledContent("Slug") {
+                    TextField("slug", text: $teamSlug)
+                        .multilineTextAlignment(.trailing)
+                        .foregroundStyle(Theme.textPrimary)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+            } else {
+                LabeledContent("Name", value: team?.name ?? "")
+                LabeledContent("Slug", value: team?.slug ?? "")
+            }
+        } header: {
+            Text("Team")
+        } footer: {
+            Text(app.canManageTeam
+                 ? "The slug is the short name of the team, in lowercase."
+                 : "An owner or an admin of the team changes its name.")
+        }
+    }
 
     private var membersSection: some View {
         GroupSection("Members of \(team?.name ?? "the team")") {
@@ -365,6 +429,101 @@ struct SettingsView: View {
         return parts.joined(separator: " · ")
     }
 
+    // MARK: Data
+
+    private func load() async {
+        guard let team else { return }
+        do {
+            members = try await api.members(teamId: team.id)
+        } catch APIError.unauthorized {
+            await app.handleUnauthorized()
+            return
+        } catch {
+            errorMessage = message(error)
+        }
+        if app.canManageTeam {
+            links = (try? await api.joinLinks(teamId: team.id)) ?? []
+        }
+    }
+
+    private func saveTeam() {
+        guard let team else { return }
+        savingTeam = true
+        _Concurrency.Task {
+            do {
+                let updated = try await api.updateTeam(
+                    id: team.id,
+                    name: teamName.trimmingCharacters(in: .whitespacesAndNewlines),
+                    slug: teamSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+                app.replaceTeam(updated)
+                teamName = updated.name
+                teamSlug = updated.slug
+            } catch {
+                errorMessage = message(error)
+            }
+            savingTeam = false
+        }
+    }
+
+    private func act(_ block: () async throws -> Void) async {
+        do {
+            try await block()
+        } catch {
+            errorMessage = message(error)
+        }
+    }
+}
+
+// MARK: - Integrations
+
+/// GitHub and Feishu / Lark, as Settings > Integrations on the web.
+struct IntegrationsView: View {
+    @Environment(AppStore.self) private var app
+    @Environment(\.openURL) private var openURL
+
+    @State private var github: GitHubConnection?
+    @State private var lark: [LarkBinding] = []
+    @State private var agents: [Agent] = []
+    @State private var connectingLark = false
+    @State private var errorMessage: String?
+
+    private let api = APIClient.shared
+    private var meId: String? {
+        if case .authenticated(let user) = app.phase { return user.id }
+        return nil
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.groupedBackground.ignoresSafeArea()
+            List {
+                if let errorMessage {
+                    ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                githubSection
+                if !lark.isEmpty || app.canManageTeam { larkSection }
+            }
+            .groupedListStyle()
+        }
+        .navigationTitle("Integrations")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $connectingLark) {
+            NewLarkBindingSheet(agents: agents.filter { $0.ownerId == meId && !$0.isArchived }) { input in
+                do {
+                    lark.append(try await api.createLarkBinding(input))
+                    return nil
+                } catch {
+                    return message(error)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var githubSection: some View {
         if let github {
@@ -406,22 +565,9 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("GitHub")
+            } footer: {
+                Text("Pull requests of the repositories show their live state and checks on the issues, and a merge ends the issue.")
             }
-        }
-    }
-
-    private var appearanceSection: some View {
-        Section {
-            AppearancePicker(selection: $appearance)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: GroupedMetrics.inset, bottom: 0, trailing: GroupedMetrics.inset))
-        } header: {
-            Text("Appearance")
-                .padding(.horizontal, GroupedMetrics.padding)
-        } footer: {
-            Text("System follows the appearance of this device.")
-                .padding(.horizontal, GroupedMetrics.padding)
         }
     }
 
@@ -458,7 +604,11 @@ struct SettingsView: View {
                 .swipeActions {
                     Button("Delete", role: .destructive) {
                         _Concurrency.Task {
-                            await act { try await api.deleteLarkBinding(id: binding.id) }
+                            do {
+                                try await api.deleteLarkBinding(id: binding.id)
+                            } catch {
+                                errorMessage = message(error)
+                            }
                             await load()
                         }
                     }
@@ -480,32 +630,10 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Data
-
     private func load() async {
-        guard let team else { return }
-        do {
-            members = try await api.members(teamId: team.id)
-        } catch APIError.unauthorized {
-            await app.handleUnauthorized()
-            return
-        } catch {
-            errorMessage = message(error)
-        }
-        if app.canManageTeam {
-            links = (try? await api.joinLinks(teamId: team.id)) ?? []
-        }
         github = try? await api.github()
         lark = (try? await api.larkBindings()) ?? []
         if app.canManageTeam { agents = (try? await api.agents()) ?? [] }
-    }
-
-    private func act(_ block: () async throws -> Void) async {
-        do {
-            try await block()
-        } catch {
-            errorMessage = message(error)
-        }
     }
 }
 

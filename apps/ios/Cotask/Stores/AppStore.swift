@@ -177,6 +177,22 @@ final class AppStore {
         teamPhase = .selected(team)
     }
 
+    /// Puts a team that changed (its name or slug) in place of the old one.
+    /// The role of the caller is kept when the server leaves it out.
+    func replaceTeam(_ team: Team) {
+        let role = team.role ?? teams.first(where: { $0.id == team.id })?.role ?? currentTeam?.role
+        let updated = Team(
+            id: team.id, name: team.name, slug: team.slug,
+            createdAt: team.createdAt, updatedAt: team.updatedAt, role: role
+        )
+        if let index = teams.firstIndex(where: { $0.id == updated.id }) {
+            teams[index] = updated
+        }
+        if currentTeam?.id == updated.id {
+            teamPhase = .selected(updated)
+        }
+    }
+
     private static func teamKey(_ user: User) -> String {
         "selectedTeamID.\(user.id)"
     }
