@@ -70,11 +70,19 @@ test("the items of the account menu change the theme, open Settings and sign out
   await expect(page.getByRole("menuitem", { name: dark ? "Dark theme" : "Light theme" })).toBeVisible();
   await page.getByRole("menuitem", { name: dark ? "Dark theme" : "Light theme" }).click();
 
-  // Settings goes to the Settings page and closes the menu.
+  // Settings opens the Settings dialog over the page and closes the menu;
+  // closing the dialog goes back to the page.
+  const before = page.url();
   await trigger.click();
   await page.getByRole("menuitem", { name: "Settings" }).click();
   await expect(page).toHaveURL(/\/settings/);
   await expect(page.getByRole("menu")).toHaveCount(0);
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("button", { name: "Appearance" }).click();
+  await expect(page).toHaveURL(/\/settings\?tab=appearance$/);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(before);
 
   // Sign out leaves the app.
   await trigger.click();
