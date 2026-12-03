@@ -165,11 +165,8 @@ test("screenshots of the pages", async ({ page }) => {
 
 test("the settings dialog, light and dark", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Settings" });
-  // On a phone the list and the section are two screens.
   async function pick(name: string) {
-    const back = dialog.getByRole("button", { name: "Back to Settings" });
-    if (await back.isVisible()) await back.click();
-    await dialog.getByRole("button", { name }).click();
+    await dialog.getByRole("navigation").getByRole("button", { name, exact: true }).click();
     await expect(dialog.getByRole("heading", { name, exact: true })).toBeVisible();
   }
   for (const theme of ["light", "dark"] as const) {
@@ -179,14 +176,14 @@ test("the settings dialog, light and dark", async ({ page }) => {
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
     await shot(page, `settings-appearance-${theme}.png`);
     await page.goto("/settings");
-    await expect(dialog.getByRole("button", { name: "Members" })).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Profile" })).toBeVisible();
     await shot(page, `settings-${theme}.png`);
     await pick("Notifications");
     await shot(page, `settings-notifications-${theme}.png`);
     await pick("Members");
     await expect(page.getByTestId("member-e2e@example.com")).toBeVisible();
     await shot(page, `settings-members-${theme}.png`);
-    await dialog.getByRole("button", { name: "Close" }).last().click();
+    await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toHaveCount(0);
   }
 });

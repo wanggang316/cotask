@@ -1,27 +1,24 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams, type Location } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bell,
   Bot,
   Check,
-  ChevronLeft,
-  ChevronRight,
   MessageSquare,
   Monitor,
   Moon,
   Palette,
   Plug,
-  RotateCcw,
   Sun,
+  User as UserIcon,
   Users,
   X,
 } from "lucide-react";
 import type { Theme } from "@cotask/core";
-import { useAuth } from "@/auth/AuthContext";
 import { useSettings, useUpdateSettings } from "@/hooks/queries";
 import { useTheme } from "@/hooks/useTheme";
-import { Avatar } from "@/components/Avatar";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
 import { GitHubIntegration } from "@/components/settings/GitHubIntegration";
@@ -31,66 +28,63 @@ import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
 
 /**
- * Settings, as a dialog over the page that opened it. On the left a list of
- * the sections with a coloured icon tile on each row, as in the settings of
- * iOS and macOS; on the right the selected section. On a phone the list and
- * the section are two screens, with a back button. The section is in the URL
- * (/settings?tab=<id>), so a link still opens it.
+ * Settings, as a dialog over the page that opened it: the sections in a
+ * navigation on the left, the selected section on the right. On a narrow
+ * screen the navigation is a row of tabs above the section. The section is
+ * in the URL (/settings?tab=<id>), so a link opens it.
  */
 
 type SectionId =
   | "profile"
-  | "members"
   | "appearance"
   | "notifications"
   | "chat"
+  | "members"
   | "integrations"
   | "danger";
 
-/** A row of the list: a section of the dialog, or a page of the app. */
-interface Row {
+interface NavItem {
+  /** A section of the dialog, or "agents" for the Agents page. */
   id: SectionId | "agents";
   label: string;
   icon: ReactNode;
-  /** The fill of the icon tile. */
-  tint: string;
 }
 
-const GROUPS: Row[][] = [
-  [
-    { id: "appearance", label: "Appearance", icon: <Palette size={15} strokeWidth={2.2} />, tint: "#a855f7" },
-    { id: "notifications", label: "Notifications", icon: <Bell size={15} strokeWidth={2.2} />, tint: "#ef4444" },
-    { id: "chat", label: "Chat", icon: <MessageSquare size={15} strokeWidth={2.2} />, tint: "#14b8a6" },
-  ],
-  [
-    { id: "members", label: "Members", icon: <Users size={15} strokeWidth={2.2} />, tint: "#22c55e" },
-    { id: "integrations", label: "Integrations", icon: <Plug size={15} strokeWidth={2.2} />, tint: "#f59e0b" },
-    { id: "agents", label: "Agents", icon: <Bot size={15} strokeWidth={2.2} />, tint: "#6366f1" },
-  ],
-  [
-    { id: "danger", label: "Reset preferences", icon: <RotateCcw size={15} strokeWidth={2.2} />, tint: "#8e8e93" },
-  ],
+const NAV: { title: string; items: NavItem[] }[] = [
+  {
+    title: "Account",
+    items: [
+      { id: "profile", label: "Profile", icon: <UserIcon size={15} /> },
+      { id: "appearance", label: "Appearance", icon: <Palette size={15} /> },
+      { id: "notifications", label: "Notifications", icon: <Bell size={15} /> },
+      { id: "chat", label: "Chat", icon: <MessageSquare size={15} /> },
+    ],
+  },
+  {
+    title: "Team",
+    items: [
+      { id: "members", label: "Members", icon: <Users size={15} /> },
+      { id: "integrations", label: "Integrations", icon: <Plug size={15} /> },
+      { id: "agents", label: "Agents", icon: <Bot size={15} /> },
+    ],
+  },
+  {
+    title: "Advanced",
+    items: [{ id: "danger", label: "Danger zone", icon: <AlertTriangle size={15} /> }],
+  },
 ];
 
 const SECTIONS: SectionId[] = [
   "profile",
-  "members",
   "appearance",
   "notifications",
   "chat",
+  "members",
   "integrations",
   "danger",
 ];
 
-const TITLES: Record<SectionId, string> = {
-  profile: "Profile",
-  members: "Members",
-  appearance: "Appearance",
-  notifications: "Notifications",
-  chat: "Chat",
-  integrations: "Integrations",
-  danger: "Reset preferences",
-};
+const DEFAULT_SECTION: SectionId = "profile";
 
 function isSection(v: string | null): v is SectionId {
   return SECTIONS.includes(v as SectionId);
@@ -105,109 +99,32 @@ function prefBool(
   return typeof v === "boolean" ? v : fallback;
 }
 
-// ── Grouped list parts ────────────────────────────────────────────────────────
+// ── Shared bits ───────────────────────────────────────────────────────────────
 
-/** The coloured, rounded square of an icon, as in the settings of iOS. */
-function IconTile({ tint, children }: { tint: string; children: ReactNode }) {
+/** The heading of a section: a title, a line on what it is for, a rule. */
+function SectionHeader({ title, description }: { title: string; description: string }) {
   return (
-    <span
-      className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[7px] text-white"
-      style={{ backgroundColor: tint }}
-    >
-      {children}
-    </span>
+    <header className="mb-6 border-b border-[var(--color-hairline)] pb-5">
+      <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
+        {title}
+      </h1>
+      <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
+        {description}
+      </p>
+    </header>
   );
 }
 
-/** A group of rows on one rounded card. Rows draw their own inset hairlines. */
-function Group({
-  header,
-  footer,
-  children,
-  className,
-}: {
-  header?: string;
-  footer?: ReactNode;
-  children: ReactNode;
-  className?: string;
-}) {
+/** A sub-heading inside a section. */
+function SubHeader({ title, description }: { title: string; description?: string }) {
   return (
-    <section className={className}>
-      {header && (
-        <h3 className="mb-1.5 px-4 text-[12px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
-          {header}
-        </h3>
+    <div className="mb-3">
+      <h2 className="text-[14px] font-semibold text-[var(--color-fg-strong)]">{title}</h2>
+      {description && (
+        <p className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+          {description}
+        </p>
       )}
-      <div className="overflow-hidden rounded-[12px] bg-[var(--color-grouped-row)]">
-        {children}
-      </div>
-      {footer && (
-        <div className="mt-1.5 px-4 text-[12px] leading-relaxed text-[var(--color-muted)]">
-          {footer}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * A row of the list on the left: icon tile and label. The selected row is
- * filled; on a phone, where the list is a screen of its own, rows carry a
- * chevron instead.
- */
-function NavRow({
-  row,
-  selected,
-  onClick,
-}: {
-  row: Row;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={selected ? "page" : undefined}
-      className={cn(
-        "flex w-full items-center gap-2.5 rounded-[8px] px-2 py-[7px] text-left transition-colors focus-ring",
-        selected
-          ? "text-[var(--color-fg)] hover:bg-[var(--color-elevated)]/60 sm:bg-[var(--color-elevated)] sm:font-medium sm:text-[var(--color-fg-strong)]"
-          : "text-[var(--color-fg)] hover:bg-[var(--color-elevated)]/60",
-      )}
-    >
-      <IconTile tint={row.tint}>{row.icon}</IconTile>
-      <span className="flex-1 truncate text-[13.5px]">{row.label}</span>
-      {row.id === "agents" ? (
-        <ArrowUpRight size={14} className="shrink-0 text-[var(--color-faint)]" />
-      ) : (
-        <ChevronRight size={15} className="shrink-0 text-[var(--color-faint)] sm:hidden" />
-      )}
-    </button>
-  );
-}
-
-/** A row with a title, an optional description and a control on the right. */
-function SettingRow({
-  title,
-  description,
-  control,
-}: {
-  title: string;
-  description?: string;
-  control: ReactNode;
-}) {
-  return (
-    <div className="ml-4 flex items-center justify-between gap-4 border-b border-[var(--color-border)] py-3 pr-4 last:border-0">
-      <div className="min-w-0">
-        <div className="text-[14px] text-[var(--color-fg)]">{title}</div>
-        {description && (
-          <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--color-muted)]">
-            {description}
-          </div>
-        )}
-      </div>
-      <div className="shrink-0">{control}</div>
     </div>
   );
 }
@@ -232,17 +149,44 @@ function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full transition-colors focus-ring disabled:opacity-50",
-        checked ? "bg-[var(--color-status-done)]" : "bg-[var(--color-track)]",
+        "relative inline-flex h-[20px] w-[34px] shrink-0 items-center rounded-full border transition-colors focus-ring disabled:opacity-50",
+        checked
+          ? "border-[var(--color-accent)] bg-[var(--color-accent)]"
+          : "border-[var(--color-border)] bg-[var(--color-track)]",
       )}
     >
       <span
         className={cn(
-          "inline-block h-[20px] w-[20px] transform rounded-full bg-white shadow-sm transition-transform",
-          checked ? "translate-x-[20px]" : "translate-x-[2px]",
+          "inline-block h-[14px] w-[14px] transform rounded-full bg-white shadow-sm transition-transform",
+          checked ? "translate-x-[16px]" : "translate-x-[2px]",
         )}
       />
     </button>
+  );
+}
+
+/** A setting: its name and description on the left, its control on the right. */
+function SettingRow({
+  title,
+  description,
+  control,
+}: {
+  title: string;
+  description?: string;
+  control: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-6 border-b border-[var(--color-hairline)] py-4 first:pt-0 last:border-0">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-[var(--color-fg)]">{title}</div>
+        {description && (
+          <div className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+            {description}
+          </div>
+        )}
+      </div>
+      <div className="shrink-0">{control}</div>
+    </div>
   );
 }
 
@@ -252,15 +196,6 @@ function SavedHint({ show }: { show: boolean }) {
     <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-status-done)]">
       <Check size={13} /> Saved
     </span>
-  );
-}
-
-/** A plain block on a card, for forms and the integrations. */
-function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn("rounded-[12px] bg-[var(--color-grouped-row)] p-4", className)}>
-      {children}
-    </div>
   );
 }
 
@@ -291,8 +226,12 @@ function ProfileSection() {
   }
 
   return (
-    <Group footer="How you appear across cotask. Used in chat and on tasks you own.">
-      <div className="space-y-4 p-4">
+    <>
+      <SectionHeader
+        title="Profile"
+        description="How you appear across cotask. Used in chat and on tasks you own."
+      />
+      <div className="max-w-md space-y-4">
         <div>
           <FieldLabel>Display name</FieldLabel>
           <Input
@@ -322,38 +261,41 @@ function ProfileSection() {
           <SavedHint show={saved} />
         </div>
       </div>
-    </Group>
+    </>
   );
 }
-
-const THEME_OPTIONS: { value: Theme; label: string; icon: ReactNode }[] = [
-  { value: "light", label: "Light", icon: <Sun size={18} /> },
-  { value: "dark", label: "Dark", icon: <Moon size={18} /> },
-  { value: "system", label: "System", icon: <Monitor size={18} /> },
-];
 
 function AppearanceSection() {
   const { theme, setTheme } = useTheme();
 
+  const options: { value: Theme; label: string; icon: ReactNode }[] = [
+    { value: "light", label: "Light", icon: <Sun size={18} /> },
+    { value: "dark", label: "Dark", icon: <Moon size={18} /> },
+    { value: "system", label: "System", icon: <Monitor size={18} /> },
+  ];
+
   return (
-    <Group footer="Choose how cotask looks. System follows your operating system.">
-      <div className="grid grid-cols-3 gap-3 p-3">
-        {THEME_OPTIONS.map((opt) => {
+    <>
+      <SectionHeader
+        title="Appearance"
+        description="Choose how cotask looks. System follows your operating system."
+      />
+      <SubHeader title="Theme" />
+      <div className="grid max-w-lg grid-cols-3 gap-3">
+        {options.map((opt) => {
           const active = theme === opt.value;
           return (
             <button
               key={opt.value}
               onClick={() => setTheme(opt.value)}
               className={cn(
-                "flex flex-col items-center gap-2 rounded-[10px] border px-3 py-4 transition-colors focus-ring",
+                "flex flex-col items-center gap-2 rounded-[var(--radius-lg)] border px-3 py-4 transition-colors focus-ring",
                 active
-                  ? "border-[var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] text-[var(--color-fg-strong)]"
+                  ? "border-[var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_8%,transparent)] text-[var(--color-fg-strong)]"
                   : "border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)]/50",
               )}
             >
-              <span className={active ? "text-[var(--color-accent)]" : ""}>
-                {opt.icon}
-              </span>
+              <span className={active ? "text-[var(--color-accent)]" : ""}>{opt.icon}</span>
               <span className="text-[13px] font-medium">{opt.label}</span>
               {active && (
                 <span className="flex items-center gap-1 text-[11px] text-[var(--color-accent)]">
@@ -364,7 +306,7 @@ function AppearanceSection() {
           );
         })}
       </div>
-    </Group>
+    </>
   );
 }
 
@@ -381,7 +323,11 @@ function usePrefs() {
 function NotificationsSection() {
   const { prefs, setPref, ready } = usePrefs();
   return (
-    <Group footer="Control which events cotask surfaces to you. Saved instantly.">
+    <>
+      <SectionHeader
+        title="Notifications"
+        description="Control which events cotask surfaces to you. Saved instantly."
+      />
       <SettingRow
         title="Task completed"
         description="Notify when an agent finishes a task you started."
@@ -418,14 +364,18 @@ function NotificationsSection() {
           />
         }
       />
-    </Group>
+    </>
   );
 }
 
 function ChatSection() {
   const { prefs, setPref, ready } = usePrefs();
   return (
-    <Group footer="Tune how the chat composer and conversation behave.">
+    <>
+      <SectionHeader
+        title="Chat"
+        description="Tune how the chat composer and conversation behave."
+      />
       <SettingRow
         title="Send on Enter"
         description="Press Enter to send; Shift+Enter inserts a newline. When off, Enter inserts a newline and ⌘/Ctrl+Enter sends."
@@ -450,52 +400,46 @@ function ChatSection() {
           />
         }
       />
-    </Group>
+    </>
   );
 }
 
 function MembersSection() {
   return (
-    <div className="space-y-2">
-      <Card>
-        <TeamMembers />
-      </Card>
-      <p className="px-4 text-[12px] leading-relaxed text-[var(--color-muted)]">
-        Owners and admins change roles and remove members; only an owner makes
-        or changes an owner.
-      </p>
-    </div>
+    <>
+      <SectionHeader
+        title="Members"
+        description="The people of your team and their roles. Owners and admins change roles and remove members; only an owner makes or changes an owner."
+      />
+      <TeamMembers />
+    </>
   );
 }
 
 function IntegrationsSection() {
   return (
-    <div className="space-y-6">
-      <section>
-        <h3 className="mb-1.5 px-4 text-[12px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
-          GitHub
-        </h3>
-        <Card>
+    <>
+      <SectionHeader
+        title="Integrations"
+        description="Connect cotask to GitHub and to your chat tools."
+      />
+      <div className="space-y-8">
+        <section>
+          <SubHeader
+            title="GitHub"
+            description="Install the GitHub App on your repositories. Their pull requests then show the live state and the checks on the tasks, and a merge ends the task."
+          />
           <GitHubIntegration />
-        </Card>
-        <p className="mt-1.5 px-4 text-[12px] leading-relaxed text-[var(--color-muted)]">
-          Install the GitHub App on your repositories. Their pull requests then
-          show the live state and the checks on the tasks, and a merge ends the
-          task.
-        </p>
-      </section>
-      <section>
-        <h3 className="mb-1.5 px-4 text-[12px] font-medium uppercase tracking-wide text-[var(--color-muted)]">
-          Chat tools
-        </h3>
-        <Card>
+        </section>
+        <section className="border-t border-[var(--color-hairline)] pt-6">
+          <SubHeader
+            title="Chat tools"
+            description="Messages route to the selected agent."
+          />
           <LarkIntegration />
-        </Card>
-        <p className="mt-1.5 px-4 text-[12px] leading-relaxed text-[var(--color-muted)]">
-          Connect cotask to your chat tools. Messages route to the selected agent.
-        </p>
-      </section>
-    </div>
+        </section>
+      </div>
+    </>
   );
 }
 
@@ -510,92 +454,92 @@ function DangerSection() {
   }
 
   return (
-    <Group footer="Clears notification and chat preferences back to defaults. Your profile and theme are kept.">
-      {confirming ? (
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <span className="text-[14px] text-[var(--color-fg)]">Reset all preferences?</span>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setConfirming(false)}
-              disabled={update.isPending}
-            >
-              Cancel
-            </Button>
+    <>
+      <SectionHeader title="Danger zone" description="Irreversible or destructive actions." />
+      <div className="rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] p-4">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <div className="text-[13px] font-medium text-[var(--color-fg)]">
+              Reset preferences
+            </div>
+            <div className="mt-0.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+              Clears notification and chat preferences back to defaults. Your
+              profile and theme are kept.
+            </div>
+          </div>
+          {confirming ? (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirming(false)}
+                disabled={update.isPending}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={reset}
+                disabled={update.isPending || !settings.data}
+              >
+                Confirm reset
+              </Button>
+            </div>
+          ) : (
             <Button
               variant="danger"
               size="sm"
-              onClick={reset}
-              disabled={update.isPending || !settings.data}
+              className="shrink-0"
+              onClick={() => setConfirming(true)}
+              disabled={!settings.data}
             >
-              Confirm reset
+              Reset
             </Button>
-          </div>
+          )}
         </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setConfirming(true)}
-          disabled={!settings.data}
-          className="flex min-h-[46px] w-full items-center justify-center text-[14px] text-[var(--color-danger)] transition-colors hover:bg-[var(--color-elevated)] focus-ring disabled:opacity-50"
-        >
-          Reset preferences
-        </button>
-      )}
-    </Group>
+      </div>
+    </>
   );
 }
 
-// ── The list on the left ──────────────────────────────────────────────────────
-function SideList({
+// ── Navigation ────────────────────────────────────────────────────────────────
+function NavButton({
+  item,
   selected,
-  onOpen,
+  onClick,
 }: {
-  selected: SectionId | null;
-  onOpen: (id: Row["id"]) => void;
+  item: NavItem;
+  selected: boolean;
+  onClick: () => void;
 }) {
-  const { user } = useAuth();
   return (
-    <nav aria-label="Settings sections" className="space-y-4">
-      {user && (
-        <button
-          type="button"
-          onClick={() => onOpen("profile")}
-          aria-current={selected === "profile" ? "page" : undefined}
-          className={cn(
-            "flex w-full items-center gap-3 rounded-[10px] px-2 py-2 text-left transition-colors focus-ring",
-            // On a phone the list shows no selection: it is a screen of its own.
-            selected === "profile"
-              ? "hover:bg-[var(--color-elevated)]/60 sm:bg-[var(--color-elevated)]"
-              : "hover:bg-[var(--color-elevated)]/60",
-          )}
-        >
-          <Avatar id={user.id} name={user.name} src={user.avatarUrl} size={40} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[14px] font-semibold text-[var(--color-fg-strong)]">
-              {user.name}
-            </span>
-            <span className="block truncate text-[12px] text-[var(--color-muted)]">
-              Profile · {user.email}
-            </span>
-          </span>
-          <ChevronRight size={15} className="shrink-0 text-[var(--color-faint)] sm:hidden" />
-        </button>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={selected ? "page" : undefined}
+      className={cn(
+        "group flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-1.5 text-[13px] transition-colors focus-ring md:w-full",
+        selected
+          ? "bg-[var(--color-elevated)] font-medium text-[var(--color-fg-strong)]"
+          : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]",
       )}
-      {GROUPS.map((group, i) => (
-        <div key={i} className="space-y-0.5">
-          {group.map((row) => (
-            <NavRow
-              key={row.id}
-              row={row}
-              selected={selected === row.id}
-              onClick={() => onOpen(row.id)}
-            />
-          ))}
-        </div>
-      ))}
-    </nav>
+    >
+      <span
+        className={cn(
+          "flex h-4 w-4 items-center justify-center",
+          selected
+            ? "text-[var(--color-fg)]"
+            : "text-[var(--color-faint)] group-hover:text-[var(--color-muted)]",
+        )}
+      >
+        {item.icon}
+      </span>
+      <span className="flex-1 text-left">{item.label}</span>
+      {item.id === "agents" && (
+        <ArrowUpRight size={13} className="hidden text-[var(--color-faint)] md:block" />
+      )}
+    </button>
   );
 }
 
@@ -606,9 +550,6 @@ export interface SettingsLocationState {
   background?: Location;
 }
 
-/** The section a wide dialog shows when the URL names none. */
-const DEFAULT_SECTION: SectionId = "profile";
-
 export function SettingsModal() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -617,32 +558,28 @@ export function SettingsModal() {
   const scroller = useRef<HTMLDivElement>(null);
 
   const tab = params.get("tab");
-  // On a phone the list is a screen of its own: no tab shows the list.
-  const active: SectionId | null = isSection(tab) ? tab : null;
-  // Side by side, a section is always shown.
-  const shown: SectionId = active ?? DEFAULT_SECTION;
+  const active: SectionId = isSection(tab) ? tab : DEFAULT_SECTION;
   const background = (location.state as SettingsLocationState | null)?.background;
 
   // Each section starts at its top.
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
-  }, [shown]);
+  }, [active]);
 
   function close() {
     if (background) navigate(-1);
     else navigate(path(), { replace: true });
   }
 
-  function show(id: SectionId | null) {
-    setParams(id ? { tab: id } : {}, { replace: true, state: location.state });
-  }
-
-  function open(id: Row["id"]) {
+  function open(id: NavItem["id"]) {
     if (id === "agents") {
       navigate(path("/agents"), { replace: true });
       return;
     }
-    show(id);
+    setParams(id === DEFAULT_SECTION ? {} : { tab: id }, {
+      replace: true,
+      state: location.state,
+    });
   }
 
   useEffect(() => {
@@ -657,7 +594,7 @@ export function SettingsModal() {
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center p-2 pt-3 sm:p-4 sm:pt-[8vh]">
+    <div className="fixed inset-0 z-50 flex items-start justify-center p-2 pt-3 sm:p-4 sm:pt-[7vh]">
       <div
         className="fixed inset-0 animate-fade bg-black/55 backdrop-blur-[3px]"
         onClick={close}
@@ -667,74 +604,51 @@ export function SettingsModal() {
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
-        className="relative flex h-[min(720px,calc(100dvh-1.5rem))] w-full max-w-[880px] animate-scale-in overflow-hidden rounded-[var(--radius-2xl)] border border-[var(--color-border)] bg-[var(--color-grouped-bg)] shadow-[var(--shadow-lg)] sm:h-[min(660px,84vh)]"
+        className="panel-raised relative flex h-[min(720px,calc(100dvh-1.5rem))] w-full max-w-[940px] animate-scale-in flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)] shadow-[var(--shadow-lg)] md:h-[min(680px,86vh)] md:flex-row"
       >
-        {/* Left: the list of sections. On a phone, the whole screen while no section is open. */}
-        <aside
-          className={cn(
-            "min-h-0 w-full flex-col border-[var(--color-border)] bg-[var(--color-panel)] sm:flex sm:w-[256px] sm:shrink-0 sm:border-r",
-            active ? "hidden" : "flex",
-          )}
+        <nav
+          aria-label="Settings sections"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-2 md:w-[220px] md:flex-col md:gap-0 md:overflow-y-auto md:border-b-0 md:border-r md:px-3 md:py-4"
         >
-          <div className="flex h-[52px] shrink-0 items-center justify-between px-4">
-            <h2 className="text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
-              Settings
-            </h2>
-            <button
-              type="button"
-              onClick={close}
-              aria-label="Close"
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring sm:hidden"
-            >
-              <X size={15} />
-            </button>
+          <div className="hidden px-2.5 pb-3 text-[14px] font-semibold tracking-tight text-[var(--color-fg-strong)] md:block">
+            Settings
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
-            <SideList selected={shown} onOpen={open} />
-          </div>
-        </aside>
-
-        {/* Right: the open section. */}
-        <section
-          className={cn(
-            "min-h-0 min-w-0 flex-1 flex-col sm:flex",
-            active ? "flex" : "hidden",
-          )}
-        >
-          <header className="relative flex h-[52px] shrink-0 items-center gap-1 px-3 sm:px-6">
-            <button
-              type="button"
-              onClick={() => show(null)}
-              aria-label="Back to Settings"
-              className="-ml-1 flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-elevated)] focus-ring sm:hidden"
-            >
-              <ChevronLeft size={19} />
-            </button>
-            <h2 className="flex-1 text-[15px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
-              {TITLES[shown]}
-            </h2>
-            <button
-              type="button"
-              onClick={close}
-              aria-label="Close"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-grouped-row)] text-[var(--color-muted)] transition-colors hover:text-[var(--color-fg)] focus-ring"
-            >
-              <X size={15} />
-            </button>
-          </header>
-
-          <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-1 sm:px-6">
-            <div key={shown} className="animate-fade">
-              {shown === "profile" && <ProfileSection />}
-              {shown === "members" && <MembersSection />}
-              {shown === "appearance" && <AppearanceSection />}
-              {shown === "notifications" && <NotificationsSection />}
-              {shown === "chat" && <ChatSection />}
-              {shown === "integrations" && <IntegrationsSection />}
-              {shown === "danger" && <DangerSection />}
+          {NAV.map((group) => (
+            <div key={group.title} className="flex gap-1 md:mb-4 md:flex-col md:gap-0.5">
+              <div className="hidden px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-[var(--color-faint)] md:block">
+                {group.title}
+              </div>
+              {group.items.map((item) => (
+                <NavButton
+                  key={item.id}
+                  item={item}
+                  selected={active === item.id}
+                  onClick={() => open(item.id)}
+                />
+              ))}
             </div>
+          ))}
+        </nav>
+
+        <div ref={scroller} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <button
+            type="button"
+            onClick={close}
+            aria-label="Close"
+            className="absolute right-3 top-3 z-10 rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+          >
+            <X size={16} />
+          </button>
+          <div key={active} className="max-w-[640px] animate-fade px-5 pb-10 pt-6 md:px-10 md:pt-8">
+            {active === "profile" && <ProfileSection />}
+            {active === "appearance" && <AppearanceSection />}
+            {active === "notifications" && <NotificationsSection />}
+            {active === "chat" && <ChatSection />}
+            {active === "members" && <MembersSection />}
+            {active === "integrations" && <IntegrationsSection />}
+            {active === "danger" && <DangerSection />}
           </div>
-        </section>
+        </div>
       </div>
     </div>
   );
