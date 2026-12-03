@@ -158,6 +158,8 @@ struct TriggerForm: Identifiable, Equatable {
 struct ScheduleEditor: View {
     /// Nil creates a schedule.
     let schedule: Schedule?
+    /// The project of a new schedule; nil picks the first project.
+    var initialProjectId: String? = nil
     let onSaved: (Schedule) async -> Void
 
     @Environment(AppStore.self) private var app
@@ -290,7 +292,7 @@ struct ScheduleEditor: View {
             triggers = schedule.triggers.map { TriggerForm(cron: $0.cron, timezone: $0.timezone, enabled: $0.enabled) }
             if triggers.isEmpty { triggers = [TriggerForm()] }
         } else {
-            projectId = app.data.projects.first { !$0.isArchived }?.id ?? ""
+            projectId = initialProjectId ?? app.data.projects.first { !$0.isArchived }?.id ?? ""
         }
     }
 

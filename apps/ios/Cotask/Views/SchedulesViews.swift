@@ -270,7 +270,7 @@ struct SchedulesView: View {
     }
 }
 
-private struct ScheduleRow: View {
+struct ScheduleRow: View {
     let schedule: Schedule
     let projectKey: String
 
@@ -337,7 +337,7 @@ private struct RunBadge: View {
 
 /// One schedule: its times, its instructions, its last runs, and Run now,
 /// Pause and Resume for its creator, an owner or an admin.
-private struct ScheduleDetailView: View {
+struct ScheduleDetailView: View {
     @Environment(AppStore.self) private var app
     @State var schedule: Schedule
     let onChange: () async -> Void
