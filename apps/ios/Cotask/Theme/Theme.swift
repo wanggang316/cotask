@@ -189,6 +189,7 @@ extension View {
             .scrollContentBackground(.hidden)
             .background(Theme.groupedBackground.ignoresSafeArea())
             .environment(\.defaultMinListRowHeight, 44)
+            .listSectionSpacing(24)
     }
 }
 

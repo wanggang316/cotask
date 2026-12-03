@@ -32,6 +32,11 @@ struct MeView: View {
                     } label: {
                         MenuRowLabel(title: "Account", icon: "person.crop.circle", tint: Theme.accent)
                     }
+                    NavigationLink {
+                        SettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Settings", icon: "gearshape", tint: Color(hex: "#8E8E93"))
+                    }
                 }
                 GroupSection {
                     NavigationLink {
@@ -48,11 +53,6 @@ struct MeView: View {
                         SchedulesView().hidesTabBar()
                     } label: {
                         MenuRowLabel(title: "Schedules", icon: "calendar.badge.clock", tint: Theme.success)
-                    }
-                    NavigationLink {
-                        SettingsView().hidesTabBar()
-                    } label: {
-                        MenuRowLabel(title: "Settings", icon: "gearshape", tint: Color(hex: "#8E8E93"))
                     }
                 }
             }
@@ -245,7 +245,8 @@ struct ProfileView: View {
 
     private func load() async {
         guard let s = try? await api.settings() else { return }
-        savedName = s.displayName ?? ""
+        // With no display name of their own, the person is shown by their name.
+        savedName = (s.displayName?.isEmpty == false ? s.displayName : nil) ?? current.name
         savedDescription = s.profileDescription ?? ""
         displayName = savedName
         profileDescription = savedDescription
