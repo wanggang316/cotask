@@ -165,14 +165,146 @@ extension View {
     func panel() -> some View { modifier(PanelBackground()) }
 }
 
+// MARK: - Grouped lists
+
+/// The corner radius of the groups of a grouped list, and of the cards that
+/// sit with them. Smaller than the radius of the iOS 26 system lists, which
+/// reads as a capsule.
+enum GroupedMetrics {
+    static let cornerRadius: CGFloat = 12
+    /// The space between the edge of the screen and a group.
+    static let inset: CGFloat = 16
+    /// The space between the edge of a group and its content.
+    static let padding: CGFloat = 16
+}
+
 extension View {
-    /// The look of a grouped list or form: the system inset grouped style on
-    /// the grouped page colour of the theme. Give the rows
-    /// `.listRowBackground(Theme.groupedRow)`.
+    /// The look of a grouped list or form: groups with the corner radius of
+    /// the app on the grouped page colour of the theme. The list draws no
+    /// groups of its own (`.grouped` style, edge to edge); each
+    /// `GroupSection` draws its rows as one rounded group.
     func groupedListStyle() -> some View {
         self
-            .listStyle(.insetGrouped)
+            .listStyle(.grouped)
             .scrollContentBackground(.hidden)
             .background(Theme.groupedBackground.ignoresSafeArea())
+            .environment(\.defaultMinListRowHeight, 44)
     }
 }
+
+/// Where a row sits in its group: it decides which corners are round and
+/// whether a separator follows it.
+enum GroupRowPosition {
+    case single, first, middle, last
+
+    init(index: Int, count: Int) {
+        if count <= 1 { self = .single }
+        else if index == 0 { self = .first }
+        else if index == count - 1 { self = .last }
+        else { self = .middle }
+    }
+
+    var roundsTop: Bool { self == .single || self == .first }
+    var roundsBottom: Bool { self == .single || self == .last }
+    var hasSeparator: Bool { self == .first || self == .middle }
+}
+
+/// The background of one row of a group: the row colour, inset from the edges
+/// of the screen, round at the top of the group and at its bottom, with a
+/// separator under every row but the last.
+struct GroupRowBackground: View {
+    let position: GroupRowPosition
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let r = GroupedMetrics.cornerRadius
+        UnevenRoundedRectangle(
+            topLeadingRadius: position.roundsTop ? r : 0,
+            bottomLeadingRadius: position.roundsBottom ? r : 0,
+            bottomTrailingRadius: position.roundsBottom ? r : 0,
+            topTrailingRadius: position.roundsTop ? r : 0,
+            style: .continuous
+        )
+        .fill(Theme.groupedRow)
+        .overlay(alignment: .bottom) {
+            if position.hasSeparator {
+                Rectangle()
+                    .fill(Theme.border)
+                    .frame(height: 1 / displayScale)
+                    .padding(.leading, GroupedMetrics.padding)
+            }
+        }
+        .padding(.horizontal, GroupedMetrics.inset)
+    }
+}
+
+/// A section of a grouped list drawn as one group with the corner radius of
+/// the app. Use it in place of `Section` in a list with `.groupedListStyle()`.
+/// It finds the rows itself (through ForEach and if), so the rows need no
+/// position of their own.
+struct GroupSection<Content: View, Header: View, Footer: View>: View {
+    private let content: Content
+    private let header: Header
+    private let footer: Footer
+
+    init(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header, @ViewBuilder footer: () -> Footer) {
+        self.content = content()
+        self.header = header()
+        self.footer = footer()
+    }
+
+    var body: some View {
+        Section {
+            _VariadicView.Tree(GroupRows()) { content }
+        } header: {
+            header
+                .padding(.horizontal, GroupedMetrics.padding)
+        } footer: {
+            footer
+                .padding(.horizontal, GroupedMetrics.padding)
+        }
+    }
+}
+
+extension GroupSection where Header == EmptyView, Footer == EmptyView {
+    init(@ViewBuilder content: () -> Content) {
+        self.init(content: content, header: { EmptyView() }, footer: { EmptyView() })
+    }
+}
+
+extension GroupSection where Footer == EmptyView {
+    init(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header) {
+        self.init(content: content, header: header, footer: { EmptyView() })
+    }
+}
+
+extension GroupSection where Header == EmptyView {
+    init(@ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
+        self.init(content: content, header: { EmptyView() }, footer: footer)
+    }
+}
+
+extension GroupSection where Header == Text, Footer == EmptyView {
+    init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {
+        self.init(content: content, header: { Text(title) }, footer: { EmptyView() })
+    }
+}
+
+/// Gives each row of a group its background and insets.
+private struct GroupRows: _VariadicView_MultiViewRoot {
+    func body(children: _VariadicView.Children) -> some View {
+        let count = children.count
+        ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
+            child
+                .listRowInsets(EdgeInsets(
+                    top: 10,
+                    leading: GroupedMetrics.inset + GroupedMetrics.padding,
+                    bottom: 10,
+                    trailing: GroupedMetrics.inset + GroupedMetrics.padding
+                ))
+                .listRowSeparator(.hidden)
+                .listRowBackground(GroupRowBackground(position: GroupRowPosition(index: index, count: count)))
+        }
+    }
+}
+

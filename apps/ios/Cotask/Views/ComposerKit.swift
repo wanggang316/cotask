@@ -406,11 +406,10 @@ struct FormSheet<Content: View>: View {
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
             }
-            Form {
+            List {
                 content()
-                    .listRowBackground(Theme.groupedRow)
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
             .scrollDismissesKeyboard(.interactively)
             .tint(Theme.accent)
         }

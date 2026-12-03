@@ -11,13 +11,13 @@ struct MeView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                GroupSection {
                     profileRow
                 }
-                Section {
+                GroupSection {
                     teamRow
                 }
-                Section {
+                GroupSection {
                     NavigationLink {
                         AgentsView().hidesTabBar()
                     } label: {
@@ -39,7 +39,6 @@ struct MeView: View {
                         MenuRowLabel(title: "Settings", icon: "gearshape")
                     }
                 }
-                .listRowBackground(Theme.groupedRow)
             }
             .groupedListStyle()
             .navigationTitle("Me")
@@ -70,7 +69,6 @@ struct MeView: View {
             }
             .padding(.vertical, 4)
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var teamRow: some View {
@@ -90,7 +88,6 @@ struct MeView: View {
             .contentShape(Rectangle())
         }
         .foregroundStyle(Theme.textPrimary)
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var displayName: String { user.name.isEmpty ? user.email : user.name }
@@ -143,6 +140,7 @@ struct ProfileView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             }
             if let errorMessage {
@@ -150,7 +148,7 @@ struct ProfileView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
-            Section {
+            GroupSection {
                 TextField("Display name", text: $displayName)
                 TextField("About you", text: $profileDescription, axis: .vertical)
                     .lineLimit(2...6)
@@ -159,23 +157,20 @@ struct ProfileView: View {
             } footer: {
                 Text("Agents see your name and what you wrote about you.")
             }
-            .listRowBackground(Theme.groupedRow)
-            Section {
+            GroupSection {
                 LabeledContent {
                     Text(DateFormatting.shortDate(from: user.createdAt) ?? "—")
                 } label: {
                     MenuRowLabel(title: "Joined", icon: "calendar")
                 }
             }
-            .listRowBackground(Theme.groupedRow)
-            Section {
+            GroupSection {
                 Button("Sign out", role: .destructive) {
                     confirmingSignOut = true
                 }
                 .frame(maxWidth: .infinity)
                 .foregroundStyle(Theme.danger)
             }
-            .listRowBackground(Theme.groupedRow)
         }
         .groupedListStyle()
         .navigationTitle("Account")

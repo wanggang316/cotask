@@ -153,7 +153,7 @@ struct WorkflowLibrarySection: View {
     var body: some View {
         Group {
             if !bindings.isEmpty {
-                Section {
+                GroupSection {
                     ForEach(sorted) { workflow in
                         NavigationLink {
                             WorkflowLibraryDetail(
@@ -171,7 +171,6 @@ struct WorkflowLibrarySection: View {
                 } footer: {
                     Text("A workflow starts when an issue enters its state. A state with no workflow waits for you.")
                 }
-                .listRowBackground(Theme.groupedRow)
             }
         }
         .task { await load() }
@@ -256,7 +255,7 @@ struct WorkflowLibraryDetail: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
-                Section {
+                GroupSection {
                     Text(workflow.summary)
                         .font(.footnote)
                         .foregroundStyle(Theme.textPrimary)
@@ -272,14 +271,13 @@ struct WorkflowLibraryDetail: View {
                 } header: {
                     Text(binding != nil ? "Enabled in this project" : "Not enabled")
                 }
-                .listRowBackground(Theme.groupedRow)
 
                 if !workflow.roles.isEmpty { rolesSection }
                 if !workflow.inputs.isEmpty { inputsSection }
                 if !workflow.prompts.isEmpty { promptsSection }
                 stepsSection
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
             .disabled(busy)
         }
         .navigationTitle(workflow.slug)
@@ -287,7 +285,7 @@ struct WorkflowLibraryDetail: View {
     }
 
     private var rolesSection: some View {
-        Section {
+        GroupSection {
             ForEach(workflow.roles, id: \.self) { role in
                 Picker(selection: Binding(
                     get: { roleAgents[role] ?? "" },
@@ -309,11 +307,10 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Roles")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var inputsSection: some View {
-        Section {
+        GroupSection {
             ForEach(workflow.inputs) { input in
                 let number = input.spec.str("type") == "number"
                 HStack {
@@ -339,11 +336,10 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Inputs")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var promptsSection: some View {
-        Section {
+        GroupSection {
             ForEach(workflow.prompts.keys.sorted(), id: \.self) { ref in
                 NavigationLink {
                     WorkflowPromptEditor(
@@ -369,18 +365,16 @@ struct WorkflowLibraryDetail: View {
         } header: {
             Text("Prompts")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var stepsSection: some View {
-        Section {
+        GroupSection {
             ForEach(flatten(workflow.steps, depth: 0)) { item in
                 StepLine(step: item.step, depth: item.depth)
             }
         } header: {
             Text("Steps")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private struct FlatStep: Identifiable {
