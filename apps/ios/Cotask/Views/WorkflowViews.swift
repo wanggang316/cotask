@@ -143,12 +143,11 @@ struct WorkflowView: View {
             }
             checklist
             if readOnly {
-                Section {
+                GroupSection {
                     Text("You can read the workflow of this project. An owner or an admin of the team changes it.")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
-                .listRowBackground(Theme.groupedRow)
             }
             if !usesTable && !readOnly { startSection }
             ownerSection
@@ -156,20 +155,19 @@ struct WorkflowView: View {
             repoSection
             WorkflowLibrarySection(projectId: projectId, agents: agents, readOnly: readOnly)
         }
-        .scrollContentBackground(.hidden)
+        .groupedListStyle()
         .disabled(busy)
     }
 
     // MARK: - Sections
 
     private var checklist: some View {
-        Section("Set up") {
+        GroupSection("Set up") {
             step("Connect a machine", done: runtimes.contains { $0.isOnline })
             step("Give a state a handler", done: usesTable)
             step("Choose an owner", done: project?.ownerAgentId != nil)
             step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty)
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private func step(_ title: String, done: Bool) -> some View {
@@ -183,7 +181,7 @@ struct WorkflowView: View {
     }
 
     private var startSection: some View {
-        Section("Use the standard process") {
+        GroupSection("Use the standard process") {
             Text("The owner makes the request clear with you in Backlog. Then an agent builds, an agent reviews, the owner accepts, and an agent merges.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
@@ -199,13 +197,12 @@ struct WorkflowView: View {
             }
             .disabled(standardAgentId.isEmpty)
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     @ViewBuilder
     private var ownerSection: some View {
         if let project {
-            Section {
+            GroupSection {
                 Picker("Owner", selection: Binding(
                     get: { project.ownerAgentId ?? "" },
                     set: { id in
@@ -239,9 +236,8 @@ struct WorkflowView: View {
                 Text("The owner answers you in the room and takes over when an agent is blocked. Without approval, a task in a state that the owner handles waits for you to move it.")
             }
             .disabled(readOnly)
-            .listRowBackground(Theme.groupedRow)
 
-            Section {
+            GroupSection {
                 Picker("Bot", selection: Binding(
                     get: { project.botAgentId ?? "" },
                     set: { id in
@@ -264,12 +260,11 @@ struct WorkflowView: View {
                 Text("The bot manages the project from its channel: it creates and moves issues and proposes changes of these settings. It does not write code.")
             }
             .disabled(readOnly)
-            .listRowBackground(Theme.groupedRow)
         }
     }
 
     private var stateTable: some View {
-        Section {
+        GroupSection {
             ForEach(states) { state in
                 Button {
                     editingLine = state
@@ -291,11 +286,10 @@ struct WorkflowView: View {
         } footer: {
             Text("Who works on an issue in each state. A state with no handler waits for you.")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var repoSection: some View {
-        Section {
+        GroupSection {
             if let project {
                 GitHubRepoRow(project: project) { url, branch in
                     await save {
@@ -329,7 +323,6 @@ struct WorkflowView: View {
         } footer: {
             Text("Each issue gets a git worktree of the code. A machine clones the GitHub repository with its own git credentials; a local folder of a machine wins on that machine.")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     /// The machines of the user, one per daemon.
@@ -464,10 +457,10 @@ private struct StateLineEditor: View {
                 }
             }
         ) {
-            Section("Name") {
+            GroupSection("Name") {
                 TextField("Name", text: $name)
             }
-            Section("Handler") {
+            GroupSection("Handler") {
                 Picker("Handler", selection: $handler) {
                     Text("Nobody — a person decides").tag("")
                     Text("Owner").tag("owner")
@@ -479,7 +472,7 @@ private struct StateLineEditor: View {
                 }
                 .disabled(handler.isEmpty)
             }
-            Section {
+            GroupSection {
                 Picker("Next", selection: $nextId) {
                     Text("—").tag("")
                     ForEach(states.filter { $0.id != state.id }) { Text($0.name).tag($0.id) }
@@ -493,7 +486,7 @@ private struct StateLineEditor: View {
             } footer: {
                 Text("Done moves the issue to Next; changes sends it Back.")
             }
-            Section {
+            GroupSection {
                 Button("Delete state", role: .destructive) { confirmingDelete = true }
             } footer: {
                 // The server refuses a line with a handler and no skill.

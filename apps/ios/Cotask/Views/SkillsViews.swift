@@ -83,8 +83,11 @@ struct SkillsView: View {
                     Text("A skill says how a handler does the work of a state. A change applies to the next turn.")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: GroupedMetrics.inset + GroupedMetrics.padding, bottom: 4, trailing: GroupedMetrics.inset + GroupedMetrics.padding))
                 }
                 .listRowBackground(Color.clear)
+                GroupSection {
                 ForEach(skills) { skill in
                     Button {
                         editing = skill
@@ -111,10 +114,10 @@ struct SkillsView: View {
                             }
                         }
                     }
-                    .listRowBackground(Theme.groupedRow)
+                }
                 }
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
         }
         .navigationTitle("Skills")
         .navigationBarTitleDisplayMode(.inline)

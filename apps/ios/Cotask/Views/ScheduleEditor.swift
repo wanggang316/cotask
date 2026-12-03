@@ -196,11 +196,11 @@ struct ScheduleEditor: View {
             onSubmit: save
         ) {
             if let errorMessage {
-                Section {
+                GroupSection {
                     Text(errorMessage).font(.callout).foregroundStyle(.red)
                 }
             }
-            Section {
+            GroupSection {
                 TextField("Name, e.g. Weekly report", text: $name)
                 Picker("Project", selection: $projectId) {
                     if projectId.isEmpty { Text("Choose a project").tag("") }
@@ -230,7 +230,7 @@ struct ScheduleEditor: View {
                 }
             }
             if triggers.count < 10 {
-                Section {
+                GroupSection {
                     Button {
                         var t = TriggerForm()
                         t.timezone = triggers.first?.timezone ?? TimeZone.current.identifier
@@ -241,7 +241,7 @@ struct ScheduleEditor: View {
                 }
             }
 
-            Section {
+            GroupSection {
                 TextEditor(text: $instructions)
                     .frame(minHeight: 140)
                     .font(.callout)
@@ -254,7 +254,7 @@ struct ScheduleEditor: View {
             }
 
             if mode == "create_task" {
-                Section {
+                GroupSection {
                     Picker("State", selection: $initialStateId) {
                         Text("The first todo state").tag("")
                         ForEach(app.data.states(for: projectId)) { state in
@@ -343,7 +343,7 @@ private struct TriggerSection: View {
     @State private var previewError: String?
 
     var body: some View {
-        Section {
+        GroupSection {
             Picker("Repeat", selection: $trigger.frequency) {
                 ForEach(TriggerForm.Frequency.allCases) { f in
                     Text(f.label).tag(f)

@@ -24,20 +24,18 @@ struct AgentsView: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
-                Section {
+                GroupSection {
                     ConnectMachineCard()
-                        .listRowBackground(Theme.groupedRow)
                 }
                 if machines.isEmpty && loaded {
-                    Section {
+                    GroupSection {
                         Text("No machine is connected. Connect a machine, then its coding CLIs show here as agents.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    .listRowBackground(Theme.groupedRow)
                 }
                 ForEach(machines) { machine in
-                    Section {
+                    GroupSection {
                         MachineRow(
                             machine: machine,
                             onRename: { renaming = machine; newName = machine.name },
@@ -56,17 +54,15 @@ struct AgentsView: View {
                                 .foregroundStyle(Theme.textSecondary)
                         }
                     }
-                    .listRowBackground(Theme.groupedRow)
                 }
                 if agents.contains(where: \.isArchived) {
-                    Section {
+                    GroupSection {
                         Toggle("Show archived", isOn: $showArchived)
                             .tint(Theme.accent)
                     }
-                    .listRowBackground(Theme.groupedRow)
                 }
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
         }
         .navigationTitle("Agents")
         .navigationBarTitleDisplayMode(.inline)
@@ -450,7 +446,7 @@ struct AgentDetailView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
-            Section {
+            GroupSection {
                 row("Status", agent.statusText)
                 row("Provider", agent.provider)
                 row("Machine", agent.runtimeName.isEmpty ? "—" : "\(agent.runtimeName) (\(agent.runtimeStatus))")
@@ -461,9 +457,8 @@ struct AgentDetailView: View {
                     row("Environment", agent.envKeys.joined(separator: ", "))
                 }
             }
-            .listRowBackground(Theme.groupedRow)
             if !agent.description.isEmpty || !agent.instructions.isEmpty {
-                Section("Instructions") {
+                GroupSection("Instructions") {
                     if !agent.description.isEmpty {
                         Text(agent.description).font(.footnote).foregroundStyle(Theme.textPrimary)
                     }
@@ -471,17 +466,15 @@ struct AgentDetailView: View {
                         MarkdownText(content: agent.instructions)
                     }
                 }
-                .listRowBackground(Theme.groupedRow)
             }
             if let usage {
-                Section("Last \(usage.days) days") {
+                GroupSection("Last \(usage.days) days") {
                     row("Turns", "\(usage.turns) (\(usage.completed) done, \(usage.failed) failed)")
                     row("Tokens in / out", "\(compactNumber(usage.inputTokens)) / \(compactNumber(usage.outputTokens))")
                     row("Cache read / write", "\(compactNumber(usage.cacheReadTokens)) / \(compactNumber(usage.cacheWriteTokens))")
                 }
-                .listRowBackground(Theme.groupedRow)
             }
-            Section("Activity") {
+            GroupSection("Activity") {
                 if jobs.isEmpty {
                     Text("No turns yet.").font(.footnote).foregroundStyle(Theme.textSecondary)
                 }
@@ -489,9 +482,8 @@ struct AgentDetailView: View {
                     JobRow(job: job)
                 }
             }
-            .listRowBackground(Theme.groupedRow)
         }
-        .scrollContentBackground(.hidden)
+        .groupedListStyle()
     }
 
     private func row(_ label: String, _ value: String) -> some View {
@@ -780,11 +772,11 @@ private struct AgentEnvSheet: View {
             onSubmit: save
         ) {
             if let errorMessage {
-                Section {
+                GroupSection {
                     Text(errorMessage).font(.callout).foregroundStyle(.red)
                 }
             }
-            Section {
+            GroupSection {
                 if let rows {
                     if rows.isEmpty {
                         Text("This agent has no variables.")
@@ -821,7 +813,7 @@ private struct AgentEnvSheet: View {
             } footer: {
                 Text("These variables are set for every turn of this agent, for example a token for gh. The values are stored on the server and are shown only here. Swipe a variable to remove it.")
             }
-            Section {
+            GroupSection {
                 Toggle("Show values", isOn: $reveal)
             }
         }

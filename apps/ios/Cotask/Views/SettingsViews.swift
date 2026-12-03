@@ -186,12 +186,11 @@ struct SettingsView: View {
                 if app.canManageTeam { joinLinksSection }
                 githubSection
                 if !lark.isEmpty || app.canManageTeam { larkSection }
-                Section {
+                GroupSection {
                     Button("Leave \(team?.name ?? "the team")", role: .destructive) { confirmingLeave = true }
                 }
-                .listRowBackground(Theme.groupedRow)
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -249,7 +248,7 @@ struct SettingsView: View {
     // MARK: Sections
 
     private var membersSection: some View {
-        Section("Members of \(team?.name ?? "the team")") {
+        GroupSection("Members of \(team?.name ?? "the team")") {
             ForEach(members) { member in
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -295,11 +294,10 @@ struct SettingsView: View {
                 }
             }
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private var joinLinksSection: some View {
-        Section {
+        GroupSection {
             ForEach(links) { link in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -351,14 +349,12 @@ struct SettingsView: View {
                 creatingLink = true
             } label: {
                 SwiftUI.Label("New join link", systemImage: "plus")
-                    .font(.footnote)
             }
         } header: {
             Text("Join links")
         } footer: {
             Text("Anyone with a link joins the team with its role. Long-press to copy or share; swipe to disable.")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     private func linkDetail(_ link: JoinLink) -> String {
@@ -372,7 +368,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var githubSection: some View {
         if let github {
-            Section {
+            GroupSection {
                 if github.appSlug.isEmpty {
                     Text("This server has no GitHub App, so pull requests are linked by hand.")
                         .font(.footnote)
@@ -411,7 +407,6 @@ struct SettingsView: View {
             } header: {
                 Text("GitHub")
             }
-            .listRowBackground(Theme.groupedRow)
         }
     }
 
@@ -419,16 +414,19 @@ struct SettingsView: View {
         Section {
             AppearancePicker(selection: $appearance)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: GroupedMetrics.inset, bottom: 0, trailing: GroupedMetrics.inset))
         } header: {
             Text("Appearance")
+                .padding(.horizontal, GroupedMetrics.padding)
         } footer: {
             Text("System follows the appearance of this device.")
+                .padding(.horizontal, GroupedMetrics.padding)
         }
     }
 
     private var larkSection: some View {
-        Section {
+        GroupSection {
             ForEach(lark) { binding in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -480,7 +478,6 @@ struct SettingsView: View {
                  ? "Messages to the bot go to a chat with the chosen agent. Set the webhook address as the Request URL of the app's event subscription."
                  : "An owner or an admin of the team connects Feishu.")
         }
-        .listRowBackground(Theme.groupedRow)
     }
 
     // MARK: Data
@@ -602,13 +599,13 @@ private struct NewLarkBindingSheet: View {
             onSubmit: connect
         ) {
             if let errorMessage {
-                Section {
+                GroupSection {
                     Text(errorMessage)
                         .font(.callout)
                         .foregroundStyle(.red)
                 }
             }
-            Section {
+            GroupSection {
                 ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
                     Text("\(index + 1). \(step)")
                         .font(.caption)
@@ -617,7 +614,7 @@ private struct NewLarkBindingSheet: View {
             } header: {
                 Text("In the developer console")
             }
-            Section {
+            GroupSection {
                 TextField("Name (optional)", text: $name)
                 Picker("Region", selection: $region) {
                     Text("Feishu (China)").tag("feishu")
@@ -637,7 +634,7 @@ private struct NewLarkBindingSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            Section {
+            GroupSection {
                 Picker("Agent", selection: $agentId) {
                     Text("No agent (route manually)").tag("")
                     ForEach(agents) { agent in
@@ -698,17 +695,17 @@ struct AppearancePicker: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                     .background {
-                        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        let shape = RoundedRectangle(cornerRadius: GroupedMetrics.cornerRadius, style: .continuous)
                         ZStack {
                             shape.fill(Theme.groupedRow)
                             if selected { shape.fill(Theme.accent.opacity(0.12)) }
                         }
                     }
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: GroupedMetrics.cornerRadius, style: .continuous)
                             .strokeBorder(selected ? Theme.accent : Color.clear, lineWidth: 2)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: GroupedMetrics.cornerRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])

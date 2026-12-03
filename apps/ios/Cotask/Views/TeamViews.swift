@@ -78,22 +78,20 @@ private struct TeamPickerScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                GroupSection {
                     TeamRows { team in
                         _Concurrency.Task { await store.selectTeam(team) }
                     }
                 } footer: {
                     Text("Select the team to work in. You can change it later in Me.")
                 }
-                .listRowBackground(Theme.groupedRow)
-                Section {
+                GroupSection {
                     Button("Sign out", role: .destructive) {
                         _Concurrency.Task { await store.logout() }
                     }
                     .frame(maxWidth: .infinity)
                     .foregroundStyle(Theme.danger)
                 }
-                .listRowBackground(Theme.groupedRow)
             }
             .groupedListStyle()
             .refreshable { await store.refreshTeams() }
@@ -111,13 +109,12 @@ struct TeamSwitcherSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                GroupSection {
                     TeamRows { team in
                         dismiss()
                         _Concurrency.Task { await store.selectTeam(team) }
                     }
                 }
-                .listRowBackground(Theme.groupedRow)
             }
             .groupedListStyle()
             .refreshable { await store.refreshTeams() }

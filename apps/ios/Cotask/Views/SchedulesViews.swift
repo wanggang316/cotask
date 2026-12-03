@@ -207,6 +207,8 @@ struct SchedulesView: View {
                     Text("Work that starts at set times. Each run creates a task in its project, or wakes the bot of the project.")
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: GroupedMetrics.inset + GroupedMetrics.padding, bottom: 4, trailing: GroupedMetrics.inset + GroupedMetrics.padding))
                 }
                 .listRowBackground(Color.clear)
                 if loaded && schedules.isEmpty {
@@ -216,17 +218,21 @@ struct SchedulesView: View {
                         message: "A schedule can write the weekly report or triage the new issues every morning."
                     )
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
-                ForEach(schedules) { schedule in
-                    NavigationLink {
-                        ScheduleDetailView(schedule: schedule) { await load() }.hidesTabBar()
-                    } label: {
-                        ScheduleRow(schedule: schedule, projectKey: projectKey(schedule.projectId))
+                if !schedules.isEmpty {
+                    GroupSection {
+                        ForEach(schedules) { schedule in
+                            NavigationLink {
+                                ScheduleDetailView(schedule: schedule) { await load() }.hidesTabBar()
+                            } label: {
+                                ScheduleRow(schedule: schedule, projectKey: projectKey(schedule.projectId))
+                            }
+                        }
                     }
-                    .listRowBackground(Theme.groupedRow)
                 }
             }
-            .scrollContentBackground(.hidden)
+            .groupedListStyle()
         }
         .navigationTitle("Schedules")
         .navigationBarTitleDisplayMode(.inline)
@@ -352,14 +358,14 @@ private struct ScheduleDetailView: View {
     private var canManage: Bool { app.canManage(createdBy: schedule.createdBy) }
 
     var body: some View {
-        Form {
+        List {
             Group {
                 if let errorMessage {
-                    Section {
+                    GroupSection {
                         Text(errorMessage).foregroundStyle(Theme.danger)
                     }
                 }
-                Section("When") {
+                GroupSection("When") {
                     ForEach(schedule.triggers) { t in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ScheduleText.describe(cron: t.cron))
@@ -377,14 +383,14 @@ private struct ScheduleDetailView: View {
                     }
                 }
                 if schedule.isPaused && !schedule.pausedReason.isEmpty {
-                    Section("Paused") {
+                    GroupSection("Paused") {
                         Text(schedule.pausedReason)
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
                 if !schedule.instructions.isEmpty {
-                    Section("Instructions") {
+                    GroupSection("Instructions") {
                         Text(schedule.instructions)
                             .font(.footnote)
                             .foregroundStyle(Theme.textPrimary)
@@ -392,7 +398,7 @@ private struct ScheduleDetailView: View {
                     }
                 }
                 if canManage {
-                    Section {
+                    GroupSection {
                         Button {
                             runNow()
                         } label: {
@@ -421,13 +427,13 @@ private struct ScheduleDetailView: View {
                         }
                     }
                 } else {
-                    Section {
+                    GroupSection {
                         Text("Only its creator, an owner or an admin of the team changes this schedule.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
-                Section("Last runs") {
+                GroupSection("Last runs") {
                     if runs.isEmpty {
                         Text("No runs yet.")
                             .font(.footnote)
@@ -457,7 +463,6 @@ private struct ScheduleDetailView: View {
                     }
                 }
             }
-            .listRowBackground(Theme.groupedRow)
         }
         .groupedListStyle()
         .navigationTitle(schedule.name)
