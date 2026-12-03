@@ -162,3 +162,27 @@ test("screenshots of the pages", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
   await shot(page, "agents-page.png");
 });
+
+test("the settings dialog, light and dark", async ({ page }) => {
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  for (const theme of ["light", "dark"] as const) {
+    await page.goto("/settings");
+    await dialog.getByRole("button", { name: "Appearance" }).click();
+    await dialog.getByRole("button", { name: new RegExp(`^${theme[0].toUpperCase()}${theme.slice(1)}`) }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+    await shot(page, `settings-appearance-${theme}.png`);
+    await dialog.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "Members" })).toBeVisible();
+    await shot(page, `settings-${theme}.png`);
+    await dialog.getByRole("button", { name: "Notifications" }).click();
+    await expect(dialog.getByRole("heading", { name: "Notifications" })).toBeVisible();
+    await shot(page, `settings-notifications-${theme}.png`);
+    await dialog.getByRole("button", { name: "Settings", exact: true }).click();
+    await dialog.getByRole("button", { name: "Members" }).click();
+    await expect(dialog.getByRole("heading", { name: "Members" })).toBeVisible();
+    await expect(page.getByTestId("member-e2e@example.com")).toBeVisible();
+    await shot(page, `settings-members-${theme}.png`);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+});

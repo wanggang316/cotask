@@ -15,6 +15,9 @@
   --color-panel: #1b1b1b;
   --color-elevated: #222222;
   --color-overlay: #2a2a2a;
+  /* Grouped lists (settings) — the ground and the rows, like iOS grouped tables */
+  --color-grouped-bg: #121212;
+  --color-grouped-row: #222222;
   --color-border: #ffffff14;
   --color-hairline: #ffffff0a;
   --color-line-strong: #ffffff26;
@@ -165,6 +168,8 @@
   --color-panel: #ffffff;
   --color-elevated: #f4f4f5;
   --color-overlay: #ffffff;
+  --color-grouped-bg: #f2f2f7;
+  --color-grouped-row: #ffffff;
   --color-border: #00000014;
   --color-hairline: #0000000b;
   --color-line-strong: #00000026;

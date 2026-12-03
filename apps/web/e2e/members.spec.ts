@@ -35,7 +35,7 @@ test("a member reads the settings; an owner changes the role and removes the mem
   await expect(mia.getByLabel(/Role of/)).toHaveCount(0);
   await expect(mia.getByRole("button", { name: /Remove/ })).toHaveCount(0);
   await expect(mia.getByRole("button", { name: "Leave" })).toBeVisible();
-  await expect(mia.getByRole("textbox").first()).toBeDisabled();
+  await expect(mia.getByRole("dialog", { name: "Settings" }).getByRole("textbox").first()).toBeDisabled();
   await shot(mia, "member-members.png");
   await context.close();
 
@@ -69,7 +69,7 @@ test("a new slug keeps the user in the renamed team, also with a second team", a
   const ops = await call<{ id: string; slug: string }>("POST", "/teams", { name: "Ops", slug: "ops" });
   try {
     await page.goto(`/t/${ops.slug}/settings?tab=members`);
-    const slug = page.getByRole("textbox").nth(1);
+    const slug = page.getByRole("dialog", { name: "Settings" }).getByRole("textbox").nth(1);
     await expect(slug).toHaveValue("ops");
     await slug.fill("ops-renamed");
     // A slow list of teams, as on a real network: the refetch after the save

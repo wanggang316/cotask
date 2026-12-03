@@ -309,7 +309,7 @@ export function Sidebar() {
                 role="menuitem"
                 onClick={() => {
                   close();
-                  navigate(path("/settings"));
+                  navigate(path("/settings"), { state: { background: location } });
                 }}
               >
                 <span className="flex items-center gap-2">
