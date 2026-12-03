@@ -53,6 +53,7 @@
 		B601353D996F3E38DB76CF43 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C83F15C614ABF60060D690 /* AttachmentPicker.swift */; };
 		0F1DF10F37ABE89652211B3F /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47C692DB666F1A5762DB385F /* MarkdownView.swift */; };
 		BC264B7AC19CCCFD88AF8C2C /* AttachmentViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */; };
+		FF76734058BDDD52C0AADEC2 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -103,6 +104,7 @@
 		53C83F15C614ABF60060D690 /* AttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPicker.swift; sourceTree = "<group>"; };
 		47C692DB666F1A5762DB385F /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
+		7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -121,6 +123,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */,
 				439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */,
 				47C692DB666F1A5762DB385F /* MarkdownView.swift */,
 				53C83F15C614ABF60060D690 /* AttachmentPicker.swift */,
@@ -319,6 +322,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FF76734058BDDD52C0AADEC2 /* ProjectDetailView.swift in Sources */,
 				BC264B7AC19CCCFD88AF8C2C /* AttachmentViewer.swift in Sources */,
 				0F1DF10F37ABE89652211B3F /* MarkdownView.swift in Sources */,
 				B601353D996F3E38DB76CF43 /* AttachmentPicker.swift in Sources */,

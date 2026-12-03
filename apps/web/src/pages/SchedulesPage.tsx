@@ -8,7 +8,7 @@ import { RunStatusBadge } from "@/components/schedules/RunStatusBadge";
 import { Button } from "@/components/ui/Button";
 import { describeCron, formatInZone } from "@/lib/schedule";
 
-function ScheduleRow({
+export function ScheduleRow({
   schedule,
   project,
   onOpen,

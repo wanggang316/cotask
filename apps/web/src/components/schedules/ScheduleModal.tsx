@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Archive, Pause, Play, Plus, Trash2, Zap } from "lucide-react";
 import { DEFAULT_SCHEDULE_TITLE, type Schedule, type ScheduleMode, type ScheduleRun } from "@cotask/core";
 import { Modal } from "@/components/ui/Modal";
+import { Drawer } from "@/components/ui/Drawer";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
 import { useProjects } from "@/hooks/queries";
@@ -203,7 +204,18 @@ function TriggerRow({
   );
 }
 
-function RunRow({ run, timezone, onOpen }: { run: ScheduleRun; timezone?: string; onOpen: () => void }) {
+function RunRow({
+  run,
+  timezone,
+  onOpen,
+  inPlace,
+}: {
+  run: ScheduleRun;
+  timezone?: string;
+  onOpen: () => void;
+  /** Opens the room over the current page instead of on the issues page. */
+  inPlace?: boolean;
+}) {
   const openRoom = useUIStore((s) => s.openRoom);
   const navigate = useNavigate();
   const path = useTeamPath();
@@ -216,9 +228,10 @@ function RunRow({ run, timezone, onOpen }: { run: ScheduleRun; timezone?: string
       {run.taskId && run.taskIdentifier ? (
         <button
           onClick={() => {
-            // The room of a task opens on the page of the issues.
+            // The room of a task opens on the page of the issues, or over
+            // the page of the project.
             openRoom(run.taskId as string);
-            navigate(path());
+            if (!inPlace) navigate(path());
             onOpen();
           }}
           className="font-mono text-[11.5px] text-[var(--color-accent)] hover:underline focus-ring"
@@ -242,11 +255,14 @@ export function ScheduleModal({
   schedule,
   defaultProjectId,
   onClose,
+  drawer = false,
 }: {
   /** Null creates a schedule. */
   schedule: Schedule | null;
   defaultProjectId: string;
   onClose: () => void;
+  /** Shows the schedule in a drawer from the right, over the page. */
+  drawer?: boolean;
 }) {
   const [form, setForm] = useState<Form>(() => formOf(schedule, defaultProjectId));
   const [notice, setNotice] = useState<string | null>(null);
@@ -306,13 +322,14 @@ export function ScheduleModal({
   }
 
   const paused = schedule?.status === "paused";
+  const Shell = drawer ? Drawer : Modal;
   const zone = schedule?.triggers[0]?.timezone;
 
   return (
-    <Modal
+    <Shell
       open
       onClose={onClose}
-      width="max-w-3xl"
+      width={drawer ? "max-w-2xl" : "max-w-3xl"}
       title={schedule ? schedule.name : "New schedule"}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -513,7 +530,7 @@ export function ScheduleModal({
               )}
             >
               {runs.data.map((r) => (
-                <RunRow key={r.id} run={r} timezone={zone} onOpen={onClose} />
+                <RunRow key={r.id} run={r} timezone={zone} onOpen={onClose} inPlace={drawer} />
               ))}
             </ul>
           ) : (
@@ -527,6 +544,6 @@ export function ScheduleModal({
           {error.message}
         </div>
       )}
-    </Modal>
+    </Shell>
   );
 }

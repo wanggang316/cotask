@@ -10,6 +10,7 @@ import {
   engineering,
   openBoard,
   openProjectIssues,
+  openProjectWorkflow,
   openRoom,
   room,
   say,
@@ -485,7 +486,7 @@ test.describe("on a phone", () => {
     await expect(nav).toBeVisible();
     await nav.getByRole("button", { name: /Engineering/ }).click();
     await expect(nav).toBeHidden();
-    await page.getByRole("button", { name: "Issues of the project" }).click();
+    await page.getByRole("tab", { name: "Issues of the project" }).click();
 
     const fits = async () =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -506,7 +507,7 @@ test.describe("on a phone", () => {
     await expect(page.getByText(title, { exact: true })).toBeVisible();
 
     // The state table shows each state as a small form.
-    await page.getByRole("link", { name: "Workflow" }).click();
+    await openProjectWorkflow(page);
     await expect(page.getByLabel("Handler of Backlog")).toBeVisible();
     await fits();
 
