@@ -53,6 +53,7 @@
 		B601353D996F3E38DB76CF43 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53C83F15C614ABF60060D690 /* AttachmentPicker.swift */; };
 		0F1DF10F37ABE89652211B3F /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47C692DB666F1A5762DB385F /* MarkdownView.swift */; };
 		BC264B7AC19CCCFD88AF8C2C /* AttachmentViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */; };
+		FF76734058BDDD52C0AADEC2 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */; };
 		0B58271843E86E316CF94698 /* InboxModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C0892F79A427CE99950277E /* InboxModels.swift */; };
 		8F28B81F5D86AC0DB392CFF2 /* InboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D858731F7F7E87B3056E06 /* InboxStore.swift */; };
 		8A3FEFF19DA26022D96B4D82 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D318792FA56D3547928AFAC /* InboxView.swift */; };
@@ -106,6 +107,7 @@
 		53C83F15C614ABF60060D690 /* AttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPicker.swift; sourceTree = "<group>"; };
 		47C692DB666F1A5762DB385F /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
+		7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 		3C0892F79A427CE99950277E /* InboxModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxModels.swift; sourceTree = "<group>"; };
 		A3D858731F7F7E87B3056E06 /* InboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxStore.swift; sourceTree = "<group>"; };
 		1D318792FA56D3547928AFAC /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
@@ -128,6 +130,7 @@
 			isa = PBXGroup;
 			children = (
 				1D318792FA56D3547928AFAC /* InboxView.swift */,
+				7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */,
 				439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */,
 				47C692DB666F1A5762DB385F /* MarkdownView.swift */,
 				53C83F15C614ABF60060D690 /* AttachmentPicker.swift */,
@@ -331,6 +334,7 @@
 				8A3FEFF19DA26022D96B4D82 /* InboxView.swift in Sources */,
 				8F28B81F5D86AC0DB392CFF2 /* InboxStore.swift in Sources */,
 				0B58271843E86E316CF94698 /* InboxModels.swift in Sources */,
+				FF76734058BDDD52C0AADEC2 /* ProjectDetailView.swift in Sources */,
 				BC264B7AC19CCCFD88AF8C2C /* AttachmentViewer.swift in Sources */,
 				0F1DF10F37ABE89652211B3F /* MarkdownView.swift in Sources */,
 				B601353D996F3E38DB76CF43 /* AttachmentPicker.swift in Sources */,

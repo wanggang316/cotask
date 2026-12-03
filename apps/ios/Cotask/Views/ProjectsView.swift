@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Projects list. Selecting a project opens the channel of its bot, whose
-/// header has a button to the issues of the project. Also supports creating
+/// header has a button to the page of the project (issues, schedules and
+/// settings). Also supports creating
 /// and deleting projects.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
@@ -12,6 +13,8 @@ struct ProjectsView: View {
     @State private var workflowProject: Project?
     /// The project whose channel is open.
     @State private var channelProject: Project?
+    /// The project whose page (issues, schedules, settings) is open.
+    @State private var detailProject: Project?
     /// The project whose name, color and icon are being edited.
     @State private var editingProject: Project?
 
@@ -39,8 +42,11 @@ struct ProjectsView: View {
             .navigationDestination(item: $workflowProject) { project in
                 WorkflowView(projectId: project.id).hidesTabBar()
             }
+            .navigationDestination(item: $detailProject) { project in
+                ProjectDetailView(project: project).hidesTabBar()
+            }
             .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project, onOpenIssues: { openIssues(of: project) })
+                ChannelView(project: project, opensProject: true)
                     .hidesTabBar()
             }
             .task {
@@ -87,7 +93,6 @@ struct ProjectsView: View {
         data.query.projectId = project.id
         data.query.noProject = false
         _Concurrency.Task { await data.refreshTasks() }
-        channelProject = nil
         onSelectProject()
     }
 
@@ -117,6 +122,11 @@ struct ProjectsView: View {
         .listRowBackground(Theme.background)
         .listRowSeparator(.hidden)
         .contextMenu {
+            Button {
+                detailProject = project
+            } label: {
+                SwiftUI.Label("Open project", systemImage: "square.stack")
+            }
             Button {
                 editingProject = project
             } label: {

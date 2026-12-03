@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useMatch } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useMatch } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { AuthPage } from "@/pages/AuthPage";
 import { AppShell } from "@/components/AppShell";
@@ -8,7 +8,7 @@ import { AgentsPage } from "@/pages/AgentsPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { SkillsPage } from "@/pages/SkillsPage";
 import { SchedulesPage } from "@/pages/SchedulesPage";
-import { SettingsPage } from "@/pages/SettingsPage";
+import { SettingsModal, type SettingsLocationState } from "@/components/settings/SettingsModal";
 import { WorkflowPage } from "@/pages/WorkflowPage";
 import { ChannelPage } from "@/pages/ChannelPage";
 import { CreateTeamPage } from "@/pages/CreateTeamPage";
@@ -64,8 +64,19 @@ export function App() {
 
 /** The pages of a team, under /t/<slug>. */
 function TeamRoutes() {
+  const location = useLocation();
+  const path = useTeamPath();
+  // Settings is a dialog over the page that opened it, or over the issues
+  // when the URL is opened on its own.
+  const onSettings = location.pathname === path("/settings");
+  const background = (location.state as SettingsLocationState | null)?.background;
+  const behind =
+    background && background.pathname.startsWith(path()) && background.pathname !== path("/settings")
+      ? background
+      : { ...location, pathname: path(), search: "", hash: "" };
   return (
-    <Routes>
+    <>
+    <Routes location={onSettings ? behind : location}>
       <Route element={<AppShell />}>
         <Route index element={<IssuesPage />} />
         <Route path="inbox" element={<InboxPage />} />
@@ -75,11 +86,13 @@ function TeamRoutes() {
         <Route path="chat" element={<ChatPage />} />
         <Route path="chat/:sessionId" element={<ChatPage />} />
         <Route path="projects/:projectId/workflow" element={<WorkflowPage />} />
+        <Route path="projects/:projectId" element={<ChannelPage />} />
         <Route path="projects/:projectId/bot" element={<ChannelPage />} />
-        <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<TeamHome />} />
       </Route>
     </Routes>
+    {onSettings && <SettingsModal />}
+    </>
   );
 }
 

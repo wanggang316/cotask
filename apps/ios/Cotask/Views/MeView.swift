@@ -1,113 +1,148 @@
 import SwiftUI
 
-/// Account screen: the signed-in user, the team, and the pages of the team.
-/// A system grouped list, like the Settings app.
+/// The personal centre, like the Settings app: the person on top (a large
+/// avatar, the name, the team and the email), then the teams to switch
+/// between, the account, and the pages of the team. Each row has a coloured
+/// icon tile.
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
 
-    @State private var showingTeams = false
-
     var body: some View {
         NavigationStack {
             List {
-                GroupSection {
-                    profileRow
+                Section {
+                    header
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                }
+                if !store.teams.isEmpty {
+                    GroupSection {
+                        ForEach(store.teams) { team in
+                            teamRow(team)
+                        }
+                    } header: {
+                        Text("Teams")
+                    }
                 }
                 GroupSection {
-                    teamRow
+                    NavigationLink {
+                        ProfileView(user: user).hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Account", icon: "person.crop.circle", tint: Theme.accent)
+                    }
+                    NavigationLink {
+                        SettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Settings", icon: "gearshape", tint: Color(hex: "#8E8E93"))
+                    }
                 }
                 GroupSection {
                     NavigationLink {
                         AgentsView().hidesTabBar()
                     } label: {
-                        MenuRowLabel(title: "Agents", icon: "cpu")
+                        MenuRowLabel(title: "Agents", icon: "cpu", tint: Color(hex: "#5E5CE6"))
                     }
                     NavigationLink {
                         SkillsView().hidesTabBar()
                     } label: {
-                        MenuRowLabel(title: "Skills", icon: "book.pages")
+                        MenuRowLabel(title: "Skills", icon: "book.pages", tint: Theme.warmAccent)
                     }
                     NavigationLink {
                         SchedulesView().hidesTabBar()
                     } label: {
-                        MenuRowLabel(title: "Schedules", icon: "calendar.badge.clock")
-                    }
-                    NavigationLink {
-                        SettingsView().hidesTabBar()
-                    } label: {
-                        MenuRowLabel(title: "Settings", icon: "gearshape")
+                        MenuRowLabel(title: "Schedules", icon: "calendar.badge.clock", tint: Theme.success)
                     }
                 }
             }
             .groupedListStyle()
             .navigationTitle("Me")
-            .navigationBarTitleDisplayMode(.large)
-            .sheet(isPresented: $showingTeams) {
-                TeamSwitcherSheet()
-            }
+            // The large avatar is the title of the page.
+            .toolbar(.hidden, for: .navigationBar)
+            .refreshable { await store.refreshTeams() }
         }
     }
 
-    /// The person: a tap opens the account page with the email and sign out.
-    private var profileRow: some View {
-        NavigationLink {
-            ProfileView(user: user).hidesTabBar()
-        } label: {
-            HStack(spacing: 14) {
-                UserAvatar(name: displayName, avatarUrl: user.avatarUrl, size: 56)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(displayName)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    Text(user.email)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.vertical, 4)
+    /// The person, centred: the avatar, the name, and the team and email.
+    private var header: some View {
+        VStack(spacing: 6) {
+            UserAvatar(name: displayName, avatarUrl: user.avatarUrl, size: 96)
+                .padding(.bottom, 6)
+            Text(displayName)
+                .font(.title.weight(.bold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+            Text([store.currentTeam?.name, user.email].compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 24)
     }
 
-    private var teamRow: some View {
+    /// A team; a tap switches to it, and the current team has a checkmark.
+    private func teamRow(_ team: Team) -> some View {
         Button {
-            showingTeams = true
+            guard store.currentTeam?.id != team.id else { return }
+            _Concurrency.Task { await store.selectTeam(team) }
         } label: {
-            HStack {
-                MenuRowLabel(title: "Team", icon: "person.3")
+            HStack(spacing: 12) {
+                IconTile(icon: "person.3.fill", tint: Color(hex: "#30B0C7"))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(team.name)
+                        .foregroundStyle(Theme.textPrimary)
+                    if let role = team.role {
+                        Text(role.title)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
                 Spacer()
-                Text(store.currentTeam?.name ?? "—")
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                if store.currentTeam?.id == team.id {
+                    Image(systemName: "checkmark")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Theme.accent)
+                }
             }
             .contentShape(Rectangle())
         }
-        .foregroundStyle(Theme.textPrimary)
+        .buttonStyle(.plain)
     }
 
     private var displayName: String { user.name.isEmpty ? user.email : user.name }
 }
 
-/// The label of a row of a grouped list: an icon in the accent colour and the
-/// title in the body font, as in the Settings app.
+/// A white symbol on a rounded square of colour, as the icons of the rows of
+/// the Settings app.
+struct IconTile: View {
+    let icon: String
+    let tint: Color
+    var size: CGFloat = 30
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(tint, in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+    }
+}
+
+/// The label of a row of a grouped list: a coloured icon tile and the title in
+/// the body font, as in the Settings app.
 struct MenuRowLabel: View {
     let title: String
     let icon: String
+    var tint: Color = Theme.accent
 
     var body: some View {
-        SwiftUI.Label {
+        HStack(spacing: 12) {
+            IconTile(icon: icon, tint: tint)
             Text(title)
                 .foregroundStyle(Theme.textPrimary)
-        } icon: {
-            Image(systemName: icon)
-                .foregroundStyle(Theme.accent)
-                // One width for every icon, so the titles line up.
-                .frame(width: 28)
         }
     }
 }
@@ -163,7 +198,7 @@ struct ProfileView: View {
                 LabeledContent {
                     Text(DateFormatting.shortDate(from: user.createdAt) ?? "—")
                 } label: {
-                    MenuRowLabel(title: "Joined", icon: "calendar")
+                    MenuRowLabel(title: "Joined", icon: "calendar", tint: Color(hex: "#8E8E93"))
                 }
             }
             GroupSection {
@@ -210,7 +245,8 @@ struct ProfileView: View {
 
     private func load() async {
         guard let s = try? await api.settings() else { return }
-        savedName = s.displayName ?? ""
+        // With no display name of their own, the person is shown by their name.
+        savedName = (s.displayName?.isEmpty == false ? s.displayName : nil) ?? current.name
         savedDescription = s.profileDescription ?? ""
         displayName = savedName
         profileDescription = savedDescription

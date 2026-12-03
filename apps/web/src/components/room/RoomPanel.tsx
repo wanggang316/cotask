@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUp, ChevronRight, Paperclip, Pencil, X } from "lucide-react";
+import { ArrowUp, ChevronRight, PanelRightClose, Paperclip, Pencil, X } from "lucide-react";
+import { DrawerTab } from "@/components/ui/Drawer";
 import type { ProjectState, Room, Task } from "@cotask/core";
 import { api } from "@/lib/api";
 import { queryKeys, useTasks, useUpdateTask } from "@/hooks/queries";
@@ -36,11 +37,22 @@ import { useTeamPath } from "@/team/TeamScope";
  * the timeline of the task, the decision that waits for the person, and a
  * composer. A click on a turn opens the detail of that turn in the panel.
  */
-export function RoomPanel({ taskId }: { taskId: string }) {
+export function RoomPanel({
+  taskId,
+  floating = false,
+}: {
+  taskId: string;
+  /** Floats over the page from the right edge, like a drawer, instead of
+   * taking a column of the page. */
+  floating?: boolean;
+}) {
   const qc = useQueryClient();
   const closeRoom = useUIStore((s) => s.closeRoom);
   const openEditTask = useUIStore((s) => s.openEditTask);
   const [turnJobId, setTurnJobId] = useState<string | null>(null);
+  // A floating room can be collapsed to a tab on the edge; it keeps what was
+  // typed in it.
+  const [collapsed, setCollapsed] = useState(false);
 
   const task = useQuery({
     queryKey: queryKeys.task(taskId),
@@ -74,8 +86,11 @@ export function RoomPanel({ taskId }: { taskId: string }) {
     void qc.invalidateQueries({ queryKey: queryKeys.task(taskId) });
   }, [qc, taskId, lastSeq, room.data?.status]);
 
-  // The detail of a turn belongs to one task.
-  useEffect(() => setTurnJobId(null), [taskId]);
+  // The detail of a turn belongs to one task, and another task opens the room.
+  useEffect(() => {
+    setTurnJobId(null);
+    setCollapsed(false);
+  }, [taskId]);
 
   function moveTo(state: ProjectState) {
     updateTask.mutate(
@@ -92,10 +107,21 @@ export function RoomPanel({ taskId }: { taskId: string }) {
   const t = task.data;
   const r = room.data;
 
+  const hidden = floating && collapsed;
+
   return (
+    <>
+    {hidden && <DrawerTab label={t ? t.identifier : "Room"} onOpen={() => setCollapsed(false)} />}
     <aside
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
-      className="fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full animate-fade flex-col bg-[var(--color-surface)] md:relative md:inset-auto md:z-auto md:h-full md:w-[var(--room-w)] md:max-w-[62vw] md:shrink-0 md:border-l md:border-[var(--color-line-strong)]"
+      hidden={hidden}
+      className={cn(
+        "fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full flex-col bg-[var(--color-surface)] md:w-[var(--room-w)] md:max-w-[62vw] md:border-l md:border-[var(--color-line-strong)]",
+        floating
+          ? "animate-drawer-md md:inset-x-auto md:right-0 md:top-0 md:h-dvh md:shadow-[var(--shadow-lg)]"
+          : "animate-fade md:relative md:inset-auto md:z-auto md:h-full md:shrink-0",
+        hidden && "!hidden",
+      )}
       style={
         {
           "--room-w": `${resizable.width}px`,
@@ -157,6 +183,16 @@ export function RoomPanel({ taskId }: { taskId: string }) {
                 title="Edit issue"
               >
                 <Pencil size={14} />
+              </button>
+            )}
+            {floating && (
+              <button
+                onClick={() => setCollapsed(true)}
+                className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+                aria-label="Collapse room"
+                title="Collapse"
+              >
+                <PanelRightClose size={15} />
               </button>
             )}
             <button
@@ -225,6 +261,7 @@ export function RoomPanel({ taskId }: { taskId: string }) {
         </>
       )}
     </aside>
+    </>
   );
 }
 

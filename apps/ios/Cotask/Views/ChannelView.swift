@@ -10,9 +10,10 @@ struct ChannelView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store: ChannelStore
     let project: Project
-    /// Shows the issues of the project. Nil: the issues are the page below,
-    /// and the button goes back to them.
-    var onOpenIssues: (() -> Void)?
+    /// Whether the header button opens the page of the project (its issues
+    /// and schedules). False: the issues are the page below, and the button
+    /// goes back to them.
+    var opensProject: Bool
 
     @State private var draft = ""
     /// Files of the next message.
@@ -21,9 +22,9 @@ struct ChannelView: View {
     @State private var previewURL: URL?
     @State private var gallery: ImageGallery?
 
-    init(project: Project, onOpenIssues: (() -> Void)? = nil) {
+    init(project: Project, opensProject: Bool = false) {
         self.project = project
-        self.onOpenIssues = onOpenIssues
+        self.opensProject = opensProject
         _store = State(initialValue: ChannelStore(projectId: project.id))
     }
 
@@ -58,12 +59,21 @@ struct ChannelView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    if let onOpenIssues { onOpenIssues() } else { dismiss() }
-                } label: {
-                    Image(systemName: "checklist")
+                if opensProject {
+                    NavigationLink {
+                        ProjectDetailView(project: project).hidesTabBar()
+                    } label: {
+                        Image(systemName: "square.stack")
+                    }
+                    .accessibilityLabel("Project \(project.name)")
+                } else {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "checklist")
+                    }
+                    .accessibilityLabel("Issues of \(project.name)")
                 }
-                .accessibilityLabel("Issues of \(project.name)")
             }
         }
         .quickLookPreview($previewURL)

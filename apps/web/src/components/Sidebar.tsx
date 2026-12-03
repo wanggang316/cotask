@@ -250,11 +250,12 @@ export function Sidebar() {
               </button>
             ) : (
               activeProjects.map((p) => {
-                // A project opens the channel of its bot; its issues are a
-                // button of the header there.
+                // A project opens its page: the channel of its bot, and its
+                // issues and schedules beside it.
                 const botPath = path(`/projects/${p.id}/bot`);
                 const active =
                   location.pathname === botPath ||
+                  location.pathname === path(`/projects/${p.id}`) ||
                   (onIssues && scopeEquals(scope, { kind: "project", id: p.id }));
                 return (
                   <button
@@ -331,7 +332,7 @@ export function Sidebar() {
                 role="menuitem"
                 onClick={() => {
                   close();
-                  navigate(path("/settings"));
+                  navigate(path("/settings"), { state: { background: location } });
                 }}
               >
                 <span className="flex items-center gap-2">
