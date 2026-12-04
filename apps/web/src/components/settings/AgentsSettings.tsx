@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
+import { SectionHeader } from "@/components/settings/SettingsSection";
 
 
 function StatusDot({ online }: { online: boolean }) {
@@ -402,7 +403,8 @@ function AgentCard({
   );
 }
 
-export function AgentsPage() {
+/** The agents of the team and the machines they run on, in Settings. */
+export function AgentsSettings() {
   const runtimes = useRuntimes();
   const agents = useAllAgents();
   // undefined: closed. null: create. An id: edit that agent.
@@ -419,17 +421,11 @@ export function AgentsPage() {
   const hasAnything = runtimeList.length > 0 || agentList.length > 0;
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-3xl px-6 py-8">
-        <header className="mb-6 flex items-start justify-between gap-4">
-          <div>
-            <h1 className="font-display text-[22px] font-semibold tracking-tight text-[var(--color-fg-strong)]">
-              Agents
-            </h1>
-            <p className="mt-1 text-[13px] text-[var(--color-muted)]">
-              Coding agents exposed by the local daemons connected to your workspace.
-            </p>
-          </div>
+    <>
+      <SectionHeader
+        title="Agents"
+        description="Coding agents exposed by the local daemons connected to your workspace."
+        action={
           <Button
             variant="primary"
             size="sm"
@@ -440,7 +436,8 @@ export function AgentsPage() {
             <Plus size={14} />
             New agent
           </Button>
-        </header>
+        }
+      />
 
         {loading ? (
           <div className="flex h-40 items-center justify-center gap-2 text-[13px] text-[var(--color-faint)]">
@@ -497,13 +494,12 @@ export function AgentsPage() {
             <ConnectCard />
           </div>
         )}
-      </div>
       <AgentModal
         open={editing !== undefined}
         onClose={() => setEditing(undefined)}
         agent={editingAgent}
         runtimes={runtimeList}
       />
-    </div>
+    </>
   );
 }

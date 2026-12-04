@@ -8,6 +8,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
 import { cn } from "@/lib/cn";
+import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useTeamPath } from "@/team/TeamScope";
 import { useAuth } from "@/auth/AuthContext";
 import { ownAgents } from "@/lib/agents";
@@ -24,6 +25,7 @@ export function NewSessionModal({
   const createSession = useCreateSession();
   const navigate = useNavigate();
   const path = useTeamPath();
+  const settingsLink = useSettingsLink();
   const [agentId, setAgentId] = useState("");
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +95,8 @@ export function NewSessionModal({
             size="sm"
             onClick={() => {
               onClose();
-              navigate(path("/agents"));
+              const to = settingsLink("agents");
+              navigate(to.to, { state: to.state });
             }}
           >
             View agents

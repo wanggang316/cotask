@@ -51,7 +51,8 @@ test("screenshots of the pages", async ({ page }) => {
 
   await showNav(page);
   await shot(page, "navigation.png");
-  await page.getByRole("link", { name: "Skills", exact: true }).click();
+  // Skills are a section of Settings.
+  await page.goto("/settings?tab=skills");
   await expect(page.getByRole("button", { name: /Implement.*built-in/ })).toBeVisible();
   await shot(page, "skills-page.png");
   await page.getByRole("button", { name: /Implement.*built-in/ }).click();
@@ -183,6 +184,10 @@ test("the settings dialog, light and dark", async ({ page }) => {
     await pick("Members");
     await expect(page.getByTestId("member-e2e@example.com")).toBeVisible();
     await shot(page, `settings-members-${theme}.png`);
+    for (const name of ["Agents", "Skills", "Labels"]) {
+      await pick(name);
+      await shot(page, `settings-${name.toLowerCase()}-${theme}.png`);
+    }
     await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toHaveCount(0);
   }

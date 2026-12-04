@@ -1,10 +1,9 @@
 import { TaskModal } from "./TaskModal";
 import { ProjectModal } from "./ProjectModal";
-import { LabelModal } from "./LabelModal";
 import { useUIStore } from "@/store/useUIStore";
 
 /**
- * Renders the globally-controlled modals (task create/edit, project, labels)
+ * Renders the globally-controlled modals (task create/edit, project)
  * driven by the UI store.
  */
 export function ModalsHost() {
@@ -12,8 +11,6 @@ export function ModalsHost() {
   const closeTaskModal = useUIStore((s) => s.closeTaskModal);
   const projectModalOpen = useUIStore((s) => s.projectModalOpen);
   const closeProjectModal = useUIStore((s) => s.closeProjectModal);
-  const labelModalOpen = useUIStore((s) => s.labelModalOpen);
-  const closeLabelModal = useUIStore((s) => s.closeLabelModal);
 
   return (
     <>
@@ -30,7 +27,6 @@ export function ModalsHost() {
         }
       />
       <ProjectModal open={projectModalOpen} onClose={closeProjectModal} />
-      <LabelModal open={labelModalOpen} onClose={closeLabelModal} />
     </>
   );
 }

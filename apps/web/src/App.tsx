@@ -4,11 +4,10 @@ import { AuthPage } from "@/pages/AuthPage";
 import { AppShell } from "@/components/AppShell";
 import { IssuesPage } from "@/pages/IssuesPage";
 import { InboxPage } from "@/pages/InboxPage";
-import { AgentsPage } from "@/pages/AgentsPage";
 import { ChatPage } from "@/pages/ChatPage";
-import { SkillsPage } from "@/pages/SkillsPage";
 import { SchedulesPage } from "@/pages/SchedulesPage";
-import { SettingsModal, type SettingsLocationState } from "@/components/settings/SettingsModal";
+import { SettingsModal } from "@/components/settings/SettingsModal";
+import type { SettingsLocationState } from "@/components/settings/SettingsSection";
 import { WorkflowPage } from "@/pages/WorkflowPage";
 import { ChannelPage } from "@/pages/ChannelPage";
 import { CreateTeamPage } from "@/pages/CreateTeamPage";
@@ -80,8 +79,9 @@ function TeamRoutes() {
       <Route element={<AppShell />}>
         <Route index element={<IssuesPage />} />
         <Route path="inbox" element={<InboxPage />} />
-        <Route path="agents" element={<AgentsPage />} />
-        <Route path="skills" element={<SkillsPage />} />
+        {/* Agents and Skills are sections of Settings. */}
+        <Route path="agents" element={<ToSettings tab="agents" />} />
+        <Route path="skills" element={<ToSettings tab="skills" />} />
         <Route path="schedules" element={<SchedulesPage />} />
         <Route path="chat" element={<ChatPage />} />
         <Route path="chat/:sessionId" element={<ChatPage />} />
@@ -94,6 +94,12 @@ function TeamRoutes() {
     {onSettings && <SettingsModal />}
     </>
   );
+}
+
+/** An old page that is now a section of Settings. */
+function ToSettings({ tab }: { tab: string }) {
+  const path = useTeamPath();
+  return <Navigate to={path(`/settings?tab=${tab}`)} replace />;
 }
 
 /** An unknown page of a team shows the issues of the team. */

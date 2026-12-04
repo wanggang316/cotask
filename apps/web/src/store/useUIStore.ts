@@ -7,7 +7,6 @@ interface UIState {
     | { mode: "create"; status?: TaskStatus; projectId?: string | null; stateId?: string }
     | { mode: "edit"; task: Task };
   projectModalOpen: boolean;
-  labelModalOpen: boolean;
   /** The task whose room is open in the panel on the right, if any. */
   roomTaskId: string | null;
   /** On a small screen the navigation is a drawer; this says if it is open. */
@@ -22,8 +21,6 @@ interface UIState {
   closeTaskModal: () => void;
   openProjectModal: () => void;
   closeProjectModal: () => void;
-  openLabelModal: () => void;
-  closeLabelModal: () => void;
   /** Opens the room of a task, or closes it when it is the open one. */
   toggleRoom: (taskId: string) => void;
   openRoom: (taskId: string) => void;
@@ -35,7 +32,6 @@ interface UIState {
 export const useUIStore = create<UIState>((set) => ({
   taskModal: { mode: "closed" },
   projectModalOpen: false,
-  labelModalOpen: false,
   roomTaskId: null,
   navOpen: false,
 
@@ -52,8 +48,6 @@ export const useUIStore = create<UIState>((set) => ({
   closeTaskModal: () => set({ taskModal: { mode: "closed" } }),
   openProjectModal: () => set({ projectModalOpen: true }),
   closeProjectModal: () => set({ projectModalOpen: false }),
-  openLabelModal: () => set({ labelModalOpen: true }),
-  closeLabelModal: () => set({ labelModalOpen: false }),
   toggleRoom: (taskId) =>
     set((st) => ({ roomTaskId: st.roomTaskId === taskId ? null : taskId })),
   openRoom: (taskId) => set({ roomTaskId: taskId }),

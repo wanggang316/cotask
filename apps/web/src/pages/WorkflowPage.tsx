@@ -29,6 +29,7 @@ import { StateTable } from "@/components/workflow/StateTable";
 import { roleColor } from "@/components/room/roles";
 import { cn } from "@/lib/cn";
 import { hasHandlers, triggersByState } from "@/lib/workflow";
+import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useTeamPath } from "@/team/TeamScope";
 import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
 import { RepoUrlInput } from "@/components/RepoUrlInput";
@@ -40,6 +41,7 @@ const selectCls =
 
 export function WorkflowPage() {
   const path = useTeamPath();
+  const settingsLink = useSettingsLink();
   const { projectId = "" } = useParams();
   const projects = useProjects();
   const states = useProjectStates(projectId);
@@ -153,7 +155,7 @@ export function WorkflowPage() {
                       Who works on an issue in each state. A state with no handler waits for you.
                     </span>
                     <Link
-                      to={path("/skills")}
+                      {...settingsLink("skills")}
                       className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
                     >
                       Edit skills
@@ -278,7 +280,7 @@ function StartCard({
 }) {
   const agents = bindableAgents(all);
   const install = useInstallTable(projectId);
-  const path = useTeamPath();
+  const settingsLink = useSettingsLink();
   const [agentId, setAgentId] = useState("");
   const chosen = agentId || defaultAgent(agents)?.id || "";
   return (
@@ -323,7 +325,7 @@ function StartCard({
             <p className="mt-2 text-[12px] text-[var(--color-faint)]">
               The standard process needs an agent.{" "}
               <Link
-                to={path("/agents")}
+                {...settingsLink("agents")}
                 className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
               >
                 Add an agent
