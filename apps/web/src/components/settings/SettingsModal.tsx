@@ -33,6 +33,7 @@ import {
   SubHeader,
   type SettingsLocationState,
 } from "@/components/settings/SettingsSection";
+import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
 
@@ -188,7 +189,24 @@ function SavedHint({ show }: { show: boolean }) {
 }
 
 // ── Sections ──────────────────────────────────────────────────────────────────
+/** The notification and chat preferences and their defaults (as on iOS). */
+const PREFERENCE_DEFAULTS: Record<string, boolean> = {
+  notifyTaskComplete: true,
+  notifyTaskFailed: true,
+  notifyChatReplies: false,
+  chatSendOnEnter: true,
+  chatShowTimeline: true,
+};
+
+function formatJoined(iso: string | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+}
+
 function ProfileSection() {
+  const { user } = useAuth();
   const settings = useSettings();
   const update = useUpdateSettings();
   const [displayName, setDisplayName] = useState("");
@@ -249,6 +267,12 @@ function ProfileSection() {
           <SavedHint show={saved} />
         </div>
       </div>
+      <dl className="mt-8 grid max-w-md grid-cols-[96px_1fr] gap-y-2.5 border-t border-[var(--color-hairline)] pt-5 text-[13px]">
+        <dt className="text-[var(--color-muted)]">Email</dt>
+        <dd className="truncate text-[var(--color-fg)]">{user?.email ?? "—"}</dd>
+        <dt className="text-[var(--color-muted)]">Joined</dt>
+        <dd className="text-[var(--color-fg)]">{formatJoined(user?.createdAt)}</dd>
+      </dl>
     </>
   );
 }
@@ -437,7 +461,9 @@ function DangerSection() {
   const [confirming, setConfirming] = useState(false);
 
   function reset() {
-    update.mutate({ preferences: {} });
+    // The server merges preferences key by key, so each one is set back
+    // to its default (an empty object would change nothing).
+    update.mutate({ preferences: { ...PREFERENCE_DEFAULTS } });
     setConfirming(false);
   }
 

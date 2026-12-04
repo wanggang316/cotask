@@ -2,11 +2,14 @@ import SwiftUI
 
 /// The personal centre, like the Settings app: the person on top (a large
 /// avatar, the name, the team and the email), then the teams to switch
-/// between, the account, and the pages of the team. Each row has a coloured
-/// icon tile.
+/// between, the pages of the person, the pages of the team, and resetting
+/// the preferences, as the sections of Settings on the web. Each row has a
+/// coloured icon tile.
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
+    @State private var confirmingReset = false
+    @State private var resetError: String?
 
     var body: some View {
         NavigationStack {
@@ -26,6 +29,8 @@ struct MeView: View {
                         Text("Teams")
                     }
                 }
+                // As the groups of Settings on the web: the person, the team,
+                // and resetting the preferences.
                 GroupSection {
                     NavigationLink {
                         ProfileView(user: user).hidesTabBar()
@@ -33,12 +38,27 @@ struct MeView: View {
                         MenuRowLabel(title: "Account", icon: "person.crop.circle", tint: Theme.accent)
                     }
                     NavigationLink {
-                        SettingsView().hidesTabBar()
+                        AppearanceSettingsView().hidesTabBar()
                     } label: {
-                        MenuRowLabel(title: "Settings", icon: "gearshape", tint: Color(hex: "#8E8E93"))
+                        MenuRowLabel(title: "Appearance", icon: "circle.lefthalf.filled", tint: Color(hex: "#AF52DE"))
+                    }
+                    NavigationLink {
+                        NotificationsSettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Notifications", icon: "bell.badge", tint: Color(hex: "#FF3B30"))
+                    }
+                    NavigationLink {
+                        ChatSettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Chat", icon: "bubble.left.and.bubble.right", tint: Color(hex: "#00C7BE"))
                     }
                 }
                 GroupSection {
+                    NavigationLink {
+                        TeamSettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Members", icon: "person.2", tint: Color(hex: "#0A84FF"))
+                    }
                     NavigationLink {
                         AgentsView().hidesTabBar()
                     } label: {
@@ -50,10 +70,31 @@ struct MeView: View {
                         MenuRowLabel(title: "Skills", icon: "book.pages", tint: Theme.warmAccent)
                     }
                     NavigationLink {
+                        LabelsSettingsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Labels", icon: "tag", tint: Color(hex: "#FF2D55"))
+                    }
+                    NavigationLink {
+                        IntegrationsView().hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Integrations", icon: "puzzlepiece.extension", tint: Color(hex: "#8E8E93"))
+                    }
+                    NavigationLink {
                         SchedulesView().hidesTabBar()
                     } label: {
                         MenuRowLabel(title: "Schedules", icon: "calendar.badge.clock", tint: Theme.success)
                     }
+                } header: {
+                    Text(store.currentTeam?.name ?? "Team")
+                }
+                GroupSection {
+                    Button("Reset preferences", role: .destructive) {
+                        confirmingReset = true
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.danger)
+                } footer: {
+                    Text("Notifications and chat go back to their defaults. Your profile and appearance are kept.")
                 }
             }
             .groupedListStyle()
@@ -61,6 +102,26 @@ struct MeView: View {
             // The large avatar is the title of the page.
             .toolbar(.hidden, for: .navigationBar)
             .refreshable { await store.refreshTeams() }
+            .confirmationDialog("Reset preferences?", isPresented: $confirmingReset, titleVisibility: .visible) {
+                Button("Reset", role: .destructive) { resetPreferences() }
+            } message: {
+                Text("Notification and chat preferences go back to their defaults.")
+            }
+            .alert("Could not reset", isPresented: Binding(get: { resetError != nil }, set: { if !$0 { resetError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(resetError ?? "")
+            }
+        }
+    }
+
+    private func resetPreferences() {
+        _Concurrency.Task {
+            do {
+                _ = try await APIClient.shared.resetPreferences()
+            } catch {
+                resetError = message(error)
+            }
         }
     }
 

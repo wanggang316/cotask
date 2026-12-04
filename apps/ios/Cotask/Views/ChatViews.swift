@@ -223,6 +223,8 @@ struct ChatSessionView: View {
     @State private var store: ChatSessionStore
     @State private var draft = ""
     @State private var openWork: WorkRef?
+    /// Settings > Chat > Show live timeline.
+    @State private var showTimeline = PreferenceKey.chatShowTimeline.defaultValue
 
     init(session: ChatSession, agent: Agent?, onChange: @escaping () -> Void) {
         self.session = session
@@ -265,6 +267,11 @@ struct ChatSessionView: View {
         }
         .task { await store.load(); onChange() }
         .task { await store.listen() }
+        .task {
+            if let prefs = try? await APIClient.shared.settings().preferences {
+                showTimeline = prefs[.chatShowTimeline]
+            }
+        }
         .onChange(of: store.messages.count) { _, _ in onChange() }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
@@ -325,7 +332,9 @@ struct ChatSessionView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
             }
-            ForEach(store.live) { TurnItem(message: $0) }
+            if showTimeline {
+                ForEach(store.live) { TurnItem(message: $0) }
+            }
         }
         .padding(.trailing, 24)
     }

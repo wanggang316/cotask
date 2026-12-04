@@ -57,6 +57,7 @@
 		0B58271843E86E316CF94698 /* InboxModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C0892F79A427CE99950277E /* InboxModels.swift */; };
 		8F28B81F5D86AC0DB392CFF2 /* InboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D858731F7F7E87B3056E06 /* InboxStore.swift */; };
 		8A3FEFF19DA26022D96B4D82 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D318792FA56D3547928AFAC /* InboxView.swift */; };
+		956353D86DB75B6661B56616 /* PreferencesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3F2DCA560127E39A1B580A6 /* PreferencesViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -111,6 +112,7 @@
 		3C0892F79A427CE99950277E /* InboxModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxModels.swift; sourceTree = "<group>"; };
 		A3D858731F7F7E87B3056E06 /* InboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxStore.swift; sourceTree = "<group>"; };
 		1D318792FA56D3547928AFAC /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
+		A3F2DCA560127E39A1B580A6 /* PreferencesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -129,6 +131,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				A3F2DCA560127E39A1B580A6 /* PreferencesViews.swift */,
 				1D318792FA56D3547928AFAC /* InboxView.swift */,
 				7486A08B8FE5E7B40D5F687F /* ProjectDetailView.swift */,
 				439FD5DA13D04E6D6EF01FD2 /* AttachmentViewer.swift */,
@@ -331,6 +334,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				956353D86DB75B6661B56616 /* PreferencesViews.swift in Sources */,
 				8A3FEFF19DA26022D96B4D82 /* InboxView.swift in Sources */,
 				8F28B81F5D86AC0DB392CFF2 /* InboxStore.swift in Sources */,
 				0B58271843E86E316CF94698 /* InboxModels.swift in Sources */,
