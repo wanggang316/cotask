@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -11,6 +11,8 @@ interface ModalProps {
   /** Max-width tailwind class, e.g. "max-w-lg". */
   width?: string;
   footer?: ReactNode;
+  /** Handlers on the whole dialog, so that a file dropped on the header or the footer is not lost. */
+  fileHandlers?: Pick<HTMLAttributes<HTMLDivElement>, "onPaste" | "onDragOver" | "onDrop">;
 }
 
 export function Modal({
@@ -20,6 +22,7 @@ export function Modal({
   children,
   width = "max-w-xl",
   footer,
+  fileHandlers,
 }: ModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -44,6 +47,7 @@ export function Modal({
       <div
         role="dialog"
         aria-modal="true"
+        {...fileHandlers}
         className={cn(
           "panel-raised relative w-full animate-scale-in rounded-[var(--radius-xl)] border border-[var(--color-border)] shadow-[var(--shadow-lg)]",
           width,
