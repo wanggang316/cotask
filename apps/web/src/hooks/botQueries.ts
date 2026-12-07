@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import type { ChannelEvent, ProjectBot } from "@cotask/core";
+import { botStatusSchema, type ChannelEvent, type Project, type ProjectBot } from "@cotask/core";
 import { api } from "@/lib/api";
 import { getToken } from "@/lib/token";
+import { queryKeys } from "./queries";
 
 export const botKeys = {
   bot: (projectId: string) => ["project-bot", projectId] as const,
@@ -48,6 +49,46 @@ export function useChannelStream(projectId: string | null): void {
       es.close();
     };
   }, [projectId, qc]);
+}
+
+/**
+ * Keeps the status of the bot of each project of the team current in the
+ * list of the projects. An event names the project and its new status; a
+ * reconnect reads the list again, because events can be lost while the
+ * stream is down.
+ */
+export function useProjectsStream(teamId: string): void {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const es = new EventSource(api.projects.streamUrl(getToken()));
+    let opened = false;
+    const onOpen = () => {
+      if (opened) void qc.invalidateQueries({ queryKey: queryKeys.projects });
+      opened = true;
+    };
+    const onStatus = (e: MessageEvent<string>) => {
+      let data: { projectId?: string; botStatus?: string };
+      try {
+        data = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      const { projectId } = data;
+      if (!projectId) return;
+      const botStatus = data.botStatus ? botStatusSchema.parse(data.botStatus) : null;
+      qc.setQueryData<Project[]>(queryKeys.projects, (list) =>
+        list?.map((p) => (p.id === projectId ? { ...p, botStatus } : p)),
+      );
+      void qc.invalidateQueries({ queryKey: botKeys.bot(projectId) });
+    };
+    es.addEventListener("open", onOpen);
+    es.addEventListener("bot_status", onStatus);
+    return () => {
+      es.removeEventListener("open", onOpen);
+      es.removeEventListener("bot_status", onStatus);
+      es.close();
+    };
+  }, [teamId, qc]);
 }
 
 function invalidateChannel(qc: ReturnType<typeof useQueryClient>, projectId: string) {

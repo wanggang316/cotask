@@ -517,6 +517,13 @@ export class ApiClient {
       this.request("PATCH", `/projects/${encodeURIComponent(id)}`, projectSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/projects/${encodeURIComponent(id)}`, null),
+    /** Absolute SSE URL that reports the changes of the projects of the team (`bot_status`). */
+    streamUrl: (token: string | null): string => {
+      const u = new URL(`${this.baseUrl}/projects/stream`, globalThis.location?.origin ?? "http://localhost");
+      if (token) u.searchParams.set("token", token);
+      this.setTeamParam(u);
+      return u.toString();
+    },
 
     states: (id: string): Promise<ProjectState[]> =>
       this.request("GET", `/projects/${encodeURIComponent(id)}/states`, z.array(projectStateSchema)),

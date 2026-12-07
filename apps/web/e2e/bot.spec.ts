@@ -100,3 +100,36 @@ test("the workflow page sets and removes the bot of a project", async ({ page })
   await page.getByRole("link", { name: "Open channel" }).click();
   await expect(page.getByText("This project has no bot.")).toBeVisible();
 });
+
+test("the navigation shows the status of the bot of a project without a reload", async ({ page }, testInfo) => {
+  await createProject("Bot Status", "BOTST");
+  await openChannel(page, "Bot Status");
+  const row = page
+    .getByRole("complementary", { name: "Navigation" })
+    .getByRole("button", { name: /Bot Status/ })
+    .first();
+  const dot = row.locator("[data-bot-status]");
+  const shot = (name: string) => row.screenshot({ path: testInfo.outputPath(`bot-status-${name}.png`) });
+
+  await expect(dot).toHaveAttribute("data-bot-status", "idle");
+  await expect(row).toHaveAccessibleName(/Bot: Idle/);
+  await shot("idle");
+
+  // The page is not loaded again between the steps: the stream moves the dot.
+  await write(page, "Think slowly");
+  await expect(dot).toHaveAttribute("data-bot-status", "working");
+  await expect(row).toHaveAccessibleName(/Bot: Working/);
+  await shot("working");
+  await expect(page.getByRole("log", { name: "Channel" }).getByText("Done thinking.")).toBeVisible();
+  await expect(dot).toHaveAttribute("data-bot-status", "idle");
+
+  await write(page, "Plan the week");
+  await expect(dot).toHaveAttribute("data-bot-status", "needs_input");
+  await expect(row).toHaveAccessibleName(/Bot: Waiting for a person/);
+  await shot("needs-input");
+
+  await write(page, "Fail now");
+  await expect(dot).toHaveAttribute("data-bot-status", "error", { timeout: 40_000 });
+  await expect(row).toHaveAccessibleName(/Bot: Error/);
+  await shot("error");
+});
