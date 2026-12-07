@@ -14,7 +14,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ChannelEvent, Project, ProjectBot } from "@cotask/core";
+import type { BotOutputLine, ChannelEvent, Project, ProjectBot } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
@@ -25,6 +25,7 @@ import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
+  useBotOutput,
   useChannel,
   useChannelStream,
   useDecideProposal,
@@ -355,9 +356,14 @@ function Timeline({
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const count = events.length;
+  const replied = turnReplied(events);
+  const working = !!bot?.working && !replied;
+  const output = useBotOutput(projectId, working);
+  const lines = working && output.data?.jobId === bot?.jobId ? output.data.lines : [];
+  const outputSize = lines.reduce((n, l) => n + l.text.length, 0);
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [count]);
+  }, [count, working, outputSize]);
   const me = useAuth().user?.id;
 
   return (
@@ -379,7 +385,68 @@ function Timeline({
             ))}
           </ol>
         )}
+        {working && !loading && (
+          <div className="mt-3">
+            <WorkingBubble name={bot?.agentName || "Bot"} lines={lines} />
+          </div>
+        )}
         <div ref={endRef} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Whether the running turn wrote its final record: a reply or "nothing to
+ * do" after the last start of a turn. The record then replaces the bubble at
+ * once, before the bot reads as idle.
+ */
+function turnReplied(events: ChannelEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.type === "turn_started") return false;
+    if (ev.type === "quiet" || (ev.type === "message" && str(ev.payload.by) === "bot")) return true;
+  }
+  return false;
+}
+
+/**
+ * The loading bubble of a running turn of the bot: the text that the agent
+ * writes and a short line for each of its steps, as they come. The final
+ * reply replaces it; the history does not keep it.
+ */
+function WorkingBubble({ name, lines }: { name: string; lines: BotOutputLine[] }) {
+  return (
+    <div className="flex justify-start">
+      <div role="status" aria-label={`${name} is working`} className="max-w-[88%]">
+        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: BOT_COLOR }} />
+          <span className="font-medium text-[var(--color-fg)]">{name}</span>
+          <span className="text-[var(--color-faint)]">working</span>
+        </div>
+        <div className="flex flex-col gap-1.5 rounded-[var(--radius-lg)] rounded-tl-[4px] border border-dashed border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
+          {lines.map((l) =>
+            l.kind === "step" ? (
+              <div key={l.seq} className="flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">
+                <Wrench size={12} className="shrink-0 text-[var(--color-faint)]" />
+                <span className="min-w-0 truncate">{l.text}</span>
+              </div>
+            ) : (
+              <div key={l.seq} className="text-[var(--color-muted)]">
+                <Markdown content={l.text} />
+              </div>
+            ),
+          )}
+          <span aria-hidden className="flex h-4 items-center gap-1">
+            {[0, 150, 300].map((d) => (
+              <span
+                key={d}
+                className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-faint)]"
+                style={{ animationDelay: `${d}ms` }}
+              />
+            ))}
+          </span>
+        </div>
       </div>
     </div>
   );
