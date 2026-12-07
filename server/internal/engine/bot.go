@@ -111,7 +111,8 @@ type BotState struct {
 	// Failed is why the last turn failed; the next turn clears it.
 	Failed string `json:"failed,omitempty"`
 
-	Ask *BotAsk `json:"ask,omitempty"`
+	PreviousStopped bool    `json:"previousStopped,omitempty"`
+	Ask             *BotAsk `json:"ask,omitempty"`
 }
 
 // Working reports whether a turn of the bot runs.
@@ -192,6 +193,7 @@ type BotTx interface {
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
+	BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
 
 	// BotProjectIDs lists the projects that have a bot.
@@ -218,6 +220,53 @@ func (e *Engine) botChanged(projectID string) {
 	if e.OnBotChange != nil {
 		e.OnBotChange(projectID)
 	}
+}
+
+// StopBot cancels only the turn shown to the caller. A final reply wins
+// if it was committed before the stop.
+func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		st, err := tx.BotState(ctx, projectID)
+		if err != nil || !st.Working() || st.JobID != jobID || st.Replied {
+			return err
+		}
+		job, err := tx.Job(ctx, jobID)
+		if err != nil || !job.Active() {
+			return err
+		}
+		text, err := tx.BotPartialOutput(ctx, projectID, jobID)
+		if err != nil {
+			return err
+		}
+		if err := tx.CancelJob(ctx, jobID); err != nil {
+			return err
+		}
+		if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: map[string]any{
+			"by": BotRole, "status": "stopped", "text": text, "jobId": jobID,
+		}}); err != nil {
+			return err
+		}
+		st.JobID, st.Token, st.Attempts = "", "", 0
+		st.PreviousStopped = true
+		if job.SessionID != "" {
+			st.SessionID = job.SessionID
+		}
+		if job.WorkDir != "" {
+			st.WorkDir = job.WorkDir
+		}
+		if err := tx.SaveBotState(ctx, projectID, st); err != nil {
+			return err
+		}
+		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+	})
+	if err == nil {
+		e.botChanged(projectID)
+	}
+	return err
 }
 
 // ReconcileBot gives the bot of a project its turn when the channel asks for
@@ -619,6 +668,10 @@ func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) e
 	prompt, err := b.prompt(events, wakes)
 	if err != nil {
 		return err
+	}
+	if st.PreviousStopped {
+		prompt += "\nThe previous turn was stopped. Its completed actions remain in effect.\n"
+		st.PreviousStopped = false
 	}
 	token, err := newToken()
 	if err != nil {

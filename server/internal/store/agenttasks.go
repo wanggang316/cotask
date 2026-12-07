@@ -175,7 +175,7 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 // job.
 func (s *Store) SetTaskSession(ctx context.Context, userID, taskID, sessionID, workDir string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE agent_tasks SET session_id = ? WHERE id = ? AND user_id = ?`, sessionID, taskID, userID)
+		`UPDATE agent_tasks SET session_id = ?, work_dir = COALESCE(NULLIF(?, ''), work_dir) WHERE id = ? AND user_id = ?`, sessionID, workDir, taskID, userID)
 	if err != nil {
 		return err
 	}
@@ -252,7 +252,13 @@ func (s *Store) ListTaskMessages(ctx context.Context, userID, taskID string, sin
 // BotTurnMessages returns the timeline entries of a job of the bot of a
 // project, ascending. A job of another project has none.
 func (s *Store) BotTurnMessages(ctx context.Context, projectID, jobID string) ([]models.TaskMessage, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return botTurnMessages(ctx, s.db, projectID, jobID)
+}
+
+func botTurnMessages(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, projectID, jobID string) ([]models.TaskMessage, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT m.task_id, m.seq, m.type, m.tool, m.content, m.input, m.output, m.created_at
 		   FROM task_messages m JOIN agent_tasks j ON j.id = m.task_id
 		  WHERE m.task_id = ? AND j.project_id = ? ORDER BY m.seq ASC`, jobID, projectID)
@@ -267,7 +273,7 @@ func (s *Store) BotTurnMessages(ctx context.Context, projectID, jobID string) ([
 func (s *Store) JobBotProject(ctx context.Context, userID, jobID string) (string, error) {
 	var projectID sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT project_id FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&projectID)
+		`SELECT CASE WHEN status IN ('queued', 'running', 'dispatched') THEN project_id END FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&projectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

@@ -7,11 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
+
+func (e *engineTx) BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error) {
+	msgs, err := botTurnMessages(ctx, e.tx, projectID, jobID)
+	if err != nil {
+		return "", err
+	}
+	var text []string
+	for _, line := range models.BotOutputLines(msgs) {
+		text = append(text, line.Text)
+	}
+	return strings.Join(text, "\n\n"), nil
+}
 
 // BotTx runs fn in one transaction. It implements engine.BotStore. As for
 // EngineTx, fn must use only the BotTx it receives.

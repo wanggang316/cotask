@@ -162,3 +162,45 @@ func TestTheOutputOfOtherJobsStaysOutOfTheChannel(t *testing.T) {
 	case <-ctx.Done():
 	}
 }
+
+func TestStopBotTurn(t *testing.T) {
+	f := newTableFixture(t)
+	f.say("Work in steps")
+	j := f.mustClaim("turn")
+	f.postOutput(j, map[string]any{"seq": 1, "type": "text", "content": "Checking tasks."})
+	stop := func() {
+		t.Helper()
+		resp, body := f.c.do(http.MethodPost, "/projects/"+f.projectID+"/bot/stop", map[string]string{"jobId": j.ID})
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("stop: %d %s", resp.StatusCode, body)
+		}
+	}
+	stop()
+	stop()
+	if out := f.botOutput(); out.JobID != "" {
+		t.Fatalf("still working: %+v", out)
+	}
+	ev := f.lastOf("message")
+	if ev == nil || ev.Payload["status"] != "stopped" || ev.Payload["text"] != "Checking tasks." {
+		t.Fatalf("stopped output: %+v", ev)
+	}
+	if code, _ := f.deliver(j, "handled", "Late reply"); code == http.StatusOK {
+		t.Fatal("stopped turn delivered a reply")
+	}
+	f.say("Continue")
+	next := f.mustClaim("turn")
+	if !strings.Contains(next.Prompt, "The previous turn was stopped.") {
+		t.Fatal("missing stop note")
+	}
+	stop()
+	if out := f.botOutput(); out.JobID != next.ID {
+		t.Fatal("stale stop cancelled the next turn")
+	}
+	if code, body := f.deliver(next, "handled", "Done"); code != http.StatusOK {
+		t.Fatalf("deliver: %d %s", code, body)
+	}
+	resp, _ := f.c.do(http.MethodPost, "/projects/"+f.projectID+"/bot/stop", map[string]string{"jobId": next.ID})
+	if ev := f.lastOf("message"); resp.StatusCode != http.StatusNoContent || ev.Payload["text"] != "Done" {
+		t.Fatalf("stop after delivery changed the reply: %+v", ev)
+	}
+}

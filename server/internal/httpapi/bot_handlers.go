@@ -90,6 +90,21 @@ type channelMessageRequest struct {
 	FileIDs []string `json:"fileIds"`
 }
 
+func (a *API) handleStopBot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JobID string `json:"jobId"`
+	}
+	if err := decode(r, &req); err != nil || req.JobID == "" {
+		writeErr(w, http.StatusBadRequest, "jobId is required")
+		return
+	}
+	if err := a.engine.StopBot(r.Context(), chi.URLParam(r, "id"), req.JobID); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handlePostChannelMessage writes a message of a person in the channel and
 // wakes the bot. The bot itself answers with `cotask deliver`.
 func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
