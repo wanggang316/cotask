@@ -18,6 +18,7 @@ import {
 } from "@/hooks/roomQueries";
 import { useUIStore } from "@/store/useUIStore";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
+import { SCROLL_FADE, useScrollFade } from "@/hooks/useScrollFade";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { RoomStatus } from "@/components/RoomStatus";
@@ -73,6 +74,7 @@ export function RoomPanel({
     max: Math.min(960, Math.round(window.innerWidth * 0.62)),
   });
   const viewport = useVisualViewport();
+  const decisions = useScrollFade<HTMLDivElement>();
   useRoomStream(taskId);
 
   function attach(list: FileList | File[] | null | undefined) {
@@ -245,7 +247,15 @@ export function RoomPanel({
           />
           <footer className="flex max-h-[30%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3">
             {r && t && (
-              <div className="-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 empty:hidden">
+              <div
+                ref={decisions.ref}
+                data-testid="decisions"
+                onScroll={decisions.onScroll}
+                className={cn(
+                  "-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 empty:hidden",
+                  decisions.more && SCROLL_FADE,
+                )}
+              >
                 <RoomDecision room={r} task={t} states={states.data ?? []} onMove={moveTo} />
               </div>
             )}

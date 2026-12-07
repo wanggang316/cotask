@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { ProjectState, Room, RoomResolveAction, Task } from "@cotask/core";
 import { Button } from "@/components/ui/Button";
 import { useResolveRoom } from "@/hooks/roomQueries";
+import { SCROLL_FADE, useScrollFade } from "@/hooks/useScrollFade";
 import { cn } from "@/lib/cn";
 import { hasHandlers } from "@/lib/workflow";
 
@@ -231,38 +232,23 @@ function Card({
   children?: React.ReactNode;
 }) {
   // On a phone the footer of the room is capped, so the card can be shorter
-  // than its content. Only the text shrinks and scrolls; the title and the
-  // actions stay in view. A fade shows that more text is below.
-  const [more, setMore] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const measure = useCallback(() => {
-    const el = bodyRef.current;
-    if (el) setMore(el.scrollTop + el.clientHeight < el.scrollHeight - 1);
-  }, []);
-  useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [measure, text, note]);
+  // than its content. Only the body shrinks and scrolls; the title and the
+  // actions stay in view. A fade shows that more text is below. When two
+  // cards show, each keeps its height, and the decision area scrolls.
+  const body = useScrollFade<HTMLDivElement>();
 
   return (
     <section
       aria-label="Decision"
-      className="flex min-h-0 flex-col gap-2 rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2.5"
+      className="flex min-h-0 flex-col gap-2 rounded-[var(--radius-lg)] [&:not(:only-child)]:shrink-0 border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2.5"
     >
       <div className="flex min-h-0 flex-col">
         <h3 className="shrink-0 text-[13px] font-semibold text-[var(--color-fg-strong)]">{title}</h3>
         <div
-          ref={bodyRef}
-          data-testid="decision-text"
-          onScroll={measure}
-          className={cn(
-            "mt-0.5 flex min-h-5 flex-col gap-2 overflow-y-auto",
-            more && "[mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)]",
-          )}
+          ref={body.ref}
+          data-testid="decision-body"
+          onScroll={body.onScroll}
+          className={cn("mt-0.5 flex min-h-5 flex-col gap-2 overflow-y-auto", body.more && SCROLL_FADE)}
         >
           <p className="text-[12.5px] leading-relaxed text-[var(--color-muted)] [overflow-wrap:anywhere]">{text}</p>
           {note && <p className="text-[12px] text-[var(--color-faint)]">{note}</p>}
