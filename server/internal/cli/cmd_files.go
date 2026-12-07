@@ -166,7 +166,14 @@ func newFilesCmd(st *appState) *cobra.Command {
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-				return fmt.Errorf("download: status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+				msg := string(bytes.TrimSpace(body))
+				var env struct {
+					Error string `json:"error"`
+				}
+				if json.Unmarshal(body, &env) == nil && env.Error != "" {
+					msg = env.Error
+				}
+				return fmt.Errorf("download: %w", st.client.apiError(resp.StatusCode, msg))
 			}
 			path := out
 			if path == "" {
