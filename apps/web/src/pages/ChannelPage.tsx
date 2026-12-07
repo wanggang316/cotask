@@ -359,7 +359,7 @@ function Timeline({
   const replied = turnReplied(events);
   const working = !!bot?.working && !replied;
   const output = useBotOutput(projectId, working);
-  const lines = working && output.data?.jobId === bot?.jobId ? output.data.lines : [];
+  const lines = working && output.data && output.data.jobId === bot?.jobId ? output.data.lines : [];
   const outputSize = lines.reduce((n, l) => n + l.text.length, 0);
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
