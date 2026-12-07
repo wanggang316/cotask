@@ -22,6 +22,8 @@
 #   Plan the week              it asks with two options
 #   Read the file              it downloads the first file of the message
 #                              and answers with its first line
+#   Think slowly               it works for 3 seconds, then answers
+#   Fail now                   it exits with an error and no reply
 if [ "$1" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi
 prompt="$2"
 role="$COTASK_ROLE"
@@ -143,6 +145,12 @@ bot() {
     local saved="${out#saved }"
     saved="${saved%%  (*}"
     echo "I read $saved: $(head -n1 "$saved")" | deliver handled
+  elif [[ "$news" == *"Think slowly"* ]]; then
+    sleep 3
+    echo "Done thinking." | deliver handled
+  elif [[ "$news" == *"Fail now"* ]]; then
+    echo "scripted failure" >&2
+    exit 1
   elif [[ "$news" == *"Features first"* ]]; then
     echo "Features first, then." | deliver handled
   else

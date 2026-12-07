@@ -104,6 +104,14 @@ export const labelSchema = z.object({
 });
 export type Label = z.infer<typeof labelSchema>;
 
+/**
+ * What the bot of a project does: a turn runs (working), it waits for a
+ * person (needs_input), its last turn failed (error), or nothing (idle).
+ */
+export const BOT_STATUSES = ["idle", "working", "needs_input", "error"] as const;
+export type BotStatus = (typeof BOT_STATUSES)[number];
+export const botStatusSchema = z.enum(BOT_STATUSES).catch("idle");
+
 export const projectSchema = z.object({
   id: z.string(),
   /** The user who created it; only an owner, an admin or the creator deletes it. */
@@ -167,6 +175,11 @@ export const projectSchema = z.object({
    * and of an event of its channel.
    */
   lastActivityAt: z.string().optional(),
+  /** The status of the bot of the project; null when it has no bot. */
+  botStatus: botStatusSchema
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
 });
 export type Project = z.infer<typeof projectSchema>;
 
@@ -1140,6 +1153,7 @@ export const projectBotSchema = z.object({
     .string()
     .optional()
     .transform((v) => v ?? ""),
+  status: botStatusSchema.optional().transform((v) => v ?? "idle"),
   working: z.boolean().optional().default(false),
   jobId: z.string().optional(),
   /** Why the bot pauses; empty when it does not. */

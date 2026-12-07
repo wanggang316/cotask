@@ -24,11 +24,13 @@ import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { Logo } from "./Logo";
 import { ResizeHandle } from "./ui/ResizeHandle";
 import { cn } from "@/lib/cn";
-import { useTeamPath } from "@/team/TeamScope";
+import { useTeam, useTeamPath } from "@/team/TeamScope";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ProjectTile } from "@/components/ProjectIcon";
 import { formatRelative } from "@/lib/format";
 import { useInboxCount } from "@/hooks/inboxQueries";
+import { useProjectsStream } from "@/hooks/botQueries";
+import { BotStatusDot } from "./BotStatusDot";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -129,6 +131,7 @@ function InboxNavItem({ to }: { to: string }) {
 
 export function Sidebar() {
   const projects = useProjects();
+  useProjectsStream(useTeam().id);
   const scope = useFilterStore((s) => s.scope);
   const setScope = useFilterStore((s) => s.setScope);
   const openProjectModal = useUIStore((s) => s.openProjectModal);
@@ -265,7 +268,12 @@ export function Sidebar() {
                         : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)]/60 hover:text-[var(--color-fg)]",
                     )}
                   >
-                    <ProjectTile project={p} size={24} />
+                    <span className="relative shrink-0">
+                      <ProjectTile project={p} size={24} />
+                      {p.botStatus && (
+                        <BotStatusDot status={p.botStatus} className="absolute -bottom-0.5 -right-0.5" />
+                      )}
+                    </span>
                     <span className="flex-1 truncate text-left">{p.name}</span>
                     <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--color-faint)]">
                       {formatRelative(p.lastActivityAt ?? p.updatedAt)}
