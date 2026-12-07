@@ -12,6 +12,8 @@ final class ChannelStore {
 
     var events: [ChannelEvent] = []
     var bot: ProjectBot?
+    /// The output of the running turn of the bot so far; the stream adds to it.
+    var output: BotOutput?
 
     var isLoading = true
     var isPosting = false
@@ -34,11 +36,43 @@ final class ChannelStore {
         await run {
             async let bot = api.projectBot(projectId: id)
             async let events = api.channelEvents(projectId: id)
-            self.bot = try await bot
+            let loaded = try await bot
+            self.bot = loaded
             let next = try await events
             if next != self.events { self.events = next }
+            if loaded.working {
+                let fresh = try await api.botOutput(projectId: id)
+                // Lines that the stream brought during the read stay.
+                self.output = self.output?.merging(fresh) ?? fresh
+            } else {
+                self.output = nil
+            }
         }
         isLoading = false
+    }
+
+    /// Whether the running turn wrote its final record: a reply or "nothing
+    /// to do" after the last start of a turn. The record then replaces the
+    /// bubble at once, before the bot reads as idle.
+    var turnReplied: Bool {
+        for event in events.reversed() {
+            if event.type == "turn_started" { return false }
+            if event.type == "quiet" || (event.type == "message" && event.payload.str("by") == "bot") { return true }
+        }
+        return false
+    }
+
+    /// The lines of the loading bubble, or nil when no turn runs.
+    var workingLines: [BotOutputLine]? {
+        guard let bot, bot.working, !turnReplied else { return nil }
+        guard let output, output.jobId == bot.jobId else { return [] }
+        return output.lines
+    }
+
+    /// Adds the output of a turn that the stream brought.
+    private func addOutput(_ data: String) {
+        guard let next = try? JSONDecoder().decode(BotOutput.self, from: Data(data.utf8)) else { return }
+        output = output?.merging(next) ?? next
     }
 
     /// Listens to the change notifications of the channel until the calling
@@ -58,7 +92,11 @@ final class ChannelStore {
                     if line.hasPrefix("event:") {
                         event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
                     } else if line.hasPrefix("data:") {
-                        if event == "changed" { await load() }
+                        if event == "changed" {
+                            await load()
+                        } else if event == "bot_output" {
+                            addOutput(String(line.dropFirst("data:".count)).trimmingCharacters(in: .whitespaces))
+                        }
                         event = ""
                     }
                 }

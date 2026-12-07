@@ -346,6 +346,11 @@ actor APIClient {
         try await send(.GET, "/projects/\(projectId)/bot", as: ProjectBot.self)
     }
 
+    /// The output of the running turn of the bot so far, for the loading bubble.
+    func botOutput(projectId: String) async throws -> BotOutput {
+        try await send(.GET, "/projects/\(projectId)/bot/output", as: BotOutput.self)
+    }
+
     /// The newest events of the channel of a project, oldest first.
     func channelEvents(projectId: String) async throws -> [ChannelEvent] {
         try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
