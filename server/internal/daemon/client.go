@@ -96,6 +96,14 @@ func (c *apiClient) Register(ctx context.Context, req models.RegisterRequest) (*
 	return &res, err
 }
 
+// AddRuntimes adds the runtimes that the daemon found after its
+// registration. It does not fail the jobs of the daemon.
+func (c *apiClient) AddRuntimes(ctx context.Context, req models.RegisterRequest) (*models.RegisterResponse, error) {
+	var res models.RegisterResponse
+	err := c.do(ctx, http.MethodPost, "/daemon/runtimes", req, &res)
+	return &res, err
+}
+
 // Heartbeat keeps the daemon's runtimes marked online.
 func (c *apiClient) Heartbeat(ctx context.Context, runtimeIDs []string) (*models.HeartbeatResponse, error) {
 	var res models.HeartbeatResponse

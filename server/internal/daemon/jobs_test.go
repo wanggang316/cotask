@@ -178,7 +178,7 @@ func TestDiscoverAgentsProbesTheCLIsInParallel(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 	start := time.Now()
-	found, broken := discoverAgents()
+	found, broken := discoverAgents(nil)
 	took := time.Since(start)
 	if len(found) != 4 || len(broken) != 0 {
 		t.Fatalf("found %v, broken %v", found, broken)

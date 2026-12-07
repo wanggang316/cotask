@@ -43,18 +43,21 @@ var semverRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 // starts again.
 var versionTimeout = 30 * time.Second
 
-// discoverAgents probes PATH for the supported agent CLIs and resolves a
-// version for each one found. The probes run at the same time, so the wait
+// discoverAgents probes PATH for the supported agent CLIs, except the
+// providers in skip, and resolves a version for each one found. The probes run at the same time, so the wait
 // for a slow CLI does not add up. found and broken keep the order of
 // agentBinaries.
 //
 // A CLI that is on PATH but does not run, for example after an update that
 // did not complete, is not usable: every turn would fail. Such a CLI comes
 // back in broken, with the problem, and the daemon does not register it.
-func discoverAgents() (found, broken []discovered) {
+func discoverAgents(skip map[string]bool) (found, broken []discovered) {
 	probes := make([]*discovered, len(agentBinaries))
 	var wg sync.WaitGroup
 	for i, a := range agentBinaries {
+		if skip[a.provider] {
+			continue
+		}
 		path, err := exec.LookPath(a.bin)
 		if err != nil {
 			continue

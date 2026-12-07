@@ -29,6 +29,10 @@ const (
 	// many turns each agent runs; this protects the machine.
 	maxParallelJobs = 8
 	flushInterval   = 500 * time.Millisecond
+	// reprobeInterval is how often the daemon looks for the agent CLIs that
+	// it does not manage. A probe of a CLI that does not run can take up to
+	// versionTimeout.
+	reprobeInterval = time.Minute
 	finalizeTimeout = 30 * time.Second
 )
 
@@ -66,7 +70,7 @@ func Run(ctx context.Context, opts Options) error {
 		_ = h.shutdown(sctx)
 	}()
 
-	found, broken := discoverAgents()
+	found, broken := discoverAgents(nil)
 	for _, f := range broken {
 		logger.Printf("skipped %s at %s: it does not run: %s", f.Provider, f.ExecPath, f.Problem)
 	}
@@ -78,48 +82,37 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 
-	regs := make([]models.RuntimeRegister, 0, len(found))
-	for _, f := range found {
-		regs = append(regs, f.register())
+	client := newAPIClient(opts.APIURL, opts.Token)
+	d := &daemonRun{
+		client: client,
+		logger: logger,
+		apiURL: opts.APIURL,
+		health: h,
+		register: models.RegisterRequest{
+			DaemonID:   opts.DaemonID,
+			DeviceName: opts.DeviceName,
+			DeviceKind: opts.DeviceKind,
+			DeviceOS:   opts.DeviceOS,
+			CLIVersion: opts.CLIVersion,
+		},
 	}
 
-	client := newAPIClient(opts.APIURL, opts.Token)
-	resp, err := client.Register(runCtx, models.RegisterRequest{
-		DaemonID:   opts.DaemonID,
-		DeviceName: opts.DeviceName,
-		DeviceKind: opts.DeviceKind,
-		DeviceOS:   opts.DeviceOS,
-		CLIVersion: opts.CLIVersion,
-		Runtimes:   regs,
-	})
+	req := d.register
+	req.Runtimes = registers(found)
+	resp, err := client.Register(runCtx, req)
 	if err != nil {
 		return fmt.Errorf("register with server: %w", err)
 	}
-
-	execByProvider := make(map[string]string, len(found))
-	for _, f := range found {
-		execByProvider[f.Provider] = f.ExecPath
-	}
-
-	d := &daemonRun{client: client, logger: logger, apiURL: opts.APIURL}
-
-	var runtimeIDs []string
-	var managed []managedRuntime
-	var agentLabels []string
-	for _, r := range resp.Runtimes {
-		runtimeIDs = append(runtimeIDs, r.ID)
-		if ep, ok := execByProvider[r.Provider]; ok {
-			managed = append(managed, managedRuntime{id: r.ID, provider: r.Provider, execPath: ep})
-			agentLabels = append(agentLabels, r.Provider)
-		}
-	}
-	h.setInfo(opts.DaemonID, agentLabels)
-	logger.Printf("registered %d runtime(s); managing %d locally", len(resp.Runtimes), len(managed))
+	d.runtimes.add(resp.Runtimes, execPaths(found))
+	d.showAgents()
+	ids, managed := d.runtimes.snapshot()
+	logger.Printf("registered %d runtime(s); managing %d locally", len(ids), len(managed))
 
 	var loops sync.WaitGroup
-	loops.Add(2)
-	go func() { defer loops.Done(); d.heartbeatLoop(runCtx, runtimeIDs) }()
-	go func() { defer loops.Done(); d.claimLoop(runCtx, managed) }()
+	loops.Add(3)
+	go func() { defer loops.Done(); d.heartbeatLoop(runCtx) }()
+	go func() { defer loops.Done(); d.claimLoop(runCtx) }()
+	go func() { defer loops.Done(); d.reprobeLoop(runCtx) }()
 
 	<-runCtx.Done()
 	logger.Printf("shutting down")
@@ -135,11 +128,70 @@ type managedRuntime struct {
 	execPath string
 }
 
+// runtimeSet holds the registered runtimes of the daemon. A later probe adds
+// to it while the heartbeat and claim loops read it.
+type runtimeSet struct {
+	mu      sync.Mutex
+	ids     []string
+	managed []managedRuntime
+}
+
+// add records the runtimes that the server registered. A runtime with an
+// executable in execByProvider is managed: the daemon claims its jobs.
+func (s *runtimeSet) add(registered []models.Runtime, execByProvider map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range registered {
+		s.ids = append(s.ids, r.ID)
+		if ep, ok := execByProvider[r.Provider]; ok {
+			s.managed = append(s.managed, managedRuntime{id: r.ID, provider: r.Provider, execPath: ep})
+		}
+	}
+}
+
+// snapshot returns copies that the caller can use without the lock.
+func (s *runtimeSet) snapshot() (ids []string, managed []managedRuntime) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.ids...), append([]managedRuntime(nil), s.managed...)
+}
+
+// providers returns the providers that the daemon manages.
+func (s *runtimeSet) providers() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool, len(s.managed))
+	for _, m := range s.managed {
+		out[m.provider] = true
+	}
+	return out
+}
+
+func registers(found []discovered) []models.RuntimeRegister {
+	regs := make([]models.RuntimeRegister, 0, len(found))
+	for _, f := range found {
+		regs = append(regs, f.register())
+	}
+	return regs
+}
+
+func execPaths(found []discovered) map[string]string {
+	out := make(map[string]string, len(found))
+	for _, f := range found {
+		out[f.Provider] = f.ExecPath
+	}
+	return out
+}
+
 // daemonRun holds the live state shared across the daemon's loops.
 type daemonRun struct {
 	client *apiClient
 	logger *log.Logger
 	apiURL string
+	// register is the identity of the daemon that it sends with its runtimes.
+	register models.RegisterRequest
+	runtimes runtimeSet
+	health   *health // nil in tests
 
 	mu      sync.Mutex
 	running int
@@ -186,7 +238,20 @@ func (d *daemonRun) release() {
 	d.running--
 }
 
-func (d *daemonRun) heartbeatLoop(ctx context.Context, runtimeIDs []string) {
+// showAgents reports the managed agents on the health endpoint.
+func (d *daemonRun) showAgents() {
+	if d.health == nil {
+		return
+	}
+	_, managed := d.runtimes.snapshot()
+	labels := make([]string, 0, len(managed))
+	for _, m := range managed {
+		labels = append(labels, m.provider)
+	}
+	d.health.setInfo(d.register.DaemonID, labels)
+}
+
+func (d *daemonRun) heartbeatLoop(ctx context.Context) {
 	t := time.NewTicker(heartbeatInterval)
 	defer t.Stop()
 	for {
@@ -194,6 +259,7 @@ func (d *daemonRun) heartbeatLoop(ctx context.Context, runtimeIDs []string) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			runtimeIDs, _ := d.runtimes.snapshot()
 			resp, err := d.client.Heartbeat(ctx, runtimeIDs)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -217,7 +283,7 @@ func pollInterval() time.Duration {
 	return claimInterval
 }
 
-func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
+func (d *daemonRun) claimLoop(ctx context.Context) {
 	t := time.NewTicker(pollInterval())
 	defer t.Stop()
 	for {
@@ -225,10 +291,53 @@ func (d *daemonRun) claimLoop(ctx context.Context, runtimes []managedRuntime) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			_, runtimes := d.runtimes.snapshot()
 			for _, rt := range runtimes {
 				d.claimAll(ctx, rt)
 			}
 		}
+	}
+}
+
+// reprobeLoop looks again for the agent CLIs that the daemon does not
+// manage, so that a CLI that is installed or repaired after the start, or
+// that did not answer in time at the start, becomes available without a
+// restart.
+func (d *daemonRun) reprobeLoop(ctx context.Context) {
+	t := time.NewTicker(reprobeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			d.reprobe(ctx)
+		}
+	}
+}
+
+// reprobe adds the CLIs that run now and that the daemon does not manage. It
+// uses the add endpoint, not a new registration: a registration fails the
+// jobs of the daemon, and these jobs still run. When the server does not
+// accept the runtimes, the next probe tries again.
+func (d *daemonRun) reprobe(ctx context.Context) {
+	found, _ := discoverAgents(d.runtimes.providers())
+	if len(found) == 0 || ctx.Err() != nil {
+		return
+	}
+	req := d.register
+	req.Runtimes = registers(found)
+	resp, err := d.client.AddRuntimes(ctx, req)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.logger.Printf("add runtimes: %v", err)
+		}
+		return
+	}
+	d.runtimes.add(resp.Runtimes, execPaths(found))
+	d.showAgents()
+	for _, f := range found {
+		d.logger.Printf("found %s %s at %s after the start", f.Provider, f.Version, f.ExecPath)
 	}
 }
 
