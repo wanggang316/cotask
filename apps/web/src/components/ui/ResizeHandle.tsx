@@ -1,8 +1,13 @@
-import { useRef, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import type { ResizableWidth } from "@/hooks/useResizableWidth";
 import { cn } from "@/lib/cn";
 
 const KEY_STEP = 16;
+
+function setDragStyle(dragging: boolean): void {
+  document.body.style.cursor = dragging ? "col-resize" : "";
+  document.body.style.userSelect = dragging ? "none" : "";
+}
 
 /**
  * A vertical handle on one edge of a panel. A drag or the arrow keys change
@@ -22,13 +27,21 @@ export function ResizeHandle({
   const start = useRef<{ x: number; width: number } | null>(null);
   const sign = edge === "right" ? 1 : -1;
 
+  // The panel can close during a drag; the page then must not keep the style
+  // of the drag.
+  useEffect(
+    () => () => {
+      if (start.current) setDragStyle(false);
+    },
+    [],
+  );
+
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     start.current = { x: e.clientX, width };
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
+    setDragStyle(true);
   }
 
   function onPointerMove(e: PointerEvent<HTMLDivElement>) {
@@ -40,8 +53,7 @@ export function ResizeHandle({
     if (!start.current) return;
     start.current = null;
     e.currentTarget.releasePointerCapture(e.pointerId);
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
+    setDragStyle(false);
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
