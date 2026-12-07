@@ -261,6 +261,23 @@ export function TaskModal({
       open={open}
       onClose={onClose}
       width="max-w-2xl"
+      fileHandlers={{
+        onPaste: (e) => {
+          // Pasted text stays with the field that has the focus.
+          if (isEdit || e.clipboardData.files.length === 0) return;
+          e.preventDefault();
+          attach(e.clipboardData.files);
+        },
+        onDragOver: (e) => {
+          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+        },
+        onDrop: (e) => {
+          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          attach(e.dataTransfer.files);
+        },
+      }}
       title={
         <div className="flex items-center gap-2">
           {isEdit && task ? (
@@ -298,24 +315,7 @@ export function TaskModal({
         </div>
       }
     >
-      <div
-        className="space-y-3"
-        onPaste={(e) => {
-          // Pasted text stays with the field that has the focus.
-          if (isEdit || e.clipboardData.files.length === 0) return;
-          e.preventDefault();
-          attach(e.clipboardData.files);
-        }}
-        onDragOver={(e) => {
-          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-        }}
-        onDrop={(e) => {
-          if (isEdit || !e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-          attach(e.dataTransfer.files);
-        }}
-      >
+      <div className="space-y-3">
         <input
           autoFocus
           value={form.title}

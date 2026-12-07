@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   PIXEL_PNG,
   createProject,
@@ -299,6 +299,79 @@ test("files added to a new issue are uploaded when the issue is created", async 
   expect(task).toBeDefined();
   const files = await call<{ name: string }[]>("GET", `/tasks/${task!.id}/attachments`);
   expect(files.map((f) => f.name)).toEqual(["pixel.png"]);
+});
+
+test("a file dropped on the header or the footer of the New issue form is attached", async ({ page }, testInfo) => {
+  await openBoard(page);
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
+  const form = page.getByRole("dialog");
+
+  async function drop(target: Locator, name: string) {
+    const dataTransfer = await page.evaluateHandle((n) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["x"], n, { type: "text/plain" }));
+      return dt;
+    }, name);
+    await target.dispatchEvent("dragover", { dataTransfer });
+    await target.dispatchEvent("drop", { dataTransfer });
+  }
+  await drop(form.getByText("New issue", { exact: true }), "header.txt");
+  await drop(form.getByRole("button", { name: "Cancel" }), "footer.txt");
+
+  const staged = form.getByRole("list", { name: "Files to upload" });
+  await expect(staged.getByText("header.txt")).toBeVisible();
+  await expect(staged.getByText("footer.txt")).toBeVisible();
+  await form.screenshot({ path: testInfo.outputPath("new-issue-dropped-files.png"), animations: "disabled" });
+});
+
+test("a file that fails to upload is retried alone, and the issue is not created twice", async ({ page }, testInfo) => {
+  const title = "Issue with a failed upload";
+  await openBoard(page);
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
+  const form = page.getByRole("dialog");
+  await form.getByPlaceholder("Issue title").fill(title);
+  await form.getByLabel("Files to attach").setInputFiles([
+    { name: "pixel.png", mimeType: "image/png", buffer: PIXEL_PNG },
+    { name: "fails.txt", mimeType: "text/plain", buffer: Buffer.from("first try fails\n") },
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("AC1: export.csv exists.\n") },
+  ]);
+
+  // The upload of fails.txt fails one time.
+  let failed = false;
+  await page.route("**/tasks/*/attachments", async (route) => {
+    const request = route.request();
+    if (!failed && request.method() === "POST" && (request.postData() ?? "").includes('filename="fails.txt"')) {
+      failed = true;
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "disk full" }) });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await form.getByRole("button", { name: "Create issue" }).click();
+  await expect(form).toContainText("is created, but a file failed to upload");
+  await expect(form.getByRole("button", { name: "Upload files" })).toBeVisible();
+  const staged = form.getByRole("list", { name: "Files to upload" });
+  await expect(staged.getByText("pixel.png")).toHaveCount(0);
+  await expect(staged.getByText("fails.txt")).toBeVisible();
+  await expect(staged.getByText("notes.txt")).toBeVisible();
+  await form.screenshot({ path: testInfo.outputPath("new-issue-upload-failed.png"), animations: "disabled" });
+
+  const uploads: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/tasks\/[^/]+\/attachments$/.test(request.url())) {
+      uploads.push(/filename="([^"]+)"/.exec(request.postData() ?? "")?.[1] ?? "");
+    }
+  });
+  await form.getByRole("button", { name: "Upload files" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(uploads).toEqual(["fails.txt", "notes.txt"]);
+
+  const tasks = await call<{ id: string; title: string }[]>("GET", "/tasks");
+  const matches = tasks.filter((t) => t.title === title);
+  expect(matches).toHaveLength(1);
+  const files = await call<{ name: string }[]>("GET", `/tasks/${matches[0].id}/attachments`);
+  expect(files.map((f) => f.name).sort()).toEqual(["fails.txt", "notes.txt", "pixel.png"]);
 });
 
 test("a pull request is linked by its URL and shown on the card; a webhook makes it live", async ({ page }) => {
