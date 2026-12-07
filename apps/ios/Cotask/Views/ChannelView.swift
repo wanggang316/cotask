@@ -185,6 +185,7 @@ struct ChannelView: View {
     private func botMessage(_ event: ChannelEvent) -> some View {
         let p = event.payload
         let ask: String? = switch p.str("status") {
+        case "stopped": "Stopped"
         case "waiting": "asks you"
         case "escalate": "needs you"
         default: nil
@@ -471,7 +472,16 @@ struct ChannelView: View {
 
     @ViewBuilder
     private var sendButton: some View {
-        if store.isUploading {
+        if store.bot?.working == true, let jobId = store.bot?.jobId {
+            Button {
+                _Concurrency.Task { await store.stop(jobId: jobId) }
+            } label: {
+                composerCircle("stop.fill", fill: Theme.accent, tint: .white)
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isStopping)
+            .accessibilityLabel("Stop turn")
+        } else if store.isUploading {
             ProgressView()
                 .tint(Theme.textSecondary)
                 .frame(width: 40, height: 40)

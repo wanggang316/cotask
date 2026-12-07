@@ -351,6 +351,10 @@ actor APIClient {
         try await send(.GET, "/projects/\(projectId)/bot/output", as: BotOutput.self)
     }
 
+    func stopBot(projectId: String, jobId: String) async throws {
+        try await sendNoContent(.POST, "/projects/\(projectId)/bot/stop", body: ["jobId": jobId])
+    }
+
     /// The newest events of the channel of a project, oldest first.
     func channelEvents(projectId: String) async throws -> [ChannelEvent] {
         try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
