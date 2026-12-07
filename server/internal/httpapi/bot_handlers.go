@@ -61,7 +61,7 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	out := models.ProjectBot{AgentID: p.BotAgentID}
+	out := models.ProjectBot{AgentID: p.BotAgentID, Status: engine.StatusIdle}
 	if p.BotAgentID != nil {
 		if ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), *p.BotAgentID); err == nil {
 			out.AgentName = ag.Name
@@ -74,6 +74,7 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 	}
 	if st != nil {
 		out.Working, out.JobID, out.Paused, out.Limited = st.Working(), st.JobID, st.Paused, st.Limited
+		out.Status = st.Status()
 		if st.Ask != nil {
 			out.Ask = &models.ProjectBotAsk{Status: st.Ask.Status, Text: st.Ask.Text,
 				Options: append([]string{}, st.Ask.Options...), Recommended: st.Ask.Recommended}
@@ -178,18 +179,8 @@ func (a *API) handleDismissProposal(w http.ResponseWriter, r *http.Request) {
 // project changes. Like the room stream, it authenticates from the header or
 // from ?token=.
 func (a *API) handleChannelStream(w http.ResponseWriter, r *http.Request) {
-	token := bearerToken(r)
-	if token == "" {
-		token = r.URL.Query().Get("token")
-	}
-	userID, err := a.authenticate(r.Context(), token)
-	if err != nil {
-		writeAuthErr(w, err)
-		return
-	}
-	team, err := a.requestTeam(r, userID)
-	if err != nil {
-		writeTeamErr(w, err)
+	team, ok := a.streamTeam(w, r)
+	if !ok {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
@@ -197,6 +188,63 @@ func (a *API) handleChannelStream(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
+	a.serveTopic(w, r, channelTopic(projectID))
+}
+
+// projectsTopic carries the changes of the projects of a team that a list of
+// the projects shows: today the status of their bots.
+func projectsTopic(teamID string) string { return "projects:" + teamID }
+
+// botStatusEvent is the SSE event of a change of the status of a bot.
+const botStatusEvent = "bot_status"
+
+// publishBotStatus tells the clients of the team of a project the status of
+// its bot. Every change of the bot sends it; the clients keep the last one.
+func (a *API) publishBotStatus(projectID string) {
+	teamID, status, err := a.store.BotStatusOf(context.Background(), projectID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("bot status", "project", projectID, "err", err)
+		}
+		return
+	}
+	a.hub.Publish(projectsTopic(teamID), botStatusEvent, map[string]string{"projectId": projectID, "botStatus": status})
+}
+
+// handleProjectsStream tells a client the changes of the projects of its
+// team, for the list of the projects. It authenticates like the channel
+// stream; ?team= names the team.
+func (a *API) handleProjectsStream(w http.ResponseWriter, r *http.Request) {
+	team, ok := a.streamTeam(w, r)
+	if !ok {
+		return
+	}
+	a.serveTopic(w, r, projectsTopic(team.ID))
+}
+
+// streamTeam authenticates a stream from the header or from ?token=, and
+// returns the team of the request. It writes the error when it fails.
+func (a *API) streamTeam(w http.ResponseWriter, r *http.Request) (*models.Team, bool) {
+	token := bearerToken(r)
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	userID, err := a.authenticate(r.Context(), token)
+	if err != nil {
+		writeAuthErr(w, err)
+		return nil, false
+	}
+	team, err := a.requestTeam(r, userID)
+	if err != nil {
+		writeTeamErr(w, err)
+		return nil, false
+	}
+	return team, true
+}
+
+// serveTopic streams the events of a topic of the hub until the client
+// goes away.
+func (a *API) serveTopic(w http.ResponseWriter, r *http.Request, topic string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -206,7 +254,7 @@ func (a *API) handleChannelStream(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 
-	sub, unsub := a.hub.Subscribe(channelTopic(projectID))
+	sub, unsub := a.hub.Subscribe(topic)
 	defer unsub()
 	ka := time.NewTicker(15 * time.Second)
 	defer ka.Stop()

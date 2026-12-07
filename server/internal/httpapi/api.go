@@ -61,6 +61,7 @@ func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 	}
 	a.engine.OnBotChange = func(projectID string) {
 		a.hub.Publish(channelTopic(projectID), "changed", map[string]string{"projectId": projectID})
+		a.publishBotStatus(projectID)
 	}
 	if cfg.LarkSecretKey != "" {
 		if key, err := secretbox.ParseKey(cfg.LarkSecretKey); err == nil {
@@ -95,6 +96,7 @@ func (a *API) buildRouter() http.Handler {
 		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
 		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
 		r.Get("/projects/{id}/channel/stream", a.handleChannelStream)
+		r.Get("/projects/stream", a.handleProjectsStream)
 		// Files: an upload can take longer than the request timeout, and a
 		// browser reads the content without an Authorization header.
 		r.With(a.authAny, a.botGuard, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)

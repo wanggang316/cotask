@@ -108,12 +108,32 @@ type BotState struct {
 	Paused string `json:"paused,omitempty"`
 	// Limited is set while the bot waits for the end of its hour or day.
 	Limited bool `json:"limited,omitempty"`
+	// Failed is why the last turn failed; the next turn clears it.
+	Failed string `json:"failed,omitempty"`
 
 	Ask *BotAsk `json:"ask,omitempty"`
 }
 
 // Working reports whether a turn of the bot runs.
 func (s *BotState) Working() bool { return s != nil && s.JobID != "" }
+
+// Status is what the bot does now, with the statuses of a room: working
+// while a turn runs, error after a turn failed, needs_input while it waits
+// for a person, else idle. A limit of the hour or day is idle: the bot
+// continues without a person.
+func (s *BotState) Status() string {
+	switch {
+	case s == nil:
+		return StatusIdle
+	case s.Working():
+		return StatusWorking
+	case s.Failed != "":
+		return StatusError
+	case s.Ask != nil || s.Paused != "":
+		return StatusNeedsInput
+	}
+	return StatusIdle
+}
 
 // ChannelEvent is a stored event of the channel of a project.
 type ChannelEvent struct {
@@ -534,6 +554,7 @@ func (b *botOp) poll() (running bool, err error) {
 		st.Attempts = attempts
 		return false, nil
 	}
+	st.Failed = reason
 	return false, b.event(ChannelStatus, map[string]any{"status": "failed", "text": "The bot could not work: " + reason})
 }
 
@@ -581,6 +602,7 @@ func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) e
 	agent, err := b.tx.Agent(b.ctx, b.p.BotAgentID)
 	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
 		st.PrevSeq, st.ReadSeq = st.ReadSeq, last
+		st.Failed = "the bot agent does not exist or is archived"
 		if err := b.event(ChannelStatus, map[string]any{"status": "failed",
 			"text": "The bot agent of the project does not exist or is archived. Choose another one in the settings of the project."}); err != nil {
 			return err
@@ -619,7 +641,7 @@ func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) e
 	st.HourTurns++
 	st.DayTurns++
 	st.PrevSeq, st.ReadSeq = st.ReadSeq, last
-	st.Ask = nil
+	st.Ask, st.Failed = nil, ""
 	if err := b.event(ChannelTurn, map[string]any{"jobId": jobID, "agentId": agent.ID, "attempt": st.Attempts}); err != nil {
 		return err
 	}

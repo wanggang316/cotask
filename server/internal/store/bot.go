@@ -403,6 +403,38 @@ func (s *Store) GetBotState(ctx context.Context, projectID string) (*engine.BotS
 	return botState(ctx, s.db, projectID)
 }
 
+// botStatus is the status of the bot of a project from the stored state, or
+// "" when the project has no bot and no turn of a bot runs.
+func botStatus(hasBot bool, state sql.NullString) string {
+	var st *engine.BotState
+	if state.Valid {
+		st = &engine.BotState{}
+		if err := json.Unmarshal([]byte(state.String), st); err != nil {
+			st = nil
+		}
+	}
+	if !hasBot && !st.Working() {
+		return ""
+	}
+	return st.Status()
+}
+
+// BotStatusOf returns the team of a project and the status of its bot.
+func (s *Store) BotStatusOf(ctx context.Context, projectID string) (teamID, status string, err error) {
+	var bot, state sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		`SELECT p.team_id, p.bot_agent_id, b.state
+		   FROM projects p LEFT JOIN project_bots b ON b.project_id = p.id
+		  WHERE p.id = ?`, projectID).Scan(&teamID, &bot, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return teamID, botStatus(bot.Valid, state), nil
+}
+
 // BotTurn is the turn of the bot of a token.
 type BotTurn struct {
 	JobID       string

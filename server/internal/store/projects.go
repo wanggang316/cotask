@@ -144,14 +144,15 @@ func (s *Store) nextTaskNumber(ctx context.Context, tx *sql.Tx, projectID string
 
 const projectSelect = `SELECT id, team_id, key, name, description, color, icon, status, task_counter, position, created_at, updated_at, owner_agent_id, owner_may_merge, created_by, bot_agent_id, repo_url, repo_branch,
 	(SELECT MAX(t.updated_at) FROM tasks t WHERE t.project_id = projects.id),
-	(SELECT e.created_at FROM project_events e WHERE e.project_id = projects.id ORDER BY e.seq DESC LIMIT 1)
+	(SELECT e.created_at FROM project_events e WHERE e.project_id = projects.id ORDER BY e.seq DESC LIMIT 1),
+	(SELECT b.state FROM project_bots b WHERE b.project_id = projects.id)
 	FROM projects`
 
 func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy, bot, lastTask, lastEvent sql.NullString
-	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent)
+	var owner, createdBy, bot, lastTask, lastEvent, botState sql.NullString
+	err := row.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent, &botState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -162,20 +163,22 @@ func (s *Store) scanProject(row *sql.Row) (*models.Project, error) {
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
 	p.LastActivityAt = lastActivity(p.UpdatedAt, lastTask, lastEvent)
+	p.BotStatus = botStatus(bot.Valid, botState)
 	return &p, nil
 }
 
 func (s *Store) scanProjectRows(rows *sql.Rows) (*models.Project, error) {
 	var p models.Project
 	var created, updated string
-	var owner, createdBy, bot, lastTask, lastEvent sql.NullString
-	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent); err != nil {
+	var owner, createdBy, bot, lastTask, lastEvent, botState sql.NullString
+	if err := rows.Scan(&p.ID, &p.TeamID, &p.Key, &p.Name, &p.Description, &p.Color, &p.Icon, &p.Status, &p.TaskCounter, &p.Position, &created, &updated, &owner, &p.OwnerMayMerge, &createdBy, &bot, &p.RepoURL, &p.RepoBranch, &lastTask, &lastEvent, &botState); err != nil {
 		return nil, err
 	}
 	p.OwnerAgentID, p.CreatedBy, p.BotAgentID = strPtr(owner), strPtr(createdBy), strPtr(bot)
 	p.CreatedAt = parseTime(created)
 	p.UpdatedAt = parseTime(updated)
 	p.LastActivityAt = lastActivity(p.UpdatedAt, lastTask, lastEvent)
+	p.BotStatus = botStatus(bot.Valid, botState)
 	return &p, nil
 }
 
