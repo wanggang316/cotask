@@ -183,6 +183,7 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/repos", a.handleListProjectRepos)
 							// The channel of the project and its bot.
 							r.Get("/bot", a.handleGetProjectBot)
+							r.Get("/bot/output", a.handleGetBotOutput)
 							r.Get("/channel", a.handleGetChannel)
 							r.Post("/channel/messages", a.handlePostChannelMessage)
 							r.With(admin).Post("/channel/proposals/{seq}/apply", a.handleApplyProposal)

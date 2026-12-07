@@ -52,6 +52,24 @@ type ProjectBot struct {
 	Ask     *ProjectBotAsk `json:"ask"`
 }
 
+// BotOutput is the output of the running turn of a bot so far: its text and
+// a short line for each step. The loading bubble of the channel shows it; the
+// history of the channel does not keep it.
+type BotOutput struct {
+	// JobID is the running turn, empty when no turn runs.
+	JobID string          `json:"jobId"`
+	Lines []BotOutputLine `json:"lines"`
+}
+
+// BotOutputLine is one entry of the output of a turn. Kind is "text" (Markdown
+// that the agent wrote) or "step" (a short line on what the agent does).
+// Seq orders the lines; a line with a known seq replaces the earlier one.
+type BotOutputLine struct {
+	Seq  int    `json:"seq"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
 // ProjectBotAsk is what the bot needs from a person.
 type ProjectBotAsk struct {
 	Status      string   `json:"status"`

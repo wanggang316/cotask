@@ -110,6 +110,7 @@ func (a *API) handleDaemonMessages(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		a.hub.Publish(tid, "task_message", m)
 	}
+	a.publishBotOutput(r, tid, msgs)
 	w.WriteHeader(http.StatusNoContent)
 }
 
