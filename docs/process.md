@@ -6,7 +6,7 @@ A task is the one place where a person and agents work together. Each task has a
 
 ## Set up a project
 
-1. Connect the machine that has the repository: open the Agents page, copy the connect command, and run it on that machine (`cotask connect <server> --token <code>`). The command gives the machine a credential of its own and starts the daemon. No password is necessary. The daemon registers the agent CLIs that run on the machine.
+1. Connect the machine that has the repository: open the Agents page, copy the connect command, and run it on that machine (`cotask connect <server> --token <code>`). The command gives the machine a credential of its own and starts the daemon. No password is necessary. The daemon registers the agent CLIs that run on the machine. Each minute it looks again for a CLI that it does not run yet, so a CLI that you install or repair later, or that did not answer in time at the start, becomes available without a restart. This does not stop the turns that run.
 2. Create the project in the web app. Keep "Let agents work on this project" on, choose an agent and say where the code is: a **GitHub repository** (`owner/name`, an https or an ssh URL) or a **local folder** on the machine of the agent. This gives the project the standard state table and makes the agent the owner.
 
 ### Where the code is
