@@ -341,6 +341,8 @@ func (a *API) buildRouter() http.Handler {
 					r.Post("/tasks/{tid}/session", a.handleDaemonSession)
 					r.Post("/tasks/{tid}/messages", a.handleDaemonMessages)
 					r.Get("/tasks/{tid}/status", a.handleDaemonStatus)
+					r.Get("/tasks/{tid}/input", a.handleDaemonInputs)
+					r.Post("/tasks/{tid}/input/ack", a.handleDaemonAckInputs)
 					r.Post("/tasks/{tid}/usage", a.handleDaemonUsage)
 					r.Post("/tasks/{tid}/complete", a.handleDaemonComplete)
 					r.Post("/tasks/{tid}/fail", a.handleDaemonFail)

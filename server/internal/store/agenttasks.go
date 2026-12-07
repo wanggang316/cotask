@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -22,7 +23,7 @@ import (
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
 	var taskID, agentID, prompt, kind, payload string
-	var prior, workDir sql.NullString
+	var prior, workDir, role sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
 		   WHERE id = (
@@ -35,8 +36,8 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		                 AND r.status IN ('dispatched', 'running')
 		            ) < MAX(a.max_concurrent_tasks, 1))
 		      ORDER BY t.created_at, t.id LIMIT 1)
-		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload`,
-		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload)
+		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role`,
+		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -72,6 +73,9 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 	if err != nil {
 		return nil, err
 	}
+	// A turn of the bot takes the new messages of the channel while it runs,
+	// when its CLI can. Other turns read them in the next turn.
+	ct.AcceptsInput = role.String == engine.BotRole && ct.Provider == "claude"
 	// The agent's own variables go to its turns. A variable of the job wins.
 	if kind == "turn" || kind == "" {
 		agentEnv, err := s.openEnv(agentID, customEnv)

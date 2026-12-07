@@ -124,6 +124,8 @@ The list of the projects shows the status of each bot as a dot on the tile of th
 
 While a turn of the bot runs, the channel shows a loading bubble at the end of its messages, on the web and on the phone. The bubble streams what the agent writes and a short line for each tool that it uses, as in `Bash: List the open tasks`; it leaves out thinking and the results of tools. The daemon sends the output of the turn to the server as for any job; the server sends the new lines as a `bot_output` event `{ jobId, lines: [{ seq, kind, text }] }` on the stream of the channel, and `GET /projects/{id}/bot/output` returns the lines so far for a client that opens the channel during the turn or reconnects. When the turn writes its reply, or ends with nothing to do, that record replaces the bubble. The channel history keeps only the final reply: a reload after a normal turn shows no intermediate output.
 
+A message sent during a turn appears in the project channel immediately. The daemon forwards it to a running Claude process through its stream-json input. Codex, Cursor, and OpenCode receive their prompts as command arguments, so their next turn reads the message. A follow-up that the running process does not confirm also stays in the channel for the next turn.
+
 During a turn, the composer shows **Send** when it has text or files. An empty composer shows **Stop turn**. This button sends the displayed job ID to `POST /projects/{id}/bot/stop`. Stopping a turn cancels its agent job and keeps the partial text and tool steps in a channel message marked **Stopped**. Tasks already created or moved keep their state. The next turn receives a note about the stop. A repeated or late stop leaves the final reply and any newer turn intact.
 
 ## Skills

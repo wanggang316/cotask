@@ -482,6 +482,22 @@ func (s *Store) BotTurnOf(ctx context.Context, token string) (*BotTurn, error) {
 	return &t, nil
 }
 
+// BotJobProject returns the project of a job of the daemon of a user when the
+// job is a turn of a bot, else "". It returns ErrNotFound for a job of
+// another user.
+func (s *Store) BotJobProject(ctx context.Context, userID, jobID string) (string, error) {
+	var project, role sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT project_id, role FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&project, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil || role.String != engine.BotRole {
+		return "", err
+	}
+	return project.String, nil
+}
+
 // TaskProject returns the project of a task, or "".
 func (s *Store) TaskProject(ctx context.Context, taskID string) (string, error) {
 	var p sql.NullString

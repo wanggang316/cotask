@@ -42,6 +42,12 @@ func (s *inputServer) handler() http.Handler {
 	return mux
 }
 
+func (s *inputServer) ackedIDs() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]string(nil), s.acked...)
+}
+
 func newTurnInputsFor(t *testing.T, s *inputServer, buffer int) *turnInputs {
 	t.Helper()
 	srv := httptest.NewServer(s.handler())
@@ -88,12 +94,12 @@ func TestTheDaemonRetriesAnAckUntilTheServerDecides(t *testing.T) {
 	ctx := context.Background()
 
 	ti.accepted(ctx, "5")
-	if len(s.acked) != 1 || len(ti.unacked) != 1 {
-		t.Fatalf("a failed ack waits: acked %v, unacked %v", s.acked, ti.unacked)
+	if acked := s.ackedIDs(); len(acked) != 1 || len(ti.unacked) != 1 {
+		t.Fatalf("a failed ack waits: acked %v, unacked %v", acked, ti.unacked)
 	}
 	ti.poll(ctx)
-	if len(s.acked) != 2 || s.acked[1][0] != "5" || len(ti.unacked) != 0 {
-		t.Fatalf("the next poll sends the ack again: acked %v, unacked %v", s.acked, ti.unacked)
+	if acked := s.ackedIDs(); len(acked) != 2 || acked[1][0] != "5" || len(ti.unacked) != 0 {
+		t.Fatalf("the next poll sends the ack again: acked %v, unacked %v", acked, ti.unacked)
 	}
 }
 
@@ -105,7 +111,7 @@ func TestTheDaemonDropsAnAckThatTheServerRefuses(t *testing.T) {
 
 	ti.accepted(ctx, "5")
 	ti.poll(ctx)
-	if len(s.acked) != 1 || len(ti.unacked) != 0 {
-		t.Fatalf("a refused ack is not sent again: acked %v, unacked %v", s.acked, ti.unacked)
+	if acked := s.ackedIDs(); len(acked) != 1 || len(ti.unacked) != 0 {
+		t.Fatalf("a refused ack is not sent again: acked %v, unacked %v", acked, ti.unacked)
 	}
 }
