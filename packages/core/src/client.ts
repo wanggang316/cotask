@@ -719,6 +719,8 @@ export class ApiClient {
     /** The output of the running turn of the bot so far, for the loading bubble. */
     output: (projectId: string): Promise<BotOutput> =>
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/output`, botOutputSchema),
+    stop: (projectId: string, jobId: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/stop`, null, { jobId }),
     events: (projectId: string, after = 0): Promise<ChannelEvent[]> =>
       this.request(
         "GET",

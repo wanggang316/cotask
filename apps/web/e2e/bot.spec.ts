@@ -177,3 +177,28 @@ test("a turn of the bot streams into a loading bubble that the reply replaces", 
   await expect(channel.getByText("Let me read the task list.")).toHaveCount(0);
   await expect(channel.getByText("Bash: Reading the task list")).toHaveCount(0);
 });
+
+test("a person stops a running bot and keeps its partial output", async ({ page }, testInfo) => {
+  const project = await createProject("Bot Stop", "BOTSTP");
+  await openChannel(page, "Bot Stop");
+  await write(page, "Work in steps");
+  const channel = page.getByRole("log", { name: "Channel" });
+  const stop = page.getByRole("button", { name: "Stop turn", exact: true });
+  const bubble = channel.getByRole("status", { name: /is working/ });
+  await expect(bubble).toBeVisible();
+  const { jobId } = await call<{ jobId: string }>("GET", `/projects/${project.id}/bot`);
+  await call("POST", `/daemon/tasks/${jobId}/messages`, {
+    messages: [{ seq: 1001, type: "text", content: "I checked the task list." }],
+  });
+  await expect(bubble.getByText("I checked the task list.")).toBeVisible();
+  await expect(stop).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("bot-stop-control.png") });
+  await stop.click();
+  await expect(bubble).toHaveCount(0);
+  await expect(channel.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(channel.getByText("I checked the task list.")).toBeVisible();
+  await page.reload();
+  await expect(channel.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(channel.getByText("I checked the task list.")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("bot-stopped.png") });
+});

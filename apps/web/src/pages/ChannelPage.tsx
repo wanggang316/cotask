@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowUp,
+  Square,
   Bot,
   Check,
   CircleAlert,
@@ -170,7 +173,7 @@ export function ChannelPage() {
 
           <div className="shrink-0 px-4 pb-4">
             {bot.data?.ask && <AskCard projectId={projectId} bot={bot.data} />}
-            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} />}
+            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} jobId={bot.data?.working ? bot.data.jobId : undefined} />}
           </div>
         </div>
       </section>
@@ -529,6 +532,7 @@ function BotMessage({ ev, name }: { ev: ChannelEvent; name: string }) {
           <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: BOT_COLOR }} />
           <span className="font-medium text-[var(--color-fg)]">{name}</span>
           <span className="text-[var(--color-faint)]">Bot</span>
+          {status === "stopped" && <span>Stopped</span>}
           {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
         </div>
         <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
@@ -764,13 +768,14 @@ function NoBot({ project }: { project: Project | undefined }) {
 
 type PendingFile = { file: File; id?: string };
 
-function Composer({ projectId }: { projectId: string }) {
+function Composer({ projectId, jobId }: { projectId: string; jobId?: string | null }) {
   const [draft, setDraft] = useState("");
   // Files of the next message. A file that is up keeps its id, so that a
   // retry after a failure sends only the rest.
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
   const post = usePostChannelMessageWithFiles(projectId);
+  const stop = useMutation({ mutationFn: (id: string) => api.channel.stop(projectId, id) });
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -789,7 +794,7 @@ function Composer({ projectId }: { projectId: string }) {
   const canSend = (draft.trim() !== "" || files.length > 0) && !post.isPending;
 
   function submit() {
-    if (!canSend) return;
+    if (jobId || !canSend) return;
     post.mutate(
       {
         text: draft.trim(),
@@ -894,23 +899,24 @@ function Composer({ projectId }: { projectId: string }) {
             className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent px-1 text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
           />
           <button
-            onClick={submit}
-            disabled={!canSend}
-            title="Send"
-            aria-label="Send"
+            onClick={() => jobId ? stop.mutate(jobId) : submit()}
+            disabled={jobId ? stop.isPending : !canSend}
+            title={jobId ? "Stop turn" : "Send"}
+            aria-label={jobId ? "Stop turn" : "Send"}
             className={cn(
               "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition-[filter,opacity] focus-ring",
               "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] hover:brightness-110",
               "disabled:pointer-events-none disabled:opacity-40",
             )}
           >
-            <ArrowUp size={16} />
+            {jobId ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
           </button>
         </div>
       </div>
       {post.isPending && files.some((f) => !f.id) && (
         <p className="mt-1.5 text-[12px] text-[var(--color-faint)]">Uploading files…</p>
       )}
+      {stop.error && <p role="alert">{stop.error.message}</p>}
       {post.error && <p className="mt-1.5 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
     </div>
   );

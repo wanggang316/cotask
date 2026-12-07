@@ -18,6 +18,7 @@ final class ChannelStore {
     var isLoading = true
     var isPosting = false
     var isDeciding = false
+    var isStopping = false
     var errorMessage: String?
     var sessionExpired = false
 
@@ -163,6 +164,15 @@ final class ChannelStore {
         }
         await load()
         return ok
+    }
+
+    func stop(jobId: String) async {
+        guard !isStopping else { return }
+        isStopping = true
+        defer { isStopping = false }
+        errorMessage = nil
+        await run { try await api.stopBot(projectId: projectId, jobId: jobId) }
+        await load()
     }
 
     /// Applies or dismisses a proposal of the bot. Returns whether it worked.
