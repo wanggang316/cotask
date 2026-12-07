@@ -19,6 +19,8 @@ import { useUIStore } from "@/store/useUIStore";
 import { useAuth } from "@/auth/AuthContext";
 import { useTheme } from "@/hooks/useTheme";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
+import { useWindowWidth } from "@/hooks/useElementWidth";
+import { NAV_WIDTH, navLimits } from "@/lib/panelWidths";
 import { Avatar } from "./Avatar";
 import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { Logo } from "./Logo";
@@ -140,7 +142,12 @@ export function Sidebar() {
 
   const navOpen = useUIStore((s) => s.navOpen);
   const closeNav = useUIStore((s) => s.closeNav);
-  const resizable = useResizableWidth({ storageKey: "cotask.width.sidebar", initial: 240, min: 200, max: 400 });
+  const windowWidth = useWindowWidth();
+  const resizable = useResizableWidth({
+    storageKey: "cotask.width.sidebar",
+    initial: NAV_WIDTH.initial,
+    ...navLimits(windowWidth),
+  });
 
   // The drawer of a small screen closes when the page changes.
   useEffect(() => {

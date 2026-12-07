@@ -19,6 +19,8 @@ import {
 import { useUIStore } from "@/store/useUIStore";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
+import { useParentWidth, useWindowWidth } from "@/hooks/useElementWidth";
+import { ROOM_WIDTH, roomLimits } from "@/lib/panelWidths";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { RoomStatus } from "@/components/RoomStatus";
 import { StatePicker } from "@/components/pickers";
@@ -65,12 +67,14 @@ export function RoomPanel({
   const files = useAttachments(taskId);
   const upload = useUploadAttachments(taskId);
   const [dropping, setDropping] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const windowWidth = useWindowWidth();
+  // A docked room shares the page with the board; a floating room covers it.
+  const pageWidth = useParentWidth(panel, !floating);
   const resizable = useResizableWidth({
     storageKey: "cotask.width.room",
-    initial: 560,
-    min: 400,
-    // The board keeps more than a third of the window.
-    max: Math.min(960, Math.round(window.innerWidth * 0.62)),
+    initial: ROOM_WIDTH.initial,
+    ...roomLimits(windowWidth, pageWidth),
   });
   const viewport = useVisualViewport();
   useRoomStream(taskId);
@@ -113,6 +117,7 @@ export function RoomPanel({
     <>
     {hidden && <DrawerTab label={t ? t.identifier : "Room"} onOpen={() => setCollapsed(false)} />}
     <aside
+      ref={panel}
       aria-label={t ? `Room of ${t.identifier}` : "Room"}
       hidden={hidden}
       className={cn(
