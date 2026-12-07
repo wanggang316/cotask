@@ -29,6 +29,9 @@ const (
 	// many turns each agent runs; this protects the machine.
 	maxParallelJobs = 8
 	flushInterval   = 500 * time.Millisecond
+	// inputBuffer bounds the inputs that wait for the agent; more wait on
+	// the server for the next poll.
+	inputBuffer = 16
 	// reprobeInterval is how often the daemon looks for the agent CLIs that
 	// it does not manage. A probe of a CLI that does not run can take up to
 	// versionTimeout.
@@ -399,8 +402,18 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
 
+	// A turn that takes input gets the new messages of people while it runs.
+	// For another provider they wait on the server for the next turn.
+	var inputs *turnInputs
+	var inputCh <-chan agent.Input
+	if t.AcceptsInput && agent.AcceptsInput(rt.provider) {
+		inputs = newTurnInputs(d.client, t.ID, inputBuffer)
+		inputCh = inputs.ch
+	}
+
 	b := agent.New(rt.provider, rt.execPath)
 	msgs, doneCh, err := b.Execute(execCtx, t.Prompt, agent.ExecOptions{
+		Input:          inputCh,
 		Model:          t.Model,
 		ThinkingLevel:  t.ThinkingLevel,
 		CustomArgs:     t.CustomArgs,
@@ -427,6 +440,15 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	sessionID := ""
 	cancelledByServer := false
 	var result agent.Result
+
+	// accepted acks the input of a signal that the agent took it.
+	accepted := func(m agent.Msg) bool {
+		if inputs == nil || m.Type != "status" || m.Status != agent.StatusInputAccepted {
+			return false
+		}
+		inputs.accepted(ctx, m.InputID)
+		return true
+	}
 
 	doFlush := func() {
 		if len(pending) == 0 {
@@ -462,7 +484,7 @@ loop:
 					}
 				}
 			}
-			if m.Type == "status" {
+			if accepted(m) || m.Type == "status" {
 				continue
 			}
 			pending = appendMsg(pending, m)
@@ -475,6 +497,8 @@ loop:
 			if st, err := d.client.Status(ctx, t.ID); err == nil && isTerminalStatus(st) {
 				cancelledByServer = true
 				cancelExec()
+			} else if inputs != nil && !cancelledByServer {
+				inputs.poll(ctx)
 			}
 		case <-ctxC:
 			// Daemon is shutting down: kill the agent and drain to the result.
@@ -490,10 +514,15 @@ loop:
 			if m.SessionID != "" && sessionID == "" {
 				sessionID = m.SessionID
 			}
-			if m.Type != "status" {
+			if !accepted(m) && m.Type != "status" {
 				pending = appendMsg(pending, m)
 			}
 		}
+	}
+	if inputs != nil {
+		// The acks go before the end of the job: after it the server gives
+		// the messages to the next turn.
+		inputs.flushAcks(ctx)
 	}
 	doFlush()
 

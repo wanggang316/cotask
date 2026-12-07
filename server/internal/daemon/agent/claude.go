@@ -8,13 +8,17 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/gump/cotask/server/internal/models"
 )
 
-// claudeBackend drives the `claude` CLI in stream-json mode: a single user
-// frame is written to stdin and the JSON event stream on stdout is translated
-// into Msg/Result values. Tool-permission control requests are auto-approved.
+// claudeBackend drives the `claude` CLI in stream-json mode: the prompt is a
+// user frame on stdin and the JSON event stream on stdout is translated into
+// Msg/Result values. Inputs that arrive while the turn runs are more user
+// frames; the CLI replays each frame that it takes, and only a replayed input
+// is reported as accepted. Tool-permission control requests are
+// auto-approved.
 type claudeBackend struct {
 	execPath string
 }
@@ -26,6 +30,9 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		"--input-format", "stream-json",
 		"--verbose",
 		"--permission-mode", "bypassPermissions",
+	}
+	if opts.Input != nil {
+		args = append(args, "--replay-user-messages")
 	}
 	if opts.Model != "" {
 		args = append(args, "--model", opts.Model)
@@ -83,13 +90,23 @@ func (b *claudeBackend) run(
 ) {
 	defer close(msgs)
 
-	// Send the single user turn, then keep stdin open for control responses.
-	if frame, err := json.Marshal(newUserFrame(prompt)); err == nil {
-		_, _ = stdin.Write(append(frame, '\n'))
+	// Send the user turn, then keep stdin open for control responses and
+	// for the inputs that arrive while the turn runs.
+	in := &claudeStdin{w: stdin}
+	in.write(newUserFrame(prompt))
+	stop := make(chan struct{})
+	defer close(stop)
+	if opts.Input != nil {
+		go in.forward(ctx, stop, opts.Input)
 	}
 
 	var result Result
+	var usage []models.TaskUsage
 	haveResult := false
+	// draining is set when a result came while inputs waited for their
+	// replay: stdin is closed, and the CLI answers what it accepted and
+	// then exits.
+	draining := false
 
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
@@ -126,6 +143,11 @@ scanLoop:
 					msgs <- Msg{Type: "tool_result", Output: textFromContent(blk.Content), SessionID: env.SessionID}
 				}
 			}
+			// With --replay-user-messages the CLI repeats each user frame
+			// that it took; that confirms an input.
+			for _, acc := range in.confirm(userText(env.Message)) {
+				msgs <- Msg{Type: "status", Status: StatusInputAccepted, InputID: acc.ID, SessionID: env.SessionID}
+			}
 		case "system":
 			if env.SessionID != "" {
 				msgs <- Msg{Type: "status", Status: "system", SessionID: env.SessionID}
@@ -133,8 +155,9 @@ scanLoop:
 		case "result":
 			result = Result{SessionID: env.SessionID, Output: env.Result}
 			if env.Usage != nil {
-				result.Usage = []models.TaskUsage{env.Usage.toTaskUsage(opts.Model)}
+				usage = append(usage, env.Usage.toTaskUsage(opts.Model))
 			}
+			result.Usage = usage
 			if env.IsError {
 				result.Status = "failed"
 				result.Error = firstNonEmpty(env.Result, "claude reported an error")
@@ -142,16 +165,22 @@ scanLoop:
 				result.Status = "completed"
 			}
 			haveResult = true
-			break scanLoop
-		case "control_request":
-			if data, err := json.Marshal(buildControlResponse(env)); err == nil {
-				_, _ = stdin.Write(append(data, '\n'))
+			if draining {
+				continue
 			}
+			// The turn takes no more input. Without an input that waits for
+			// its replay, the turn is over.
+			if !in.finish() {
+				break scanLoop
+			}
+			draining = true
+		case "control_request":
+			in.write(buildControlResponse(env))
 		}
 	}
 
 	// We have what we need; stop the process and reap it.
-	_ = stdin.Close()
+	in.finish()
 	_ = KillGroup(cmd)
 	_ = cmd.Wait()
 
@@ -249,6 +278,115 @@ func textFromContent(raw json.RawMessage) string {
 		}
 	}
 	return string(raw)
+}
+
+// userText returns the text of a user message: a string, or its text
+// blocks. A tool result has none.
+func userText(raw json.RawMessage) string {
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil || len(m.Content) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(m.Content, &s) == nil {
+		return s
+	}
+	var blocks []claudeBlock
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, b := range blocks {
+		if b.Type == "text" {
+			sb.WriteString(b.Text)
+		}
+	}
+	return sb.String()
+}
+
+// claudeStdin writes the frames of one turn to the CLI. It writes inputs only
+// until the first result; then it closes stdin.
+type claudeStdin struct {
+	mu     sync.Mutex
+	w      io.WriteCloser
+	closed bool
+	// pending are the inputs that the CLI has not replayed yet.
+	pending []Input
+}
+
+func (s *claudeStdin) write(v any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writeLocked(v)
+}
+
+func (s *claudeStdin) writeLocked(v any) bool {
+	if s.closed {
+		return false
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return false
+	}
+	_, err = s.w.Write(append(data, '\n'))
+	return err == nil
+}
+
+// forward writes the inputs of the turn until the run stops.
+func (s *claudeStdin) forward(ctx context.Context, stop <-chan struct{}, inputs <-chan Input) {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		case in, ok := <-inputs:
+			if !ok {
+				return
+			}
+			s.mu.Lock()
+			if s.writeLocked(newUserFrame(in.Text)) {
+				s.pending = append(s.pending, in)
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+// confirm removes and returns the pending inputs that a replayed user
+// message contains. The CLI can join queued messages into one; the text of
+// an input has a random fence, so it does not match another message.
+func (s *claudeStdin) confirm(text string) []Input {
+	if text == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var done []Input
+	kept := s.pending[:0]
+	for _, in := range s.pending {
+		if strings.Contains(text, in.Text) {
+			done = append(done, in)
+		} else {
+			kept = append(kept, in)
+		}
+	}
+	s.pending = kept
+	return done
+}
+
+// finish closes stdin, so that the CLI ends after what it accepted. It
+// reports whether inputs still wait for their replay.
+func (s *claudeStdin) finish() (waiting bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		_ = s.w.Close()
+	}
+	return len(s.pending) > 0
 }
 
 type userFrame struct {

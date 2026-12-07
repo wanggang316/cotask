@@ -25,6 +25,28 @@ type Msg struct {
 	Output    string
 	SessionID string
 	Status    string
+	// InputID names the Input that the agent accepted, with the status
+	// StatusInputAccepted.
+	InputID string
+}
+
+// StatusInputAccepted is the status of a Msg that tells that the agent took
+// an Input into its conversation.
+const StatusInputAccepted = "input_accepted"
+
+// Input is a message for a turn that runs. The backend reports it with
+// StatusInputAccepted only when the agent confirms that it took it. An input
+// that the agent did not confirm is not delivered.
+type Input struct {
+	ID   string
+	Text string
+}
+
+// AcceptsInput reports whether the backend of a provider can give an Input
+// to a turn that runs. The turns of other providers read new messages in
+// their next turn.
+func AcceptsInput(provider string) bool {
+	return provider == "claude"
 }
 
 // Result is the terminal outcome of a backend execution.
@@ -51,6 +73,9 @@ type ExecOptions struct {
 	// able to write, for a backend that runs in a sandbox. For a git
 	// worktree it is the repository that owns the worktree.
 	WritableDirs []string
+	// Input carries messages for the running turn. Only a backend for which
+	// AcceptsInput is true reads it.
+	Input <-chan Input
 }
 
 // Backend runs one agent turn. Execute returns a channel of streamed messages

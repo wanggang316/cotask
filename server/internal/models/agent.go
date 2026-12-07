@@ -212,6 +212,29 @@ type ClaimedTask struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Script    string            `json:"script,omitempty"`
 	Workspace *WorkspaceOp      `json:"workspace,omitempty"`
+
+	// AcceptsInput is set for a turn that takes new messages of people
+	// while it runs. The daemon reads them from the input endpoint of the
+	// task.
+	AcceptsInput bool `json:"acceptsInput,omitempty"`
+}
+
+// TurnInput is a message of a person for a turn that runs. Text is the
+// message as the agent reads it.
+type TurnInput struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// TurnInputsResponse lists the inputs that the running turn did not accept
+// yet.
+type TurnInputsResponse struct {
+	Inputs []TurnInput `json:"inputs"`
+}
+
+// TurnInputAck names the inputs that the agent accepted.
+type TurnInputAck struct {
+	IDs []string `json:"ids"`
 }
 
 // WorkspaceOp asks the daemon to prepare or remove the working directory of
