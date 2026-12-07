@@ -270,7 +270,11 @@ private struct MachineRow: View {
 /// The connect command of one machine. The server makes its token when the
 /// person asks for the command: the token works one time, for a short time.
 private struct ConnectMachineCard: View {
+    /// Installs the CLI from the Homebrew tap that each release of main updates.
+    static let installCommand = "brew install wanggang316/tap/cotask"
+
     @State private var command: String?
+    @State private var installCopied = false
     @State private var copied = false
     @State private var working = false
     @State private var failed = false
@@ -284,18 +288,30 @@ private struct ConnectMachineCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
             }
-            Text("Run the connect command on a machine with a coding CLI installed. It connects the machine to this server, starts the agent daemon, and shows the CLIs on its PATH here as agents.")
+            Text("Connect a machine with a coding CLI installed. The connect command connects the machine to this server, starts the agent daemon, and shows the CLIs on its PATH here as agents.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
+            Text("1. Install the cotask CLI")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textPrimary)
+            commandBlock(Self.installCommand)
+            HStack(alignment: .firstTextBaseline) {
+                Text("cotask tells you when a new version is out. Update with `cotask upgrade`, which runs brew upgrade and restarts the daemon.")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Button(installCopied ? "Copied" : "Copy") {
+                    UIPasteboard.general.string = Self.installCommand
+                    installCopied = true
+                }
+                .font(.footnote.weight(.medium))
+            }
+            Text("2. Run the connect command on the machine")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.top, 4)
             if let command {
-                Text(command)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(Theme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                commandBlock(command)
                 HStack {
                     Button(copied ? "Copied" : "Copy") {
                         UIPasteboard.general.string = command
@@ -328,6 +344,17 @@ private struct ConnectMachineCard: View {
         }
         .padding(.vertical, 6)
         .tint(Theme.accent)
+    }
+
+    private func commandBlock(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.monospaced())
+            .foregroundStyle(Theme.textPrimary)
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func create() async {

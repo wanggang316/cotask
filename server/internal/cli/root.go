@@ -41,6 +41,9 @@ func NewRootCmd(version string) *cobra.Command {
 			st.client.Team = resolveTeam(st.teamFlag, cfg)
 			return nil
 		},
+		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
+			printUpdateNotice(cmd)
+		},
 	}
 
 	root.PersistentFlags().StringVar(&st.apiFlag, "api", "", "API base URL (overrides COTASK_API and config)")
@@ -64,6 +67,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newFilesCmd(st),
 		newRoomCmd(st),
 		newScheduleCmd(st),
+		newUpgradeCmd(st),
 	)
 	return root
 }

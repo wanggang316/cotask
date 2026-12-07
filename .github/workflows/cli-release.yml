@@ -1,0 +1,182 @@
+name: CLI release
+
+# Releases the cotask CLI when a push to main changes it, and publishes the
+# release to the Homebrew tap wanggang316/homebrew-tap
+# (brew install wanggang316/tap/cotask).
+#
+# "Changes it" means a non-test Go file in a package that cmd/cotask builds
+# from, or server/go.mod / go.sum. The version is the patch after the newest
+# cli-v* tag; raising `version` in server/cmd/cotask/main.go above that tag
+# releases that version instead (for a minor or major bump).
+#
+# Needs the repository secret HOMEBREW_TAP_TOKEN: a token that can push to
+# wanggang316/homebrew-tap (fine-grained PAT, that repository only,
+# Contents: Read and write).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/cli-release.yml"
+      - "scripts/cli-formula.sh"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Release even if the CLI did not change"
+        type: boolean
+        default: true
+
+concurrency:
+  group: cli-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Did the CLI change?
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE" = "true" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"; echo "forced"; exit 0
+          fi
+          if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BEFORE=$(git rev-parse HEAD~1)
+          fi
+          # The package directories that the CLI is built from, relative to the repo.
+          cd server
+          ROOT=$(git rev-parse --show-toplevel)
+          go list -deps -f '{{if and .Module .Module.Main}}{{.Dir}}{{end}}' ./cmd/cotask \
+            | sed "s|^$ROOT/||" | sort -u > /tmp/cli-dirs
+          cd "$ROOT"
+          cat /tmp/cli-dirs
+          RELEASE=false
+          while IFS= read -r f; do
+            case "$f" in
+              server/go.mod|server/go.sum) RELEASE=true ;;
+              *_test.go) ;;
+              *.go) grep -qxF "$(dirname "$f")" /tmp/cli-dirs && RELEASE=true ;;
+            esac
+            if [ "$RELEASE" = true ]; then echo "changed: $f"; break; fi
+          done < <(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE"
+
+      - name: Check the tap token
+        if: steps.changed.outputs.release == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::error::Add the HOMEBREW_TAP_TOKEN secret (a token that can push to wanggang316/homebrew-tap) to release the CLI."
+            exit 1
+          fi
+
+      - name: Test the CLI
+        if: steps.changed.outputs.release == 'true'
+        working-directory: server
+        run: go vet ./cmd/cotask ./internal/cli && go test ./internal/cli/...
+
+      - name: Pick the version
+        if: steps.changed.outputs.release == 'true'
+        id: version
+        run: |
+          set -euo pipefail
+          git fetch --tags --force --quiet
+          LAST=$(git tag --list 'cli-v*' --sort=-v:refname | head -1 | sed 's/^cli-v//')
+          BASE=$(sed -nE 's/^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' server/cmd/cotask/main.go)
+          if [ -z "$LAST" ]; then
+            NEXT="$BASE"
+          else
+            IFS=. read -r MA MI PA <<< "$LAST"
+            NEXT="$MA.$MI.$((PA + 1))"
+            # A version raised in main.go wins over the next patch.
+            if [ "$(printf '%s\n%s\n' "$NEXT" "$BASE" | sort -V | tail -1)" = "$BASE" ] && [ "$BASE" != "$NEXT" ]; then
+              NEXT="$BASE"
+            fi
+          fi
+          if git rev-parse -q --verify "refs/tags/cli-v$NEXT" >/dev/null; then
+            echo "::error::tag cli-v$NEXT exists already"; exit 1
+          fi
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "last=${LAST:-none} next=$NEXT"
+
+      - name: Build
+        if: steps.changed.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            os=${target%/*}; arch=${target#*/}
+            work=$(mktemp -d)
+            (cd server && CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w -X main.version=$VERSION" \
+              -o "$work/cotask" ./cmd/cotask)
+            tar -C "$work" -czf "dist/cotask_${VERSION}_${os}_${arch}.tar.gz" cotask
+          done
+          (cd dist && sha256sum *.tar.gz > checksums.txt && cat checksums.txt)
+          ./scripts/cli-formula.sh "$VERSION" dist > dist/cotask.rb
+
+      - name: Create the GitHub release
+        if: steps.changed.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          PREV=$(git tag --list 'cli-v*' --sort=-v:refname | head -1)
+          {
+            echo "Install: \`brew install wanggang316/tap/cotask\`"
+            echo "Update: \`cotask upgrade\`"
+            echo
+            if [ -n "$PREV" ]; then
+              echo "Changes since $PREV:"
+              git log --no-merges --format='- %s' "$PREV..$GITHUB_SHA" -- server | head -50
+            fi
+          } > /tmp/notes.md
+          gh release create "cli-v$VERSION" dist/*.tar.gz dist/checksums.txt \
+            --target "$GITHUB_SHA" \
+            --title "cotask CLI $VERSION" \
+            --notes-file /tmp/notes.md \
+            --latest=false
+
+      - name: Publish the formula to the tap
+        if: steps.changed.outputs.release == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/wanggang316/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp dist/cotask.rb tap/Formula/cotask.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/cotask.rb
+          git commit -m "chore: cotask ${VERSION}"
+          for i in 1 2 3; do
+            git push && exit 0
+            git pull --rebase
+          done
+          exit 1

@@ -133,6 +133,24 @@ navigation changes the team and creates a team.
 
 ### 3. CLI
 
+Install a released build with Homebrew (macOS or Linux):
+
+```bash
+brew install wanggang316/tap/cotask
+cotask upgrade            # later: brew upgrade, then restarts a running daemon
+```
+
+Each push to `main` that changes the CLI (a Go package that `cmd/cotask` builds
+from, or `go.mod`/`go.sum`) releases it: the `CLI release` workflow tags
+`cli-v<version>` (the next patch, or a higher `version` set in
+`server/cmd/cotask/main.go`), attaches macOS/Linux builds to a GitHub release
+and writes `Formula/cotask.rb` in `wanggang316/homebrew-tap`. The workflow
+needs the `HOMEBREW_TAP_TOKEN` secret, a token that can push to the tap. At a
+terminal, the CLI checks the releases at most once a day and prints a line when
+a newer one exists; `COTASK_NO_UPDATE_CHECK=1` turns that off.
+
+To build from source:
+
 ```bash
 cd server
 go build -o bin/cotask ./cmd/cotask
