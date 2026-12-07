@@ -246,6 +246,35 @@ func (s *Store) ListTaskMessages(ctx context.Context, userID, taskID string, sin
 	if err != nil {
 		return nil, err
 	}
+	return scanTaskMessages(rows)
+}
+
+// BotTurnMessages returns the timeline entries of a job of the bot of a
+// project, ascending. A job of another project has none.
+func (s *Store) BotTurnMessages(ctx context.Context, projectID, jobID string) ([]models.TaskMessage, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT m.task_id, m.seq, m.type, m.tool, m.content, m.input, m.output, m.created_at
+		   FROM task_messages m JOIN agent_tasks j ON j.id = m.task_id
+		  WHERE m.task_id = ? AND j.project_id = ? ORDER BY m.seq ASC`, jobID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskMessages(rows)
+}
+
+// JobBotProject returns the project of a job of a bot of the user, or "" for
+// another job.
+func (s *Store) JobBotProject(ctx context.Context, userID, jobID string) (string, error) {
+	var projectID sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT project_id FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return projectID.String, err
+}
+
+func scanTaskMessages(rows *sql.Rows) ([]models.TaskMessage, error) {
 	defer rows.Close()
 	out := []models.TaskMessage{}
 	for rows.Next() {
