@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -103,10 +104,6 @@ func (b *claudeBackend) run(
 	var result Result
 	var usage []models.TaskUsage
 	haveResult := false
-	// draining is set when a result came while inputs waited for their
-	// replay: stdin is closed, and the CLI answers what it accepted and
-	// then exits.
-	draining := false
 
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
@@ -167,15 +164,9 @@ scanLoop:
 				result.Status = "completed"
 			}
 			haveResult = true
-			if draining {
-				continue
-			}
-			// The turn takes no more input. Without an input that waits for
-			// its replay, the turn is over.
-			if !in.finish() {
+			if in.endQuery() {
 				break scanLoop
 			}
-			draining = true
 		case "control_request":
 			in.write(buildControlResponse(env))
 		}
@@ -310,31 +301,27 @@ func userText(raw json.RawMessage) string {
 }
 
 // claudeStdin writes the frames of one turn to the CLI. It writes inputs only
-// until the first result; then it closes stdin.
+// until a query finishes with no follow-up waiting for a replay.
 type claudeStdin struct {
-	mu     sync.Mutex
-	w      io.WriteCloser
-	closed bool
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	w       io.WriteCloser
+	closed  bool
 	// pending are the inputs that the CLI has not replayed yet.
-	pending []Input
+	pending     []Input
+	replayTimer *time.Timer
 }
 
 func (s *claudeStdin) write(v any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.writeLocked(v)
-}
-
-func (s *claudeStdin) writeLocked(v any) bool {
-	if s.closed {
-		return false
-	}
 	data, err := json.Marshal(v)
 	if err != nil {
-		return false
+		return
 	}
-	_, err = s.w.Write(append(data, '\n'))
-	return err == nil
+	// Keep frames intact without blocking replay handling on a full pipe.
+	// Closing the pipe at the end of the turn interrupts a blocked write.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, _ = s.w.Write(append(data, '\n'))
 }
 
 // forward writes the inputs of the turn until the run stops.
@@ -350,10 +337,13 @@ func (s *claudeStdin) forward(ctx context.Context, stop <-chan struct{}, inputs 
 				return
 			}
 			s.mu.Lock()
-			if s.writeLocked(newUserFrame(in.Text)) {
-				s.pending = append(s.pending, in)
+			if s.closed {
+				s.mu.Unlock()
+				return
 			}
+			s.pending = append(s.pending, in)
 			s.mu.Unlock()
+			s.write(newUserFrame(in.Text))
 		}
 	}
 }
@@ -377,19 +367,55 @@ func (s *claudeStdin) confirm(text string) []Input {
 		}
 	}
 	s.pending = kept
+	if len(done) > 0 {
+		s.stopReplayTimer()
+	}
 	return done
 }
 
-// finish closes stdin, so that the CLI ends after what it accepted. It
-// reports whether inputs still wait for their replay.
-func (s *claudeStdin) finish() (waiting bool) {
+// endQuery leaves stdin open when a follow-up is waiting. Its replay starts
+// the next query in this process, which can take more input and control frames.
+func (s *claudeStdin) endQuery() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopReplayTimer()
+	if len(s.pending) == 0 || s.closed {
+		s.closeLocked()
+		return true
+	}
+	// A CLI can drop an input and then wait for EOF. Once the grace period
+	// expires, unconfirmed messages stay on the server for the next turn.
+	var timer *time.Timer
+	timer = time.AfterFunc(3*time.Second, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.replayTimer == timer {
+			s.closeLocked()
+		}
+	})
+	s.replayTimer = timer
+	return false
+}
+
+func (s *claudeStdin) stopReplayTimer() {
+	if s.replayTimer != nil {
+		s.replayTimer.Stop()
+		s.replayTimer = nil
+	}
+}
+
+func (s *claudeStdin) closeLocked() {
 	if !s.closed {
 		s.closed = true
 		_ = s.w.Close()
 	}
-	return len(s.pending) > 0
+}
+
+func (s *claudeStdin) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopReplayTimer()
+	s.closeLocked()
 }
 
 type userFrame struct {

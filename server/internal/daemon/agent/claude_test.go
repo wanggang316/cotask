@@ -88,6 +88,18 @@ func fakeClaude(scenario string) {
 		text("now the input")
 		result("second", 5)
 		read() // the end of the input
+	case "successive":
+		text("working")
+		first, _ := read()
+		result("first", 10)
+		replay(first)
+		text("working")
+		second, ok := read()
+		if !ok {
+			return
+		}
+		replay(second)
+		result("third", 5)
 	case "dropped":
 		// The input arrives too late: the CLI ends without it.
 		text("working")
@@ -187,5 +199,27 @@ func TestClaudeDoesNotAcknowledgeAnInputThatItDropped(t *testing.T) {
 	}
 	if res.Status != "completed" || res.Output != "first" {
 		t.Fatalf("result: %+v", res)
+	}
+}
+
+func TestClaudeTakesMoreInputWhileItAnswersAFollowUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	inputs := make(chan Input, 2)
+	msgs, done, err := fakeClaudeBackend(t, "successive").Execute(ctx, "Plan", ExecOptions{Input: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	followUps := []Input{{ID: "1", Text: "Add Friday"}, {ID: "2", Text: "Add Monday"}}
+	var all []Msg
+	for msg := range msgs {
+		if msg.Type == "text" && msg.Content == "working" && len(followUps) > 0 {
+			inputs <- followUps[0]
+			followUps = followUps[1:]
+		}
+		all = append(all, msg)
+	}
+	if res := <-done; res.Output != "third" || fmt.Sprint(accepted(all)) != "[1 2]" {
+		t.Fatalf("result %q, accepted %v", res.Output, accepted(all))
 	}
 }
