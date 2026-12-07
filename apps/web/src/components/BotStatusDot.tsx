@@ -16,16 +16,16 @@ export function botStatusLabel(status: BotStatus): string {
 /**
  * A dot with the status of the bot of a project. It sits on the corner of
  * the tile of the project; a ring in the color of the surface separates it
- * from the tile. Working pulses.
+ * from the tile. Working pulses. The dot is hidden from screen readers: the
+ * caller puts botStatusLabel after the name of the project, so that the
+ * name stays first.
  */
 export function BotStatusDot({ status, className }: { status: BotStatus; className?: string }) {
   const meta = META[status] ?? META.idle;
-  const label = botStatusLabel(status);
   return (
     <span
-      role="img"
-      aria-label={label}
-      title={label}
+      aria-hidden
+      title={botStatusLabel(status)}
       data-bot-status={status}
       className={cn("relative flex h-2.5 w-2.5 rounded-full bg-[var(--color-surface)] p-[1.5px]", className)}
     >

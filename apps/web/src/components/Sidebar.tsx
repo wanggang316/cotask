@@ -30,7 +30,7 @@ import { ProjectTile } from "@/components/ProjectIcon";
 import { formatRelative } from "@/lib/format";
 import { useInboxCount } from "@/hooks/inboxQueries";
 import { useProjectsStream } from "@/hooks/botQueries";
-import { BotStatusDot } from "./BotStatusDot";
+import { BotStatusDot, botStatusLabel } from "./BotStatusDot";
 
 function scopeEquals(a: Scope, b: Scope): boolean {
   if (a.kind !== b.kind) return false;
@@ -274,7 +274,10 @@ export function Sidebar() {
                         <BotStatusDot status={p.botStatus} className="absolute -bottom-0.5 -right-0.5" />
                       )}
                     </span>
-                    <span className="flex-1 truncate text-left">{p.name}</span>
+                    <span className="flex-1 truncate text-left">
+                      {p.name}
+                      {p.botStatus && <span className="sr-only">, {botStatusLabel(p.botStatus)}</span>}
+                    </span>
                     <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--color-faint)]">
                       {formatRelative(p.lastActivityAt ?? p.updatedAt)}
                     </span>
