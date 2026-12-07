@@ -133,3 +133,47 @@ test("the navigation shows the status of the bot of a project without a reload",
   await expect(row).toHaveAccessibleName(/Bot: Error/);
   await shot("error");
 });
+
+test("a turn of the bot streams into a loading bubble that the reply replaces", async ({ page }, testInfo) => {
+  const project = await createProject("Bot Stream", "BOTSR");
+  const channel = page.getByRole("log", { name: "Channel" });
+  await openChannel(page, "Bot Stream");
+
+  await write(page, "Work in steps");
+  const bubble = channel.getByRole("status", { name: /is working/ });
+  await expect(bubble).toBeVisible();
+
+  // The scripted agent prints only at its end, so the test sends the output
+  // of the turn as the daemon does. The seqs stay clear of those of the
+  // daemon.
+  let jobId = "";
+  await expect
+    .poll(async () => (jobId = (await call<{ jobId?: string }>("GET", `/projects/${project.id}/bot`)).jobId ?? ""))
+    .not.toBe("");
+  await call("POST", `/daemon/tasks/${jobId}/messages`, {
+    messages: [
+      { seq: 1001, type: "text", content: "Let me read the task list." },
+      {
+        seq: 1002,
+        type: "tool_use",
+        tool: "Bash",
+        input: { command: "cotask task list", description: "Reading the task list" },
+      },
+    ],
+  });
+  await expect(bubble.getByText("Let me read the task list.")).toBeVisible();
+  await expect(bubble.getByText("Bash: Reading the task list")).toBeVisible();
+  await bubble.screenshot({ path: testInfo.outputPath("bot-bubble.png"), animations: "disabled" });
+
+  // The reply replaces the bubble.
+  await expect(channel.getByText("Two tasks are open.")).toBeVisible();
+  await expect(bubble).toHaveCount(0);
+  await expect(channel.getByText("Let me read the task list.")).toHaveCount(0);
+  await channel.screenshot({ path: testInfo.outputPath("bot-reply.png"), animations: "disabled" });
+
+  // A reload shows only the reply.
+  await page.reload();
+  await expect(channel.getByText("Two tasks are open.")).toBeVisible();
+  await expect(channel.getByText("Let me read the task list.")).toHaveCount(0);
+  await expect(channel.getByText("Bash: Reading the task list")).toHaveCount(0);
+});

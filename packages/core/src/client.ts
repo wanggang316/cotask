@@ -24,8 +24,10 @@ import {
   roomEventSchema,
   channelEventSchema,
   projectBotSchema,
+  botOutputSchema,
   type ChannelEvent,
   type ProjectBot,
+  type BotOutput,
   roomSchema,
   runtimeSchema,
   connectCodeSchema,
@@ -714,6 +716,9 @@ export class ApiClient {
   readonly channel = {
     bot: (projectId: string): Promise<ProjectBot> =>
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot`, projectBotSchema),
+    /** The output of the running turn of the bot so far, for the loading bubble. */
+    output: (projectId: string): Promise<BotOutput> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/output`, botOutputSchema),
     events: (projectId: string, after = 0): Promise<ChannelEvent[]> =>
       this.request(
         "GET",

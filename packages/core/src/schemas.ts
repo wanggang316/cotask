@@ -1168,6 +1168,30 @@ export const projectBotSchema = z.object({
     .transform((v) => v ?? null),
 });
 export type ProjectBot = z.infer<typeof projectBotSchema>;
+
+/**
+ * One entry of the output of the running turn of a bot: `text` is Markdown
+ * that the agent wrote, `step` a short line on what it does. A line with a
+ * known seq replaces the earlier one.
+ */
+export const botOutputLineSchema = z.object({
+  seq: z.number(),
+  kind: z.enum(["text", "step"]).catch("step"),
+  text: z.string(),
+});
+export type BotOutputLine = z.infer<typeof botOutputLineSchema>;
+
+/** The output of the running turn of a bot so far; not kept in the history. */
+export const botOutputSchema = z.object({
+  /** The running turn; empty when no turn runs. */
+  jobId: z.string().optional().transform((v) => v ?? ""),
+  lines: z
+    .array(botOutputLineSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type BotOutput = z.infer<typeof botOutputSchema>;
 // ── Schedules ───────────────────────────────────────────────────────────────
 /** What a run of a schedule does. Only create_task is available now. */
 export const SCHEDULE_MODES = ["create_task", "run_only"] as const;
