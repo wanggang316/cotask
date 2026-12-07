@@ -142,7 +142,7 @@ The engine writes the prompt around the skill: the task, the files of the task, 
 
 ## Files
 
-A task and its room accept files: images, video and other types, 100 MB each. A person adds them in the room (button, paste, or drag and drop). An agent adds them with `cotask attach <file>` and reads them with `cotask files` and `cotask files get <id>`.
+A task and its room accept files: images, video and other types, 100 MB each. A person adds them in the room (button, paste, or drag and drop). The New issue form also takes files in the same three ways; it uploads them when it creates the issue, and when an upload fails, "Upload files" sends only the remaining files to the same issue. An agent adds them with `cotask attach <file>` and reads them with `cotask files` and `cotask files get <id>`.
 
 The server stores the content on the local disk, or in S3 when a bucket is set:
 
