@@ -145,6 +145,19 @@ func (c *apiClient) Status(ctx context.Context, taskID string) (string, error) {
 	return res.Status, err
 }
 
+// Inputs returns the messages of people that the running turn did not accept
+// yet.
+func (c *apiClient) Inputs(ctx context.Context, taskID string) ([]models.TurnInput, error) {
+	var res models.TurnInputsResponse
+	err := c.do(ctx, http.MethodGet, "/daemon/tasks/"+taskID+"/input", nil, &res)
+	return res.Inputs, err
+}
+
+// AckInputs tells the server that the agent accepted inputs.
+func (c *apiClient) AckInputs(ctx context.Context, taskID string, ids []string) error {
+	return c.do(ctx, http.MethodPost, "/daemon/tasks/"+taskID+"/input/ack", models.TurnInputAck{IDs: ids}, nil)
+}
+
 type usageRequest struct {
 	Usage []models.TaskUsage `json:"usage"`
 }
