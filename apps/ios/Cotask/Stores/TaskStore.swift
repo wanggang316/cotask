@@ -96,6 +96,55 @@ final class TaskStore {
         }
     }
 
+    /// Reads the projects and keeps the bot status of each one current
+    /// until the calling task is cancelled. Each connection reads the
+    /// projects once it is open, so that no change between two connections
+    /// is lost; a lost connection is opened again after a pause.
+    func listenProjects() async {
+        while !_Concurrency.Task.isCancelled {
+            do {
+                let request = try await api.projectsStreamRequest()
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+                    sessionExpired = true
+                    return
+                }
+                await reloadProjects()
+                var event = ""
+                for try await line in bytes.lines {
+                    if _Concurrency.Task.isCancelled { return }
+                    if line.hasPrefix("event:") {
+                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
+                    } else if line.hasPrefix("data:") {
+                        if event == "bot_status" {
+                            applyBotStatus(String(line.dropFirst("data:".count)))
+                        }
+                        event = ""
+                    }
+                }
+            } catch {
+                if _Concurrency.Task.isCancelled { return }
+                // Without a stream the list is still read.
+                if projects.isEmpty { await reloadProjects() }
+            }
+            try? await _Concurrency.Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private struct BotStatusEvent: Decodable {
+        let projectId: String
+        let botStatus: String?
+    }
+
+    /// Applies a `bot_status` event of the projects stream.
+    func applyBotStatus(_ json: String) {
+        guard let data = json.trimmingCharacters(in: .whitespaces).data(using: .utf8),
+              let ev = try? JSONDecoder().decode(BotStatusEvent.self, from: data),
+              let i = projects.firstIndex(where: { $0.id == ev.projectId }) else { return }
+        let status = (ev.botStatus?.isEmpty ?? true) ? nil : ev.botStatus
+        if projects[i].botStatus != status { projects[i].botStatus = status }
+    }
+
     // MARK: - States, people and sub-tasks
 
     func states(for projectId: String?) -> [ProjectState] {

@@ -137,8 +137,17 @@ struct Project: Codable, Identifiable, Hashable {
     /// The latest of updatedAt, of the update of one of the tasks of the
     /// project and of an event of its channel. Older servers leave it out.
     let lastActivityAt: String?
+    /// The raw status of the bot of the project; nil when it has no bot.
+    /// The projects stream changes it in place.
+    var botStatus: String?
 
     var isArchived: Bool { status == .archived }
+
+    /// What the bot of the project does; nil when it has no bot. An unknown
+    /// value of a newer server is idle.
+    var bot: BotStatus? {
+        botStatus.map { BotStatus(rawValue: $0) ?? .idle }
+    }
 
     /// When something last happened in the project, e.g. "5 min. ago".
     var lastActivityDisplay: String {
@@ -151,6 +160,21 @@ struct Label: Codable, Identifiable, Hashable {
     let name: String
     let color: String
     let createdAt: String
+}
+
+/// What the bot of a project does. The server derives it from the state of
+/// the bot.
+enum BotStatus: String, Codable, Hashable {
+    case idle, working, needsInput = "needs_input", error
+
+    var title: String {
+        switch self {
+        case .idle: return "Idle"
+        case .working: return "Working"
+        case .needsInput: return "Waiting for a person"
+        case .error: return "Error"
+        }
+    }
 }
 
 /// The status of a task's room: whether agents work on it, and whether it
