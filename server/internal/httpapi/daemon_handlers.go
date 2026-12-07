@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/models"
@@ -138,6 +139,64 @@ func (a *API) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, models.StatusResponse{Status: status})
+}
+
+// handleDaemonInputs lists the messages of people for a running turn of the
+// bot. Another job has none.
+func (a *API) handleDaemonInputs(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	projectID, err := a.store.BotJobProject(r.Context(), userIDFrom(r.Context()), tid)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	out := models.TurnInputsResponse{Inputs: []models.TurnInput{}}
+	if projectID != "" {
+		inputs, err := a.engine.BotInputs(r.Context(), projectID, tid)
+		if err != nil {
+			writeEngineErr(w, err)
+			return
+		}
+		for _, in := range inputs {
+			out.Inputs = append(out.Inputs, models.TurnInput{ID: strconv.FormatInt(in.Seq, 10), Text: in.Text})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleDaemonAckInputs records the inputs that the agent of a running turn
+// accepted. A turn that ended refuses them with 409; the messages then wake
+// the next turn.
+func (a *API) handleDaemonAckInputs(w http.ResponseWriter, r *http.Request) {
+	tid := chi.URLParam(r, "tid")
+	var req models.TurnInputAck
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	seqs := make([]int64, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		seq, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid input id "+strconv.Quote(id))
+			return
+		}
+		seqs = append(seqs, seq)
+	}
+	projectID, err := a.store.BotJobProject(r.Context(), userIDFrom(r.Context()), tid)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if projectID == "" {
+		writeErr(w, http.StatusConflict, "the job takes no input")
+		return
+	}
+	if err := a.engine.AcceptBotInputs(r.Context(), projectID, tid, seqs); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type usageRequest struct {

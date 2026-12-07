@@ -145,8 +145,10 @@ scanLoop:
 			}
 			// With --replay-user-messages the CLI repeats each user frame
 			// that it took; that confirms an input.
-			for _, acc := range in.confirm(userText(env.Message)) {
-				msgs <- Msg{Type: "status", Status: StatusInputAccepted, InputID: acc.ID, SessionID: env.SessionID}
+			if env.IsReplay {
+				for _, acc := range in.confirm(userText(env.Message)) {
+					msgs <- Msg{Type: "status", Status: StatusInputAccepted, InputID: acc.ID, SessionID: env.SessionID}
+				}
 			}
 		case "system":
 			if env.SessionID != "" {
@@ -202,6 +204,7 @@ scanLoop:
 // streamEnvelope is the discriminated top-level shape of a stream-json line.
 type streamEnvelope struct {
 	Type      string          `json:"type"`
+	IsReplay  bool            `json:"isReplay"`
 	Subtype   string          `json:"subtype"`
 	SessionID string          `json:"session_id"`
 	Message   json.RawMessage `json:"message"`
@@ -357,7 +360,7 @@ func (s *claudeStdin) forward(ctx context.Context, stop <-chan struct{}, inputs 
 
 // confirm removes and returns the pending inputs that a replayed user
 // message contains. The CLI can join queued messages into one; the text of
-// an input has a random fence, so it does not match another message.
+// each input includes its channel sequence number.
 func (s *claudeStdin) confirm(text string) []Input {
 	if text == "" {
 		return nil

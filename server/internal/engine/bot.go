@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +95,10 @@ type BotState struct {
 	// the value before the running turn, for a retry.
 	ReadSeq int64 `json:"readSeq"`
 	PrevSeq int64 `json:"prevSeq"`
+	// Steered are the messages of people after ReadSeq that the running or
+	// the last turn accepted while it ran. They are in its session, so the
+	// next turn does not read them again.
+	Steered []int64 `json:"steered,omitempty"`
 	// NoticeSince is the time up to which the events of the tasks of the
 	// project were turned into notices.
 	NoticeSince time.Time `json:"noticeSince"`
@@ -506,9 +511,11 @@ func (b *botOp) reconcile(projectID string) error {
 	if len(events) == 0 {
 		return b.save()
 	}
+	last := events[len(events)-1].Seq
+	events = b.st.unsteered(events)
 	wakes, requester := botWakes(events)
 	if len(wakes) == 0 {
-		b.st.PrevSeq, b.st.ReadSeq = b.st.ReadSeq, events[len(events)-1].Seq
+		b.st.read(last)
 		return b.save()
 	}
 	human := requester != ""
@@ -551,7 +558,7 @@ func (b *botOp) reconcile(projectID string) error {
 		b.st.Streak++
 		if b.st.Streak > botMaxStreak {
 			b.st.Paused = "streak"
-			b.st.PrevSeq, b.st.ReadSeq = b.st.ReadSeq, events[len(events)-1].Seq
+			b.st.read(last)
 			if err := b.event(ChannelStatus, map[string]any{"status": "paused",
 				"text": fmt.Sprintf("The bot took %d turns in a row that no person asked for, so it pauses. Write in the channel to continue.", botMaxStreak)}); err != nil {
 				return err
@@ -559,7 +566,27 @@ func (b *botOp) reconcile(projectID string) error {
 			return b.save()
 		}
 	}
-	return b.start(events, wakes, requester)
+	return b.start(events, last, wakes, requester)
+}
+
+// read marks the events of the channel up to seq as read.
+func (s *BotState) read(seq int64) {
+	s.PrevSeq, s.ReadSeq = s.ReadSeq, seq
+	s.Steered = nil
+}
+
+// unsteered drops the messages that a turn accepted while it ran.
+func (s *BotState) unsteered(events []ChannelEvent) []ChannelEvent {
+	if len(s.Steered) == 0 {
+		return events
+	}
+	var kept []ChannelEvent
+	for _, ev := range events {
+		if !slices.Contains(s.Steered, ev.Seq) {
+			kept = append(kept, ev)
+		}
+	}
+	return kept
 }
 
 // poll checks the running turn. running is true while it runs.
@@ -598,8 +625,10 @@ func (b *botOp) poll() (running bool, err error) {
 		}
 	}
 	if attempts < botMaxAttempts && (job == nil || job.Status != JobCancelled) {
-		// The events of the failed turn wake the bot again.
+		// The events of the failed turn wake the bot again, with the
+		// messages that it accepted while it ran.
 		st.ReadSeq = st.PrevSeq
+		st.Steered = nil
 		st.Attempts = attempts
 		return false, nil
 	}
@@ -645,12 +674,11 @@ func botWakes(events []ChannelEvent) (wakes []string, requester string) {
 }
 
 // start queues one turn of the bot.
-func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) error {
+func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, requester string) error {
 	st := b.st
-	last := events[len(events)-1].Seq
 	agent, err := b.tx.Agent(b.ctx, b.p.BotAgentID)
 	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
-		st.PrevSeq, st.ReadSeq = st.ReadSeq, last
+		st.read(last)
 		st.Failed = "the bot agent does not exist or is archived"
 		if err := b.event(ChannelStatus, map[string]any{"status": "failed",
 			"text": "The bot agent of the project does not exist or is archived. Choose another one in the settings of the project."}); err != nil {
@@ -693,7 +721,7 @@ func (b *botOp) start(events []ChannelEvent, wakes []string, requester string) e
 	st.Attempts++
 	st.HourTurns++
 	st.DayTurns++
-	st.PrevSeq, st.ReadSeq = st.ReadSeq, last
+	st.read(last)
 	st.Ask, st.Failed = nil, ""
 	if err := b.event(ChannelTurn, map[string]any{"jobId": jobID, "agentId": agent.ID, "attempt": st.Attempts}); err != nil {
 		return err
