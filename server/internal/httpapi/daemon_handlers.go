@@ -39,6 +39,23 @@ func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, models.RegisterResponse{Runtimes: runtimes})
 }
 
+// handleDaemonAddRuntimes adds the agent CLIs that a running daemon found
+// after its registration. Unlike a registration it does not fail the jobs of
+// the daemon: they still run.
+func (a *API) handleDaemonAddRuntimes(w http.ResponseWriter, r *http.Request) {
+	var req models.RegisterRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	runtimes, err := a.store.RegisterDaemon(r.Context(), userIDFrom(r.Context()), req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, models.RegisterResponse{Runtimes: runtimes})
+}
+
 func (a *API) handleDaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var req models.HeartbeatRequest
 	if err := decode(r, &req); err != nil {

@@ -332,6 +332,7 @@ func (a *API) buildRouter() http.Handler {
 				r.Route("/daemon", func(r chi.Router) {
 					r.Post("/connect-codes", a.handleCreateConnectCode)
 					r.Post("/register", a.handleDaemonRegister)
+					r.Post("/runtimes", a.handleDaemonAddRuntimes)
 					r.Post("/heartbeat", a.handleDaemonHeartbeat)
 					r.Post("/runtimes/{rid}/tasks/claim", a.handleDaemonClaim)
 					r.Post("/tasks/{tid}/start", a.handleDaemonStart)
