@@ -78,6 +78,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
 - A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
 - The navigation shows the status of the bot of a project (idle, working, waiting for a person, error) and changes it without a reload.
+- A turn of the bot shows a loading bubble with the streamed text and step lines; the reply replaces it, and a reload shows only the reply.
 - A user with no team sees "Create your team"; the URL of the team follows the name and can be edited; the user enters the new team.
 - A visitor without sign-in reads the privacy policy at `/privacy`; the sign-in page links to it.
 - The pickers of the Workflow page offer the agents that the person may bind: a private agent of an admin is missing until the admin shares it on the Agents page; the owner of the team sees its visibility but cannot change it.

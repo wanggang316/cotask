@@ -227,6 +227,7 @@ POST   /teams/{id}/join-links/{linkId}/disable   (owners and admins)
 GET    /projects               POST /projects
 GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
 GET    /projects/stream (SSE)  (bot_status events of the projects of the team)
+GET    /projects/{id}/bot/output -> { jobId, lines: [{ seq, kind: text|step, text }] }   (the running turn of the bot so far)
 GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
 POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
 GET    /labels                 POST /labels      DELETE /labels/{id}
