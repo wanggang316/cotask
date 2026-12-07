@@ -603,6 +603,21 @@ async function expectTimelineUsable(page: Page, last: string): Promise<void> {
   expect(box.y + box.height).toBeLessThanOrEqual(footer.y + 1);
 }
 
+/**
+ * The footer is capped, so a long decision cannot show all of its text. Its
+ * text scrolls, and its action buttons stay in view without a scroll.
+ */
+async function expectDecisionActionsInView(page: Page): Promise<void> {
+  const decision = room(page).getByRole("region", { name: "Decision" });
+  const actions = decision.getByRole("button");
+  await expect(actions.first()).toBeVisible();
+  for (const action of await actions.all()) {
+    await expect(action).toBeInViewport({ ratio: 1 });
+  }
+  const text = decision.getByTestId("decision-text");
+  expect(await text.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+}
+
 for (const size of [
   { width: 375, height: 667 },
   { width: 390, height: 844 },
@@ -614,6 +629,7 @@ for (const size of [
       const { last } = await openCrowdedRoom(page, `${size.width}x${size.height}`);
       await page.screenshot({ path: testInfo.outputPath("room.png"), animations: "disabled" });
       await expectTimelineUsable(page, last);
+      await expectDecisionActionsInView(page);
 
       // The header keeps its content: it scrolls inside its own area.
       const panel = room(page);
