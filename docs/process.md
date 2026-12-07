@@ -122,6 +122,8 @@ The list of the projects shows the status of each bot as a dot on the tile of th
 
 `GET /projects` and `GET /projects/{id}` carry it as `botStatus` (absent when the project has no bot). The stream `GET /projects/stream` sends a `bot_status` event `{ projectId, botStatus }` to the clients of the team at each change. When a daemon starts again, the server fails the turns that the old process ran, at once: the bot retries once, then shows `error`.
 
+While a turn of the bot runs, the channel shows a loading bubble at the end of its messages, on the web and on the phone. The bubble streams what the agent writes and a short line for each tool that it uses, as in `Bash: List the open tasks`; it leaves out thinking and the results of tools. The daemon sends the output of the turn to the server as for any job; the server sends the new lines as a `bot_output` event `{ jobId, lines: [{ seq, kind, text }] }` on the stream of the channel, and `GET /projects/{id}/bot/output` returns the lines so far for a client that opens the channel during the turn or reconnects. When the turn writes its reply, or ends with nothing to do, that record replaces the bubble. The channel history keeps only the final reply: a reload after the turn shows no intermediate output.
+
 ## Skills
 
 A skill is a text of instructions in Markdown. cotask ships seven: Implement, Review, Land, Clarify, Accept, Owner and Project bot. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
