@@ -791,10 +791,12 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
     if (picked.length > 0) setFiles((fs) => [...fs, ...picked.map((file) => ({ file }))]);
   }
 
-  const canSend = (draft.trim() !== "" || files.length > 0) && !post.isPending;
+  const hasInput = draft.trim() !== "" || files.length > 0;
+  const stopJobId = hasInput ? undefined : jobId;
+  const canSend = hasInput && !post.isPending;
 
   function submit() {
-    if (jobId || !canSend) return;
+    if (!canSend) return;
     post.mutate(
       {
         text: draft.trim(),
@@ -899,17 +901,17 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
             className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent px-1 text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
           />
           <button
-            onClick={() => jobId ? stop.mutate(jobId) : submit()}
-            disabled={jobId ? stop.isPending : !canSend}
-            title={jobId ? "Stop turn" : "Send"}
-            aria-label={jobId ? "Stop turn" : "Send"}
+            onClick={() => stopJobId ? stop.mutate(stopJobId) : submit()}
+            disabled={stopJobId ? stop.isPending : !canSend}
+            title={stopJobId ? "Stop turn" : "Send"}
+            aria-label={stopJobId ? "Stop turn" : "Send"}
             className={cn(
               "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition-[filter,opacity] focus-ring",
               "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] hover:brightness-110",
               "disabled:pointer-events-none disabled:opacity-40",
             )}
           >
-            {jobId ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
+            {stopJobId ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
           </button>
         </div>
       </div>

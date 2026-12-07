@@ -202,3 +202,23 @@ test("a person stops a running bot and keeps its partial output", async ({ page 
   await expect(channel.getByText("I checked the task list.")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("bot-stopped.png") });
 });
+
+test("a person sends a follow-up while the bot works", async ({ page }, testInfo) => {
+  await createProject("Bot Follow Up", "BOTFUP");
+  await openChannel(page, "Bot Follow Up");
+  await write(page, "Work in steps");
+  const stop = page.getByRole("button", { name: "Stop turn", exact: true });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  await expect(stop).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("running-empty.png") });
+  await box.fill("Features first");
+  await expect(send).toBeVisible({ timeout: 1000 });
+  await page.screenshot({ path: testInfo.outputPath("running-draft.png") });
+  await send.click();
+  await expect(page.getByRole("log").getByText("Features first", { exact: true })).toBeVisible();
+  await expect(stop).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("running-follow-up.png") });
+  await expect(page.getByRole("log").getByText("Two tasks are open.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("log").getByText("Features first, then.", { exact: true })).toBeVisible();
+});

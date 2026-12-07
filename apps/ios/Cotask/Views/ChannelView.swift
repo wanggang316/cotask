@@ -392,8 +392,12 @@ struct ChannelView: View {
         _Concurrency.Task { _ = await store.post(option) }
     }
 
+    private var hasInput: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty
+    }
+
     private var canSend: Bool {
-        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) && !store.isPosting
+        hasInput && !store.isPosting
     }
 
     /// The composer is a capsule until it is used; then it is a card with
@@ -472,7 +476,7 @@ struct ChannelView: View {
 
     @ViewBuilder
     private var sendButton: some View {
-        if store.bot?.working == true, let jobId = store.bot?.jobId {
+        if !hasInput, store.bot?.working == true, let jobId = store.bot?.jobId {
             Button {
                 _Concurrency.Task { await store.stop(jobId: jobId) }
             } label: {
