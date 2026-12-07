@@ -687,7 +687,7 @@ async function expectDecisionActionsInView(page: Page): Promise<void> {
   for (const action of await actions.all()) {
     await expect(action).toBeInViewport({ ratio: 1 });
   }
-  const text = decision.getByTestId("decision-text");
+  const text = decision.getByTestId("decision-body");
   expect(await text.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
 }
 
@@ -721,6 +721,65 @@ for (const size of [
     });
   });
 }
+
+test.describe("two decisions at once on a phone of 375x667", () => {
+  test.use({ viewport: { width: 375, height: 667 } });
+
+  test("the cards do not overlap, and each action is in view or behind a fade", async ({ page }, testInfo) => {
+    const title = "An owner question and a run that needs attention";
+    const task = await createTask(title, "Backlog");
+    const reason = Array.from({ length: 8 }, (_, i) => `Reason ${i + 1}: the delivery has no required section.`).join(" ");
+    await page.route(`**/tasks/${task.id}/room`, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.owner = body.owner && { ...body.owner, ask: { status: "escalate", text: reason } };
+      body.run = {
+        id: "run-with-attention",
+        workflow: "build",
+        status: "attention",
+        startedAt: new Date().toISOString(),
+        stepId: "implement",
+        attention: {
+          kind: "incomplete",
+          reason,
+          stepId: "implement",
+          verdicts: ["clean", "changes"],
+          actions: ["accept", "retry", "skip", "cancel"],
+        },
+      };
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.goto("/");
+    await openProjectIssues(page, "Engineering");
+    await page.getByTitle("List view").click();
+    await page.getByText(title, { exact: true }).click();
+
+    const panel = room(page);
+    const cards = panel.getByRole("region", { name: "Decision" });
+    await expect(cards).toHaveCount(2);
+    await expect(cards.getByRole("button", { name: "Cancel run" })).toBeAttached();
+    await page.screenshot({ path: testInfo.outputPath("two-decisions.png"), animations: "disabled" });
+
+    // Each card holds its content, so the two cards do not draw over each
+    // other.
+    for (const card of await cards.all()) {
+      expect(await card.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    }
+    const first = (await cards.nth(0).boundingBox())!;
+    const second = (await cards.nth(1).boundingBox())!;
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+
+    // The decisions do not fit in the capped footer: the area that holds
+    // them fades at its end, and each action scrolls fully into view.
+    const area = panel.getByTestId("decisions");
+    expect(await area.evaluate((el) => getComputedStyle(el).maskImage)).toContain("gradient");
+    for (const action of await cards.getByRole("button").all()) {
+      await action.scrollIntoViewIfNeeded();
+      await expect(action).toBeInViewport({ ratio: 1 });
+    }
+    await page.screenshot({ path: testInfo.outputPath("two-decisions-scrolled.png"), animations: "disabled" });
+  });
+});
 
 test("a crowded room on a desktop leaves the timeline a usable height", async ({ page }, testInfo) => {
   const { last } = await openCrowdedRoom(page, "desktop");
