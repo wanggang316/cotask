@@ -91,6 +91,9 @@ type Project struct {
 	// LastActivityAt is the latest of UpdatedAt, of the update of one of the
 	// tasks of the project and of an event of its channel. Read only.
 	LastActivityAt time.Time `json:"lastActivityAt"`
+	// BotStatus is what the bot of the project does: idle, working,
+	// needs_input or error. Empty when the project has no bot. Read only.
+	BotStatus string `json:"botStatus,omitempty"`
 }
 
 type Label struct {

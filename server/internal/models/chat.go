@@ -41,13 +41,15 @@ type ChannelEvent struct {
 
 // ProjectBot is the state of the bot of a project, for the clients.
 type ProjectBot struct {
-	AgentID   *string        `json:"agentId"`
-	AgentName string         `json:"agentName"`
-	Working   bool           `json:"working"`
-	JobID     string         `json:"jobId,omitempty"`
-	Paused    string         `json:"paused,omitempty"`
-	Limited   bool           `json:"limited"`
-	Ask       *ProjectBotAsk `json:"ask"`
+	AgentID   *string `json:"agentId"`
+	AgentName string  `json:"agentName"`
+	// Status is idle, working, needs_input or error; see Project.BotStatus.
+	Status  string         `json:"status"`
+	Working bool           `json:"working"`
+	JobID   string         `json:"jobId,omitempty"`
+	Paused  string         `json:"paused,omitempty"`
+	Limited bool           `json:"limited"`
+	Ask     *ProjectBotAsk `json:"ask"`
 }
 
 // ProjectBotAsk is what the bot needs from a person.

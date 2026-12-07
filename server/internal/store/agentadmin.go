@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/secrets"
 )
@@ -202,11 +203,39 @@ func (s *Store) CancelAgentJobs(ctx context.Context, agentID string) ([]string, 
 
 // FailOrphanJobs fails the jobs that a daemon had claimed before it
 // restarted. Their processes are gone, so they would stay "running" and hold
-// the concurrency of their agents. It returns the tasks to reconcile.
-func (s *Store) FailOrphanJobs(ctx context.Context, userID, daemonID string) ([]string, error) {
-	return s.endJobs(ctx, "failed", "the daemon restarted while the job ran",
-		`user_id = ? AND status IN ('dispatched', 'running')
-		 AND runtime_id IN (SELECT id FROM runtimes WHERE daemon_id = ?)`, userID, daemonID)
+// the concurrency of their agents. It returns the tasks and the projects
+// whose bots had such a job, to reconcile.
+func (s *Store) FailOrphanJobs(ctx context.Context, userID, daemonID string) (tasks, botProjects []string, err error) {
+	const where = `user_id = ? AND status IN ('dispatched', 'running')
+		 AND runtime_id IN (SELECT id FROM runtimes WHERE daemon_id = ?)`
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	// A turn of a bot has no room task: its project is reconciled instead.
+	rows, err := tx.QueryContext(ctx,
+		`SELECT DISTINCT project_id FROM agent_tasks WHERE `+where+` AND role = ? AND project_id IS NOT NULL`,
+		userID, daemonID, engine.BotRole)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		botProjects = append(botProjects, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if tasks, err = endJobsTx(ctx, tx, "failed", "the daemon restarted while the job ran", where, userID, daemonID); err != nil {
+		return nil, nil, err
+	}
+	return tasks, botProjects, tx.Commit()
 }
 
 // endJobs moves the active jobs that match the condition to a terminal
