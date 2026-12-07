@@ -208,6 +208,7 @@ GET    /teams/{id}/join-links  POST /teams/{id}/join-links { role, expiresAt?, m
 POST   /teams/{id}/join-links/{linkId}/disable   (owners and admins)
 GET    /projects               POST /projects
 GET    /projects/{id}          PATCH /projects/{id}   DELETE /projects/{id}
+GET    /projects/stream (SSE)  (bot_status events of the projects of the team)
 GET    /tasks?status=&priority=&projectId=&noProject=&assigneeId=&label=&search=&sortBy=&sortDir=&limit=&offset=
 POST   /tasks                  GET /tasks/{id}   PATCH /tasks/{id}   DELETE /tasks/{id}
 GET    /labels                 POST /labels      DELETE /labels/{id}

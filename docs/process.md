@@ -111,6 +111,17 @@ It ends each turn with a reply and a status: `handled`, `waiting`, `escalate`, o
 
 The bot takes at most 12 turns in an hour and 50 in a day. After 5 turns in a row that no person asked for, it pauses until a person writes in the channel. The skill `bot` holds the notes of the team for the bot; cotask ships its rules.
 
+The list of the projects shows the status of each bot as a dot on the tile of the project, on the web and on the phone:
+
+| Status | When |
+|---|---|
+| `working` (the dot pulses) | A turn of the bot is queued or runs |
+| `error` | The last turn failed after its retry, or the bot agent does not exist; the next turn clears it |
+| `needs_input` (waiting for a person) | The bot asked a question, or it pauses after 5 turns that no person asked for |
+| `idle` | Nothing of the above; also while the bot waits for the end of its hour or day limit |
+
+`GET /projects` and `GET /projects/{id}` carry it as `botStatus` (absent when the project has no bot). The stream `GET /projects/stream` sends a `bot_status` event `{ projectId, botStatus }` to the clients of the team at each change. When a daemon starts again, the server fails the turns that the old process ran, at once: the bot retries once, then shows `error`.
+
 ## Skills
 
 A skill is a text of instructions in Markdown. cotask ships seven: Implement, Review, Land, Clarify, Accept, Owner and Project bot. Edit them or add your own on the Skills page. A change of a skill applies to the next turn.
