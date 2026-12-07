@@ -66,18 +66,21 @@ struct ProjectBot: Decodable, Hashable {
     let agentId: String?
     let agentName: String
     let working: Bool
+    /// The running turn; empty when no turn runs.
+    let jobId: String
     /// Why the bot pauses; empty when it does not.
     let paused: String
     let limited: Bool
     let ask: ProjectBotAsk?
 
-    enum CodingKeys: String, CodingKey { case agentId, agentName, working, paused, limited, ask }
+    enum CodingKeys: String, CodingKey { case agentId, agentName, working, jobId, paused, limited, ask }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         agentId = (try? c.decodeIfPresent(String.self, forKey: .agentId)) ?? nil
         agentName = ((try? c.decodeIfPresent(String.self, forKey: .agentName)) ?? nil) ?? ""
         working = ((try? c.decodeIfPresent(Bool.self, forKey: .working)) ?? nil) ?? false
+        jobId = ((try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? nil) ?? ""
         paused = ((try? c.decodeIfPresent(String.self, forKey: .paused)) ?? nil) ?? ""
         limited = ((try? c.decodeIfPresent(Bool.self, forKey: .limited)) ?? nil) ?? false
         ask = (try? c.decodeIfPresent(ProjectBotAsk.self, forKey: .ask)) ?? nil
@@ -85,4 +88,47 @@ struct ProjectBot: Decodable, Hashable {
 
     /// The name to show for the bot.
     var name: String { agentName.isEmpty ? "Bot" : agentName }
+}
+
+/// One entry of the output of the running turn of a bot: `text` is Markdown
+/// that the agent wrote, `step` a short line on what it does.
+struct BotOutputLine: Decodable, Hashable, Identifiable {
+    let seq: Int
+    let kind: String
+    let text: String
+
+    var id: Int { seq }
+    var isStep: Bool { kind == "step" }
+}
+
+/// The output of the running turn of a bot so far, for the loading bubble of
+/// the channel. The history of the channel does not keep it.
+struct BotOutput: Decodable, Hashable {
+    /// The running turn; empty when no turn runs.
+    var jobId: String
+    var lines: [BotOutputLine]
+
+    enum CodingKeys: String, CodingKey { case jobId, lines }
+
+    init(jobId: String, lines: [BotOutputLine]) {
+        self.jobId = jobId
+        self.lines = lines
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobId = ((try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? nil) ?? ""
+        lines = ((try? c.decodeIfPresent([BotOutputLine].self, forKey: .lines)) ?? nil) ?? []
+    }
+
+    /// Adds the new lines of a turn. Lines of another turn replace the
+    /// output; a line with a known seq replaces the earlier one.
+    func merging(_ next: BotOutput) -> BotOutput {
+        guard next.jobId == jobId else {
+            return BotOutput(jobId: next.jobId, lines: next.lines.sorted { $0.seq < $1.seq })
+        }
+        var bySeq = Dictionary(lines.map { ($0.seq, $0) }, uniquingKeysWith: { _, new in new })
+        for line in next.lines { bySeq[line.seq] = line }
+        return BotOutput(jobId: jobId, lines: bySeq.values.sorted { $0.seq < $1.seq })
+    }
 }

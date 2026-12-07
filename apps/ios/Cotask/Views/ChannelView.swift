@@ -121,17 +121,24 @@ struct ChannelView: View {
                     ForEach(store.events) { event in
                         row(event).id(event.seq)
                     }
+                    if let lines = store.workingLines {
+                        WorkingBubble(name: botName, lines: lines).id(Self.bubbleID)
+                    }
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear { scrollToEnd(proxy, animated: false) }
             .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
+            .onChange(of: store.workingLines) { _, _ in scrollToEnd(proxy, animated: true) }
         }
     }
 
+    /// The scroll id of the loading bubble; the seqs of events are positive.
+    private static let bubbleID = -1
+
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
-        guard let last = store.events.last?.seq else { return }
+        guard let last = store.workingLines != nil ? Self.bubbleID : store.events.last?.seq else { return }
         if animated {
             withAnimation { proxy.scrollTo(last, anchor: .bottom) }
         } else {
@@ -552,6 +559,49 @@ private struct ProposalCard: View {
     private func capitalized(_ s: String) -> String {
         guard let first = s.first else { return s }
         return String(first).uppercased() + String(s.dropFirst())
+    }
+}
+
+/// The loading bubble of a running turn of the bot: the text that the agent
+/// writes and a short line for each of its steps, as they come. The final
+/// reply replaces it; the history does not keep it.
+private struct WorkingBubble: View {
+    let name: String
+    let lines: [BotOutputLine]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Text(name).foregroundStyle(Theme.textPrimary)
+                Text("working").foregroundStyle(Theme.textSecondary)
+            }
+            .font(.caption2.weight(.medium))
+            .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(lines) { line in
+                    if line.isStep {
+                        // `Label` alone is the label of a task.
+                        SwiftUI.Label(line.text, systemImage: "wrench.and.screwdriver")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        MarkdownText(content: line.text)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                ProgressView()
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .panel()
+        }
+        .padding(.trailing, 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(name) is working")
     }
 }
 
