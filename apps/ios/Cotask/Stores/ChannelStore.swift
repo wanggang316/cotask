@@ -41,9 +41,12 @@ final class ChannelStore {
             let next = try await events
             if next != self.events { self.events = next }
             if loaded.working {
-                let fresh = try await api.botOutput(projectId: id)
-                // Lines that the stream brought during the read stay.
-                self.output = self.output?.merging(fresh) ?? fresh
+                // The bubble is extra: a failed read keeps the channel and
+                // the lines that the stream brings.
+                if let fresh = try? await api.botOutput(projectId: id) {
+                    // Lines that the stream brought during the read stay.
+                    self.output = self.output?.merging(fresh) ?? fresh
+                }
             } else {
                 self.output = nil
             }
