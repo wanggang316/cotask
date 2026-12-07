@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Bot,
   Check,
@@ -50,6 +50,48 @@ function StatusDot({ online }: { online: boolean }) {
   );
 }
 
+/** Installs the CLI from the Homebrew tap that each release of main updates. */
+const INSTALL_COMMAND = "brew install wanggang316/tap/cotask";
+
+/** One numbered step of connecting a machine. */
+function ConnectStep({
+  n,
+  title,
+  children,
+}: {
+  n: number;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex gap-3">
+      <span className="mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--color-border)] text-[11px] font-medium tabular-nums text-[var(--color-muted)]">
+        {n}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="mb-2 text-[13px] font-medium text-[var(--color-fg)]">{title}</p>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+/** A shell command with its Copy button. */
+function CommandLine({ command, testId }: { command: string; testId: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <code
+        data-testid={testId}
+        className="min-w-0 flex-1 break-all rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[12.5px] text-[var(--color-fg)]"
+      >
+        <span className="select-none text-[var(--color-faint)]">$ </span>
+        {command}
+      </code>
+      <CopyButton value={command} />
+    </div>
+  );
+}
+
 /**
  * The connect command of one machine. The server makes its token when the
  * person asks for the command: the token works one time, for a short time.
@@ -83,42 +125,48 @@ function ConnectCard() {
             Connect a machine
           </h3>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
-            Run the connect command on a machine with a coding CLI installed. It
-            connects the machine to this server, starts the agent daemon, and
-            exposes{" "}
+            Connect a machine with a coding CLI installed. The connect command connects
+            the machine to this server, starts the agent daemon, and exposes{" "}
             <span className="font-mono text-[12px] text-[var(--color-fg)]">claude</span> and{" "}
             <span className="font-mono text-[12px] text-[var(--color-fg)]">codex</span> on your
             PATH here as agents. No password is necessary.
           </p>
-          {command ? (
-            <div className="mt-3 flex items-center gap-2">
-              <code
-                data-testid="connect-command"
-                className="min-w-0 flex-1 break-all rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-3 py-2 font-mono text-[12.5px] text-[var(--color-fg)]"
-              >
-                <span className="select-none text-[var(--color-faint)]">$ </span>
-                {command}
-              </code>
-              <CopyButton value={command} />
-            </div>
-          ) : (
-            <div className="mt-3">
-              <Button variant="secondary" size="sm" onClick={create} disabled={connectCode.isPending}>
-                <Terminal size={14} /> Copy the connect command
-              </Button>
-            </div>
-          )}
-          {connectCode.isError && (
-            <p className="mt-2 text-[12px] text-[var(--color-danger)]">
-              The server did not make a connect command. Try again.
-            </p>
-          )}
-          <p className="mt-2.5 flex items-center gap-1.5 text-[12px] text-[var(--color-faint)]">
-            <Terminal size={12} />
-            {command
-              ? `${copied ? "Copied. " : ""}The command works one time, in the next 15 minutes.`
-              : "Each machine gets a credential of its own. You can rename or disconnect a machine in the list of machines."}
-          </p>
+          <ol className="mt-4 space-y-4">
+            <ConnectStep n={1} title="Install the cotask CLI">
+              <CommandLine command={INSTALL_COMMAND} testId="install-command" />
+              <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-faint)]">
+                Homebrew on macOS or Linux. cotask tells you when a new version is out;
+                update with{" "}
+                <code className="font-mono text-[11.5px] text-[var(--color-muted)]">
+                  cotask upgrade
+                </code>
+                , which runs{" "}
+                <code className="font-mono text-[11.5px] text-[var(--color-muted)]">
+                  brew upgrade
+                </code>{" "}
+                and restarts the daemon.
+              </p>
+            </ConnectStep>
+            <ConnectStep n={2} title="Run the connect command on the machine">
+              {command ? (
+                <CommandLine command={command} testId="connect-command" />
+              ) : (
+                <Button variant="secondary" size="sm" onClick={create} disabled={connectCode.isPending}>
+                  <Terminal size={14} /> Copy the connect command
+                </Button>
+              )}
+              {connectCode.isError && (
+                <p className="mt-2 text-[12px] text-[var(--color-danger)]">
+                  The server did not make a connect command. Try again.
+                </p>
+              )}
+              <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-faint)]">
+                {command
+                  ? `${copied ? "Copied. " : ""}The command works one time, in the next 15 minutes.`
+                  : "Each machine gets a credential of its own. You can rename or disconnect a machine in the list of machines."}
+              </p>
+            </ConnectStep>
+          </ol>
         </div>
       </div>
     </div>

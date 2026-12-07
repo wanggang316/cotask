@@ -519,6 +519,8 @@ test("the Settings page shows the accounts where the GitHub App is installed", a
 
 test("the Agents page gives a connect command; the CLI connects a machine with it, one time", async ({ page }, testInfo) => {
   await page.goto("/agents");
+  await expect(page.getByTestId("install-command")).toHaveText(/brew install wanggang316\/tap\/cotask$/);
+  await expect(page.getByText("cotask upgrade")).toBeVisible();
   await page.getByRole("button", { name: "Copy the connect command" }).click();
   const text = (await page.getByTestId("connect-command").innerText()).replace(/^\$\s*/, "").trim();
   expect(text).toMatch(/^cotask connect http:\/\/[\w.]+:\d+ --token ctc_[0-9a-f]+$/);
