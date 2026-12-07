@@ -234,6 +234,43 @@ func TestDaemonRestartFailsItsOrphanJobs(t *testing.T) {
 	}
 }
 
+// A daemon that finds an agent CLI after its start adds the runtime. Its
+// running jobs continue.
+func TestDaemonAddRuntimesKeepsItsRunningJobs(t *testing.T) {
+	f := newRoomFixture(t)
+	c := f.c
+
+	f.newTask("Keeps running", "Todo")
+	f.complete(f.mustClaim("workspace"), `{"path":"/tmp/ws/ENG-1"}`, "")
+	running := f.mustClaim("turn")
+
+	resp, data := c.do(http.MethodPost, "/daemon/runtimes", map[string]any{
+		"daemonId": "dmn-1", "deviceName": "Mac", "cliVersion": "0.0.1",
+		"runtimes": []map[string]string{{"provider": "codex", "version": "0.9.0", "name": "Codex"}},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("add runtimes: %d %s", resp.StatusCode, data)
+	}
+	var reg struct {
+		Runtimes []struct{ ID, Provider, Status string } `json:"runtimes"`
+	}
+	c.mustJSON(data, &reg)
+	if len(reg.Runtimes) != 1 || reg.Runtimes[0].Provider != "codex" || reg.Runtimes[0].Status != "online" ||
+		reg.Runtimes[0].ID == f.runtimeID {
+		t.Fatalf("runtimes: %s", data)
+	}
+
+	_, data = c.do(http.MethodGet, "/daemon/tasks/"+running.ID+"/status", nil)
+	if strings.Contains(string(data), "failed") {
+		t.Fatalf("the running turn must continue: %s", data)
+	}
+	// The new runtime gets a default agent, as at registration.
+	_, data = c.do(http.MethodGet, "/agents", nil)
+	if !strings.Contains(string(data), reg.Runtimes[0].ID) {
+		t.Fatalf("the new runtime must have an agent: %s", data)
+	}
+}
+
 func TestAgentJobsAndUsage(t *testing.T) {
 	f := newRoomFixture(t)
 	c := f.c
