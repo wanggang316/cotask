@@ -86,7 +86,9 @@ test("on a small screen the navigation and the room have no resize handle", asyn
   await expect(page.getByRole("separator", { name: "Resize the navigation" })).toHaveCount(0);
 });
 
-test("the board keeps a minimum width when the navigation and the room are at their max", async ({ page }) => {
+test("the board keeps a minimum width when the navigation and the room are at their max", async ({
+  page,
+}, testInfo) => {
   const title = "Keep the board wide";
   await createTask(title, "Backlog");
   const nav = page.getByRole("complementary", { name: "Navigation" });
@@ -112,6 +114,7 @@ test("the board keeps a minimum width when the navigation and the room are at th
       await expect(roomHandle).toHaveAttribute("aria-valuemax", String(roomWidth));
       expect(windowWidth - navWidth - roomWidth, `board at a ${windowWidth}px window`).toBeGreaterThanOrEqual(320);
     }
+    await page.screenshot({ path: testInfo.outputPath(`board-min-${windowWidth}.png`), animations: "disabled" });
   }
 });
 
