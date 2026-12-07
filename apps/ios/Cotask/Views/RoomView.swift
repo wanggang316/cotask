@@ -447,6 +447,50 @@ struct RoomStatusDot: View {
     }
 }
 
+/// The status of the bot of a project, as a dot on the corner of the tile
+/// of the project. A ring in the color of the background separates it from
+/// the tile. Working pulses, unless the person reduces motion.
+struct BotStatusDot: View {
+    let status: BotStatus
+    var size: CGFloat = 10
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private var color: Color {
+        switch status {
+        case .idle: return Theme.roomStatus(.idle)
+        case .working: return Theme.roomStatus(.working)
+        case .needsInput: return Theme.roomStatus(.needsInput)
+        case .error: return Theme.roomStatus(.error)
+        }
+    }
+
+    var body: some View {
+        let animate = status == .working && !reduceMotion
+        ZStack {
+            if animate {
+                Circle()
+                    .fill(color.opacity(0.5))
+                    .scaleEffect(pulse ? 2.2 : 1)
+                    .opacity(pulse ? 0 : 1)
+            }
+            Circle()
+                .fill(color)
+                .padding(1.5)
+                .background(Circle().fill(Theme.background))
+        }
+        .frame(width: size, height: size)
+        .task(id: animate) {
+            guard animate else { return }
+            pulse = false
+            withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { pulse = true }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Bot: \(status.title)")
+        .accessibilityIdentifier("bot-status-\(status.rawValue)")
+    }
+}
+
 struct RoomStatusChip: View {
     let status: RoomStatus
     var body: some View {

@@ -49,9 +49,7 @@ struct ProjectsView: View {
                 ChannelView(project: project, opensProject: true)
                     .hidesTabBar()
             }
-            .task {
-                if data.projects.isEmpty { await data.reloadProjects() }
-            }
+            .task { await data.listenProjects() }
         }
     }
 
@@ -102,6 +100,11 @@ struct ProjectsView: View {
         } label: {
             HStack(spacing: 14) {
                 ProjectTile(color: project.color, icon: project.icon, size: 36)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let bot = project.bot {
+                            BotStatusDot(status: bot).offset(x: 3, y: 3)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(project.name)
                         .font(.body)
