@@ -71,13 +71,13 @@ var gitIdentity = []string{
 // newWorld builds the binaries, starts the server and the daemon, and sets up
 // a project with the standard workflow, one agent for every role, and a git
 // repository with a remote.
-func newWorld(t *testing.T) *world { return newWorldWith(t, false) }
+func newWorld(t *testing.T) *world { return newWorldWith(t, false, "opencode") }
 
 // newTableWorld is newWorld with the standard state table in place of the
 // workflows of the library: the agent is every handler and the owner.
-func newTableWorld(t *testing.T) *world { return newWorldWith(t, true) }
+func newTableWorld(t *testing.T) *world { return newWorldWith(t, true, "opencode") }
 
-func newWorldWith(t *testing.T, table bool) *world {
+func newWorldWith(t *testing.T, table bool, cli string) *world {
 	t.Helper()
 	dir := t.TempDir()
 	w := &world{t: t, dir: dir, bin: filepath.Join(dir, "bin"), states: map[string]string{}}
@@ -88,11 +88,11 @@ func newWorldWith(t *testing.T, table bool) *world {
 	if err := os.MkdirAll(fake, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script, err := os.ReadFile("testdata/opencode")
+	script, err := os.ReadFile(filepath.Join("testdata", cli))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fake, "opencode"), script, 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(fake, cli), script, 0o755); err != nil {
 		t.Fatal(err)
 	}
 

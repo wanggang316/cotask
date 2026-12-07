@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Scripted stream-json CLI for the running channel turn."""
+import json
+import subprocess
+import sys
+
+if "--version" in sys.argv:
+    print("1.0.0")
+    sys.exit(0)
+
+def receive():
+    frame = json.loads(input())
+    if "--replay-user-messages" in sys.argv:
+        print(json.dumps({**frame, "isReplay": True}), flush=True)
+    return frame["message"]["content"]
+
+receive()
+print(json.dumps({"type": "system", "session_id": "test-session"}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+    {"type": "text", "text": "Reading the plan."}
+]}}), flush=True)
+follow_up = receive()
+if "Include Friday" not in str(follow_up):
+    sys.exit("Expected the follow-up on stdin")
+subprocess.run(
+    ["cotask", "deliver", "--verdict", "handled", "-"],
+    input="The plan includes Friday.", text=True, check=True, stdout=sys.stderr,
+)
+print(json.dumps({"type": "result", "result": "Done", "session_id": "test-session"}), flush=True)
