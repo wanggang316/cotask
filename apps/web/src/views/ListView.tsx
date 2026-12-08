@@ -190,7 +190,19 @@ export function ListView() {
                 <Plus size={14} />
               </button>
             </div>
-            {!isFolded && g.items.map((t) => renderRow(t, cursor++))}
+            {/* The rows stay mounted so that folding can animate their height
+                (grid rows 1fr → 0fr); a folded group is inert. */}
+            <div
+              inert={isFolded}
+              className={cn(
+                "grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
+                isFolded ? "invisible grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
+              )}
+            >
+              <div className="min-h-0 overflow-hidden">
+                {g.items.map((t) => renderRow(t, cursor++))}
+              </div>
+            </div>
           </section>
         );
       })}

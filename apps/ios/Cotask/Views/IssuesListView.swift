@@ -525,12 +525,16 @@ func issueGroups(_ tasks: [Task], states: [ProjectState] = []) -> [IssueGroup] {
 }
 
 /// Which groups are folded, kept across launches. Closed work (Done and
-/// Canceled) starts folded.
+/// Canceled) starts folded. The state lives in @State, so a toggle inside
+/// withAnimation animates the rows in and out; UserDefaults only keeps it.
 struct FoldedIssueGroups: DynamicProperty {
-    @AppStorage("issues.foldedGroups") private var stored = "{}"
+    private static let key = "issues.foldedGroups"
 
-    private var overrides: [String: Bool] {
-        (try? JSONDecoder().decode([String: Bool].self, from: Data(stored.utf8))) ?? [:]
+    @State private var overrides: [String: Bool] = Self.load()
+
+    private static func load() -> [String: Bool] {
+        guard let raw = UserDefaults.standard.string(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: Bool].self, from: Data(raw.utf8))) ?? [:]
     }
 
     func isFolded(_ group: IssueGroup) -> Bool {
@@ -538,10 +542,9 @@ struct FoldedIssueGroups: DynamicProperty {
     }
 
     func toggle(_ group: IssueGroup) {
-        var next = overrides
-        next[group.id] = !isFolded(group)
-        if let data = try? JSONEncoder().encode(next) {
-            stored = String(decoding: data, as: UTF8.self)
+        overrides[group.id] = !isFolded(group)
+        if let data = try? JSONEncoder().encode(overrides) {
+            UserDefaults.standard.set(String(decoding: data, as: UTF8.self), forKey: Self.key)
         }
     }
 }
