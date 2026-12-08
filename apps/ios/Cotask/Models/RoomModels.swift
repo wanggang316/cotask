@@ -450,4 +450,18 @@ enum TimeFormatting {
         guard let d = DateFormatting.date(from: string) else { return "" }
         return Calendar.current.isDateInToday(d) ? time.string(from: d) : dateTime.string(from: d)
     }
+
+    /// The time since, in one short unit: "now", "5m", "3h", "2d", "8w", "1y".
+    static func compact(_ string: String, now: Date = Date()) -> String {
+        guard let d = DateFormatting.date(from: string) else { return "" }
+        let s = max(0, now.timeIntervalSince(d))
+        switch s {
+        case ..<60: return "now"
+        case ..<3600: return "\(Int(s / 60))m"
+        case ..<86_400: return "\(Int(s / 3600))h"
+        case ..<(7 * 86_400): return "\(Int(s / 86_400))d"
+        case ..<(365 * 86_400): return "\(Int(s / (7 * 86_400)))w"
+        default: return "\(Int(s / (365 * 86_400)))y"
+        }
+    }
 }

@@ -69,6 +69,36 @@ export function useCreateSession() {
   });
 }
 
+/** The title of a new chat: the first line of its first message, cut short. */
+export function chatTitleFor(message: string): string {
+  const line = (message.split(/\r?\n/).find((l) => l.trim()) ?? message).trim();
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
+/**
+ * Starts a chat with an agent: makes the session, titled by the first
+ * message, and sends that message. Resolves to the new session.
+ */
+export function useStartChat() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { agentId: string; content: string }) => {
+      const session = await api.chat.createSession({
+        agentId: input.agentId,
+        title: chatTitleFor(input.content),
+      });
+      const res = await api.chat.sendMessage(session.id, input.content);
+      qc.setQueryData<PendingTask>(chatKeys.pending(session.id), {
+        taskId: res.taskId,
+        status: "running",
+        createdAt: res.createdAt,
+      });
+      return session;
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: chatKeys.sessions }),
+  });
+}
+
 export function useUpdateSession() {
   const qc = useQueryClient();
   return useMutation({

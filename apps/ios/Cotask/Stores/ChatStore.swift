@@ -52,6 +52,28 @@ final class ChatStore {
         return created
     }
 
+    /// Starts a chat with the agent: makes the session, titled by the first
+    /// message, and sends that message.
+    func start(agentId: String, message: String) async -> ChatSession? {
+        let content = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { return nil }
+        var started: ChatSession?
+        await run {
+            let session = try await self.api.createChatSession(agentId: agentId, title: Self.title(for: content))
+            self.sessions.insert(session, at: 0)
+            _ = try await self.api.sendChatMessage(sessionId: session.id, content: content)
+            started = session
+        }
+        return started
+    }
+
+    /// The title of a chat: the first line of its first message, cut short.
+    static func title(for message: String) -> String {
+        let line = message.split(whereSeparator: \.isNewline).first.map(String.init) ?? message
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > 60 ? String(trimmed.prefix(60)) + "…" : trimmed
+    }
+
     func rename(_ session: ChatSession, to title: String) async {
         await run {
             let updated = try await self.api.renameChatSession(id: session.id, title: title)

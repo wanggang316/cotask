@@ -1,39 +1,45 @@
 import SwiftUI
 
-/// Authenticated shell: Inbox / Issues / Projects / Chat / Me.
+/// Authenticated shell: Inbox / Issues / Projects / Me, and Chat apart on
+/// the right of the tab bar. Chat is not a tab: its button opens a sheet
+/// that starts a new chat each time.
 struct MainTabView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     let user: User
 
-    @State private var selection: Tab = .inbox
+    @State private var selection: TabID = .inbox
+    @State private var showChat = false
 
-    enum Tab: Hashable { case inbox, issues, projects, chat, me }
+    enum TabID: Hashable { case inbox, issues, projects, me, chat }
+
+    /// The selection of the tab bar. Picking Chat opens the chat sheet and
+    /// keeps the tab that was open.
+    private var tabSelection: Binding<TabID> {
+        Binding(
+            get: { selection },
+            set: { tab in
+                if tab == .chat {
+                    showChat = true
+                } else {
+                    selection = tab
+                }
+            }
+        )
+    }
 
     var body: some View {
-        TabView(selection: $selection) {
-            InboxView()
-                .tabItem { tabLabel("Inbox", icon: "tray", tab: .inbox) }
-                .badge(store.inbox.unread)
-                .tag(Tab.inbox)
-
-            IssuesListView()
-                .tabItem { tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues) }
-                .tag(Tab.issues)
-
-            ProjectsView(onSelectProject: { selection = .issues })
-                .tabItem { tabLabel("Projects", icon: "square.stack", tab: .projects) }
-                .tag(Tab.projects)
-
-            ChatListView()
-                .tabItem { tabLabel("Chat", icon: "bubble.left.and.bubble.right", tab: .chat) }
-                .tag(Tab.chat)
-
-            MeView(user: user)
-                .tabItem { tabLabel("Me", icon: "person.circle", tab: .me) }
-                .tag(Tab.me)
+        Group {
+            if #available(iOS 18.0, *) {
+                tabs
+            } else {
+                legacyTabs
+            }
         }
         .tint(Theme.textPrimary)
+        .sheet(isPresented: $showChat) {
+            ChatSheet()
+        }
         .task {
             // Initial load shared across tabs.
             if store.data.tasks.isEmpty && store.data.projects.isEmpty {
@@ -50,11 +56,75 @@ struct MainTabView: View {
         }
     }
 
+    /// The tab bar from iOS 18: Chat takes the search role, which puts it
+    /// apart on the right of the bar (a round button of its own from iOS 26).
+    @available(iOS 18.0, *)
+    private var tabs: some View {
+        TabView(selection: tabSelection) {
+            Tab(value: TabID.inbox) {
+                InboxView()
+            } label: {
+                tabLabel("Inbox", icon: "tray", tab: .inbox)
+            }
+            .badge(store.inbox.unread)
+
+            Tab(value: TabID.issues) {
+                IssuesListView()
+            } label: {
+                tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues)
+            }
+
+            Tab(value: TabID.projects) {
+                ProjectsView(onSelectProject: { selection = .issues })
+            } label: {
+                tabLabel("Projects", icon: "square.stack", tab: .projects)
+            }
+
+            Tab(value: TabID.me) {
+                MeView(user: user)
+            } label: {
+                tabLabel("Me", icon: "person.circle", tab: .me)
+            }
+
+            Tab(value: TabID.chat, role: .search) {
+                Color.clear
+            } label: {
+                tabLabel("Chat", icon: "bubble.left.and.bubble.right", tab: .chat)
+            }
+        }
+    }
+
+    /// The tab bar on iOS 17: Chat is the last item of the bar.
+    private var legacyTabs: some View {
+        TabView(selection: tabSelection) {
+            InboxView()
+                .tabItem { tabLabel("Inbox", icon: "tray", tab: .inbox) }
+                .badge(store.inbox.unread)
+                .tag(TabID.inbox)
+
+            IssuesListView()
+                .tabItem { tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues) }
+                .tag(TabID.issues)
+
+            ProjectsView(onSelectProject: { selection = .issues })
+                .tabItem { tabLabel("Projects", icon: "square.stack", tab: .projects) }
+                .tag(TabID.projects)
+
+            MeView(user: user)
+                .tabItem { tabLabel("Me", icon: "person.circle", tab: .me) }
+                .tag(TabID.me)
+
+            Color.clear
+                .tabItem { tabLabel("Chat", icon: "bubble.left.and.bubble.right", tab: .chat) }
+                .tag(TabID.chat)
+        }
+    }
+
     /// The label of a tab: an icon alone, no title under it. The outline
     /// symbol, and its filled form on the selected tab: the tab bar fills
     /// every symbol by default, so the variant is set by hand. The title
     /// stays as the accessibility label for VoiceOver.
-    private func tabLabel(_ title: String, icon: String, tab: Tab) -> some View {
+    private func tabLabel(_ title: String, icon: String, tab: TabID) -> some View {
         Image(systemName: selection == tab ? "\(icon).fill" : icon)
             .environment(\.symbolVariants, .none)
             .accessibilityLabel(Text(title))

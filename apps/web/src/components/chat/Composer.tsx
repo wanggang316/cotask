@@ -9,8 +9,12 @@ export function Composer({
   onSend,
   onCancel,
   busy,
+  placeholder = "Message the agent…",
+  autoFocus,
 }: {
   sessionId: string;
+  placeholder?: string;
+  autoFocus?: boolean;
   onSend: (content: string) => void;
   onCancel?: () => void;
   busy: boolean;
@@ -59,7 +63,8 @@ export function Composer({
           onChange={(e) => setDraft(sessionId, e.target.value)}
           onKeyDown={onKeyDown}
           rows={1}
-          placeholder="Message the agent…"
+          placeholder={placeholder}
+          autoFocus={autoFocus}
           className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
         />
         {busy && onCancel ? (
