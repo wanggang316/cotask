@@ -230,8 +230,9 @@ test("a person sends a follow-up while the bot works", async ({ page }, testInfo
 
 test("the open channel tracks cancellation, heartbeat expiry and member removal", async ({ page }, testInfo) => {
   test.setTimeout(90_000);
-  const project = await createProject("Bot Recovery", "BOTREC");
-  const member = await addMember("Lee", "lee-bot@example.com");
+  const team = await call<{ id: string; slug: string }>("POST", "/teams", { name: "Recovery team", slug: "bot-recovery" });
+  const project = await call<{ id: string }>("POST", "/projects", { name: "Bot Recovery", key: "BOTREC" }, team.id);
+  const member = await addMember("Lee", "lee-bot@example.com", team.id);
   const registration = await callAs<{ runtimes: { id: string }[] }>(member, "POST", "/daemon/register", {
     daemonId: "recovery-machine", deviceName: "Recovery", cliVersion: "1.0",
     runtimes: [{ provider: "claude", version: "1.0", name: "Recovery" }],
@@ -239,8 +240,8 @@ test("the open channel tracks cancellation, heartbeat expiry and member removal"
   const runtimeId = registration.runtimes[0].id;
   const agent = await callAs<{ id: string }>(member, "POST", "/agents", { name: "Recovery bot", runtimeId });
   await callAs(member, "PATCH", `/agents/${agent.id}`, { visibility: "team" });
-  await call("PATCH", `/projects/${project.id}`, { botAgentId: agent.id });
-  await openChannel(page, "Bot Recovery");
+  await call("PATCH", `/projects/${project.id}`, { botAgentId: agent.id }, team.id);
+  await page.goto(`/t/${team.slug}/projects/${project.id}`);
   const projectButton = page.getByRole("complementary", { name: "Navigation" }).getByRole("button", { name: /Bot Recovery/ }).first();
   const dot = projectButton.locator("[data-bot-status]");
   const header = page.getByRole("region", { name: "Bot", exact: true }).locator("header");
@@ -251,7 +252,7 @@ test("the open channel tracks cancellation, heartbeat expiry and member removal"
     await expect(dot).toHaveAttribute("data-bot-status", "working");
   };
   await claim("Start the first turn");
-  await call("POST", `/agents/${agent.id}/cancel-jobs`);
+  await call("POST", `/agents/${agent.id}/cancel-jobs`, undefined, team.id);
   await expect(dot).toHaveAttribute("data-bot-status", "idle");
   await expect(header.getByText("idle", { exact: true })).toBeVisible();
   await header.screenshot({ path: testInfo.outputPath("channel-cancelled.png") });
@@ -265,8 +266,9 @@ test("the open channel tracks cancellation, heartbeat expiry and member removal"
 
   await callAs(member, "POST", "/daemon/heartbeat", { runtimeIds: [runtimeId] });
   await claim("Start the third turn");
-  await call("DELETE", `/teams/${readWorld().teamId}/members/${member.id}`);
+  await call("DELETE", `/teams/${team.id}/members/${member.id}`, undefined, team.id);
   await expect(dot).toHaveCount(0);
   await expect(header.getByText("No bot")).toBeVisible();
   await header.screenshot({ path: testInfo.outputPath("channel-member-removed.png") });
+  await call("DELETE", `/teams/${team.id}`, undefined, team.id);
 });
