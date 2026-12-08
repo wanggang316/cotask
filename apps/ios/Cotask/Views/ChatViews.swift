@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// The chats of the user with the user's agents.
-struct ChatListView: View {
+/// The chat sheet, opened from the chat button of the tab bar. It starts on a
+/// new chat each time; the history button lists the earlier chats.
+struct ChatSheet: View {
     @Environment(AppStore.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var chat = ChatStore()
-    @State private var creating = false
-    @State private var path: [ChatSession] = []
-    @State private var renaming: ChatSession?
-    @State private var newTitle = ""
+    /// The open chat; nil while the chat is new.
+    @State private var current: ChatSession?
+    @State private var showHistory = false
 
     private var meId: String? {
         if case .authenticated(let user) = app.phase { return user.id }
@@ -15,44 +16,235 @@ struct ChatListView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
+            Group {
+                if let session = current {
+                    ChatSessionView(session: session, agent: chat.agent(session.agentId)) {
+                        _Concurrency.Task { await chat.reloadSessions() }
+                    }
+                    .id(session.id)
+                } else {
+                    NewChatView(chat: chat, agents: chat.ownAgents(userId: meId)) { session in
+                        current = session
+                    }
+                    .navigationTitle("New chat")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if current != nil {
+                        Button { current = nil } label: { Image(systemName: "square.and.pencil") }
+                            .accessibilityLabel("New chat")
+                    }
+                    Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                        .accessibilityLabel("History")
+                }
+            }
+            .tint(Theme.textPrimary)
+            .sheet(isPresented: $showHistory) {
+                ChatHistoryView(chat: chat, currentId: current?.id) { session in
+                    current = session
+                    showHistory = false
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .task { await chat.load() }
+        .onChange(of: chat.sessionExpired) { _, expired in
+            if expired { _Concurrency.Task { await app.handleUnauthorized() } }
+        }
+        // The open chat goes away when it is deleted from the history.
+        .onChange(of: chat.sessions) { _, sessions in
+            if let id = current?.id, !chat.isLoading, !sessions.contains(where: { $0.id == id }) {
+                current = nil
+            }
+        }
+    }
+}
+
+/// A new chat: a welcome, the agent to talk to and the first message. The
+/// chat is made when the first message is sent.
+private struct NewChatView: View {
+    let chat: ChatStore
+    let agents: [Agent]
+    let onStart: (ChatSession) -> Void
+
+    @State private var agentId = ""
+    @State private var draft = ""
+    @State private var sending = false
+    @FocusState private var focused: Bool
+
+    private var agent: Agent? { agents.first { $0.id == agentId } }
+
+    private var canSend: Bool {
+        !agentId.isEmpty && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            ScrollView {
+                VStack(spacing: 14) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Theme.textSecondary)
+                    Text("Chat with your agent")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    if agents.isEmpty && !chat.isLoading {
+                        Text("You have no agent. Connect a machine and create an agent on the Agents page.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text("Ask anything. It works on the machine of its owner.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                        if !agents.isEmpty { agentPicker }
+                        if let agent, !agent.isOnline {
+                            SwiftUI.Label("The machine of \(agent.name) is offline.", systemImage: "moon.zzz")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    if let error = chat.errorMessage {
+                        ErrorBanner(message: error) { chat.errorMessage = nil }
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 56)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .safeAreaInset(edge: .bottom) { composer }
+        .onAppear(perform: pickAgent)
+        .onChange(of: agents) { _, _ in pickAgent() }
+        .task {
+            try? await _Concurrency.Task.sleep(for: .milliseconds(450))
+            focused = true
+        }
+    }
+
+    private var agentPicker: some View {
+        Menu {
+            ForEach(agents) { a in
+                Button { agentId = a.id } label: {
+                    if a.id == agentId { SwiftUI.Label(a.label, systemImage: "checkmark") } else { Text(a.label) }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                AgentIconTile(provider: agent?.provider)
+                Text(agent?.name ?? "Agent")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Circle()
+                    .fill(agent?.isOnline == true ? Theme.success : Theme.textSecondary.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .background(Theme.panel, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.border))
+        }
+        .padding(.top, 6)
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message \(agent?.name ?? "the agent")…", text: $draft, axis: .vertical)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.textPrimary)
+                .focused($focused)
+                .padding(.vertical, 8)
+            Button(action: send) {
+                if sending {
+                    ProgressView().controlSize(.small).frame(width: 28, height: 28)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
+                }
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .panel()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Theme.surface)
+    }
+
+    /// The agent to offer first: one whose machine is online.
+    private func pickAgent() {
+        if agentId.isEmpty || !agents.contains(where: { $0.id == agentId }) {
+            agentId = (agents.first { $0.isOnline } ?? agents.first)?.id ?? ""
+        }
+    }
+
+    private func send() {
+        guard canSend else { return }
+        sending = true
+        let text = draft
+        _Concurrency.Task {
+            if let session = await chat.start(agentId: agentId, message: text) {
+                draft = ""
+                onStart(session)
+            }
+            sending = false
+        }
+    }
+}
+
+/// The earlier chats, newest first, in groups by time.
+private struct ChatHistoryView: View {
+    let chat: ChatStore
+    let currentId: String?
+    let onSelect: (ChatSession) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var renaming: ChatSession?
+    @State private var newTitle = ""
+
+    var body: some View {
+        NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
                 if chat.sessions.isEmpty && !chat.isLoading {
                     EmptyStateView(
-                        icon: "bubble.left.and.bubble.right",
-                        title: "No chats",
-                        message: "Start a chat with one of your agents."
+                        icon: "clock.arrow.circlepath",
+                        title: "No chats yet",
+                        message: "The chats you start appear here."
                     )
                 } else {
                     list
                 }
             }
-            .navigationTitle("Chat")
+            .navigationTitle("History")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        creating = true
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                    }
-                    .accessibilityLabel("New chat")
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
                 }
             }
-            .navigationDestination(for: ChatSession.self) { session in
-                ChatSessionView(session: session, agent: chat.agent(session.agentId)) {
-                    _Concurrency.Task { await chat.reloadSessions() }
-                }
-                .hidesTabBar()
-            }
-            .sheet(isPresented: $creating) {
-                NewChatSheet(agents: chat.ownAgents(userId: meId)) { agentId, title in
-                    if let session = await chat.create(agentId: agentId, title: title) {
-                        creating = false
-                        path.append(session)
-                    }
-                }
-            }
+            .tint(Theme.textPrimary)
+            .refreshable { await chat.reloadSessions() }
             .alert("Rename chat", isPresented: Binding(
                 get: { renaming != nil },
                 set: { if !$0 { renaming = nil } }
@@ -67,39 +259,43 @@ struct ChatListView: View {
                 }
                 Button("Cancel", role: .cancel) { renaming = nil }
             }
-            .task { await chat.load() }
-            .refreshable { await chat.load() }
-            .onChange(of: chat.sessionExpired) { _, expired in
-                if expired { _Concurrency.Task { await app.handleUnauthorized() } }
-            }
         }
+        .task { await chat.reloadSessions() }
     }
 
     private var list: some View {
         List {
-            if let error = chat.errorMessage {
-                ErrorBanner(message: error) { chat.errorMessage = nil }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-            }
-            ForEach(chat.sessions) { session in
-                NavigationLink(value: session) {
-                    SessionRow(session: session, agent: chat.agent(session.agentId))
-                }
-                .listRowBackground(Theme.background)
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        _Concurrency.Task { await chat.delete(session) }
-                    } label: {
-                        SwiftUI.Label("Delete", systemImage: "trash")
+            ForEach(ChatHistoryGroup.group(chat.sessions), id: \.title) { group in
+                Section {
+                    ForEach(group.sessions) { session in
+                        Button { onSelect(session) } label: {
+                            HistoryRow(session: session, current: session.id == currentId)
+                        }
+                        .listRowBackground(Theme.background)
+                        .listRowSeparator(.hidden)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                _Concurrency.Task { await chat.delete(session) }
+                            } label: {
+                                SwiftUI.Label("Delete", systemImage: "trash")
+                            }
+                            Button {
+                                newTitle = session.title
+                                renaming = session
+                            } label: {
+                                SwiftUI.Label("Rename", systemImage: "pencil")
+                            }
+                            .tint(Theme.accent)
+                        }
                     }
-                    Button {
-                        newTitle = session.title
-                        renaming = session
-                    } label: {
-                        SwiftUI.Label("Rename", systemImage: "pencil")
+                } header: {
+                    HStack(spacing: 10) {
+                        Text(group.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        Rectangle().fill(Theme.border).frame(height: 1)
                     }
-                    .tint(Theme.accent)
+                    .textCase(nil)
                 }
             }
         }
@@ -108,103 +304,51 @@ struct ChatListView: View {
     }
 }
 
-private struct SessionRow: View {
+private struct HistoryRow: View {
     let session: ChatSession
-    let agent: Agent?
+    let current: Bool
 
     var body: some View {
         HStack(spacing: 10) {
-            AgentIconTile(provider: agent?.provider)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.title.isEmpty ? "Untitled chat" : session.title)
-                    .font(.callout.weight(session.hasUnread ? .semibold : .regular))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text([agent?.name, TimeFormatting.short(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
             if session.hasUnread {
                 Circle().fill(Theme.accent).frame(width: 8, height: 8)
                     .accessibilityLabel("Unread")
             }
+            Text(session.title.isEmpty ? "Untitled chat" : session.title)
+                .font(.body.weight(current ? .semibold : .regular))
+                .foregroundStyle(session.hasUnread || current ? Theme.textPrimary : Theme.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            Text(TimeFormatting.compact(session.updatedAt))
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary.opacity(0.8))
+                .monospacedDigit()
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
     }
 }
 
-/// Starts a chat with an agent of the user.
-private struct NewChatSheet: View {
-    let agents: [Agent]
-    let onCreate: (String, String) async -> Void
+/// The chats of one time group of the history.
+struct ChatHistoryGroup {
+    let title: String
+    let sessions: [ChatSession]
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var agentId = ""
-    @State private var title = ""
-    @State private var submitting = false
-
-    @FocusState private var focused: Bool
-
-    private var agent: Agent? { agents.first { $0.id == agentId } }
-
-    var body: some View {
-        ComposerSheet(
-            submitLabel: "Start chat",
-            canSubmit: !agentId.isEmpty && !submitting,
-            submitting: submitting,
-            onClose: { dismiss() },
-            onSubmit: start
-        ) {
-            if agents.isEmpty {
-                ComposerCapsule("New chat")
-            } else {
-                Menu {
-                    ForEach(agents) { a in
-                        Button { agentId = a.id } label: {
-                            if a.id == agentId { SwiftUI.Label(a.label, systemImage: "checkmark") } else { Text(a.label) }
-                        }
-                    }
-                } label: {
-                    ComposerCapsule(text: agent?.name ?? "Agent", active: agent != nil) {
-                        Circle()
-                            .fill(agent?.isOnline == true ? Theme.success : Theme.textSecondary.opacity(0.5))
-                            .frame(width: 8, height: 8)
-                    }
-                }
-            }
-        } content: {
-            if agents.isEmpty {
-                ComposerNote(text: "You have no agent. Connect a machine and create an agent on the Agents page.")
-            } else {
-                ComposerTitleField(prompt: "Chat title (optional)", text: $title) { start() }
-                    .focused($focused)
-                if let agent, !agent.isOnline {
-                    ComposerNote(text: "The machine of \(agent.name) is offline.", icon: "moon.zzz")
-                }
-            }
+    /// The sessions in groups Today, Yesterday, Previous 7 days, Previous 30
+    /// days and Older, newest first; empty groups left out.
+    static func group(_ sessions: [ChatSession], now: Date = Date()) -> [ChatHistoryGroup] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        let titles = ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"]
+        var buckets = Array(repeating: [ChatSession](), count: titles.count)
+        let sorted = sessions.sorted { $0.updatedAt > $1.updatedAt }
+        for s in sorted {
+            let d = DateFormatting.date(from: s.updatedAt) ?? .distantPast
+            let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: today).day ?? .max
+            let i = days <= 0 ? 0 : days == 1 ? 1 : days <= 7 ? 2 : days <= 30 ? 3 : 4
+            buckets[i].append(s)
         }
-        .onAppear {
-            // The agent to offer first: one whose machine is online.
-            if agentId.isEmpty {
-                agentId = (agents.first { $0.isOnline } ?? agents.first)?.id ?? ""
-            }
-        }
-        .task {
-            try? await _Concurrency.Task.sleep(for: .milliseconds(400))
-            if !agents.isEmpty { focused = true }
-        }
-        .presentationDetents([.medium])
-    }
-
-    private func start() {
-        guard !agentId.isEmpty, !submitting else { return }
-        submitting = true
-        _Concurrency.Task {
-            await onCreate(agentId, title.trimmingCharacters(in: .whitespacesAndNewlines))
-            submitting = false
-        }
+        return zip(titles, buckets).compactMap { $1.isEmpty ? nil : ChatHistoryGroup(title: $0, sessions: $1) }
     }
 }
 
