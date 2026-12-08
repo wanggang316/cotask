@@ -151,7 +151,7 @@ test("a skill is created, edited and deleted; a built-in skill is not deleted", 
   await page.getByPlaceholder("Implement").fill("Security review");
   await page.getByRole("button", { name: "Create skill" }).click();
   await expect(modal(page).getByText(/exist/i)).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await row.click();
   await expect(page.getByLabel("Instructions")).toHaveValue(/Report each unsafe input/);

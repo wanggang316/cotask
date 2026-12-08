@@ -33,8 +33,13 @@ struct CreateTaskView: View {
     /// The parent of a new sub-task.
     private let parentId: String?
 
-    init(projectId: String? = nil, parentId: String? = nil) {
+    /// A status or a state set by the place the composer was opened from,
+    /// such as the + of a status group.
+    init(projectId: String? = nil, parentId: String? = nil,
+         status: TaskStatus? = nil, stateId: String? = nil) {
         _projectId = State(initialValue: projectId)
+        if let status { _status = State(initialValue: status) }
+        _stateId = State(initialValue: stateId)
         self.parentId = parentId
     }
 
@@ -85,8 +90,9 @@ struct CreateTaskView: View {
         .attachmentPickers($attachSource, onPick: attach, onError: showError)
         .sheet(isPresented: $choosingDueDate) { dueDateSheet }
         .task(id: projectId) {
-            stateId = nil
             await data.loadStates(projectId: projectId)
+            // A state of another project does not apply.
+            if let id = stateId, !states.contains(where: { $0.id == id }) { stateId = nil }
         }
         .task {
             // The keyboard opens once the sheet is up.

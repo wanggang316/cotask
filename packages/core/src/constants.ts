@@ -26,6 +26,18 @@ export const STATUS_ORDER: TaskStatus[] = [
   "canceled",
 ];
 
+/**
+ * The order of the status groups of an issue list: active work first, then
+ * what is planned, then what is closed (as Linear lists them).
+ */
+export const STATUS_GROUP_ORDER: TaskStatus[] = [
+  "in_progress",
+  "todo",
+  "backlog",
+  "done",
+  "canceled",
+];
+
 export const STATUS_LIST: StatusMeta[] = STATUS_ORDER.map((s) => STATUS_META[s]);
 
 export interface PriorityMeta {
