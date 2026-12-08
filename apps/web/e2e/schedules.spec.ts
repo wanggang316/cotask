@@ -71,6 +71,7 @@ test("a schedule is created, runs now, pauses and is archived on the Schedules p
   await expect(page.getByRole("complementary", { name: /^Issue / })).toContainText(/Daily digest · \d{4}-\d{2}-\d{2}/);
 
   // Archive: the schedule leaves the list.
+  await page.getByRole("complementary", { name: /^Issue / }).getByRole("button", { name: "Close issue" }).click();
   await showNav(page);
   await page.getByRole("link", { name: "Schedules" }).click();
   await page.getByRole("button", { name: /Daily digest/ }).click();
