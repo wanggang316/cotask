@@ -116,7 +116,7 @@ export function WorkflowPage() {
                   },
                   {
                     label: "Choose an owner",
-                    hint: "The owner answers you in the room and takes over when an agent is blocked.",
+                    hint: "The owner answers your comments on the issue and takes over when an agent is blocked.",
                     done: !!project?.ownerAgentId,
                     optional: usesLibrary && !usesTable,
                   },

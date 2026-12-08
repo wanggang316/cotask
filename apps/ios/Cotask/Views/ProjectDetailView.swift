@@ -83,16 +83,6 @@ struct ProjectDetailView: View {
         }
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { id in
-            TaskDetailView(taskId: id).hidesTabBar()
-        }
-        .navigationDestination(for: RoomRoute.self) { route in
-            RoomView(taskId: route.taskId) { changed in
-                data.taskChanged(changed)
-                if let i = tasks.firstIndex(where: { $0.id == changed.id }) { tasks[i] = changed }
-            }
-            .hidesTabBar()
-        }
         .sheet(isPresented: $showSettings) {
             ProjectSettingsView(project: project) {
                 // The project was deleted: leave its page.
@@ -135,7 +125,12 @@ struct ProjectDetailView: View {
             List {
                 ForEach(tasks) { task in
                     ZStack {
-                        NavigationLink(value: task.id) { EmptyView() }.opacity(0)
+                        // A view link, not a value: this page itself can be
+                        // pushed by a view link (from the bot), and a pushed
+                        // value would pop it.
+                        NavigationLink {
+                            issue(task.id)
+                        } label: { EmptyView() }.opacity(0)
                         TaskRow(task: task, projectName: nil)
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -207,6 +202,15 @@ struct ProjectDetailView: View {
     }
 
     // MARK: - Loading
+
+    /// The detail of an issue of the project; a change shows in the list.
+    private func issue(_ id: String) -> some View {
+        RoomView(taskId: id) { changed in
+            data.taskChanged(changed)
+            if let i = tasks.firstIndex(where: { $0.id == changed.id }) { tasks[i] = changed }
+        }
+        .hidesTabBar()
+    }
 
     private func loadTasks() async {
         var query = TaskQuery()

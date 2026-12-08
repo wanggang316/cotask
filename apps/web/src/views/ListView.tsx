@@ -17,7 +17,6 @@ export function ListView() {
   const tasks = useTasks(filter);
   const projects = useProjects();
   const users = useUsers();
-  const openEditTask = useUIStore((s) => s.openEditTask);
   const openCreateTask = useUIStore((s) => s.openCreateTask);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
   const toggleRoom = useUIStore((s) => s.toggleRoom);
@@ -102,7 +101,7 @@ export function ListView() {
         project={t.projectId ? projectMap.get(t.projectId) : undefined}
         assignee={t.assigneeId ? userMap.get(t.assigneeId) : undefined}
         selected={t.id === roomTaskId}
-        onClick={() => (t.projectId ? toggleRoom(t.id) : openEditTask(t))}
+        onClick={() => toggleRoom(t.id)}
       />
     );
   }

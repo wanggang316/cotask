@@ -3,21 +3,21 @@ import PhotosUI
 import QuickLook
 import UniformTypeIdentifiers
 
-/// The route of the room of a task in a navigation stack.
-struct RoomRoute: Hashable {
-    let taskId: String
-}
-
 /// A turn whose detail is open.
 private struct TurnRef: Identifiable {
     let id: String
 }
 
-/// The room of one task: the timeline of the task, the decision that waits
-/// for the person, and a composer. A tap on a turn opens the work of that turn.
+/// The detail of one issue: its title, description and properties, then its
+/// activity, the list of what people and agents did and wrote on it. Below
+/// are the decision that waits for the person and the comment box. A tap on
+/// a turn opens the work of that turn. (In the code and the API the activity
+/// is still called the room of the task.)
 struct RoomView: View {
     @Environment(AppStore.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var store: RoomStore
+    private let onTaskChanged: (Task) -> Void
 
     @State private var draft = ""
     @State private var openTurn: TurnRef?
@@ -26,9 +26,15 @@ struct RoomView: View {
     @State private var linkingPR = false
     @State private var prURL = ""
     @State private var subTasksOpen = false
+    @State private var editingText = false
+    @State private var draftTitle = ""
+    @State private var draftDescription = ""
+    @State private var showDeleteConfirm = false
+    @State private var creatingSubTask = false
     @FocusState private var composerFocused: Bool
 
     init(taskId: String, onTaskChanged: @escaping (Task) -> Void = { _ in }) {
+        self.onTaskChanged = onTaskChanged
         _store = State(initialValue: RoomStore(taskId: taskId, onTaskChanged: onTaskChanged))
     }
 
@@ -47,10 +53,27 @@ struct RoomView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { footer }
-        .navigationTitle(store.task?.identifier ?? "Room")
+        .navigationTitle(store.task?.identifier ?? "Issue")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { stateMenu }
+            ToolbarItem(placement: .topBarTrailing) { moreMenu }
+        }
+        .confirmationDialog("Delete this issue?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                guard let task = store.task else { return }
+                _Concurrency.Task {
+                    if await app.data.deleteTask(task) { dismiss() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $editingText) { editSheet }
+        .sheet(isPresented: $creatingSubTask, onDismiss: {
+            _Concurrency.Task { await store.reloadSubTasks() }
+        }) {
+            if let task = store.task {
+                CreateTaskView(projectId: task.projectId, parentId: task.id)
+            }
         }
         .task { await store.load() }
         .task { await store.listen() }
@@ -78,32 +101,175 @@ struct RoomView: View {
         }
     }
 
-    // MARK: - State
+    // MARK: - Menu
 
     @ViewBuilder
-    private var stateMenu: some View {
-        if let task = store.task, !store.states.isEmpty {
+    private var moreMenu: some View {
+        if let task = store.task {
             Menu {
-                ForEach(store.states) { state in
+                Button {
+                    beginEdit(task)
+                } label: { SwiftUI.Label("Edit title & description", systemImage: "pencil") }
+                Button {
+                    creatingSubTask = true
+                } label: { SwiftUI.Label("Add a sub-task", systemImage: "plus") }
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: { SwiftUI.Label("Delete issue", systemImage: "trash") }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("More")
+        }
+    }
+
+    // MARK: - Properties
+
+    /// The properties of the issue, each a menu that saves at once.
+    private func properties(_ task: Task) -> some View {
+        FlowLayout(spacing: 6) {
+            if store.states.isEmpty {
+                Menu {
+                    ForEach(TaskStatus.allCases) { s in
+                        Button {
+                            _Concurrency.Task { await store.update(["status": AnyEncodable(s.rawValue)]) }
+                        } label: {
+                            SwiftUI.Label(s.title, systemImage: s == task.status ? "checkmark" : s.symbolName)
+                        }
+                    }
+                } label: {
+                    PropertyChip {
+                        StatusIcon(status: task.status, size: 13)
+                        Text(task.status.title)
+                    }
+                }
+            } else {
+                Menu {
+                    ForEach(store.states) { state in
+                        Button {
+                            _Concurrency.Task { await store.move(to: state) }
+                        } label: {
+                            SwiftUI.Label(state.name, systemImage: state.id == task.stateId ? "checkmark" : state.category.symbolName)
+                        }
+                    }
+                } label: {
+                    PropertyChip {
+                        StatusIcon(status: task.status, size: 13)
+                        Text(task.state.isEmpty ? task.status.title : task.state)
+                    }
+                }
+            }
+
+            Menu {
+                ForEach(Priority.allCases.reversed()) { p in
                     Button {
-                        _Concurrency.Task { await store.move(to: state) }
+                        _Concurrency.Task { await store.update(["priority": AnyEncodable(p.rawValue)]) }
                     } label: {
-                        if state.id == task.stateId {
-                            SwiftUI.Label(state.name, systemImage: "checkmark")
+                        if p == task.priority {
+                            SwiftUI.Label(p.title, systemImage: "checkmark")
                         } else {
-                            Text(state.name)
+                            Text(p.title)
                         }
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    StatusIcon(status: task.status, size: 13)
-                    Text(task.state.isEmpty ? task.status.title : task.state)
-                        .font(.subheadline)
-                        .lineLimit(1)
+                PropertyChip {
+                    PriorityIndicator(priority: task.priority)
+                    Text(task.priority.title)
                 }
             }
+
+            let assignee = app.data.user(for: task.assigneeId)
+            Menu {
+                Button {
+                    _Concurrency.Task { await store.update(["assigneeId": AnyEncodable(Optional<String>.none)]) }
+                } label: {
+                    if task.assigneeId == nil {
+                        SwiftUI.Label("No assignee", systemImage: "checkmark")
+                    } else {
+                        Text("No assignee")
+                    }
+                }
+                Divider()
+                ForEach(app.data.users) { user in
+                    Button {
+                        _Concurrency.Task { await store.update(["assigneeId": AnyEncodable(user.id)]) }
+                    } label: {
+                        if task.assigneeId == user.id {
+                            SwiftUI.Label(user.name, systemImage: "checkmark")
+                        } else {
+                            Text(user.name)
+                        }
+                    }
+                }
+            } label: {
+                PropertyChip {
+                    if let assignee {
+                        UserAvatar(name: assignee.name.isEmpty ? assignee.email : assignee.name,
+                                   avatarUrl: assignee.avatarUrl, size: 16)
+                        Text(assignee.name)
+                    } else {
+                        Image(systemName: "person.crop.circle.dashed")
+                            .foregroundStyle(Theme.textSecondary)
+                        Text("Unassigned").foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+
+            if let project = app.data.project(for: task.projectId) {
+                PropertyChip {
+                    ProjectDot(color: project.color, icon: project.icon)
+                    Text(project.name)
+                }
+            }
+            if let due = task.dueDateDisplay {
+                PropertyChip {
+                    Image(systemName: "calendar").foregroundStyle(Theme.textSecondary)
+                    Text(due)
+                }
+            }
+            if let estimate = task.estimate {
+                PropertyChip {
+                    Image(systemName: "gauge").foregroundStyle(Theme.textSecondary)
+                    Text("\(estimate)")
+                }
+            }
+            ForEach(task.labels) { LabelChip(label: $0) }
         }
+    }
+
+    // MARK: - Edit sheet
+
+    private func beginEdit(_ task: Task) {
+        draftTitle = task.title
+        draftDescription = task.description
+        editingText = true
+    }
+
+    private var editSheet: some View {
+        ComposerSheet(
+            submitIcon: "checkmark",
+            submitLabel: "Save",
+            canSubmit: !draftTitle.trimmingCharacters(in: .whitespaces).isEmpty,
+            onClose: { editingText = false },
+            onSubmit: saveEdits
+        ) {
+            ComposerCapsule(store.task?.identifier ?? "Edit issue")
+        } content: {
+            ComposerTitleField(prompt: "Issue title", text: $draftTitle)
+            ComposerBodyField(prompt: "Description…", text: $draftDescription, minLines: 6)
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func saveEdits() {
+        guard let task = store.task else { return }
+        var fields: [String: AnyEncodable] = [:]
+        let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title != task.title { fields["title"] = AnyEncodable(title) }
+        if draftDescription != task.description { fields["description"] = AnyEncodable(draftDescription) }
+        editingText = false
+        _Concurrency.Task { await store.update(fields) }
     }
 
     // MARK: - Timeline
@@ -113,11 +279,15 @@ struct RoomView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     header
-                    Divider().overlay(Theme.border)
+                    HStack(spacing: 10) {
+                        SectionTitle("Activity")
+                        Rectangle().fill(Theme.border).frame(height: 1)
+                    }
+                    .padding(.top, 8)
                     if store.events.isEmpty {
                         Text(store.task?.description.isEmpty == false
-                             ? "Nothing happened in this room yet."
-                             : "Nothing happened in this room yet. Write what you need to start.")
+                             ? "No activity yet."
+                             : "No activity yet. Write a comment to say what you need.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -138,11 +308,11 @@ struct RoomView: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: store.events.count) { _, _ in
+            // The issue opens at its top; a new entry of the activity, such
+            // as the comment just sent, scrolls to the end.
+            .onChange(of: store.events.count) { old, new in
+                guard !store.isLoading, old > 0 || new > 0, new > old else { return }
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            .onChange(of: store.isLoading) { _, loading in
-                if !loading { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
     }
@@ -167,12 +337,22 @@ struct RoomView: View {
                         }
                     }
                 }
-                Text(task.title)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
+                Button {
+                    beginEdit(task)
+                } label: {
+                    Text(task.title)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Edits the title and the description")
 
                 if let parent = store.parent {
-                    NavigationLink(value: RoomRoute(taskId: parent.id)) {
+                    NavigationLink {
+                        RoomView(taskId: parent.id, onTaskChanged: onTaskChanged).hidesTabBar()
+                    } label: {
                         Text("Sub-task of ")
                             .foregroundStyle(Theme.textSecondary)
                         + Text(parent.identifier).font(.caption.monospaced())
@@ -180,6 +360,21 @@ struct RoomView: View {
                     }
                     .font(.caption)
                 }
+
+                if task.description.isEmpty {
+                    Button {
+                        beginEdit(task)
+                    } label: {
+                        Text("Add a description…")
+                            .font(.body)
+                            .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    MarkdownText(content: task.description, style: .body)
+                }
+
+                properties(task)
 
                 if let room = store.room, !room.roles.isEmpty {
                     RoleChips(room: room)
@@ -226,8 +421,11 @@ struct RoomView: View {
             if subTasksOpen {
                 VStack(spacing: 0) {
                     ForEach(store.subTasks) { sub in
-                        NavigationLink(value: RoomRoute(taskId: sub.id)) {
+                        NavigationLink {
+                            RoomView(taskId: sub.id, onTaskChanged: onTaskChanged).hidesTabBar()
+                        } label: {
                             HStack(spacing: 8) {
+                                StatusIcon(status: sub.status, size: 13)
                                 Text(sub.identifier)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(Theme.textSecondary)
@@ -315,23 +513,11 @@ struct RoomView: View {
         .overlay(alignment: .top) { Divider().overlay(Theme.border) }
     }
 
-    @ViewBuilder
     private var composer: some View {
-        if let room = store.room, !room.hasWorkflow {
-            Text("This project has no workflow, so no agent works in this room. An owner or admin sets it up in Projects: touch and hold the project, then choose Workflow.")
-                .font(.footnote)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
-                )
-        } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .bottom, spacing: 8) {
                     attachMenu
-                    TextField(waitsForReply ? "Reply…" : "Write to the room…", text: $draft, axis: .vertical)
+                    TextField(waitsForReply ? "Reply…" : "Leave a comment…", text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .textFieldStyle(.plain)
                         .foregroundStyle(Theme.textPrimary)
@@ -359,7 +545,6 @@ struct RoomView: View {
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
             }
-        }
     }
 
     private var attachMenu: some View {
@@ -390,9 +575,14 @@ struct RoomView: View {
 
     private var composerHint: String {
         if store.isUploading { return "Uploading…" }
-        if store.room?.owner != nil { return "The owner reads your message." }
+        if let room = store.room, !room.hasWorkflow {
+            return store.task?.projectId == nil
+                ? "Comments stay with the issue. Add it to a project for agents to work on it."
+                : "No agent works on this project yet. An owner or admin sets up its workflow."
+        }
+        if store.room?.owner != nil { return "The owner reads your comment." }
         if waitsForReply { return "An agent waits for your reply." }
-        return "The next agent turn receives your message."
+        return "The next agent turn reads your comment."
     }
 
     // MARK: - Files
@@ -443,7 +633,7 @@ struct RoomStatusDot: View {
         Circle()
             .fill(Theme.roomStatus(status))
             .frame(width: 7, height: 7)
-            .accessibilityLabel("Room: \(status.title)")
+            .accessibilityLabel("Agents: \(status.title)")
     }
 }
 
@@ -522,7 +712,7 @@ struct Notice: View {
     }
 }
 
-/// The roles of a room, the owner first, each with its agent.
+/// The roles that work on the issue, the owner first, each with its agent.
 private struct RoleChips: View {
     let room: Room
 
@@ -626,5 +816,21 @@ struct MarkdownText: View {
         MarkdownView(content: content, style: style)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// One property of an issue, as a small capsule.
+private struct PropertyChip<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 5) { content }
+            .font(.footnote)
+            .foregroundStyle(Theme.textPrimary)
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .overlay(Capsule().strokeBorder(Theme.border))
+            .contentShape(Capsule())
     }
 }

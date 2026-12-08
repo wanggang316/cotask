@@ -89,11 +89,7 @@ struct IssuesListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationDestination(for: String.self) { id in
-            TaskDetailView(taskId: id).hidesTabBar()
-        }
-        .navigationDestination(for: RoomRoute.self) { route in
-            RoomView(taskId: route.taskId) { data.taskChanged($0) }
-                .hidesTabBar()
+            RoomView(taskId: id) { data.taskChanged($0) }.hidesTabBar()
         }
         .refreshable { await data.refreshTasks() }
     }

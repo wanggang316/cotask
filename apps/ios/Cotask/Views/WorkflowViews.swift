@@ -233,7 +233,7 @@ struct WorkflowView: View {
             } header: {
                 Text("Owner")
             } footer: {
-                Text("The owner answers you in the room and takes over when an agent is blocked. Without approval, a task in a state that the owner handles waits for you to move it.")
+                Text("The owner answers your comments on the issue and takes over when an agent is blocked. Without approval, a task in a state that the owner handles waits for you to move it.")
             }
             .disabled(readOnly)
 

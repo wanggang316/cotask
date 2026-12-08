@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// One entry of the timeline of a room. It shows what a person must know:
-/// messages, deliveries, state changes and attention. A turn is one row; its
+/// One entry of the activity of an issue. It shows what a person must know:
+/// comments, deliveries, state changes and attention. A turn is one row; its
 /// tool calls are in the detail of the turn.
 struct RoomEventRow: View {
     let event: RoomEvent
@@ -75,39 +75,25 @@ struct RoomEventRow: View {
 
     // MARK: - Messages
 
+    /// A comment of a person, of the owner or of an agent: who wrote it and
+    /// when, then the text. All comments are on the left, as in a list.
     @ViewBuilder
     private var message: some View {
         let by = p.str("by")
         if by == ownerRole || by == "agent" {
             agentMessage(owner: by == ownerRole ? store.role(ownerRole) : nil)
-        } else if let author = event.author, author.id != meId {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(author.name)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.leading, 4)
-                MarkdownView(content: p.str("text"))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Theme.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Time(event.createdAt).padding(.leading, 4)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 48)
         } else {
-            VStack(alignment: .trailing, spacing: 4) {
-                MarkdownView(content: p.str("text"))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Theme.accent.opacity(0.25))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Time(event.createdAt).padding(.trailing, 4)
+            let author = event.author
+            HStack(alignment: .top, spacing: 10) {
+                UserAvatar(name: author?.name ?? "?", avatarUrl: nil, size: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    CommentHead(time: event.createdAt) {
+                        Text(author == nil ? "A person" : (author?.id == meId ? "You" : author!.name))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    MarkdownText(content: p.str("text"))
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 48)
         }
     }
 
@@ -117,27 +103,27 @@ struct RoomEventRow: View {
         case "escalate": "needs you"
         default: nil
         }
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Circle().fill(RoleColor.color(owner != nil ? ownerRole : "agent")).frame(width: 6, height: 6)
-                Text(owner.map { $0.agentName.isEmpty ? "Owner" : $0.agentName } ?? "Agent")
-                    .foregroundStyle(Theme.textPrimary)
-                if let owner, !owner.agentName.isEmpty {
-                    Text("Owner").foregroundStyle(Theme.textSecondary)
-                }
-                if let ask {
-                    Text(ask).foregroundStyle(Theme.warmAccent)
-                }
+        let color = RoleColor.color(owner != nil ? ownerRole : "agent")
+        return HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                Circle().fill(color.opacity(0.18))
+                Circle().fill(color).frame(width: 8, height: 8)
             }
-            .font(.caption2.weight(.medium))
-            .padding(.leading, 4)
-            MarkdownText(content: p.str("text"))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .panel()
-            Time(event.createdAt).padding(.leading, 4)
+            .frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                CommentHead(time: event.createdAt) {
+                    Text(owner.map { $0.agentName.isEmpty ? "Owner" : $0.agentName } ?? "Agent")
+                        .foregroundStyle(Theme.textPrimary)
+                    if let owner, !owner.agentName.isEmpty {
+                        Text("Owner").foregroundStyle(Theme.textSecondary)
+                    }
+                    if let ask {
+                        Text(ask).foregroundStyle(Theme.warmAccent)
+                    }
+                }
+                MarkdownText(content: p.str("text"))
+            }
         }
-        .padding(.trailing, 24)
     }
 
     // MARK: - Other events
@@ -407,5 +393,22 @@ private struct Time: View {
         Text(TimeFormatting.short(value))
             .font(.caption2)
             .foregroundStyle(Theme.textSecondary.opacity(0.8))
+    }
+}
+
+/// The line above a comment: the writer, then the time.
+private struct CommentHead<Names: View>: View {
+    let time: String
+    @ViewBuilder let names: Names
+
+    var body: some View {
+        HStack(spacing: 5) {
+            names
+            Text("·").foregroundStyle(Theme.textSecondary)
+            Time(time)
+        }
+        .font(.footnote.weight(.medium))
+        .lineLimit(1)
+        .frame(minHeight: 22)
     }
 }

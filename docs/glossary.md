@@ -1,6 +1,6 @@
 # cotask
 
-cotask manages tasks and moves each task to its result with coding agents. A task has one room. A workflow engine drives the work in the room from the state of the task.
+cotask manages tasks and moves each task to its result with coding agents. A task has one activity (in the code: its room). A workflow engine drives the work in the room from the state of the task.
 
 ## Language
 
@@ -54,11 +54,14 @@ _Avoid_: state type, status
 A state that no enabled workflow triggers on. A task in a gate waits until a person moves it.
 _Avoid_: approval step, manual stage
 
-### Room
+### Activity (room)
 
-**Room**:
-The single place that shows the full history of one task: messages, deliveries, state changes and the turns of each role. A task has exactly one room.
-_Avoid_: chat, thread, session
+**Activity**:
+The full history of one task, shown below its fields on the issue detail: comments of people and agents, deliveries, state changes and the turns of each role. A task has exactly one activity. The UI never says "room"; the code, the API (`/tasks/{id}/room`), the CLI (`cotask room`) and the agent prompts still call it the room of the task.
+_Avoid_: chat, thread, session, room (in the UI)
+
+**Comment**:
+A message that a person, the owner or an agent writes in the activity of a task. The next agent turn, or the owner, reads it. In the API it is a room event of type `message`.
 
 **Room Status**:
 A value derived from the run and its jobs that tells a person if the room needs them: idle, working, needs input, error, done.

@@ -22,11 +22,7 @@ struct InboxView: View {
                 .navigationBarTitleDisplayMode(.large)
                 .toolbar { toolbarContent }
                 .navigationDestination(for: InboxRoute.self) { route in
-                    TaskDetailView(taskId: route.taskId).hidesTabBar()
-                }
-                .navigationDestination(for: RoomRoute.self) { route in
-                    RoomView(taskId: route.taskId) { store.data.taskChanged($0) }
-                        .hidesTabBar()
+                    RoomView(taskId: route.taskId) { store.data.taskChanged($0) }.hidesTabBar()
                 }
                 .confirmationDialog("Snooze until", isPresented: snoozeDialog, titleVisibility: .visible,
                                     presenting: snoozing) { item in

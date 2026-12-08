@@ -67,8 +67,8 @@ test("a schedule is created, runs now, pauses and is archived on the Schedules p
   // The task of the run opens in its room.
   await row.click();
   await dialog.getByRole("list", { name: "Runs" }).getByRole("button", { name: /RTN-\d+/ }).first().click();
-  await expect(page.getByRole("complementary", { name: /Room of/ })).toBeVisible();
-  await expect(page.getByRole("complementary", { name: /Room of/ })).toContainText(/Daily digest · \d{4}-\d{2}-\d{2}/);
+  await expect(page.getByRole("complementary", { name: /^Issue / })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: /^Issue / })).toContainText(/Daily digest · \d{4}-\d{2}-\d{2}/);
 
   // Archive: the schedule leaves the list.
   await showNav(page);

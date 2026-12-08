@@ -33,7 +33,7 @@ test("the side room has no shadow in board and list views", async ({ page }, tes
       path: testInfo.outputPath(`${view.toLowerCase()}-room.png`),
       animations: "disabled",
     });
-    await room(page).getByRole("button", { name: "Close room" }).click();
+    await room(page).getByRole("button", { name: "Close issue" }).click();
   }
 });
 
@@ -84,12 +84,12 @@ test("the person makes the request clear with the owner, and the owner starts th
   // A new issue starts in Backlog, and the form says what happens there.
   await page.getByRole("button", { name: "New issue" }).click();
   await page.getByPlaceholder("Issue title").fill("Export the list as CSV");
-  await expect(page.getByText("The owner answers when you write in the room.")).toBeVisible();
+  await expect(page.getByText("The owner answers when you comment on the issue.")).toBeVisible();
   await page.getByRole("button", { name: "Create issue" }).click();
 
   await openRoom(page, "Export the list as CSV");
   const panel = room(page);
-  await expect(panel.getByText("The owner reads your message.")).toBeVisible();
+  await expect(panel.getByText("The owner reads your comment.")).toBeVisible();
   // Nothing runs and nothing waits before the person writes.
   await expect(panel.getByRole("region", { name: "Decision" })).toHaveCount(0);
 
@@ -187,7 +187,7 @@ test("the owner splits an issue; the room lists the sub-task and links back to t
 
   // The sub-task has its own room, with a link to the parent.
   await sub.click();
-  await expect(page.getByRole("complementary", { name: /Room of/ }).getByRole("heading", { level: 2 })).toHaveText(
+  await expect(page.getByRole("complementary", { name: /^Issue / }).getByRole("heading", { level: 2 })).toHaveText(
     `Part of ${parent.identifier}`,
   );
   await room(page).getByRole("button", { name: `Sub-task of ${parent.identifier}` }).click();
@@ -205,7 +205,7 @@ test("the person stops a running turn from its detail and tries it again", async
   // A turn is one row; its detail has the output and the stop control.
   await panel.getByRole("button", { name: /Implement, Review, Land/ }).first().click();
   await panel.getByRole("button", { name: "Stop turn" }).click();
-  await panel.getByRole("button", { name: "Room", exact: true }).click();
+  await panel.getByRole("button", { name: "Activity", exact: true }).click();
 
   // The owner cannot decide, so the person gets the decision.
   await expect(panel.getByText("Needs your decision", { exact: true })).toBeVisible();
@@ -574,10 +574,10 @@ test.describe("on a phone", () => {
     await expect(panel).toBeVisible();
     const box = await panel.boundingBox();
     expect(box?.width).toBe(390);
-    await panel.getByPlaceholder("Write to the room…").fill("From the phone.");
+    await panel.getByPlaceholder("Leave a comment…").fill("From the phone.");
     await panel.getByRole("button", { name: "Send" }).click();
     await expect(panel.getByText("From the phone.")).toBeVisible();
-    await panel.getByRole("button", { name: "Close room" }).click();
+    await panel.getByRole("button", { name: "Close issue" }).click();
     await expect(panel).toBeHidden();
     await expect(page.getByText(title, { exact: true })).toBeVisible();
 
@@ -663,8 +663,8 @@ async function openCrowdedRoom(page: Page, name: string): Promise<{ last: string
  */
 async function expectTimelineUsable(page: Page, last: string): Promise<void> {
   const panel = room(page);
-  const timeline = panel.getByRole("log", { name: "Timeline" });
-  const composer = panel.getByRole("textbox", { name: "Message the room" });
+  const timeline = panel.getByRole("log", { name: "Activity" });
+  const composer = panel.getByRole("textbox", { name: "Comment" });
   const viewport = page.viewportSize()!;
   await expect(composer).toBeInViewport();
   const tl = (await timeline.boundingBox())!;
@@ -717,7 +717,7 @@ for (const size of [
       // The on-screen keyboard makes the visible height small; the composer
       // and the last entry stay in view.
       await page.setViewportSize({ width: size.width, height: Math.round(size.height * 0.55) });
-      await panel.getByRole("textbox", { name: "Message the room" }).focus();
+      await panel.getByRole("textbox", { name: "Comment" }).focus();
       await expectTimelineUsable(page, last);
       await page.screenshot({ path: testInfo.outputPath("room-keyboard.png"), animations: "disabled" });
     });
