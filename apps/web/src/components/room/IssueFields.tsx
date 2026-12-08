@@ -34,11 +34,6 @@ export function IssueFields({
   return (
     <div className="flex flex-col gap-2.5">
       <EditableTitle key={`t-${task.id}`} value={task.title} onSave={(title) => save({ title })} />
-      <EditableDescription
-        key={`d-${task.id}`}
-        value={task.description ?? ""}
-        onSave={(description) => save({ description })}
-      />
       <div aria-label="Properties" role="group" className="flex flex-wrap items-center gap-1.5">
         {task.projectId && states.length > 0 ? (
           <StatePicker value={task.stateId} states={states} onChange={onMove} />
@@ -67,6 +62,11 @@ export function IssueFields({
           ))}
         </div>
       )}
+      <EditableDescription
+        key={`d-${task.id}`}
+        value={task.description ?? ""}
+        onSave={(description) => save({ description })}
+      />
       {update.error && (
         <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>
       )}

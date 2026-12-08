@@ -219,6 +219,8 @@ struct Task: Decodable, Identifiable, Hashable {
     let labels: [Label]
     /// The pull requests of the task, the newest first.
     let pullRequests: [PullRequest]
+    /// The user who created the task; nil when an agent or a schedule did.
+    let createdBy: String?
     let createdAt: String
     let updatedAt: String
     let completedAt: String?
@@ -229,7 +231,7 @@ struct Task: Decodable, Identifiable, Hashable {
         case id, number, identifier, title, description, status, priority
         case stateId, state, parentId, roomStatus, roomDetail
         case projectId, assigneeId, estimate, dueDate, position, labels, pullRequests
-        case createdAt, updatedAt, completedAt
+        case createdBy, createdAt, updatedAt, completedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -254,6 +256,7 @@ struct Task: Decodable, Identifiable, Hashable {
         position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
         labels = try c.decodeIfPresent([Label].self, forKey: .labels) ?? []
         pullRequests = ((try? c.decodeIfPresent([PullRequest].self, forKey: .pullRequests)) ?? nil) ?? []
+        createdBy = (try? c.decodeIfPresent(String.self, forKey: .createdBy)) ?? nil
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
         completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)

@@ -446,6 +446,19 @@ enum TimeFormatting {
         return f
     }()
 
+    private static let long: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .long
+        f.timeStyle = .short
+        return f
+    }()
+
+    /// The date and the time in full, e.g. "November 16, 2026 at 0:19".
+    static func full(_ string: String) -> String {
+        guard let d = DateFormatting.date(from: string) else { return "" }
+        return long.string(from: d)
+    }
+
     static func short(_ string: String) -> String {
         guard let d = DateFormatting.date(from: string) else { return "" }
         return Calendar.current.isDateInToday(d) ? time.string(from: d) : dateTime.string(from: d)

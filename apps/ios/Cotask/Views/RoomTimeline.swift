@@ -75,8 +75,8 @@ struct RoomEventRow: View {
 
     // MARK: - Messages
 
-    /// A comment of a person, of the owner or of an agent: who wrote it and
-    /// when, then the text. All comments are on the left, as in a list.
+    /// A comment of a person, of the owner or of an agent, as a card: who
+    /// wrote it and how long ago, then the text.
     @ViewBuilder
     private var message: some View {
         let by = p.str("by")
@@ -84,15 +84,12 @@ struct RoomEventRow: View {
             agentMessage(owner: by == ownerRole ? store.role(ownerRole) : nil)
         } else {
             let author = event.author
-            HStack(alignment: .top, spacing: 10) {
-                UserAvatar(name: author?.name ?? "?", avatarUrl: nil, size: 22)
-                VStack(alignment: .leading, spacing: 3) {
-                    CommentHead(time: event.createdAt) {
-                        Text(author == nil ? "A person" : (author?.id == meId ? "You" : author!.name))
-                            .foregroundStyle(Theme.textPrimary)
-                    }
-                    MarkdownText(content: p.str("text"))
-                }
+            CommentCard(time: event.createdAt) {
+                UserAvatar(name: author?.name ?? "?", avatarUrl: nil, size: 26)
+                Text(author == nil ? "A person" : (author?.id == meId ? "You" : author!.name))
+                    .foregroundStyle(Theme.textPrimary)
+            } content: {
+                MarkdownText(content: p.str("text"), style: .body)
             }
         }
     }
@@ -104,25 +101,24 @@ struct RoomEventRow: View {
         default: nil
         }
         let color = RoleColor.color(owner != nil ? ownerRole : "agent")
-        return HStack(alignment: .top, spacing: 10) {
+        return CommentCard(time: event.createdAt) {
             ZStack {
                 Circle().fill(color.opacity(0.18))
-                Circle().fill(color).frame(width: 8, height: 8)
+                Image(systemName: "sparkle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(color)
             }
-            .frame(width: 22, height: 22)
-            VStack(alignment: .leading, spacing: 3) {
-                CommentHead(time: event.createdAt) {
-                    Text(owner.map { $0.agentName.isEmpty ? "Owner" : $0.agentName } ?? "Agent")
-                        .foregroundStyle(Theme.textPrimary)
-                    if let owner, !owner.agentName.isEmpty {
-                        Text("Owner").foregroundStyle(Theme.textSecondary)
-                    }
-                    if let ask {
-                        Text(ask).foregroundStyle(Theme.warmAccent)
-                    }
-                }
-                MarkdownText(content: p.str("text"))
+            .frame(width: 26, height: 26)
+            Text(owner.map { $0.agentName.isEmpty ? "Owner" : $0.agentName } ?? "Agent")
+                .foregroundStyle(Theme.textPrimary)
+            if let owner, !owner.agentName.isEmpty {
+                Text("Owner").font(.subheadline).foregroundStyle(Theme.textSecondary)
             }
+            if let ask {
+                Text(ask).font(.subheadline.weight(.medium)).foregroundStyle(Theme.warmAccent)
+            }
+        } content: {
+            MarkdownText(content: p.str("text"), style: .body)
         }
     }
 
@@ -345,17 +341,22 @@ private struct Line: View {
     var danger = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            Text(text)
-                .font(.caption)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon ?? "circle")
+                .font(.system(size: icon == nil ? 9 : 12, weight: .semibold))
                 .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
-            Spacer(minLength: 4)
-            if let time { Time(time) }
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(danger ? Theme.danger : Theme.textPrimary)
+                if let time {
+                    Text(TimeFormatting.full(time))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -396,19 +397,27 @@ private struct Time: View {
     }
 }
 
-/// The line above a comment: the writer, then the time.
-private struct CommentHead<Names: View>: View {
+/// A comment as a card: the writer and the time since on top, then the text.
+private struct CommentCard<Head: View, Content: View>: View {
     let time: String
-    @ViewBuilder let names: Names
+    @ViewBuilder let head: Head
+    @ViewBuilder let content: Content
 
     var body: some View {
-        HStack(spacing: 5) {
-            names
-            Text("·").foregroundStyle(Theme.textSecondary)
-            Time(time)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                head
+                Text("· " + (DateFormatting.relative(from: time) ?? TimeFormatting.short(time)))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            .font(.headline)
+            .lineLimit(1)
+            content
         }
-        .font(.footnote.weight(.medium))
-        .lineLimit(1)
-        .frame(minHeight: 22)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
