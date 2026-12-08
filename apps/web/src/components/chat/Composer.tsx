@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ArrowUp, StopCircle } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 import { useSettings } from "@/hooks/queries";
 import { useChatStore } from "@/store/useChatStore";
 import { cn } from "@/lib/cn";
@@ -54,9 +54,11 @@ export function Composer({
     }
   }
 
+  const canSend = !!draft.trim() && !busy;
+
   return (
-    <div className="border-t border-[var(--color-border)] bg-[var(--color-surface)]/70 px-4 py-3 backdrop-blur-sm">
-      <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 shadow-[inset_0_1px_2px_#00000026] focus-within:border-[var(--color-accent)] focus-within:shadow-[inset_0_1px_2px_#00000026,0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]">
+    <div className="px-4 pb-3 pt-2">
+      <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-[22px] border border-[var(--color-border)] bg-[var(--color-panel)] py-1.5 pl-4 pr-1.5 shadow-[var(--shadow-md)] transition-[border-color,box-shadow] focus-within:border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-border))] focus-within:shadow-[var(--shadow-md),0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
         <textarea
           ref={ref}
           value={draft}
@@ -65,32 +67,35 @@ export function Composer({
           rows={1}
           placeholder={placeholder}
           autoFocus={autoFocus}
-          className="max-h-[200px] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+          className="max-h-[200px] min-h-[24px] flex-1 resize-none self-center bg-transparent py-1 text-[13.5px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
         />
         {busy && onCancel ? (
           <button
             onClick={onCancel}
             title="Stop the running task"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] text-[var(--color-danger)] transition-colors hover:bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] focus-ring"
+            aria-label="Stop"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-danger)] text-white transition-[filter] hover:brightness-110 focus-ring"
           >
-            <StopCircle size={16} />
+            <Square size={12} fill="currentColor" />
           </button>
         ) : (
           <button
             onClick={submit}
-            disabled={!draft.trim() || busy}
+            disabled={!canSend}
             title="Send"
+            aria-label="Send"
             className={cn(
-              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-white transition-[filter,opacity] focus-ring",
-              "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] shadow-[var(--shadow-sm),inset_0_1px_0_0_#ffffff33] hover:brightness-110",
-              "disabled:opacity-40 disabled:pointer-events-none",
+              "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors focus-ring",
+              canSend
+                ? "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-hover)]"
+                : "bg-[var(--color-elevated)] text-[var(--color-faint)]",
             )}
           >
-            <ArrowUp size={16} />
+            <ArrowUp size={16} strokeWidth={2.25} />
           </button>
         )}
       </div>
-      <div className="mx-auto mt-1.5 max-w-3xl px-1 text-[11px] text-[var(--color-faint)]">
+      <div className="mx-auto mt-1.5 max-w-3xl px-4 text-[11px] text-[var(--color-faint)]">
         {sendOnEnter ? "Enter to send · Shift+Enter for newline" : "⌘/Ctrl+Enter to send"}
       </div>
     </div>
