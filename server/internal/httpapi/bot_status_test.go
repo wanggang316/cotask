@@ -1,9 +1,7 @@
 package httpapi_test
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -145,50 +143,16 @@ func TestTheProjectsStreamPushesTheStatusOfTheBot(t *testing.T) {
 	f := newTableFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-		f.c.base+"/projects/stream?token="+f.c.token+"&team="+f.c.team, nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("stream: %v", err)
-	}
-	defer resp.Body.Close()
+	resp, updates := openProjectsStream(ctx, t, f.c.base, f.c.token, f.c.team)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("stream: %d", resp.StatusCode)
 	}
 
-	type update struct{ ProjectID, BotStatus string }
-	updates := make(chan update, 16)
-	go func() {
-		sc := bufio.NewScanner(resp.Body)
-		event := ""
-		for sc.Scan() {
-			line := sc.Text()
-			switch {
-			case strings.HasPrefix(line, "event: "):
-				event = strings.TrimPrefix(line, "event: ")
-			case strings.HasPrefix(line, "data: ") && event == "bot_status":
-				var u update
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &u) == nil {
-					updates <- u
-				}
-			}
-		}
-		close(updates)
-	}()
-
 	wait := func(want string) {
 		t.Helper()
 		for {
-			select {
-			case u, ok := <-updates:
-				if !ok {
-					t.Fatalf("the stream ended before %q", want)
-				}
-				if u.ProjectID == f.projectID && u.BotStatus == want {
-					return
-				}
-			case <-ctx.Done():
-				t.Fatalf("no %q on the stream", want)
+			if u := nextUpdate(ctx, t, updates); u.ProjectID == f.projectID && u.BotStatus == want {
+				return
 			}
 		}
 	}
