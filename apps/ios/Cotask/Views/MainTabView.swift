@@ -50,15 +50,13 @@ struct MainTabView: View {
         }
     }
 
-    /// The label of a tab: the outline symbol, and its filled form on the
-    /// selected tab. The tab bar fills every symbol by default, so the
-    /// variant is set by hand.
+    /// The label of a tab: an icon alone, no title under it. The outline
+    /// symbol, and its filled form on the selected tab: the tab bar fills
+    /// every symbol by default, so the variant is set by hand. The title
+    /// stays as the accessibility label for VoiceOver.
     private func tabLabel(_ title: String, icon: String, tab: Tab) -> some View {
-        SwiftUI.Label {
-            Text(title)
-        } icon: {
-            Image(systemName: selection == tab ? "\(icon).fill" : icon)
-                .environment(\.symbolVariants, .none)
-        }
+        Image(systemName: selection == tab ? "\(icon).fill" : icon)
+            .environment(\.symbolVariants, .none)
+            .accessibilityLabel(Text(title))
     }
 }
