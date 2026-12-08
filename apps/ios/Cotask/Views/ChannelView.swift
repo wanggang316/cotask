@@ -93,6 +93,7 @@ struct ChannelView: View {
     private var statusText: String {
         guard let bot = store.bot else { return "" }
         if bot.agentId == nil { return "No bot" }
+        if bot.status == .error { return "\(bot.name): Error" }
         if bot.working { return "\(bot.name) is working" }
         if !bot.paused.isEmpty { return "\(bot.name) paused: \(bot.paused)" }
         if bot.limited { return "\(bot.name) reached its limit of turns" }
@@ -102,6 +103,7 @@ struct ChannelView: View {
 
     private var statusColor: Color {
         guard let bot = store.bot else { return Theme.textSecondary }
+        if bot.status == .error { return Theme.roomStatus(.error) }
         if bot.working { return Theme.accent }
         if bot.ask != nil || bot.limited || !bot.paused.isEmpty { return Theme.warmAccent }
         return Theme.textSecondary

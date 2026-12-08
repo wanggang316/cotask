@@ -131,6 +131,9 @@ test("the navigation shows the status of the bot of a project without a reload",
   await write(page, "Fail now");
   await expect(dot).toHaveAttribute("data-bot-status", "error", { timeout: 40_000 });
   await expect(row).toHaveAccessibleName(/Bot: Error/);
+  const header = page.getByRole("region", { name: "Bot", exact: true }).locator("header");
+  await expect(header.getByText("error", { exact: true })).toBeVisible();
+  await header.screenshot({ path: testInfo.outputPath("channel-error.png") });
   await shot("error");
 });
 
