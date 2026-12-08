@@ -22,6 +22,8 @@ import (
 // BotRole is the role of a turn of the bot.
 const BotRole = "bot"
 
+const BotHeartbeatExpired = "the machine heartbeat expired"
+
 // botSkill is the slug of the skill with the notes of the team for the bot.
 const botSkill = "bot"
 
@@ -95,6 +97,9 @@ type BotState struct {
 	// the value before the running turn, for a retry.
 	ReadSeq int64 `json:"readSeq"`
 	PrevSeq int64 `json:"prevSeq"`
+	// After a bulk cancel or heartbeat expiry, pending messages stay unread
+	// for the next turn. Only a later event can start that turn.
+	WakeAfter int64 `json:"wakeAfter,omitempty"`
 	// Steered are the messages of people after ReadSeq that the running or
 	// the last turn accepted while it ran. They are in its session, so the
 	// next turn does not read them again.
@@ -198,6 +203,7 @@ type BotTx interface {
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
+	ExpireBotJob(ctx context.Context, jobID string, now time.Time) (bool, error)
 	BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
 
@@ -452,6 +458,7 @@ type botOp struct {
 	st            *BotState
 	initialStatus string
 	wroteEvent    bool
+	interrupted   bool
 }
 
 func (b *botOp) event(typ string, payload map[string]any) error {
@@ -530,11 +537,18 @@ func (b *botOp) reconcile(projectID string) error {
 	}
 	last := events[len(events)-1].Seq
 	events = b.st.unsteered(events)
-	wakes, requester := botWakes(events)
+	if b.interrupted {
+		b.st.WakeAfter = last
+	}
+	wakes, requester := botWakes(events, b.st.WakeAfter)
 	if len(wakes) == 0 {
+		if b.st.WakeAfter != 0 {
+			return b.save()
+		}
 		b.st.read(last)
 		return b.save()
 	}
+	b.st.WakeAfter = 0
 	human := requester != ""
 
 	if human {
@@ -613,6 +627,16 @@ func (b *botOp) poll() (running bool, err error) {
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return false, err
 	}
+	expired := false
+	if job != nil && (job.Status == JobRunning || job.Status == JobDispatched) {
+		expired, err = b.tx.ExpireBotJob(b.ctx, job.ID, b.e.Now())
+		if err != nil {
+			return false, err
+		}
+		if expired {
+			job.Status, job.Error = JobFailed, BotHeartbeatExpired
+		}
+	}
 	if job != nil && job.Active() {
 		return true, nil
 	}
@@ -626,7 +650,12 @@ func (b *botOp) poll() (running bool, err error) {
 	}
 	replied, attempts := st.Replied, st.Attempts
 	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
+	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
 	if replied {
+		return false, nil
+	}
+	if job != nil && job.Status == JobCancelled {
+		st.PreviousStopped = true
 		return false, nil
 	}
 	// A turn that ended without a reply: the last text of the agent is the
@@ -641,7 +670,7 @@ func (b *botOp) poll() (running bool, err error) {
 			reason += ": " + line
 		}
 	}
-	if attempts < botMaxAttempts && (job == nil || job.Status != JobCancelled) {
+	if !expired && attempts < botMaxAttempts {
 		// The events of the failed turn wake the bot again, with the
 		// messages that it accepted while it ran.
 		st.ReadSeq = st.PrevSeq
@@ -655,7 +684,7 @@ func (b *botOp) poll() (running bool, err error) {
 
 // botWakes returns the reasons in the new events to give the bot a turn, and
 // the last person who wrote, who asked for the turn.
-func botWakes(events []ChannelEvent) (wakes []string, requester string) {
+func botWakes(events []ChannelEvent, after int64) (wakes []string, requester string) {
 	str := func(ev ChannelEvent, key string) string {
 		s, _ := ev.Payload[key].(string)
 		return s
@@ -668,6 +697,9 @@ func botWakes(events []ChannelEvent) (wakes []string, requester string) {
 		}
 	}
 	for _, ev := range events {
+		if ev.Seq <= after {
+			continue
+		}
 		switch ev.Type {
 		case ChannelMessage:
 			if str(ev, "by") == "user" {

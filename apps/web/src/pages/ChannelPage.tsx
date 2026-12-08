@@ -329,6 +329,8 @@ function BotStatus({ bot }: { bot: ProjectBot | undefined }) {
         working
       </span>
     );
+  } else if (bot.status === "error") {
+    state = <span className="text-[var(--color-danger)]">error</span>;
   } else if (bot.paused) {
     state = <span className="text-[var(--color-warm)]">paused: {bot.paused}</span>;
   } else if (bot.limited) {

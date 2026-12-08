@@ -166,8 +166,8 @@ func agentsOfTeam(ctx context.Context, tx *sql.Tx, userID, teamID string) (map[s
 //     user, not to the team, and do not change.
 //
 // Allow must accept the current role of the user. The last owner cannot
-// leave. It returns the tasks whose rooms had a cancelled job.
-func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow MemberRule) ([]string, error) {
+// leave. It returns the rooms and projects affected by the removal.
+func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow MemberRule) (*EndedJobs, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -184,9 +184,9 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow M
 	if err != nil {
 		return nil, err
 	}
-	var tasks []string
+	ended := &EndedJobs{}
 	if len(agents) > 0 {
-		if tasks, err = releaseAgents(ctx, tx, teamID, agents); err != nil {
+		if ended, err = releaseAgents(ctx, tx, teamID, agents); err != nil {
 			return nil, err
 		}
 	}
@@ -198,11 +198,11 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow M
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return tasks, tx.Commit()
+	return ended, tx.Commit()
 }
 
 // releaseAgents archives the agents and takes them out of the team.
-func releaseAgents(ctx context.Context, tx *sql.Tx, teamID string, agents map[string]bool) ([]string, error) {
+func releaseAgents(ctx context.Context, tx *sql.Tx, teamID string, agents map[string]bool) (*EndedJobs, error) {
 	ids := make([]any, 0, len(agents))
 	for id := range agents {
 		ids = append(ids, id)
@@ -217,15 +217,32 @@ func releaseAgents(ctx context.Context, tx *sql.Tx, teamID string, agents map[st
 		return nil, err
 	}
 
-	tasks, err := endJobsTx(ctx, tx, "cancelled", "",
-		`agent_id IN `+in+` AND room_task_id IN (SELECT id FROM tasks WHERE team_id = ?)`, withTeam(teamID)...)
+	ended, err := endJobsTx(ctx, tx, "cancelled", "",
+		`agent_id IN `+in+` AND (room_task_id IN (SELECT id FROM tasks WHERE team_id = ?)
+		OR (role = 'bot' AND project_id IN (SELECT id FROM projects WHERE team_id = ?)))`, withTeam(teamID, teamID)...)
 	if err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx, `UPDATE projects SET bot_agent_id = NULL, bot_since = NULL
+		WHERE bot_agent_id IN `+in+` AND team_id = ? RETURNING id`, withTeam(teamID)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ended.Projects[id] = true
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
 	for _, q := range []string{
 		`UPDATE projects SET owner_agent_id = NULL, owner_since = NULL WHERE owner_agent_id IN ` + in + ` AND team_id = ?`,
-		`UPDATE projects SET bot_agent_id = NULL, bot_since = NULL WHERE bot_agent_id IN ` + in + ` AND team_id = ?`,
 		`UPDATE project_states SET agent_id = NULL WHERE agent_id IN ` + in + ` AND project_id IN (SELECT id FROM projects WHERE team_id = ?)`,
 		`UPDATE lark_bindings SET agent_id = NULL WHERE agent_id IN ` + in + ` AND team_id = ?`,
 	} {
@@ -236,7 +253,7 @@ func releaseAgents(ctx context.Context, tx *sql.Tx, teamID string, agents map[st
 	if err := clearRoleAgents(ctx, tx, teamID, agents); err != nil {
 		return nil, err
 	}
-	return tasks, nil
+	return ended, nil
 }
 
 // clearRoleAgents removes the agents from the roles of the workflows of the

@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/engine"
 )
 
 // botStatus returns the status of the bot as the list of the projects and
@@ -174,5 +177,50 @@ func TestTheProjectsStreamNeedsALogin(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("stream without a token: %d", resp.StatusCode)
+	}
+}
+
+func TestExpiredHeartbeatEndsBotTurn(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.say("Plan the release.")
+	job := f.mustClaim("turn")
+	f.say("Include the pending follow-up.")
+	sweep := func() {
+		t.Helper()
+		if err := engine.New(st).SweepBots(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	f.wantBotStatus("working")
+	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at = ? WHERE id = ?", time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339Nano), f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	f.wantBotStatus("error")
+	if got := f.jobStatus(job); got != "failed" {
+		t.Fatalf("expired turn: %s", got)
+	}
+	f.complete(job, "late output", "")
+	sweep()
+	f.wantBotStatus("error")
+}
+
+func TestCancellingAgentJobsClearsBotStatus(t *testing.T) {
+	f := newTableFixture(t)
+	f.say("Plan the release.")
+	job := f.mustClaim("turn")
+	f.say("Include the pending follow-up.")
+	if code := f.c.status(http.MethodPost, "/agents/"+f.agentID+"/cancel-jobs", nil); code != http.StatusOK {
+		t.Fatalf("cancel jobs: %d", code)
+	}
+	f.wantBotStatus("idle")
+	f.complete(job, "late output", "")
+	f.wantBotStatus("idle")
+	f.say("Continue.")
+	next := f.mustClaim("turn")
+	if !strings.Contains(next.Prompt, "Include the pending follow-up.") {
+		t.Fatal("the next turn lost the pending message")
 	}
 }

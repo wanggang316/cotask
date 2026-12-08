@@ -14,6 +14,19 @@ import (
 	"github.com/gump/cotask/server/internal/models"
 )
 
+// ExpireBotJob ends a claimed turn only while its runtime is still offline.
+func (e *engineTx) ExpireBotJob(ctx context.Context, jobID string, now time.Time) (bool, error) {
+	res, err := e.tx.ExecContext(ctx, `UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = 'heartbeat_expired', completed_at = ?
+		WHERE id = ? AND role = ? AND status IN ('running', 'dispatched') AND EXISTS
+		(SELECT 1 FROM runtimes WHERE id = agent_tasks.runtime_id AND (last_seen_at IS NULL OR julianday(last_seen_at) < julianday(?)))`,
+		engine.BotHeartbeatExpired, nowStr(), jobID, engine.BotRole, now.Add(-runtimeOnlineWindow).UTC().Format(rfc3339))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n != 0, err
+}
+
 func (e *engineTx) BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error) {
 	msgs, err := botTurnMessages(ctx, e.tx, projectID, jobID)
 	if err != nil {

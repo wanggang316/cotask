@@ -150,11 +150,30 @@ func TestRemovingAMemberReleasesItsAgents(t *testing.T) {
 	// The daemon of the member claims the job of the agent.
 	job := claimJob(t, m, reg.Runtimes[0].ID)
 
+	mustOK(m, http.MethodPatch, "/projects/"+other, map[string]string{"botAgentId": shared})
+	channel := &roomFixture{t: t, c: owner, projectID: other}
+	channel.say("Plan the release.")
+	botJob := claimJob(t, m, reg.Runtimes[0].ID)
+	channel.wantBotStatus("working")
+
 	if _, err := f.st.SetMemberRole(ctx, f.team, mID, models.RoleMember, nil); err != nil {
 		t.Fatal(err)
 	}
 	if code := owner.status(http.MethodDelete, "/teams/"+f.team+"/members/"+mID, nil); code != http.StatusNoContent {
 		t.Fatalf("remove: %d", code)
+	}
+
+	if got := jobStatus(t, m, botJob); got != "cancelled" {
+		t.Errorf("bot job after removal: %s", got)
+	}
+	if b := channel.bot(); b.Working || b.AgentID != nil {
+		t.Fatalf("bot after removal: %+v", b)
+	}
+	_, data = owner.do(http.MethodGet, "/projects/"+other, nil)
+	var project models.Project
+	owner.mustJSON(data, &project)
+	if project.BotStatus != "" {
+		t.Fatalf("project dot after removal: %q", project.BotStatus)
 	}
 
 	archived := func(c *client, agent string) bool {

@@ -65,6 +65,7 @@ struct ProjectBotAsk: Decodable, Hashable {
 struct ProjectBot: Decodable, Hashable {
     let agentId: String?
     let agentName: String
+    let status: BotStatus?
     let working: Bool
     /// The running turn; empty when no turn runs.
     let jobId: String
@@ -73,12 +74,13 @@ struct ProjectBot: Decodable, Hashable {
     let limited: Bool
     let ask: ProjectBotAsk?
 
-    enum CodingKeys: String, CodingKey { case agentId, agentName, working, jobId, paused, limited, ask }
+    enum CodingKeys: String, CodingKey { case agentId, agentName, status, working, jobId, paused, limited, ask }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         agentId = (try? c.decodeIfPresent(String.self, forKey: .agentId)) ?? nil
         agentName = ((try? c.decodeIfPresent(String.self, forKey: .agentName)) ?? nil) ?? ""
+        status = try? c.decode(BotStatus.self, forKey: .status)
         working = ((try? c.decodeIfPresent(Bool.self, forKey: .working)) ?? nil) ?? false
         jobId = ((try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? nil) ?? ""
         paused = ((try? c.decodeIfPresent(String.self, forKey: .paused)) ?? nil) ?? ""
