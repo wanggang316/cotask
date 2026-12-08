@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/engine"
 	"net/http"
 	"strings"
 	"testing"
@@ -210,5 +212,28 @@ func TestTheProjectsStreamNeedsALogin(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("stream without a token: %d", resp.StatusCode)
+	}
+}
+
+func TestExpiredHeartbeatEndsBotTurn(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.say("Plan the release.")
+	job := f.mustClaim("turn")
+	sweep := func() {
+		t.Helper()
+		if err := engine.New(st).SweepBots(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	f.wantBotStatus("working")
+	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at = ? WHERE id = ?", time.Now().UTC().Add(-2*time.Minute).Format(time.RFC3339Nano), f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	f.wantBotStatus("error")
+	if got := f.jobStatus(job); got != "failed" {
+		t.Fatalf("expired turn: %s", got)
 	}
 }
