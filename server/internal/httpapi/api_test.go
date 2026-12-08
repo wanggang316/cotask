@@ -33,6 +33,14 @@ func newTestServerWith(t *testing.T, cfg config.Config) *httptest.Server {
 // test that needs data that the API cannot make, such as a second user.
 func newTestServerAndStore(t *testing.T, cfg config.Config) (*httptest.Server, *store.Store) {
 	t.Helper()
+	srv, st, _ := newTestServerStoreAndAPI(t, cfg)
+	return srv, st
+}
+
+// newTestServerStoreAndAPI also returns the API, for a test that runs what
+// the server runs beside the requests, such as the sweeper.
+func newTestServerStoreAndAPI(t *testing.T, cfg config.Config) (*httptest.Server, *store.Store, *httpapi.API) {
+	t.Helper()
 	cfg.CORSOrigin, cfg.UploadDir = "*", t.TempDir()
 	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -43,7 +51,7 @@ func newTestServerAndStore(t *testing.T, cfg config.Config) (*httptest.Server, *
 	api := httpapi.New(st, auth.NewIssuer("test-secret"), cfg)
 	srv := httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
-	return srv, st
+	return srv, st, api
 }
 
 type client struct {

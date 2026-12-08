@@ -221,9 +221,9 @@ func (e *Engine) botStore() (BotStore, error) {
 	return bs, nil
 }
 
-func (e *Engine) botChanged(projectID string) {
+func (e *Engine) botChanged(projectID string, publishStatus bool) {
 	if e.OnBotChange != nil {
-		e.OnBotChange(projectID)
+		e.OnBotChange(projectID, publishStatus)
 	}
 }
 
@@ -269,7 +269,7 @@ func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
 		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
 	})
 	if err == nil {
-		e.botChanged(projectID)
+		e.botChanged(projectID, true)
 	}
 	return err
 }
@@ -277,22 +277,32 @@ func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
 // ReconcileBot gives the bot of a project its turn when the channel asks for
 // it, and records the end of a turn. It is idempotent.
 func (e *Engine) ReconcileBot(ctx context.Context, projectID string) error {
+	return e.reconcileBot(ctx, projectID, false)
+}
+
+func (e *Engine) reconcileBot(ctx context.Context, projectID string, sweep bool) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
 	}
+	op := &botOp{e: e, ctx: ctx}
 	err = bs.BotTx(ctx, func(tx BotTx) error {
-		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+		op.tx = tx
+		return op.reconcile(projectID)
 	})
 	if err == nil {
-		e.botChanged(projectID)
+		statusChanged := op.initialStatus != op.st.Status()
+		if !sweep || statusChanged || op.wroteEvent {
+			e.botChanged(projectID, !sweep || statusChanged)
+		}
 	}
 	return err
 }
 
 // SweepBots reconciles the bot of every project that has one. It covers what
 // no request triggers: notices from the tasks of the project and the end of
-// the hour or day limit.
+// the hour or day limit. It tells the clients only of a bot whose status
+// changed or that wrote in the channel: most sweeps change nothing.
 func (e *Engine) SweepBots(ctx context.Context) error {
 	bs, err := e.botStore()
 	if err != nil {
@@ -308,7 +318,7 @@ func (e *Engine) SweepBots(ctx context.Context) error {
 	}
 	var first error
 	for _, id := range ids {
-		if err := e.ReconcileBot(ctx, id); err != nil && first == nil {
+		if err := e.reconcileBot(ctx, id, true); err != nil && first == nil {
 			first = fmt.Errorf("bot of project %s: %w", id, err)
 		}
 	}
@@ -346,7 +356,7 @@ func (e *Engine) AppendChannelEvent(ctx context.Context, projectID string, ev Ev
 		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
 	})
 	if err == nil {
-		e.botChanged(projectID)
+		e.botChanged(projectID, true)
 	}
 	return err
 }
@@ -428,22 +438,28 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		return tx.SaveBotState(ctx, projectID, st)
 	})
 	if err == nil {
-		e.botChanged(projectID)
+		e.botChanged(projectID, true)
 	}
 	return projectID, err
 }
 
 // botOp is one operation on the bot of one project.
 type botOp struct {
-	e   *Engine
-	ctx context.Context
-	tx  BotTx
-	p   *BotProject
-	st  *BotState
+	e             *Engine
+	ctx           context.Context
+	tx            BotTx
+	p             *BotProject
+	st            *BotState
+	initialStatus string
+	wroteEvent    bool
 }
 
 func (b *botOp) event(typ string, payload map[string]any) error {
-	return b.tx.AppendChannel(b.ctx, b.p.ID, Event{Type: typ, Payload: payload})
+	err := b.tx.AppendChannel(b.ctx, b.p.ID, Event{Type: typ, Payload: payload})
+	if err == nil {
+		b.wroteEvent = true
+	}
+	return err
 }
 
 func (b *botOp) reconcile(projectID string) error {
@@ -455,6 +471,7 @@ func (b *botOp) reconcile(projectID string) error {
 	if b.st, err = b.tx.BotState(b.ctx, projectID); err != nil {
 		return err
 	}
+	b.initialStatus = b.st.Status()
 	if p.BotAgentID == "" && !b.st.Working() {
 		return nil
 	}

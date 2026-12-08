@@ -96,7 +96,7 @@ func (e *Engine) AcceptBotInputs(ctx context.Context, projectID, jobID string, s
 		return tx.SaveBotState(ctx, projectID, st)
 	})
 	if err == nil && changed {
-		e.botChanged(projectID)
+		e.botChanged(projectID, true)
 	}
 	return err
 }

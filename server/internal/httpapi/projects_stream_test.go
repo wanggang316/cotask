@@ -130,3 +130,78 @@ func TestTheProjectsStreamSendsOnlyTheEventsOfItsTeam(t *testing.T) {
 		t.Fatalf("the first event: %+v, want the bot of %s working (the project of the other team is %s)", got, ownProject, foreign.projectID)
 	}
 }
+
+func TestTheSweepPublishesOnlyAChangeOfTheStatusOfTheBot(t *testing.T) {
+	srv, _, api := newTestServerStoreAndAPI(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+
+	// The bot creates a task in a turn and becomes idle.
+	f.say("Create a task for the export.")
+	j := f.mustClaim("turn")
+	_, data := f.asAgent(j).do(http.MethodPost, "/tasks", map[string]any{"title": "CSV export", "projectId": f.projectID})
+	var task taskView
+	f.c.mustJSON(data, &task)
+	f.deliver(j, "handled", "Created ENG-1.")
+	f.complete(j, "", "sess-bot")
+	f.wantBotStatus("idle")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, updates := openProjectsStream(ctx, t, f.c.base, f.c.token, f.c.team)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream: %d", resp.StatusCode)
+	}
+
+	// A sweep of an idle bot with nothing to do emits no status.
+	if err := api.SweepBotsForTest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.wantBotStatus("idle")
+
+	// A person cancels the task. Only the sweep turns that into a notice
+	// that wakes the bot.
+	if code, body := f.move(f.c, task.ID, "Canceled"); code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	f.wantBotStatus("idle")
+	if err := api.SweepBotsForTest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.wantBotStatus("working")
+
+	got := nextUpdate(ctx, t, updates)
+	if got.ProjectID != f.projectID || got.BotStatus != "working" {
+		t.Fatalf("the first event after the sweeps: %+v, want the bot working", got)
+	}
+}
+
+func TestSweepRetriesATurnWithoutRepeatingWorking(t *testing.T) {
+	srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.say("Hello")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, updates := openProjectsStream(ctx, t, f.c.base, f.c.token, f.c.team)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream: %d", resp.StatusCode)
+	}
+
+	_, data := f.c.do(http.MethodGet, "/auth/me", nil)
+	var me struct{ ID string }
+	f.c.mustJSON(data, &me)
+	// The first failed job starts a retry. Only the second changes the
+	// status that the projects stream exposes, from working to error.
+	for i := 0; i < 2; i++ {
+		f.mustClaim("turn")
+		_, projects, err := st.FailOrphanJobs(ctx, me.ID, "dmn-1")
+		if err != nil || len(projects) != 1 || projects[0] != f.projectID {
+			t.Fatalf("fail orphan job: projects %v, error %v", projects, err)
+		}
+		if err := api.SweepBotsForTest(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := nextUpdate(ctx, t, updates); got.ProjectID != f.projectID || got.BotStatus != "error" {
+		t.Fatalf("first event after the retry: %+v, want error", got)
+	}
+}
