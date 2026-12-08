@@ -174,6 +174,22 @@ final class RoomStore {
         await refresh()
     }
 
+    /// Changes fields of the issue, such as its title, priority or assignee.
+    func update(_ fields: [String: AnyEncodable]) async {
+        guard !fields.isEmpty else { return }
+        await run {
+            let t = try await self.api.updateTask(id: self.taskId, fields: fields)
+            self.task = t
+            self.onTaskChanged(t)
+        }
+        await refresh()
+    }
+
+    /// Reads the sub-tasks again, after one was added here.
+    func reloadSubTasks() async {
+        subTasks = (try? await api.subTasks(parentId: taskId)) ?? subTasks
+    }
+
     func cancelTurn(jobId: String) async {
         await run { try await self.api.cancelTurn(jobId: jobId) }
         await refresh()

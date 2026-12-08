@@ -113,20 +113,20 @@ export async function openProjectWorkflow(page: Page): Promise<void> {
 /** Opens the room of an issue from the board, by its title. */
 export async function openRoom(page: Page, title: string): Promise<void> {
   // On a small screen an open room covers the board.
-  const close = page.getByRole("button", { name: "Close room" });
+  const close = page.getByRole("button", { name: "Close issue" });
   if ((page.viewportSize()?.width ?? 1440) < 768 && (await close.isVisible())) await close.click();
   await page.getByText(title, { exact: true }).first().click();
-  await expect(page.getByRole("complementary", { name: /Room of/ })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: /^Issue / })).toBeVisible();
 }
 
 /** The room panel. */
 export function room(page: Page) {
-  return page.getByRole("complementary", { name: /Room of/ });
+  return page.getByRole("complementary", { name: /^Issue / });
 }
 
 /** Writes a message in the composer of the room and sends it. */
 export async function say(page: Page, text: string): Promise<void> {
-  await room(page).getByLabel("Message the room").fill(text);
+  await room(page).getByLabel("Comment").fill(text);
   await room(page).getByRole("button", { name: "Send" }).click();
 }
 

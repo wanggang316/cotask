@@ -509,7 +509,7 @@ function TriggerHint({
       {starts && w ? (
         w.slug === "draft" ? (
           <>
-            In {state.name} no agent starts by itself. Write in the room to discuss the issue with
+            In {state.name} no agent starts by itself. Comment on the issue to discuss it with
             the dispatcher, or move it to Todo to start the build.
           </>
         ) : (

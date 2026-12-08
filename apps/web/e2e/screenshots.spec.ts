@@ -131,7 +131,7 @@ test("screenshots of the pages", async ({ page }) => {
   await page.waitForTimeout(300); // the fade-in of the overlay
   await shot(page, "room-image-enlarged.png");
   await page.keyboard.press("Escape");
-  await panel.getByRole("button", { name: "Close room" }).click();
+  await panel.getByRole("button", { name: "Close issue" }).click();
 
   // The project modal.
   await showNav(page);

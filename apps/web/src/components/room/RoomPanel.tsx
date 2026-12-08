@@ -24,7 +24,6 @@ import { useParentWidth, useWindowWidth } from "@/hooks/useElementWidth";
 import { ROOM_WIDTH, roomLimits } from "@/lib/panelWidths";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { RoomStatus } from "@/components/RoomStatus";
-import { StatePicker } from "@/components/pickers";
 import { cn } from "@/lib/cn";
 import { RoomDecision } from "./RoomDecision";
 import { RoomFiles } from "./RoomFiles";
@@ -32,13 +31,17 @@ import { RoomPullRequests } from "./RoomPullRequests";
 import { RoomWakeups } from "./RoomWakeups";
 import { RoomTimeline } from "./RoomTimeline";
 import { TurnDetail } from "./TurnDetail";
+import { IssueFields } from "./IssueFields";
 import { OWNER_ROLE, roleColor } from "./roles";
 import { useTeamPath } from "@/team/TeamScope";
 
 /**
- * The room of one task, in a panel on the right of the issues view. It shows
- * the timeline of the task, the decision that waits for the person, and a
- * composer. A click on a turn opens the detail of that turn in the panel.
+ * The detail of one issue, in a panel on the right of the issues view: its
+ * title, description and properties, then its activity, the list of what
+ * people and agents did and wrote on it. Below are the decision that waits
+ * for the person and the comment box. A click on a turn opens the detail of
+ * that turn in the panel. (In the code and the API the activity is still
+ * called the room of the task.)
  */
 export function RoomPanel({
   taskId,
@@ -117,10 +120,10 @@ export function RoomPanel({
 
   return (
     <>
-    {hidden && <DrawerTab label={t ? t.identifier : "Room"} onOpen={() => setCollapsed(false)} />}
+    {hidden && <DrawerTab label={t ? t.identifier : "Issue"} onOpen={() => setCollapsed(false)} />}
     <aside
       ref={panel}
-      aria-label={t ? `Room of ${t.identifier}` : "Room"}
+      aria-label={t ? `Issue ${t.identifier}` : "Issue"}
       hidden={hidden}
       className={cn(
         "fixed inset-x-0 top-[var(--room-top,0px)] z-40 flex h-[var(--room-h,100dvh)] w-full flex-col bg-[var(--color-surface)] md:w-[var(--room-w)] md:max-w-[62vw] md:border-l md:border-[var(--color-line-strong)]",
@@ -161,72 +164,50 @@ export function RoomPanel({
         attach(e.dataTransfer.files);
       }}
     >
-      <ResizeHandle label="Resize the room" edge="left" resizable={resizable} />
+      <ResizeHandle label="Resize the issue" edge="left" resizable={resizable} />
       {dropping && (
         <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-[var(--radius-lg)] border border-dashed border-[var(--color-accent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,var(--color-surface))] text-[13px] text-[var(--color-fg)]">
           Drop the files to add them to this issue
         </div>
       )}
-      {/* The header and the footer each take at most 30% of the room, so the
-          timeline always keeps the rest. Their content scrolls inside. */}
-      <header className="flex max-h-[30%] shrink-0 flex-col gap-2.5 border-b border-[var(--color-border)] px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tracking-tight text-[var(--color-muted)]">
-            {t?.identifier ?? "…"}
-          </span>
-          {r && <RoomStatus status={r.status} detail={r.detail} />}
-          {r && r.status === "working" && r.detail && (
-            <span className="hidden min-w-0 truncate text-[11px] text-[var(--color-faint)] sm:inline">{r.detail}</span>
-          )}
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {t && states.data && states.data.length > 0 && (
-              <StatePicker value={t.stateId} states={states.data} onChange={moveTo} align="right" />
-            )}
-            {t && (
-              <button
-                onClick={() => openEditTask(t)}
-                className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-                aria-label="Edit issue"
-                title="Edit issue"
-              >
-                <Pencil size={14} />
-              </button>
-            )}
-            {floating && (
-              <button
-                onClick={() => setCollapsed(true)}
-                className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-                aria-label="Collapse room"
-                title="Collapse"
-              >
-                <PanelRightClose size={15} />
-              </button>
-            )}
+      {/* A slim bar on top; the issue and its activity scroll below it. */}
+      <header className="flex shrink-0 items-center gap-2 border-b border-[var(--color-border)] px-4 py-2.5">
+        <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tracking-tight text-[var(--color-muted)]">
+          {t?.identifier ?? "…"}
+        </span>
+        {r && <RoomStatus status={r.status} detail={r.detail} />}
+        {r && r.status === "working" && r.detail && (
+          <span className="hidden min-w-0 truncate text-[11px] text-[var(--color-faint)] sm:inline">{r.detail}</span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {t && (
             <button
-              onClick={closeRoom}
+              onClick={() => openEditTask(t)}
               className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
-              aria-label="Close room"
-              title="Close"
+              aria-label="Edit issue"
+              title="Edit all fields"
             >
-              <X size={15} />
+              <Pencil size={14} />
             </button>
-          </div>
-        </div>
-        <div className="-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4">
-          <h2 className="text-[16px] font-semibold leading-snug tracking-tight text-[var(--color-fg-strong)]">
-            {t?.title ?? ""}
-          </h2>
-          {t?.parentId && <ParentLink parentId={t.parentId} />}
-          {r && r.roles.length > 0 && <Roles room={r} />}
-          {t && <SubTasks taskId={t.id} />}
-          <RoomFiles taskId={taskId} files={files.data ?? []} />
-          {t?.projectId && <RoomPullRequests taskId={taskId} pullRequests={t.pullRequests} />}
-          {t?.projectId && t.status !== "done" && t.status !== "canceled" && <RoomWakeups taskId={taskId} />}
-          {r?.run?.waiting && (
-            <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
-              {r.run.waiting}
-            </p>
           )}
+          {floating && (
+            <button
+              onClick={() => setCollapsed(true)}
+              className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+              aria-label="Collapse issue"
+              title="Collapse"
+            >
+              <PanelRightClose size={15} />
+            </button>
+          )}
+          <button
+            onClick={closeRoom}
+            className="rounded-[var(--radius-sm)] p-1.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+            aria-label="Close issue"
+            title="Close"
+          >
+            <X size={15} />
+          </button>
         </div>
       </header>
 
@@ -243,6 +224,24 @@ export function RoomPanel({
       ) : (
         <>
           <RoomTimeline
+            header={
+              t && (
+                <div className="flex flex-col gap-3">
+                  <IssueFields task={t} states={states.data ?? []} onMove={moveTo} />
+                  {t.parentId && <ParentLink parentId={t.parentId} />}
+                  {r && r.roles.length > 0 && <Roles room={r} />}
+                  <SubTasks taskId={t.id} />
+                  <RoomFiles taskId={taskId} files={files.data ?? []} />
+                  {t.projectId && <RoomPullRequests taskId={taskId} pullRequests={t.pullRequests} />}
+                  {t.projectId && t.status !== "done" && t.status !== "canceled" && <RoomWakeups taskId={taskId} />}
+                  {r?.run?.waiting && (
+                    <p className="rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--color-fg)]">
+                      {r.run.waiting}
+                    </p>
+                  )}
+                </div>
+              )
+            }
             events={events.data ?? []}
             loading={events.isLoading}
             room={r}
@@ -317,7 +316,7 @@ function Roles({ room }: { room: Room }) {
   );
 }
 
-/** For a sub-task: a link to the room of its parent. */
+/** For a sub-task: a link to its parent issue. */
 function ParentLink({ parentId }: { parentId: string }) {
   const openRoom = useUIStore((s) => s.openRoom);
   const parent = useQuery({
@@ -338,8 +337,8 @@ function ParentLink({ parentId }: { parentId: string }) {
 
 /**
  * The sub-tasks of the task, if it has any. The list is folded at first, so
- * that it does not push the timeline down, most of all on a phone. A click on
- * the summary unfolds it; a click on a sub-task opens its room.
+ * that it does not push the activity down, most of all on a phone. A click on
+ * the summary unfolds it; a click on a sub-task opens it.
  */
 function SubTasks({ taskId }: { taskId: string }) {
   const openRoom = useUIStore((s) => s.openRoom);
@@ -422,10 +421,6 @@ function RoomComposer({
   const waitsForReply = room?.run?.waitKind === "input";
   const hasWorkflow = (room?.roles.length ?? 0) > 0 || !!room?.owner;
 
-  if (room && !hasWorkflow) {
-    return <NoWorkflow projectId={projectId} />;
-  }
-
   return (
     <div className="shrink-0">
       <div className="flex items-end gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 shadow-[inset_0_1px_2px_#00000026] focus-within:border-[var(--color-accent)] focus-within:shadow-[inset_0_1px_2px_#00000026,0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]">
@@ -440,8 +435,8 @@ function RoomComposer({
             }
           }}
           rows={1}
-          aria-label="Message the room"
-          placeholder={waitsForReply ? "Reply…" : "Write to the room…"}
+          aria-label="Comment"
+          placeholder={waitsForReply ? "Reply…" : "Leave a comment…"}
           className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
         />
         <input
@@ -488,11 +483,13 @@ function RoomComposer({
           "Uploading…"
         ) : uploadError ? (
           <span className="text-[var(--color-danger-fg)]">{uploadError.message}</span>
+        ) : room && !hasWorkflow ? (
+          <NoWorkflow projectId={projectId} />
         ) : room?.owner
-          ? "The owner reads your message."
+          ? "The owner reads your comment."
           : waitsForReply
             ? "An agent waits for your reply."
-            : "The next agent turn receives your message."}
+            : "The next agent turn reads your comment."}
       </div>
     </div>
   );
@@ -500,17 +497,16 @@ function RoomComposer({
 
 function NoWorkflow({ projectId }: { projectId: string | null }) {
   const path = useTeamPath();
+  if (!projectId) return <>Comments stay with the issue. Add it to a project for agents to work on it.</>;
   return (
-    <div className="shrink-0 rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
-      This project has no workflow, so no agent works in this room.{" "}
-      {projectId && (
-        <Link
-          to={path(`/projects/${projectId}/workflow`)}
-          className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-        >
-          Set up the workflow
-        </Link>
-      )}
-    </div>
+    <>
+      No agent works on this project yet.{" "}
+      <Link
+        to={path(`/projects/${projectId}/workflow`)}
+        className="text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+      >
+        Set up the workflow
+      </Link>
+    </>
   );
 }

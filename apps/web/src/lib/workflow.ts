@@ -37,7 +37,7 @@ export function hasHandlers(states: ProjectState[]): boolean {
 export function stateLineHint(state: ProjectState, agents: Agent[], skills: Skill[]): string | null {
   if (state.handler === "owner") {
     return state.category === "backlog"
-      ? "The owner answers when you write in the room"
+      ? "The owner answers when you comment on the issue"
       : "The owner handles this state";
   }
   if (state.handler === "agent") {

@@ -36,7 +36,7 @@ export function TurnDetail({
           className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-md)] pl-1 pr-2 text-[12.5px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
         >
           <ChevronLeft size={14} />
-          Room
+          Activity
         </button>
         {live && (
           <span className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--color-faint)]">

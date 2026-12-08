@@ -54,13 +54,13 @@ test("a drag on the edge of the navigation changes its width, and the width stay
 test("a drag on the edge of the room changes its width, and the width stays after a reload", async ({
   page,
 }, testInfo) => {
-  const title = "Resize the room";
+  const title = "Resize the issue";
   await createTask(title, "Backlog");
   await openBoard(page);
   await page.evaluate(() => localStorage.removeItem("cotask.width.room"));
   await openRoom(page, title);
   const panel = room(page);
-  const handle = page.getByRole("separator", { name: "Resize the room" });
+  const handle = page.getByRole("separator", { name: "Resize the issue" });
   await expect(handle).toBeVisible();
   expect(await width(panel)).toBe(560);
 
@@ -93,7 +93,7 @@ test("the board keeps a minimum width when the navigation and the room are at th
   await createTask(title, "Backlog");
   const nav = page.getByRole("complementary", { name: "Navigation" });
   const navHandle = page.getByRole("separator", { name: "Resize the navigation" });
-  const roomHandle = page.getByRole("separator", { name: "Resize the room" });
+  const roomHandle = page.getByRole("separator", { name: "Resize the issue" });
 
   for (const windowWidth of [768, 900, 1024, 1280, 1440]) {
     await page.setViewportSize({ width: windowWidth, height: 900 });
@@ -125,7 +125,7 @@ test("a window resize updates the max of the room and clamps its width", async (
   await page.evaluate(() => localStorage.removeItem("cotask.width.sidebar"));
   await openBoard(page);
   await openRoom(page, title);
-  const handle = page.getByRole("separator", { name: "Resize the room" });
+  const handle = page.getByRole("separator", { name: "Resize the issue" });
   await handle.focus();
   await page.keyboard.press("End");
   // 1440px window: min(960, 62% of 1440, 1440 - 240 nav - 320 board).
@@ -149,7 +149,7 @@ test("when the room closes during a drag, the page loses the style of the drag",
   await createTask(title, "Backlog");
   await openBoard(page);
   await openRoom(page, title);
-  const handle = page.getByRole("separator", { name: "Resize the room" });
+  const handle = page.getByRole("separator", { name: "Resize the issue" });
   const box = (await handle.boundingBox())!;
   const bodyStyle = () =>
     page.evaluate(() => ({ cursor: document.body.style.cursor, userSelect: document.body.style.userSelect }));
@@ -160,7 +160,7 @@ test("when the room closes during a drag, the page loses the style of the drag",
   expect(await bodyStyle()).toEqual({ cursor: "col-resize", userSelect: "none" });
 
   // The pointer is still down, so a script closes the room.
-  await page.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Close room"]')!.click());
+  await page.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Close issue"]')!.click());
   await expect(room(page)).toHaveCount(0);
   expect(await bodyStyle()).toEqual({ cursor: "", userSelect: "" });
   await page.mouse.up();

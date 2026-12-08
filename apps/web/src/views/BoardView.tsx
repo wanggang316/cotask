@@ -136,7 +136,6 @@ export function BoardView() {
   const projects = useProjects();
   const users = useUsers();
   const updateTask = useUpdateTask();
-  const openEditTask = useUIStore((s) => s.openEditTask);
   const openCreateTask = useUIStore((s) => s.openCreateTask);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
   const toggleRoom = useUIStore((s) => s.toggleRoom);
@@ -287,11 +286,8 @@ export function BoardView() {
     }
   }
 
-  // A task of a project has a room; a task without a project has only its
-  // fields.
   function openTask(t: Task) {
-    if (t.projectId) toggleRoom(t.id);
-    else openEditTask(t);
+    toggleRoom(t.id);
   }
 
   function addTo(col: BoardColumn) {

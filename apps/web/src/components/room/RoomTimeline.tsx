@@ -19,11 +19,16 @@ function num(v: unknown): number {
 }
 
 /**
- * The timeline of a room. It shows what a person must know: messages,
+ * The scroll area of an issue: its fields (the header), then its activity.
+ * The activity lists what a person must know: comments of people and agents,
  * deliveries, state changes and attention. A turn is one row; its tool calls
  * are in the detail of the turn.
+ *
+ * The issue opens at its top. When the person reads the end of the activity,
+ * a new entry keeps it in view; a comment of the person scrolls to it.
  */
 export function RoomTimeline({
+  header,
   events,
   loading,
   room,
@@ -31,6 +36,8 @@ export function RoomTimeline({
   files,
   onOpenTurn,
 }: {
+  /** The fields of the issue, above the activity. */
+  header?: React.ReactNode;
   events: RoomEvent[];
   loading: boolean;
   room: Room | undefined;
@@ -41,14 +48,24 @@ export function RoomTimeline({
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const me = useAuth().user?.id;
   const count = events.length;
+  const lastEvent = events[count - 1];
+  // The person reads the end of the activity.
+  const atEnd = useRef(false);
+  // The number of entries at the last render; null before the first load.
+  const seen = useRef<number | null>(null);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [count]);
+    if (loading) return;
+    const before = seen.current;
+    seen.current = count;
+    if (before === null || count <= before) return;
+    const mine = lastEvent?.author?.id === me && lastEvent?.type === "message";
+    if (atEnd.current || mine) endRef.current?.scrollIntoView({ block: "end" });
+  }, [count, loading, lastEvent, me]);
 
-  // When the timeline gets smaller, for example when the on-screen keyboard
-  // opens, a timeline that showed its end still shows its end.
-  const atEnd = useRef(true);
+  // When the area gets smaller, for example when the on-screen keyboard
+  // opens, an area that showed the end still shows the end.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -60,49 +77,53 @@ export function RoomTimeline({
   }, []);
 
   const roles = roleInfo(room?.roles ?? []);
-  const me = useAuth().user?.id;
   const liveJobId = room?.run?.waitKind === "turn" ? room.run.jobId : "";
   const ownerJobId = room?.owner?.working ? room.owner.jobId : "";
 
   return (
     <div
       ref={scrollRef}
-      role="log"
-      aria-label="Timeline"
       onScroll={(e) => {
         const el = e.currentTarget;
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
       className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
     >
-      {loading ? (
-        <div className="text-[12.5px] text-[var(--color-faint)]">Loading the room…</div>
-      ) : count === 0 ? (
-        <div className="text-[12.5px] leading-relaxed text-[var(--color-faint)]">
-          Nothing happened in this room yet.
-          {task?.description ? "" : " Write what you need to start."}
-        </div>
-      ) : (
-        <ol className="flex flex-col gap-3">
-          {events.map((ev) => (
-            <li key={ev.seq}>
-              <TimelineEvent
-                ev={ev}
-                me={me}
-                roles={roles}
-                fileGone={
-                  ev.type === "attachment" && !!files && !files.some((f) => f.id === str(ev.payload.id))
-                }
-                live={
-                  str(ev.payload.jobId) !== "" &&
-                  (str(ev.payload.jobId) === liveJobId || str(ev.payload.jobId) === ownerJobId)
-                }
-                onOpenTurn={onOpenTurn}
-              />
-            </li>
-          ))}
-        </ol>
-      )}
+      {header}
+      <section role="log" aria-label="Activity" className={cn(header ? "mt-5" : undefined)}>
+        <h3 className="mb-3 flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--color-faint)]">
+          Activity
+          <span className="h-px flex-1 bg-[var(--color-hairline)]" />
+        </h3>
+        {loading ? (
+          <div className="text-[12.5px] text-[var(--color-faint)]">Loading the activity…</div>
+        ) : count === 0 ? (
+          <div className="text-[12.5px] leading-relaxed text-[var(--color-faint)]">
+            No activity yet.
+            {task?.description ? "" : " Write a comment to say what you need."}
+          </div>
+        ) : (
+          <ol className="flex flex-col gap-3">
+            {events.map((ev) => (
+              <li key={ev.seq}>
+                <TimelineEvent
+                  ev={ev}
+                  me={me}
+                  roles={roles}
+                  fileGone={
+                    ev.type === "attachment" && !!files && !files.some((f) => f.id === str(ev.payload.id))
+                  }
+                  live={
+                    str(ev.payload.jobId) !== "" &&
+                    (str(ev.payload.jobId) === liveJobId || str(ev.payload.jobId) === ownerJobId)
+                  }
+                  onOpenTurn={onOpenTurn}
+                />
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
       <div ref={endRef} />
     </div>
   );
@@ -129,23 +150,9 @@ function TimelineEvent({
   switch (ev.type) {
     case "message":
       if (str(p.by) === OWNER_ROLE || str(p.by) === "agent") {
-        return <AgentMessage ev={ev} owner={str(p.by) === OWNER_ROLE ? roles.get(OWNER_ROLE) : undefined} />;
+        return <AgentComment ev={ev} owner={str(p.by) === OWNER_ROLE ? roles.get(OWNER_ROLE) : undefined} />;
       }
-      if (ev.author && ev.author.id !== me) {
-        return <PersonMessage ev={ev} author={ev.author} />;
-      }
-      return (
-        <div className="flex justify-end">
-          <div className="max-w-[82%]">
-            <div className="rounded-[var(--radius-lg)] rounded-tr-[4px] bg-[color-mix(in_srgb,var(--color-accent)_18%,var(--color-elevated))] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-              <span className="whitespace-pre-wrap">{str(p.text)}</span>
-            </div>
-            <div className="mt-1 pr-1 text-right text-[10.5px] text-[var(--color-faint)]">
-              {formatTime(ev.createdAt)}
-            </div>
-          </div>
-        </div>
-      );
+      return <PersonComment ev={ev} author={ev.author} me={me} />;
 
     case "run_started":
       return <Divider>{str(p.name) || str(p.workflow)} started</Divider>;
@@ -444,52 +451,66 @@ const ASK_LABEL: Record<string, string> = {
 };
 
 /**
- * A message that the owner or an agent wrote in the room. It is on the left
- * and has the name of its writer; the message of the person is on the right.
+ * A comment of the owner or of an agent: the dot of its role, its name and
+ * the time, then the text in Markdown.
  */
-function AgentMessage({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefined }) {
+function AgentComment({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefined }) {
   const p = ev.payload;
   const ask = ASK_LABEL[str(p.status)];
   return (
-    <div className="flex justify-start">
-      <div className="max-w-[88%]">
-        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: roleColor(owner ? OWNER_ROLE : "agent") }}
-          />
+    <article className="flex gap-2.5">
+      <span
+        aria-hidden
+        className="mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full"
+        style={{ backgroundColor: `color-mix(in srgb, ${roleColor(owner ? OWNER_ROLE : "agent")} 18%, transparent)` }}
+      >
+        <span
+          className="h-2 w-2 rounded-full"
+          style={{ backgroundColor: roleColor(owner ? OWNER_ROLE : "agent") }}
+        />
+      </span>
+      <div className="min-w-0 flex-1">
+        <CommentHead time={ev.createdAt}>
           <span className="font-medium text-[var(--color-fg)]">
             {owner ? owner.agentName || "Owner" : "Agent"}
           </span>
           {owner?.agentName && <span className="text-[var(--color-faint)]">Owner</span>}
           {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
-        </div>
-        <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
+        </CommentHead>
+        <div className="mt-1 [overflow-wrap:anywhere]">
           <Markdown content={str(p.text)} />
         </div>
-        <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
       </div>
-    </div>
+    </article>
   );
 }
 
-/**
- * A message of another member of the team. It is on the left, with the avatar
- * and the name; the message of the current user is on the right.
- */
-function PersonMessage({ ev, author }: { ev: RoomEvent; author: RoomAuthor }) {
+/** A comment of a person, the current user included: avatar, name, time, text. */
+function PersonComment({ ev, author, me }: { ev: RoomEvent; author: RoomAuthor | null; me: string | undefined }) {
+  const name = author ? (author.id === me ? "You" : author.name) : "A person";
   return (
-    <div className="flex justify-start">
-      <div className="max-w-[82%]">
-        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <UserAvatar name={author.name} id={author.id} size={16} />
-          <span className="font-medium text-[var(--color-fg)]">{author.name}</span>
+    <article className="flex gap-2.5">
+      <span className="mt-[3px] shrink-0">
+        <UserAvatar name={author?.name ?? "?"} id={author?.id ?? ""} size={18} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <CommentHead time={ev.createdAt}>
+          <span className="font-medium text-[var(--color-fg)]">{name}</span>
+        </CommentHead>
+        <div className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
+          {str(ev.payload.text)}
         </div>
-        <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-          <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
-        </div>
-        <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
       </div>
+    </article>
+  );
+}
+
+function CommentHead({ children, time }: { children: React.ReactNode; time: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[24px]">
+      {children}
+      <span className="text-[var(--color-faint)]">·</span>
+      <span className="shrink-0 text-[11px] text-[var(--color-faint)]">{formatTime(time)}</span>
     </div>
   );
 }

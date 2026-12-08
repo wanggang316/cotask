@@ -88,7 +88,7 @@ function Summary({ step }: { step: WorkflowStep }) {
               <span className="font-medium text-[var(--color-fg)]">{step.state}</span>
             </>
           ) : (
-            <span className={muted}>Comment in the room</span>
+            <span className={muted}>Comment on the issue</span>
           )}
         </span>
       );
