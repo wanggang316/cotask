@@ -5,6 +5,8 @@ import SwiftUI
 struct IssuesListView: View {
     @Environment(AppStore.self) private var store
     @State private var showCreate = false
+    @State private var createIn: NewIssueTarget?
+    private let folded = FoldedIssueGroups()
     @State private var searchText = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool
@@ -26,6 +28,13 @@ struct IssuesListView: View {
             }
             .sheet(isPresented: $showCreate) {
                 CreateTaskView()
+            }
+            .sheet(item: $createIn) { target in
+                CreateTaskView(projectId: data.query.projectId,
+                               status: target.status, stateId: target.stateId)
+            }
+            .task(id: data.query.projectId) {
+                await data.loadStates(projectId: data.query.projectId)
             }
         }
     }
@@ -57,31 +66,26 @@ struct IssuesListView: View {
         }
     }
 
+    /// The issues by status, as Linear lists them; the sort orders the
+    /// issues inside a group. One project is grouped by its states.
+    private var groups: [IssueGroup] {
+        issueGroups(data.tasks, states: data.states(for: data.query.projectId))
+    }
+
     private var taskList: some View {
         List {
-            ForEach(data.tasks) { task in
-                ZStack {
-                    NavigationLink(value: task.id) { EmptyView() }.opacity(0)
-                    TaskRow(task: task, projectName: data.projectName(for: task.projectId))
-                }
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Theme.background)
-                .listRowSeparatorTint(Theme.border)
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive) {
-                        _Concurrency.Task { await data.deleteTask(task) }
-                    } label: {
-                        SwiftUI.Label("Delete", systemImage: "trash")
+            ForEach(groups) { group in
+                Section {
+                    if !folded.isFolded(group) {
+                        ForEach(group.tasks) { task in row(task) }
                     }
-                }
-                .swipeActions(edge: .leading) {
-                    Button {
-                        _Concurrency.Task { await data.toggleDone(task) }
-                    } label: {
-                        SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
-                                      systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
-                    }
-                    .tint(Theme.status(.done))
+                } header: {
+                    IssueGroupHeader(
+                        group: group,
+                        folded: folded.isFolded(group),
+                        onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
+                        onCreate: { createIn = NewIssueTarget(status: group.category, stateId: group.stateId) }
+                    )
                 }
             }
         }
@@ -92,6 +96,32 @@ struct IssuesListView: View {
             RoomView(taskId: id) { data.taskChanged($0) }.hidesTabBar()
         }
         .refreshable { await data.refreshTasks() }
+    }
+
+    private func row(_ task: Task) -> some View {
+        ZStack {
+            NavigationLink(value: task.id) { EmptyView() }.opacity(0)
+            TaskRow(task: task, projectName: data.projectName(for: task.projectId))
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowBackground(Theme.background)
+        .listRowSeparatorTint(Theme.border)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                _Concurrency.Task { await data.deleteTask(task) }
+            } label: {
+                SwiftUI.Label("Delete", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                _Concurrency.Task { await data.toggleDone(task) }
+            } label: {
+                SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
+                              systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
+            }
+            .tint(Theme.status(.done))
+        }
     }
 
     // MARK: - Toolbar
@@ -439,5 +469,135 @@ struct TaskRow: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Status groups
+
+/// A group of the issue list: the issues of one status, or of one state of
+/// the project when the list shows one project.
+struct IssueGroup: Identifiable {
+    /// The status, or the id of the state.
+    let id: String
+    let title: String
+    let category: TaskStatus
+    /// The state, when the group is one state of a project.
+    let stateId: String?
+    let tasks: [Task]
+}
+
+extension TaskStatus {
+    /// The order of the groups of a list: active work first, then what is
+    /// planned, then what is closed (as Linear lists them).
+    static let groupOrder: [TaskStatus] = [.inProgress, .todo, .backlog, .done, .canceled]
+
+    var groupRank: Int { Self.groupOrder.firstIndex(of: self) ?? Self.groupOrder.count }
+}
+
+/// Splits the issues into groups by status, keeping their order inside a
+/// group (the order of the sort). With the states of a project, a group is
+/// one state. Empty groups are left out.
+func issueGroups(_ tasks: [Task], states: [ProjectState] = []) -> [IssueGroup] {
+    if !states.isEmpty {
+        let ordered = states.sorted {
+            ($0.category.groupRank, $0.position) < ($1.category.groupRank, $1.position)
+        }
+        let known = Set(states.map(\.id))
+        var groups = ordered.map { state in
+            IssueGroup(id: state.id, title: state.name, category: state.category,
+                       stateId: state.id, tasks: tasks.filter { $0.stateId == state.id })
+        }
+        // An issue whose state is not known yet still shows, under its status.
+        let rest = tasks.filter { !known.contains($0.stateId ?? "") }
+        if !rest.isEmpty {
+            groups += issueGroups(rest).map {
+                IssueGroup(id: "status-\($0.id)", title: $0.title, category: $0.category,
+                           stateId: nil, tasks: $0.tasks)
+            }
+        }
+        return groups.filter { !$0.tasks.isEmpty }
+    }
+    return TaskStatus.groupOrder.compactMap { status in
+        let items = tasks.filter { $0.status == status }
+        return items.isEmpty ? nil : IssueGroup(id: status.rawValue, title: status.title,
+                                                category: status, stateId: nil, tasks: items)
+    }
+}
+
+/// Which groups are folded, kept across launches. Closed work (Done and
+/// Canceled) starts folded.
+struct FoldedIssueGroups: DynamicProperty {
+    @AppStorage("issues.foldedGroups") private var stored = "{}"
+
+    private var overrides: [String: Bool] {
+        (try? JSONDecoder().decode([String: Bool].self, from: Data(stored.utf8))) ?? [:]
+    }
+
+    func isFolded(_ group: IssueGroup) -> Bool {
+        overrides[group.id] ?? (group.category == .done || group.category == .canceled)
+    }
+
+    func toggle(_ group: IssueGroup) {
+        var next = overrides
+        next[group.id] = !isFolded(group)
+        if let data = try? JSONEncoder().encode(next) {
+            stored = String(decoding: data, as: UTF8.self)
+        }
+    }
+}
+
+/// Where a new issue goes: the group whose + was tapped.
+struct NewIssueTarget: Identifiable {
+    let status: TaskStatus
+    let stateId: String?
+    var id: String { stateId ?? status.rawValue }
+}
+
+/// The header of a group: a tap folds it; + creates an issue in it.
+struct IssueGroupHeader: View {
+    let group: IssueGroup
+    let folded: Bool
+    let onToggle: () -> Void
+    var onCreate: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onToggle) {
+                HStack(spacing: 8) {
+                    StatusIcon(status: group.category, size: 14)
+                    Text(group.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text("\(group.tasks.count)")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .rotationEffect(.degrees(folded ? 0 : 90))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("\(group.title), \(group.tasks.count) issues")
+            .accessibilityValue(folded ? "Collapsed" : "Expanded")
+
+            if let onCreate {
+                Button(action: onCreate) {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("New issue in \(group.title)")
+            }
+        }
+        .textCase(nil)
+        .padding(.vertical, 2)
     }
 }
