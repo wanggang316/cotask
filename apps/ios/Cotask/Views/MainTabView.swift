@@ -71,7 +71,7 @@ struct MainTabView: View {
             Tab(value: TabID.issues) {
                 IssuesListView()
             } label: {
-                tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues)
+                tabLabel("Issues", icon: "checklist.rtl", filled: false, tab: .issues)
             }
 
             Tab(value: TabID.projects) {
@@ -103,7 +103,7 @@ struct MainTabView: View {
                 .tag(TabID.inbox)
 
             IssuesListView()
-                .tabItem { tabLabel("Issues", icon: "list.bullet.clipboard", tab: .issues) }
+                .tabItem { tabLabel("Issues", icon: "checklist.rtl", filled: false, tab: .issues) }
                 .tag(TabID.issues)
 
             ProjectsView(onSelectProject: { selection = .issues })
@@ -124,8 +124,10 @@ struct MainTabView: View {
     /// symbol, and its filled form on the selected tab: the tab bar fills
     /// every symbol by default, so the variant is set by hand. The title
     /// stays as the accessibility label for VoiceOver.
-    private func tabLabel(_ title: String, icon: String, tab: TabID) -> some View {
-        Image(systemName: selection == tab ? "\(icon).fill" : icon)
+    /// `filled: false` is for a symbol with no `.fill` form (checklist.rtl),
+    /// which then looks the same selected or not, apart from the tint.
+    private func tabLabel(_ title: String, icon: String, filled: Bool = true, tab: TabID) -> some View {
+        Image(systemName: filled && selection == tab ? "\(icon).fill" : icon)
             .environment(\.symbolVariants, .none)
             .accessibilityLabel(Text(title))
     }
