@@ -20,6 +20,8 @@ struct ProjectDetailView: View {
     @State private var errorMessage: String?
     @State private var showSettings = false
     @State private var creatingTask = false
+    @State private var createIn: NewIssueTarget?
+    private let folded = FoldedIssueGroups()
     @State private var creatingSchedule = false
 
     init(project: Project) {
@@ -102,10 +104,14 @@ struct ProjectDetailView: View {
         .sheet(isPresented: $creatingTask, onDismiss: { _Concurrency.Task { await loadTasks() } }) {
             CreateTaskView(projectId: projectId)
         }
+        .sheet(item: $createIn, onDismiss: { _Concurrency.Task { await loadTasks() } }) { target in
+            CreateTaskView(projectId: projectId, status: target.status, stateId: target.stateId)
+        }
         .sheet(isPresented: $creatingSchedule) {
             ScheduleEditor(schedule: nil, initialProjectId: projectId) { _ in await loadSchedules() }
         }
         .task { await loadTasks() }
+        .task { await data.loadStates(projectId: projectId) }
         .task(id: tab) {
             if tab == .schedules && !schedulesLoaded { await loadSchedules() }
         }
@@ -133,34 +139,20 @@ struct ProjectDetailView: View {
             ProgressView().tint(Theme.textSecondary).frame(maxHeight: .infinity)
         } else {
             List {
-                ForEach(tasks) { task in
-                    ZStack {
-                        NavigationLink(value: task.id) { EmptyView() }.opacity(0)
-                        TaskRow(task: task, projectName: nil)
-                    }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .listRowBackground(Theme.background)
-                    .listRowSeparatorTint(Theme.border)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            _Concurrency.Task {
-                                if await data.deleteTask(task) { tasks.removeAll { $0.id == task.id } }
-                            }
-                        } label: {
-                            SwiftUI.Label("Delete", systemImage: "trash")
+                ForEach(issueGroups(tasks, states: data.states(for: projectId))) { group in
+                    Section {
+                        if !folded.isFolded(group) {
+                            ForEach(group.tasks) { task in row(task) }
                         }
-                    }
-                    .swipeActions(edge: .leading) {
-                        Button {
-                            _Concurrency.Task {
-                                await data.toggleDone(task)
-                                await loadTasks()
+                    } header: {
+                        IssueGroupHeader(
+                            group: group,
+                            folded: folded.isFolded(group),
+                            onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
+                            onCreate: project.isArchived ? nil : {
+                                createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
                             }
-                        } label: {
-                            SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
-                                          systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
-                        }
-                        .tint(Theme.status(.done))
+                        )
                     }
                 }
             }
@@ -168,6 +160,37 @@ struct ProjectDetailView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .refreshable { await loadTasks() }
+        }
+    }
+
+    private func row(_ task: Task) -> some View {
+        ZStack {
+            NavigationLink(value: task.id) { EmptyView() }.opacity(0)
+            TaskRow(task: task, projectName: nil)
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowBackground(Theme.background)
+        .listRowSeparatorTint(Theme.border)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                _Concurrency.Task {
+                    if await data.deleteTask(task) { tasks.removeAll { $0.id == task.id } }
+                }
+            } label: {
+                SwiftUI.Label("Delete", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                _Concurrency.Task {
+                    await data.toggleDone(task)
+                    await loadTasks()
+                }
+            } label: {
+                SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
+                              systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
+            }
+            .tint(Theme.status(.done))
         }
     }
 
