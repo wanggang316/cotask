@@ -79,3 +79,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+    scheme:
+      testTargets:
+        - CotaskTests
+
+  CotaskTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: CotaskTests
+    dependencies:
+      - target: Cotask
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gumpw.cotask.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"

@@ -26,7 +26,7 @@ type Engine struct {
 	OnChange func(taskID string)
 	// OnBotChange is called after an operation committed changes to the
 	// channel of a project.
-	OnBotChange func(projectID string)
+	OnBotChange func(projectID string, publishStatus bool)
 }
 
 // New returns an engine over the store.

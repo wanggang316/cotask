@@ -120,7 +120,7 @@ The list of the projects shows the status of each bot as a dot on the tile of th
 | `needs_input` (waiting for a person) | The bot asked a question, or it pauses after 5 turns that no person asked for |
 | `idle` | Nothing of the above; also while the bot waits for the end of its hour or day limit |
 
-`GET /projects` and `GET /projects/{id}` carry it as `botStatus` (absent when the project has no bot). The stream `GET /projects/stream` sends a `bot_status` event `{ projectId, botStatus }` to the clients of the team at each change. When a daemon starts again, the server fails the turns that the old process ran, at once: the bot retries once, then shows `error`.
+`GET /projects` and `GET /projects/{id}` carry it as `botStatus` (absent when the project has no bot). The stream `GET /projects/stream` sends a `bot_status` event `{ projectId, botStatus }` to the clients of the team at each change. On iOS, a 4xx stream response triggers one list read and ends the subscription. A 401 also expires the session. After a transient failure, iOS retries with a delay that doubles from one second to a maximum of 30 seconds. A successful connection resets the delay. When a daemon starts again, the server fails the turns that the old process ran, at once: the bot retries once, then shows `error`.
 
 If a machine stops sending heartbeats for more than 90 seconds, the next reconciliation ends its claimed turn. Cancelling all jobs of an agent ends its turn immediately without an error. In both cases, pending channel messages wait for a new event to wake the bot. Removing a team member cancels their bot turns in that team and clears the affected project dots.
 

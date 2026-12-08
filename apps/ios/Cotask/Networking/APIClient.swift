@@ -384,13 +384,13 @@ actor APIClient {
         try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/dismiss")
     }
 
-    /// The request of the changes of the projects of the team (server-sent
+    /// Opens the stream of changes to the projects of the team (server-sent
     /// events): a `bot_status` event names a project and its new bot status.
-    func projectsStreamRequest() throws -> URLRequest {
+    func projectsStream() async throws -> (URLSession.AsyncBytes, URLResponse) {
         var request = try makeRequest(.GET, "/projects/stream")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 3600
-        return request
+        return try await session.bytes(for: request)
     }
 
     /// The request of the change notifications of a channel (server-sent events).

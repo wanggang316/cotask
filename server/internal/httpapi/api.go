@@ -59,9 +59,11 @@ func New(st *store.Store, issuer *auth.Issuer, cfg config.Config) *API {
 	a.engine.OnChange = func(taskID string) {
 		a.hub.Publish(roomTopic(taskID), "changed", map[string]string{"taskId": taskID})
 	}
-	a.engine.OnBotChange = func(projectID string) {
+	a.engine.OnBotChange = func(projectID string, publishStatus bool) {
 		a.hub.Publish(channelTopic(projectID), "changed", map[string]string{"projectId": projectID})
-		a.publishBotStatus(projectID)
+		if publishStatus {
+			a.publishBotStatus(projectID)
+		}
 	}
 	if cfg.LarkSecretKey != "" {
 		if key, err := secretbox.ParseKey(cfg.LarkSecretKey); err == nil {
