@@ -28,7 +28,7 @@ The bot acts with the cotask CLI and the turn token, like the owner. `botGuard` 
 | Everything else: deletes (an archive of a schedule too), members, integrations, agents, the bot of the project, the channel, other projects | 403 |
 | A request after the end of the turn | 401 |
 
-The limits of the bot of a project: 12 turns in an hour and 50 in a day; after 5 turns in a row that no person asked for, the bot pauses until a person writes in the channel. A turn that ends without a reply runs a second time, then the channel tells that the bot could not work.
+The limits of the bot of a project: 12 turns in an hour and 50 in a day; after 5 turns in a row that no person asked for, the bot pauses until a person writes in the channel. A turn that ends without a reply runs a second time, then the channel tells that the bot could not work. Cancelling agent jobs ends the turn without an error. When the heartbeat of a claimed turn expires, the server fails the turn without queuing a retry on the lost machine. Removing a member cancels their bot jobs in the team and removes their bots from its projects.
 
 The rules of the bot ship with cotask in its prompt and change with each release. The skill `bot` of the team holds the notes of the team, which the prompt puts after the rules. Texts of people and of other agents go into the prompt inside a fence that they cannot close, as data.
 

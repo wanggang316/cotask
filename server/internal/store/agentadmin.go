@@ -168,7 +168,7 @@ func (s *Store) UpdateAgent(ctx context.Context, teamID, id string, in AgentInpu
 }
 
 // ArchiveAgent stops an agent from taking work and cancels its jobs. It
-// returns the tasks whose rooms had such a job, for the engine to reconcile.
+// returns the rooms and projects that the engine must reconcile.
 func (s *Store) ArchiveAgent(ctx context.Context, teamID, id string) (*EndedJobs, error) {
 	now := nowStr()
 	res, err := s.db.ExecContext(ctx,
