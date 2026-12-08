@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { createProject, openWorkflow, showNav } from "./helpers";
-import { call, readWorld } from "./world";
+import { addMember, call, callAs, readWorld } from "./world";
 
 /** Opens the channel of a project: a project of the navigation opens it. */
 async function openChannel(page: Page, project: string): Promise<void> {
@@ -224,4 +226,47 @@ test("a person sends a follow-up while the bot works", async ({ page }, testInfo
   await page.screenshot({ path: testInfo.outputPath("running-follow-up.png") });
   await expect(page.getByRole("log").getByText("Two tasks are open.", { exact: true })).toBeVisible();
   await expect(page.getByRole("log").getByText("Features first, then.", { exact: true })).toBeVisible();
+});
+
+test("the open channel tracks cancellation, heartbeat expiry and member removal", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const project = await createProject("Bot Recovery", "BOTREC");
+  const member = await addMember("Lee", "lee-bot@example.com");
+  const registration = await callAs<{ runtimes: { id: string }[] }>(member, "POST", "/daemon/register", {
+    daemonId: "recovery-machine", deviceName: "Recovery", cliVersion: "1.0",
+    runtimes: [{ provider: "claude", version: "1.0", name: "Recovery" }],
+  });
+  const runtimeId = registration.runtimes[0].id;
+  const agent = await callAs<{ id: string }>(member, "POST", "/agents", { name: "Recovery bot", runtimeId });
+  await callAs(member, "PATCH", `/agents/${agent.id}`, { visibility: "team" });
+  await call("PATCH", `/projects/${project.id}`, { botAgentId: agent.id });
+  await openChannel(page, "Bot Recovery");
+  const projectButton = page.getByRole("complementary", { name: "Navigation" }).getByRole("button", { name: /Bot Recovery/ }).first();
+  const dot = projectButton.locator("[data-bot-status]");
+  const header = page.getByRole("region", { name: "Bot", exact: true }).locator("header");
+  const claim = async (message: string) => {
+    await write(page, message);
+    const { task } = await callAs<{ task: { id: string } }>(member, "POST", `/daemon/runtimes/${runtimeId}/tasks/claim`);
+    expect(task.id).toBeTruthy();
+    await expect(dot).toHaveAttribute("data-bot-status", "working");
+  };
+  await claim("Start the first turn");
+  await call("POST", `/agents/${agent.id}/cancel-jobs`);
+  await expect(dot).toHaveAttribute("data-bot-status", "idle");
+  await expect(header.getByText("idle", { exact: true })).toBeVisible();
+  await header.screenshot({ path: testInfo.outputPath("channel-cancelled.png") });
+
+  await claim("Start the second turn");
+  execFileSync("sqlite3", [join(readWorld().dir, "cotask.db"),
+    "UPDATE runtimes SET last_seen_at = '2000-01-01T00:00:00Z' WHERE daemon_id = 'recovery-machine'"]);
+  await expect(dot).toHaveAttribute("data-bot-status", "error", { timeout: 40_000 });
+  await expect(header.getByText("error", { exact: true })).toBeVisible();
+  await header.screenshot({ path: testInfo.outputPath("channel-heartbeat-expired.png") });
+
+  await callAs(member, "POST", "/daemon/heartbeat", { runtimeIds: [runtimeId] });
+  await claim("Start the third turn");
+  await call("DELETE", `/teams/${readWorld().teamId}/members/${member.id}`);
+  await expect(dot).toHaveCount(0);
+  await expect(header.getByText("No bot")).toBeVisible();
+  await header.screenshot({ path: testInfo.outputPath("channel-member-removed.png") });
 });
