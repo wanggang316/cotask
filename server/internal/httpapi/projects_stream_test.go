@@ -75,6 +75,7 @@ func TestTheProjectsStreamOfATeamIsOnlyForItsMembers(t *testing.T) {
 	srv, st := newTestServerAndStore(t, config.Config{})
 	f := newTableFixtureOn(t, srv) // the user g and the team "default"
 	outsider := addUser(t, st, f.c.base, "b@example.com")
+	outsider.createTeam("Beta", "beta")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
