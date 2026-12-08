@@ -237,3 +237,15 @@ func TestExpiredHeartbeatEndsBotTurn(t *testing.T) {
 		t.Fatalf("expired turn: %s", got)
 	}
 }
+
+func TestCancellingAgentJobsClearsBotStatus(t *testing.T) {
+	f := newTableFixture(t)
+	f.say("Plan the release.")
+	job := f.mustClaim("turn")
+	if code := f.c.status(http.MethodPost, "/agents/"+f.agentID+"/cancel-jobs", nil); code != http.StatusOK {
+		t.Fatalf("cancel jobs: %d", code)
+	}
+	f.wantBotStatus("idle")
+	f.complete(job, "late output", "")
+	f.wantBotStatus("idle")
+}

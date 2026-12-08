@@ -257,13 +257,11 @@ func (a *API) handleLeaveTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) removeMember(w http.ResponseWriter, r *http.Request, userID string, allow store.MemberRule) {
-	tasks, err := a.store.RemoveMember(r.Context(), teamIDFrom(r.Context()), userID, allow)
+	ended, err := a.store.RemoveMember(r.Context(), teamIDFrom(r.Context()), userID, allow)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	for _, taskID := range tasks {
-		a.reconcile(r, taskID)
-	}
+	a.reconcileEndedJobs(r, ended)
 	w.WriteHeader(http.StatusNoContent)
 }

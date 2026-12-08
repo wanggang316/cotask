@@ -169,7 +169,7 @@ func (s *Store) UpdateAgent(ctx context.Context, teamID, id string, in AgentInpu
 
 // ArchiveAgent stops an agent from taking work and cancels its jobs. It
 // returns the tasks whose rooms had such a job, for the engine to reconcile.
-func (s *Store) ArchiveAgent(ctx context.Context, teamID, id string) ([]string, error) {
+func (s *Store) ArchiveAgent(ctx context.Context, teamID, id string) (*EndedJobs, error) {
 	now := nowStr()
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE agents SET archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND team_id = ?`,
@@ -195,91 +195,58 @@ func (s *Store) RestoreAgent(ctx context.Context, teamID, id string) error {
 	return nil
 }
 
-// CancelAgentJobs cancels every job of the agent that has not ended. It
-// returns the tasks whose rooms had such a job.
-func (s *Store) CancelAgentJobs(ctx context.Context, agentID string) ([]string, error) {
+// EndedJobs identifies the rooms and project channels to reconcile after commit.
+type EndedJobs struct {
+	Tasks    map[string]bool
+	Projects map[string]bool
+}
+
+func (s *Store) CancelAgentJobs(ctx context.Context, agentID string) (*EndedJobs, error) {
 	return s.endJobs(ctx, "cancelled", "", `agent_id = ?`, agentID)
 }
 
-// FailOrphanJobs fails the jobs that a daemon had claimed before it
-// restarted. Their processes are gone, so they would stay "running" and hold
-// the concurrency of their agents. It returns the tasks and the projects
-// whose bots had such a job, to reconcile.
-func (s *Store) FailOrphanJobs(ctx context.Context, userID, daemonID string) (tasks, botProjects []string, err error) {
-	const where = `user_id = ? AND status IN ('dispatched', 'running')
-		 AND runtime_id IN (SELECT id FROM runtimes WHERE daemon_id = ?)`
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer tx.Rollback()
-	// A turn of a bot has no room task: its project is reconciled instead.
-	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT project_id FROM agent_tasks WHERE `+where+` AND role = ? AND project_id IS NOT NULL`,
-		userID, daemonID, engine.BotRole)
-	if err != nil {
-		return nil, nil, err
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		botProjects = append(botProjects, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	if tasks, err = endJobsTx(ctx, tx, "failed", "the daemon restarted while the job ran", where, userID, daemonID); err != nil {
-		return nil, nil, err
-	}
-	return tasks, botProjects, tx.Commit()
+func (s *Store) FailOrphanJobs(ctx context.Context, userID, daemonID string) (*EndedJobs, error) {
+	return s.endJobs(ctx, "failed", "the daemon restarted while the job ran",
+		`user_id = ? AND status IN ('dispatched', 'running')
+		 AND runtime_id IN (SELECT id FROM runtimes WHERE daemon_id = ?)`, userID, daemonID)
 }
 
-// endJobs moves the active jobs that match the condition to a terminal
-// status and returns the distinct room tasks they belong to.
-func (s *Store) endJobs(ctx context.Context, status, reason, where string, args ...any) ([]string, error) {
+func (s *Store) endJobs(ctx context.Context, status, reason, where string, args ...any) (*EndedJobs, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	tasks, err := endJobsTx(ctx, tx, status, reason, where, args...)
+	ended, err := endJobsTx(ctx, tx, status, reason, where, args...)
 	if err != nil {
 		return nil, err
 	}
-	return tasks, tx.Commit()
+	return ended, tx.Commit()
 }
 
-// endJobsTx is endJobs in a transaction of the caller.
-func endJobsTx(ctx context.Context, tx *sql.Tx, status, reason, where string, args ...any) ([]string, error) {
-	active := ` AND status NOT IN ('completed', 'failed', 'cancelled')`
-	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT room_task_id FROM agent_tasks WHERE `+where+active+` AND room_task_id IS NOT NULL`, args...)
+func endJobsTx(ctx context.Context, tx *sql.Tx, status, reason, where string, args ...any) (*EndedJobs, error) {
+	params := append([]any{status, reason, reason, nowStr()}, args...)
+	rows, err := tx.QueryContext(ctx, `UPDATE agent_tasks SET status = ?, error = ?, failure_reason = ?, completed_at = ?
+		WHERE `+where+` AND status NOT IN ('completed', 'failed', 'cancelled')
+		RETURNING room_task_id, project_id, role`, params...)
 	if err != nil {
 		return nil, err
 	}
-	var tasks []string
+	defer rows.Close()
+	ended := &EndedJobs{Tasks: map[string]bool{}, Projects: map[string]bool{}}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		var task, project, role sql.NullString
+		if err := rows.Scan(&task, &project, &role); err != nil {
 			return nil, err
 		}
-		tasks = append(tasks, id)
+		if task.Valid {
+			ended.Tasks[task.String] = true
+		}
+		if project.Valid && role.String == engine.BotRole {
+			ended.Projects[project.String] = true
+		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	params := append([]any{status, reason, reason, nowStr()}, args...)
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE agent_tasks SET status = ?, error = ?, failure_reason = ?, completed_at = ? WHERE `+where+active, params...); err != nil {
-		return nil, err
-	}
-	return tasks, nil
+	return ended, rows.Err()
 }
 
 // envKeys returns the sorted names of a stored environment. The names are
