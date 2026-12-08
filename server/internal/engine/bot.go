@@ -625,6 +625,10 @@ func (b *botOp) poll() (running bool, err error) {
 	if replied {
 		return false, nil
 	}
+	if job != nil && job.Status == JobCancelled {
+		st.PreviousStopped = true
+		return false, nil
+	}
 	// A turn that ended without a reply: the last text of the agent is the
 	// reply when there is one.
 	if job != nil && job.Status == JobCompleted && strings.TrimSpace(job.Output) != "" {
@@ -637,7 +641,7 @@ func (b *botOp) poll() (running bool, err error) {
 			reason += ": " + line
 		}
 	}
-	if !expired && attempts < botMaxAttempts && (job == nil || job.Status != JobCancelled) {
+	if !expired && attempts < botMaxAttempts {
 		// The events of the failed turn wake the bot again, with the
 		// messages that it accepted while it ran.
 		st.ReadSeq = st.PrevSeq

@@ -159,14 +159,12 @@ func (a *API) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 // handleArchiveAgent stops an agent from taking work. Its queued and running
 // jobs are cancelled, so the runs that waited for them ask for attention.
 func (a *API) handleArchiveAgent(w http.ResponseWriter, r *http.Request) {
-	tasks, err := a.store.ArchiveAgent(r.Context(), teamIDFrom(r.Context()), agentFrom(r.Context()).ID)
+	ended, err := a.store.ArchiveAgent(r.Context(), teamIDFrom(r.Context()), agentFrom(r.Context()).ID)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	for _, taskID := range tasks {
-		a.reconcile(r, taskID)
-	}
+	a.reconcileEndedJobs(r, ended)
 	a.handleGetAgent(w, r)
 }
 
@@ -218,14 +216,12 @@ func (a *API) handleListAgentJobs(w http.ResponseWriter, r *http.Request) {
 
 // handleCancelAgentJobs stops everything an agent runs or has queued.
 func (a *API) handleCancelAgentJobs(w http.ResponseWriter, r *http.Request) {
-	tasks, err := a.store.CancelAgentJobs(r.Context(), agentFrom(r.Context()).ID)
+	ended, err := a.store.CancelAgentJobs(r.Context(), agentFrom(r.Context()).ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for _, taskID := range tasks {
-		a.reconcile(r, taskID)
-	}
+	a.reconcileEndedJobs(r, ended)
 	a.handleGetAgent(w, r)
 }
 
@@ -248,4 +244,13 @@ func (a *API) handleListRuntimes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, runtimes)
+}
+
+func (a *API) reconcileEndedJobs(r *http.Request, ended *store.EndedJobs) {
+	for taskID := range ended.Tasks {
+		a.reconcile(r, taskID)
+	}
+	for projectID := range ended.Projects {
+		a.reconcileBot(r, projectID)
+	}
 }

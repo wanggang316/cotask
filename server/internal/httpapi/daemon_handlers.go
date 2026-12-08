@@ -26,17 +26,12 @@ func (a *API) handleDaemonRegister(w http.ResponseWriter, r *http.Request) {
 	// A daemon registers when it starts. The jobs it had claimed before are
 	// gone with its old process: fail them, so that their runs can retry and
 	// their agents are free again.
-	orphans, bots, err := a.store.FailOrphanJobs(r.Context(), userID, req.DaemonID)
+	ended, err := a.store.FailOrphanJobs(r.Context(), userID, req.DaemonID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for _, taskID := range orphans {
-		a.reconcile(r, taskID)
-	}
-	for _, projectID := range bots {
-		a.reconcileBot(r, projectID)
-	}
+	a.reconcileEndedJobs(r, ended)
 	writeJSON(w, http.StatusOK, models.RegisterResponse{Runtimes: runtimes})
 }
 
