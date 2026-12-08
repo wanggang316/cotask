@@ -27,7 +27,12 @@ final class TaskStore {
 
     private let api: APIClient
 
-    init(api: APIClient = .shared) {
+    private let sleep: (Duration) async throws -> Void
+
+    init(api: APIClient = .shared, sleep: @escaping (Duration) async throws -> Void = {
+        try await _Concurrency.Task.sleep(for: $0)
+    }) {
+        self.sleep = sleep
         self.api = api
     }
 
@@ -96,19 +101,26 @@ final class TaskStore {
         }
     }
 
-    /// Reads the projects and keeps the bot status of each one current
-    /// until the calling task is cancelled. Each connection reads the
-    /// projects once it is open, so that no change between two connections
-    /// is lost; a lost connection is opened again after a pause.
+    /// A client error ends the stream after one list read. A transient
+    /// failure backs off until a successful connection resets the delay.
     func listenProjects() async {
+        var retrySeconds = 1
         while !_Concurrency.Task.isCancelled {
             do {
-                let request = try await api.projectsStreamRequest()
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-                    sessionExpired = true
+                let (bytes, response) = try await api.projectsStream()
+                guard !_Concurrency.Task.isCancelled else { return }
+                guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
+                if (400..<500).contains(http.statusCode) {
+                    bytes.task.cancel()
+                    await reloadProjects()
+                    if http.statusCode == 401 { sessionExpired = true }
                     return
                 }
+                guard http.statusCode == 200 else {
+                    bytes.task.cancel()
+                    throw APIError.server(http.statusCode, "Projects stream unavailable")
+                }
+                retrySeconds = 1
                 await reloadProjects()
                 var event = ""
                 for try await line in bytes.lines {
@@ -127,7 +139,8 @@ final class TaskStore {
                 // Without a stream the list is still read.
                 if projects.isEmpty { await reloadProjects() }
             }
-            try? await _Concurrency.Task.sleep(for: .seconds(3))
+            do { try await sleep(.seconds(retrySeconds)) } catch { return }
+            retrySeconds = min(retrySeconds * 2, 30)
         }
     }
 
