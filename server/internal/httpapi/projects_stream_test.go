@@ -193,9 +193,12 @@ func TestSweepRetriesATurnWithoutRepeatingWorking(t *testing.T) {
 	// status that the projects stream exposes, from working to error.
 	for i := 0; i < 2; i++ {
 		f.mustClaim("turn")
-		_, projects, err := st.FailOrphanJobs(ctx, me.ID, "dmn-1")
-		if err != nil || len(projects) != 1 || projects[0] != f.projectID {
-			t.Fatalf("fail orphan job: projects %v, error %v", projects, err)
+		ended, err := st.FailOrphanJobs(ctx, me.ID, "dmn-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ended.Projects) != 1 || !ended.Projects[f.projectID] {
+			t.Fatalf("fail orphan job: projects %v, want %s", ended.Projects, f.projectID)
 		}
 		if err := api.SweepBotsForTest(ctx); err != nil {
 			t.Fatal(err)
