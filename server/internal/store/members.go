@@ -166,7 +166,7 @@ func agentsOfTeam(ctx context.Context, tx *sql.Tx, userID, teamID string) (map[s
 //     user, not to the team, and do not change.
 //
 // Allow must accept the current role of the user. The last owner cannot
-// leave. It returns the tasks whose rooms had a cancelled job.
+// leave. It returns the rooms and projects affected by the removal.
 func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow MemberRule) (*EndedJobs, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -184,9 +184,9 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow M
 	if err != nil {
 		return nil, err
 	}
-	tasks := &EndedJobs{}
+	ended := &EndedJobs{}
 	if len(agents) > 0 {
-		if tasks, err = releaseAgents(ctx, tx, teamID, agents); err != nil {
+		if ended, err = releaseAgents(ctx, tx, teamID, agents); err != nil {
 			return nil, err
 		}
 	}
@@ -198,7 +198,7 @@ func (s *Store) RemoveMember(ctx context.Context, teamID, userID string, allow M
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
-	return tasks, tx.Commit()
+	return ended, tx.Commit()
 }
 
 // releaseAgents archives the agents and takes them out of the team.

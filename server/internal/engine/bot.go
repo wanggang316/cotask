@@ -97,6 +97,9 @@ type BotState struct {
 	// the value before the running turn, for a retry.
 	ReadSeq int64 `json:"readSeq"`
 	PrevSeq int64 `json:"prevSeq"`
+	// After a bulk cancel or heartbeat expiry, pending messages stay unread
+	// for the next turn. Only a later event can start that turn.
+	WakeAfter int64 `json:"wakeAfter,omitempty"`
 	// Steered are the messages of people after ReadSeq that the running or
 	// the last turn accepted while it ran. They are in its session, so the
 	// next turn does not read them again.
@@ -438,11 +441,12 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 
 // botOp is one operation on the bot of one project.
 type botOp struct {
-	e   *Engine
-	ctx context.Context
-	tx  BotTx
-	p   *BotProject
-	st  *BotState
+	e           *Engine
+	ctx         context.Context
+	tx          BotTx
+	p           *BotProject
+	st          *BotState
+	interrupted bool
 }
 
 func (b *botOp) event(typ string, payload map[string]any) error {
@@ -516,11 +520,18 @@ func (b *botOp) reconcile(projectID string) error {
 	}
 	last := events[len(events)-1].Seq
 	events = b.st.unsteered(events)
-	wakes, requester := botWakes(events)
+	if b.interrupted {
+		b.st.WakeAfter = last
+	}
+	wakes, requester := botWakes(events, b.st.WakeAfter)
 	if len(wakes) == 0 {
+		if b.st.WakeAfter != 0 {
+			return b.save()
+		}
 		b.st.read(last)
 		return b.save()
 	}
+	b.st.WakeAfter = 0
 	human := requester != ""
 
 	if human {
@@ -622,6 +633,7 @@ func (b *botOp) poll() (running bool, err error) {
 	}
 	replied, attempts := st.Replied, st.Attempts
 	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
+	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
 	if replied {
 		return false, nil
 	}
@@ -655,7 +667,7 @@ func (b *botOp) poll() (running bool, err error) {
 
 // botWakes returns the reasons in the new events to give the bot a turn, and
 // the last person who wrote, who asked for the turn.
-func botWakes(events []ChannelEvent) (wakes []string, requester string) {
+func botWakes(events []ChannelEvent, after int64) (wakes []string, requester string) {
 	str := func(ev ChannelEvent, key string) string {
 		s, _ := ev.Payload[key].(string)
 		return s
@@ -668,6 +680,9 @@ func botWakes(events []ChannelEvent) (wakes []string, requester string) {
 		}
 	}
 	for _, ev := range events {
+		if ev.Seq <= after {
+			continue
+		}
 		switch ev.Type {
 		case ChannelMessage:
 			if str(ev, "by") == "user" {

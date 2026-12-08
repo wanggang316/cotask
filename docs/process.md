@@ -116,11 +116,13 @@ The list of the projects shows the status of each bot as a dot on the tile of th
 | Status | When |
 |---|---|
 | `working` (the dot pulses) | A turn of the bot is queued or runs |
-| `error` | The last turn failed after its retry, or the bot agent does not exist; the next turn clears it |
+| `error` | The last turn failed after its retry, the machine heartbeat expired during the turn, or the bot agent does not exist; the next turn clears it |
 | `needs_input` (waiting for a person) | The bot asked a question, or it pauses after 5 turns that no person asked for |
 | `idle` | Nothing of the above; also while the bot waits for the end of its hour or day limit |
 
 `GET /projects` and `GET /projects/{id}` carry it as `botStatus` (absent when the project has no bot). The stream `GET /projects/stream` sends a `bot_status` event `{ projectId, botStatus }` to the clients of the team at each change. When a daemon starts again, the server fails the turns that the old process ran, at once: the bot retries once, then shows `error`.
+
+If a machine stops sending heartbeats for more than 90 seconds, the next reconciliation ends its claimed turn. Cancelling all jobs of an agent ends its turn immediately without an error. In both cases, pending channel messages wait for a new event to wake the bot. Removing a team member cancels their bot turns in that team and clears the affected project dots.
 
 While a turn of the bot runs, the channel shows a loading bubble at the end of its messages, on the web and on the phone. The bubble streams what the agent writes and a short line for each tool that it uses, as in `Bash: List the open tasks`; it leaves out thinking and the results of tools. The daemon sends the output of the turn to the server as for any job; the server sends the new lines as a `bot_output` event `{ jobId, lines: [{ seq, kind, text }] }` on the stream of the channel, and `GET /projects/{id}/bot/output` returns the lines so far for a client that opens the channel during the turn or reconnects. When the turn writes its reply, or ends with nothing to do, that record replaces the bubble. The channel history keeps only the final reply: a reload after a normal turn shows no intermediate output.
 
