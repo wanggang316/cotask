@@ -61,6 +61,7 @@ export function call<T>(method: string, path: string, body?: unknown, team?: str
 
 /** A second member of the team of the person. */
 export interface Member {
+  teamId: string;
   id: string;
   name: string;
   token: string;
@@ -71,7 +72,7 @@ export interface Member {
  * and logs the user in. The API cannot add a member until join links exist
  * (S4), so the user and the membership go into the database of the server.
  */
-export async function addMember(name: string, email: string): Promise<Member> {
+export async function addMember(name: string, email: string, teamId = readWorld().teamId): Promise<Member> {
   const world = readWorld();
   const id = randomBytes(16).toString("hex");
   const quote = (v: string) => `'${v.replaceAll("'", "''")}'`;
@@ -79,15 +80,15 @@ export async function addMember(name: string, email: string): Promise<Member> {
     INSERT INTO users (id, email, name, password_hash, created_at, updated_at)
       SELECT '${id}', ${quote(email)}, ${quote(name)}, password_hash, created_at, updated_at FROM users WHERE email = 'e2e@example.com';
     INSERT INTO members (team_id, user_id, role, created_at)
-      VALUES ('${world.teamId}', '${id}', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
+      VALUES ('${teamId}', '${id}', 'member', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
   execFileSync("sqlite3", [join(world.dir, "cotask.db"), sql]);
   const auth = await api<{ token: string }>("", "POST", "/auth/login", { email, password: "secret123" });
-  return { id, name, token: auth.token };
+  return { id, name, teamId, token: auth.token };
 }
 
 /** An API call as a member, for the setup of a test. */
 export function callAs<T>(member: Member, method: string, path: string, body?: unknown): Promise<T> {
-  return api<T>(member.token, method, path, body, readWorld().teamId);
+  return api<T>(member.token, method, path, body, member.teamId);
 }
 
 async function until(what: string, ok: () => Promise<boolean>, ms = 20_000): Promise<void> {
