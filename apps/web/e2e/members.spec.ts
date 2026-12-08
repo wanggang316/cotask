@@ -57,7 +57,7 @@ test("a member reads the settings; an owner changes the role and removes the mem
   await page.getByRole("button", { name: "Leave" }).click();
   await page.getByRole("button", { name: "Leave", exact: true }).last().click();
   await expect(page.getByText("a team needs at least one owner")).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await page.getByRole("button", { name: `Remove ${MEMBER}` }).click();
   await row.getByRole("button", { name: "Remove", exact: true }).click();
