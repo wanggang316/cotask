@@ -448,7 +448,7 @@ struct ScrollEndMarker: View {
 private let scrollEndSpace = "scroll-end"
 
 /// Where the bottom of the content of a scroll view is, in the scroll view.
-private struct ScrollContentBottom: PreferenceKey {
+private struct ScrollContentBottom: SwiftUI.PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
