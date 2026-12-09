@@ -26,3 +26,20 @@ issue page scrolls about 190 pt down, with any of these scroll methods (drag,
 fling, "scroll to the end"). So `before-*-b.png` and `before-*-c.png` show the
 frame where it froze, not the middle and the end. The AFTER build does not
 freeze.
+
+## Second round: `2eba741`
+
+`after2-<mode>-<shot>.png`: AFTER server and app built from `2eba741`, same seed.
+
+The `2eba741` build froze again in the long-scroll check (main thread at
+100% CPU about 150 pt down, as the BEFORE build did). `after2-*-b-frozen.png`
+and `after2-*-c-frozen.png` show the frame where it froze. Cause, found by
+local builds: `ScrollEndMarker` (onAppear/onDisappear sets `atEnd`) is the
+last row of the `LazyVStack`; with the new one-line pull request rows, the
+marker flips between visible and hidden in a loop. With the
+`pullRequestLine` change reverted, or with the marker out of the
+`LazyVStack`, it does not freeze. `after2-*-b.png` and `after2-*-c.png` come
+from a local build of `2eba741` with the marker moved out of the
+`LazyVStack` (not committed). That build shows no scroll-to-end button
+after the top, because a marker outside the lazy stack appears at once, so
+it is not the fix.
