@@ -32,6 +32,11 @@ test("the issue detail edits the title, the description and the properties in pl
     })
     .toBe("Edited in place | Export **all** rows. | 4");
 
+  // The activity lists the changes, with the icon of the field.
+  const log = panel.getByRole("log", { name: "Activity" });
+  await expect(log.getByText(/renamed the issue to Edited in place/)).toBeVisible();
+  await expect(log.getByText(/set the priority to Urgent/)).toBeVisible();
+
   // The activity lists the comment of the person with the name.
   await say(page, "Looks right to me.");
   const activity = panel.getByRole("log", { name: "Activity" });

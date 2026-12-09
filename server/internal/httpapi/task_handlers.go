@@ -288,6 +288,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if t.AssigneeID != nil && (before.AssigneeID == nil || *before.AssigneeID != *t.AssigneeID) {
 		a.store.NotifyAssigned(r.Context(), id, *t.AssigneeID, by.Stamp(nil))
 	}
+	for _, change := range a.fieldChanges(r, before, t) {
+		ev := engine.Event{Type: engine.EventFieldChanged, Payload: by.Stamp(change)}
+		if err := a.store.AppendRoomEvent(r.Context(), id, ev); err != nil {
+			slog.Warn("field change", "task", id, "err", err)
+		}
+	}
 	// A move by a person is part of the room's history, and it can start or
 	// interrupt a workflow.
 	if t.State != before.State && t.ProjectID != nil {

@@ -420,6 +420,14 @@ func personName(author string) string {
 	return "The person " + author
 }
 
+// value is a value of a payload as text; nothing is empty.
+func value(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
 func dash(s string) string {
 	if s == "" {
 		return "-"
@@ -489,6 +497,16 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventAttachment:
 			fmt.Fprintf(&b, "- A file was added to the task: %s (`%s`).\n", str(ev, "name"), str(ev, "id"))
+		case EventFieldChanged:
+			by := str(ev, "by")
+			if ev.Author != "" {
+				by = ev.Author
+			}
+			if f := str(ev, "field"); f == "labels" {
+				fmt.Fprintf(&b, "- The labels of the task changed (by %s): added %v, removed %v.\n", dash(by), ev.Payload["added"], ev.Payload["removed"])
+			} else {
+				fmt.Fprintf(&b, "- The %s of the task changed from %v to %v (by %s).\n", f, dash(value(ev.Payload["from"])), dash(value(ev.Payload["to"])), dash(by))
+			}
 		case EventSubtask:
 			if created, _ := ev.Payload["created"].(bool); created {
 				fmt.Fprintf(&b, "- The sub-task %s (%s) was created.\n", str(ev, "identifier"), str(ev, "title"))

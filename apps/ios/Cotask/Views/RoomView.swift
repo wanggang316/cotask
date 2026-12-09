@@ -33,7 +33,7 @@ struct RoomView: View {
     @State private var creatingSubTask = false
     @FocusState private var composerFocused: Bool
     /// The end of the activity is on screen.
-    @State private var atEnd = false
+    @State private var end = ScrollEndState()
 
     init(taskId: String, onTaskChanged: @escaping (Task) -> Void = { _ in }) {
         self.onTaskChanged = onTaskChanged
@@ -221,9 +221,9 @@ struct RoomView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
     }
 
     // MARK: - Edit sheet
@@ -265,15 +265,21 @@ struct RoomView: View {
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                // A plain stack: an issue has a bounded activity, and the
+                // estimated heights of a lazy stack jump as rows appear,
+                // which made the end of the page flicker in and out.
+                VStack(alignment: .leading, spacing: 14) {
                     header
-                    Divider().overlay(Theme.border).padding(.horizontal, -16).padding(.top, 8)
+                    Divider().overlay(Theme.border).padding(.top, 10)
                     Text("Activity")
                         .font(.headline)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.textPrimary)
+                        .padding(.top, 4)
                     if let task = store.task {
                         CreatedRow(
                             who: createdByName(task),
+                            avatarName: task.createdBy.flatMap { app.data.user(for: $0) }.map { $0.name.isEmpty ? $0.email : $0.name },
+                            avatarUrl: task.createdBy.flatMap { app.data.user(for: $0)?.avatarUrl },
                             time: task.createdAt
                         )
                     }
@@ -282,6 +288,7 @@ struct RoomView: View {
                             event: ev,
                             meId: meId,
                             store: store,
+                            users: app.data.users,
                             onOpenTurn: { openTurn = TurnRef(id: $0) },
                             onOpenFile: { id in
                                 if let file = store.files.first(where: { $0.id == id }) { open(file) }
@@ -289,13 +296,15 @@ struct RoomView: View {
                         )
                         .id(ev.seq)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd(end)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
-            .scrollToEndButton(show: !atEnd && !store.isLoading && !store.events.isEmpty, proxy: proxy)
+            .scrollToEndButton(end, enabled: !store.isLoading && !store.events.isEmpty, proxy: proxy)
             // The issue opens at its top; a new entry of the activity, such
             // as the comment just sent, scrolls to the end.
             .onChange(of: store.events.count) { old, new in
@@ -310,7 +319,7 @@ struct RoomView: View {
     @ViewBuilder
     private var header: some View {
         if let task = store.task {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 8) {
                     Text(task.identifier)
                         .font(.subheadline)
@@ -329,7 +338,7 @@ struct RoomView: View {
                     beginEdit(task)
                 } label: {
                     Text(task.title)
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -356,13 +365,13 @@ struct RoomView: View {
                         beginEdit(task)
                     } label: {
                         Text("Add a description…")
-                            .font(.body)
+                            .font(.callout)
                             .padding(.top, 2)
                             .foregroundStyle(Theme.textSecondary.opacity(0.7))
                     }
                     .buttonStyle(.plain)
                 } else {
-                    MarkdownText(content: task.description, style: .body)
+                    MarkdownText(content: task.description, style: .callout)
                 }
 
                 if let room = store.room, !room.roles.isEmpty {
@@ -398,13 +407,13 @@ struct RoomView: View {
                 withAnimation { subTasksOpen.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .rotationEffect(.degrees(subTasksOpen ? 90 : 0))
                     SectionTitle("Sub-tasks")
-                    Text("\(done)/\(store.subTasks.count) done")
-                        .font(.caption2.monospaced())
+                    Text("\(done)/\(store.subTasks.count)")
+                        .font(.footnote.monospacedDigit())
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(subTasksOpen ? 90 : 0))
                 }
-                .font(.caption2)
                 .foregroundStyle(Theme.textSecondary)
             }
             if subTasksOpen {
@@ -413,30 +422,27 @@ struct RoomView: View {
                         NavigationLink {
                             RoomView(taskId: sub.id, onTaskChanged: onTaskChanged).hidesTabBar()
                         } label: {
-                            HStack(spacing: 8) {
-                                StatusIcon(status: sub.status, size: 13)
+                            HStack(spacing: 10) {
+                                StatusIcon(status: sub.status, size: 14)
                                 Text(sub.identifier)
-                                    .font(.caption.monospaced())
+                                    .font(.footnote.monospacedDigit())
                                     .foregroundStyle(Theme.textSecondary)
                                 Text(sub.title)
-                                    .font(.footnote)
+                                    .font(.subheadline)
                                     .foregroundStyle(Theme.textPrimary)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(sub.state)
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.textSecondary)
                                 RoomStatusDot(status: sub.roomStatus)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
+                            .padding(.horizontal, ActivityStyle.padding)
+                            .padding(.vertical, 11)
                         }
                         if sub.id != store.subTasks.last?.id {
-                            Divider().overlay(Theme.border)
+                            Divider().overlay(Theme.border).padding(.leading, ActivityStyle.padding + ActivityStyle.iconColumn + 10)
                         }
                     }
                 }
-                .panel()
+                .softCard()
             }
         }
     }
@@ -456,12 +462,15 @@ struct RoomView: View {
     private func pullRequests(_ task: Task) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if !task.pullRequests.isEmpty { SectionTitle("Pull requests") }
+                if !task.pullRequests.isEmpty {
+                    SectionTitle("Pull requests")
+                    Spacer()
+                }
                 Button {
                     linkingPR = true
                 } label: {
-                    SwiftUI.Label("Link a pull request", systemImage: "link")
-                        .font(.caption)
+                    SwiftUI.Label(task.pullRequests.isEmpty ? "Link a pull request" : "Link", systemImage: "link")
+                        .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
@@ -477,11 +486,11 @@ struct RoomView: View {
                                 }
                             }
                         if pr.id != task.pullRequests.last?.id {
-                            Divider().overlay(Theme.border)
+                            Divider().overlay(Theme.border).padding(.leading, ActivityStyle.padding + ActivityStyle.iconColumn + 10)
                         }
                     }
                 }
-                .panel()
+                .softCard()
             }
         }
     }
@@ -510,10 +519,9 @@ struct RoomView: View {
                 Text(hint)
                     .font(.caption2)
                     .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Theme.background.opacity(0.9), in: Capsule())
+                    .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 12)
             }
             HStack(alignment: .bottom, spacing: 10) {
                 attachMenu
@@ -633,9 +641,8 @@ struct SectionTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text.uppercased())
-            .font(.caption2.weight(.semibold))
-            .tracking(0.6)
+        Text(text)
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.textSecondary)
     }
 }
@@ -734,19 +741,21 @@ private struct RoleChips: View {
         FlowLayout(spacing: 6) {
             ForEach(roles) { role in
                 let working = role.role == ownerRole && (room.owner?.working ?? false)
-                HStack(spacing: 5) {
-                    Circle().fill(RoleColor.color(role.role)).frame(width: 6, height: 6)
-                    Text(role.name).foregroundStyle(Theme.textSecondary)
-                    Text(role.agentName.isEmpty ? "no agent" : role.agentName)
-                        .foregroundStyle(role.agentName.isEmpty ? Theme.warmAccent : Theme.textSecondary.opacity(0.7))
+                HStack(spacing: 6) {
+                    AgentMark(role: role.role, size: 18)
+                    Text(role.name.capitalizedFirst).foregroundStyle(Theme.textPrimary)
+                    Text(role.agentName.isEmpty ? "No agent" : role.agentName)
+                        .foregroundStyle(role.agentName.isEmpty ? Theme.warmAccent : Theme.textSecondary)
                     if working {
-                        Text("working").foregroundStyle(Theme.accent)
+                        Text("Working").foregroundStyle(Theme.accent)
                     }
                 }
-                .font(.caption2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .overlay(Capsule().strokeBorder(Theme.border))
+                .font(.footnote)
+                .lineLimit(1)
+                .padding(.leading, 4)
+                .padding(.trailing, 10)
+                .padding(.vertical, 4)
+                .background(Theme.chipFill.opacity(0.6), in: Capsule())
             }
         }
     }
@@ -757,44 +766,47 @@ private struct PullRequestRow: View {
 
     var body: some View {
         let link = URL(string: pr.url)
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .foregroundStyle(color)
-            Text("#\(pr.number)")
-                .font(.caption.monospaced())
-                .foregroundStyle(Theme.textPrimary)
-            Text(pr.title.isEmpty ? pr.repo : pr.title)
-                .font(.footnote)
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if link != nil {
-                Image(systemName: "arrow.up.right")
-                    .font(.caption2)
+        HStack(spacing: 10) {
+            PullRequestIcon(state: kind)
+                .frame(width: ActivityStyle.iconColumn)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pr.title.isEmpty ? "Pull request #\(pr.number)" : pr.title)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text(shortRepo(pr.repo) + "#\(pr.number)")
+                    .font(.footnote.monospacedDigit())
                     .foregroundStyle(Theme.textSecondary)
             }
+            Spacer(minLength: 4)
+            Text(stateTitle)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(PullRequestIcon(state: kind).color)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(PullRequestIcon(state: kind).color.opacity(0.14), in: Capsule())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, ActivityStyle.padding)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture {
             if let link { UIApplication.shared.open(link) }
         }
     }
 
-    private var icon: String {
+    private var kind: PullRequestIcon.Kind {
         switch pr.state {
-        case .merged: return "arrow.triangle.merge"
-        case .closed: return "xmark.circle"
-        case .open: return pr.draft ? "circle.dashed" : "arrow.triangle.pull"
+        case .merged: return .merged
+        case .closed: return .closed
+        case .open: return pr.draft ? .draft : .open
         }
     }
 
-    private var color: Color {
+    private var stateTitle: String {
         switch pr.state {
-        case .merged: return Color(hex: "#8B5CF6")
-        case .closed: return Theme.danger
-        case .open: return pr.draft ? Theme.textSecondary : Theme.success
+        case .merged: return "Merged"
+        case .closed: return "Closed"
+        case .open: return pr.draft ? "Draft" : "Open"
         }
     }
 }
@@ -841,8 +853,8 @@ private struct PropertyChip<Content: View>: View {
             .font(.subheadline)
             .foregroundStyle(Theme.textPrimary)
             .lineLimit(1)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background(Theme.chipFill, in: Capsule())
             .contentShape(Capsule())
     }
@@ -861,22 +873,35 @@ private extension View {
 /// The first entry of the activity: who created the issue, and when.
 private struct CreatedRow: View {
     let who: String?
+    /// The name of the person, for the initials of the avatar ("You" is not a name).
+    var avatarName: String?
+    var avatarUrl: String?
     let time: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "circle")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(who.map { "\($0) created the issue" } ?? "The issue was created")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
-                Text(TimeFormatting.full(time))
-                    .font(.footnote)
+        ActivityLine(time: time) {
+            if let who {
+                UserAvatar(name: avatarName ?? who, avatarUrl: avatarUrl, size: ActivityStyle.lineAvatar)
+            } else {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
             }
+        } text: {
+            if let who {
+                Text(who).fontWeight(.medium).foregroundColor(Theme.textPrimary) + Text(" created the issue")
+            } else {
+                Text("The issue was created")
+            }
         }
+    }
+}
+
+extension View {
+    /// The soft card of the issue page: soft fill and the corners of the
+    /// activity, for a list such as the sub-issues or the pull requests.
+    func softCard() -> some View {
+        background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
     }
 }

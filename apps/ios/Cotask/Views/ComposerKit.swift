@@ -435,17 +435,124 @@ extension View {
 /// The id of the end of a scrolling list of a page with a message box.
 let scrollEndID = "end"
 
-/// The end of a scrolling list. It tells whether the end is on screen, so the
-/// page can offer a button that scrolls to it.
+/// The end of a scrolling list: the place the scroll-to-end button scrolls to.
 struct ScrollEndMarker: View {
-    @Binding var visible: Bool
-
     var body: some View {
         Color.clear
             .frame(height: 1)
             .id(scrollEndID)
-            .onAppear { visible = true }
-            .onDisappear { visible = false }
+    }
+}
+
+/// The name of the coordinate space of a scroll view whose end is observed.
+private let scrollEndSpace = "scroll-end"
+
+/// Where the bottom of the content of a scroll view is, in the scroll view.
+private struct ScrollContentBottom: SwiftUI.PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Whether the end of a scroll view is on screen. An object, not a state of
+/// the page: only the scroll-to-end button reads it, so a change shows or
+/// hides the button and does not lay out the page again. (A page that read
+/// it laid out its lazy rows again, whose estimated height crossed the
+/// threshold, which flipped it back: the page froze.)
+@Observable
+final class ScrollEndState {
+    var atEnd = false
+}
+
+/// Tells whether the end of a scroll view is on screen. From iOS 18 the
+/// scroll view says it (onScrollGeometryChange). Before, it compares where
+/// the content ends with the height of the scroll view, with two thresholds,
+/// and keeps its own copy of the answer so that it never reads the state it
+/// writes.
+private struct ScrollEndObserver: ViewModifier {
+    let state: ScrollEndState
+    @State private var height: CGFloat = 0
+    @State private var last = false
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollGeometryChange(for: Bool.self) { g in
+                // The visible part of the content: containerSize already
+                // leaves out the insets, so offset + size falls short.
+                g.visibleRect.maxY >= g.contentSize.height - 60
+            } action: { _, atEnd in
+                state.atEnd = atEnd
+            }
+        } else {
+            content
+                .coordinateSpace(name: scrollEndSpace)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear
+                            .onAppear { height = geometry.size.height }
+                            .onChange(of: geometry.size.height) { _, new in height = new }
+                    }
+                )
+                .onPreferenceChange(ScrollContentBottom.self) { bottom in
+                    guard height > 0 else { return }
+                    let rest = bottom - height
+                    let atEnd = last ? rest <= 160 : rest < 60
+                    guard atEnd != last else { return }
+                    last = atEnd
+                    state.atEnd = atEnd
+                }
+        }
+    }
+}
+
+extension View {
+    /// On the content of a scroll view (its stack): reports where it ends,
+    /// for `observesScrollEnd` on the scroll view before iOS 18.
+    @ViewBuilder
+    func reportsScrollEnd() -> some View {
+        if #available(iOS 18, *) {
+            self
+        } else {
+            background(
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: ScrollContentBottom.self,
+                        value: geometry.frame(in: .named(scrollEndSpace)).maxY
+                    )
+                }
+            )
+        }
+    }
+
+    /// On a scroll view whose content reports its end: keeps `state` up to
+    /// date with whether the end of the content is on screen.
+    func observesScrollEnd(_ state: ScrollEndState) -> some View {
+        modifier(ScrollEndObserver(state: state))
+    }
+}
+
+/// The place of the scroll-to-end button: the only view that reads whether
+/// the end is on screen.
+private struct ScrollToEndHost: View {
+    let state: ScrollEndState
+    let enabled: Bool
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        let show = enabled && !state.atEnd
+        ZStack {
+            if show {
+                ScrollToEndButton {
+                    withAnimation(.snappy) { proxy.scrollTo(scrollEndID, anchor: .bottom) }
+                }
+                .padding(.trailing, 21)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: show)
     }
 }
 
@@ -470,19 +577,14 @@ struct ScrollToEndButton: View {
 }
 
 extension View {
-    /// Shows the scroll-to-end button at the bottom of a scroll view, above
-    /// the message box, while `show` holds. Put it inside the ScrollViewReader.
-    func scrollToEndButton(show: Bool, proxy: ScrollViewProxy) -> some View {
-        overlay(alignment: .bottom) {
-            if show {
-                ScrollToEndButton {
-                    withAnimation(.snappy) { proxy.scrollTo(scrollEndID, anchor: .bottom) }
-                }
-                .padding(.bottom, 10)
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
+    /// Shows the scroll-to-end button at the bottom right of a scroll view,
+    /// above the send button, while `enabled` holds and the end is not on
+    /// screen. It sits at the edge, where it covers the least of the content.
+    /// Put it inside the ScrollViewReader.
+    func scrollToEndButton(_ state: ScrollEndState, enabled: Bool, proxy: ScrollViewProxy) -> some View {
+        overlay(alignment: .bottomTrailing) {
+            ScrollToEndHost(state: state, enabled: enabled, proxy: proxy)
         }
-        .animation(.snappy(duration: 0.2), value: show)
     }
 
     /// A tap on the page, outside a field, hides the keyboard. Buttons and

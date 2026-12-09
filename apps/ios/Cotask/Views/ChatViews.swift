@@ -351,7 +351,7 @@ struct ChatSessionView: View {
     @State private var store: ChatSessionStore
     @State private var draft = ""
     /// The end of the messages is on screen.
-    @State private var atEnd = false
+    @State private var end = ScrollEndState()
     @State private var openWork: WorkRef?
     @FocusState private var composerFocused: Bool
     /// Settings > Chat > Show live timeline.
@@ -439,13 +439,15 @@ struct ChatSessionView: View {
                         ErrorBanner(message: error) { store.errorMessage = nil }
                             .padding(.horizontal, -16)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd(end)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
-            .scrollToEndButton(show: !atEnd && !store.messages.isEmpty, proxy: proxy)
+            .scrollToEndButton(end, enabled: !store.messages.isEmpty, proxy: proxy)
             .onChange(of: store.messages.count) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }

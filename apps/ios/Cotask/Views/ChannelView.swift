@@ -22,7 +22,7 @@ struct ChannelView: View {
     @State private var previewURL: URL?
     @State private var gallery: ImageGallery?
     /// The end of the channel is on screen.
-    @State private var atEnd = false
+    @State private var end = ScrollEndState()
 
     init(project: Project, opensProject: Bool = false) {
         self.project = project
@@ -128,13 +128,15 @@ struct ChannelView: View {
                     if let lines = store.workingLines {
                         WorkingBubble(name: botName, lines: lines).id(Self.bubbleID)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd(end)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
-            .scrollToEndButton(show: !atEnd && !store.events.isEmpty, proxy: proxy)
+            .scrollToEndButton(end, enabled: !store.events.isEmpty, proxy: proxy)
             .onAppear { scrollToEnd(proxy, animated: false) }
             .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.workingLines) { _, _ in scrollToEnd(proxy, animated: true) }

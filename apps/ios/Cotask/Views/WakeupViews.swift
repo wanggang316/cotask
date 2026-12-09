@@ -90,7 +90,7 @@ struct RoomWakeups: View {
                     adding = true
                 } label: {
                     SwiftUI.Label("Set a wakeup", systemImage: "alarm")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
@@ -121,14 +121,14 @@ struct RoomWakeups: View {
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Cancel the wakeup")
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, ActivityStyle.padding)
+                        .padding(.vertical, 10)
                         if w.id != wakeups.last?.id {
                             Divider().overlay(Theme.border)
                         }
                     }
                 }
-                .panel()
+                .softCard()
             }
             if let errorMessage {
                 Text(errorMessage)

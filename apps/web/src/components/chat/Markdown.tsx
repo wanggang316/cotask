@@ -155,10 +155,22 @@ function renderBlocks(src: string): ReactNode[] {
   return out;
 }
 
-// Inline: `code`, **bold**, *italic*/_italic_, [text](url). Processed in a
-// single left-to-right pass so the earliest match always wins.
+// Inline: `code`, **bold**, *italic*/_italic_, [text](url) and bare
+// addresses. Processed in a single left-to-right pass so the earliest match
+// always wins.
 const INLINE_RE =
-  /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(\[[^\]]+\]\([^)]+\))/;
+  /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(\[[^\]]+\]\([^)]+\))|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])/;
+
+/**
+ * A short label for an address of GitHub, as GitHub writes it: a pull
+ * request or an issue is "repo#12", a commit "repo@1a2b3c4".
+ */
+export function githubLabel(url: string): string | null {
+  const m = url.match(/^https?:\/\/github\.com\/[^/]+\/([^/]+)\/(pull|issues|commit)\/([0-9a-f]+)(?:[/?#].*)?$/i);
+  if (!m) return null;
+  if (m[2] === "commit") return `${m[1]}@${m[3].slice(0, 7)}`;
+  return /^\d+$/.test(m[3]) ? `${m[1]}#${m[3]}` : null;
+}
 
 function renderInline(text: string): ReactNode {
   const nodes: ReactNode[] = [];
@@ -197,17 +209,22 @@ function renderInline(text: string): ReactNode {
         </em>,
       );
     } else {
-      const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/) ?? (token.startsWith("http") ? [token, token, token] : null);
       if (link) {
+        const short = link[1] === link[2] ? githubLabel(link[2]) : null;
         nodes.push(
           <a
             key={key++}
             href={link[2]}
             target="_blank"
             rel="noreferrer"
-            className="text-[var(--color-accent)] underline-offset-2 hover:underline"
+            title={short ? link[2] : undefined}
+            className={cn(
+              "text-[var(--color-accent)] underline-offset-2 hover:underline",
+              short && "font-medium",
+            )}
           >
-            {link[1]}
+            {short ?? link[1]}
           </a>,
         );
       } else {
