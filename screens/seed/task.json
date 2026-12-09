@@ -1,0 +1,1 @@
+{"title": "Polish the issue detail page", "projectId": "PID", "description": "The activity of an issue mixes comments, agent turns and GitHub events. Make each kind easy to scan.\n\n- One style for property changes\n- Cards for deliveries and pull requests\n- Keep the composer out of the way"}
