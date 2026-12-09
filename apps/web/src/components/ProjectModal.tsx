@@ -258,8 +258,8 @@ export function ProjectModal({
                     <>
                       <RepoUrlInput
                         value={repoUrl}
-                        onChange={(e) => setRepoUrl(e.target.value)}
-                        placeholder="owner/name or a git URL (optional)"
+                        onValueChange={setRepoUrl}
+                        placeholder="Pick a repo or type owner/name"
                         aria-label="GitHub repository"
                       />
                       <p className="mt-1 text-[11px] text-[var(--color-faint)]">
