@@ -409,67 +409,28 @@ struct ChannelView: View {
         hasInput && !store.isPosting
     }
 
-    /// The composer is a capsule until it is used; then it is a card with
-    /// the text on top and its buttons in a row below.
-    private var composerExpanded: Bool {
-        composerFocused || !draft.isEmpty || !files.isEmpty
-    }
-
+    /// The message box: one frosted capsule with the attach button, the
+    /// field and the send button inside it, as on the issue and chat pages.
+    /// Files to send sit above the field, inside the box.
     private var composer: some View {
-        let expanded = composerExpanded
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if !files.isEmpty {
                 PendingFilesList(files: files, disabled: store.isPosting) { file in
                     files.removeAll { $0.id == file.id }
                 }
+                .padding(.horizontal, 4)
                 .padding(.top, 4)
             }
-            HStack(alignment: .center, spacing: 10) {
-                if !expanded { attachButton }
-                TextField("Write to the bot…", text: $draft, axis: .vertical)
-                    .lineLimit(expanded ? 1...8 : 1...1)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .foregroundStyle(Theme.textPrimary)
-                    .focused($composerFocused)
-                    .padding(.vertical, expanded ? 4 : 0)
-                    .padding(.horizontal, expanded ? 6 : 0)
-                if !expanded { sendButton }
-            }
-            if expanded {
-                HStack(spacing: 10) {
-                    attachButton
-                    Spacer(minLength: 0)
-                    sendButton
-                }
+            HStack(alignment: .bottom, spacing: 8) {
+                attachButton
+                ComposerBarField(placeholder: "Write to the bot…", text: $draft, focused: $composerFocused, lines: 1...8)
+                sendButton
             }
         }
-        .padding(expanded ? 10 : 6)
-        .background {
-            RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
-                        .fill(Theme.panel.opacity(0.55))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: expanded ? 24 : 26, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
-        }
+        .padding(ComposerBar.inset)
+        .composerCapsule(cornerRadius: files.isEmpty ? ComposerBar.radius : 22)
         .contentShape(Rectangle())
         .onTapGesture { composerFocused = true }
-        .animation(.snappy(duration: 0.25), value: expanded)
-    }
-
-    /// A round button of the composer.
-    private func composerCircle(_ systemName: String, fill: Color, tint: Color) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 40, height: 40)
-            .background(Circle().fill(fill))
     }
 
     private var attachButton: some View {
@@ -478,7 +439,7 @@ struct ChannelView: View {
             onPick: { files.append(contentsOf: $0) },
             onError: { store.errorMessage = $0 }
         ) {
-            composerCircle("plus", fill: Theme.textPrimary.opacity(0.08), tint: Theme.textPrimary)
+            ComposerBarIcon(systemImage: "plus", enabled: !store.isPosting)
         }
         .accessibilityLabel("Attach files")
     }
@@ -489,15 +450,13 @@ struct ChannelView: View {
             Button {
                 _Concurrency.Task { await store.stop(jobId: jobId) }
             } label: {
-                composerCircle("stop.fill", fill: Theme.accent, tint: .white)
+                ComposerBarIcon(systemImage: "stop.fill", filled: true)
             }
             .buttonStyle(.plain)
             .disabled(store.isStopping)
             .accessibilityLabel("Stop turn")
         } else if store.isUploading {
-            ProgressView()
-                .tint(Theme.textSecondary)
-                .frame(width: 40, height: 40)
+            ComposerBarIcon(systemImage: "arrow.up", busy: true)
         } else {
             Button {
                 let text = draft
@@ -509,11 +468,7 @@ struct ChannelView: View {
                     }
                 }
             } label: {
-                composerCircle(
-                    "arrow.up",
-                    fill: canSend ? Theme.accent : Theme.textPrimary.opacity(0.08),
-                    tint: canSend ? .white : Theme.textSecondary.opacity(0.6)
-                )
+                ComposerBarIcon(systemImage: "arrow.up", filled: canSend, enabled: canSend)
             }
             .buttonStyle(.plain)
             .disabled(!canSend)

@@ -496,10 +496,10 @@ struct ChatSessionView: View {
     }
 }
 
-/// The message box of a chat: a capsule field and a round send button that
-/// float over the end of the page, with no bar under them. The button fills
-/// with the accent once there is something to send, and turns into a stop
-/// button while the agent answers.
+/// The message box of a chat: one frosted capsule over the end of the page
+/// with the field and a round send button inside it. The button fills with
+/// the accent once there is something to send, and turns into a stop button
+/// while the agent answers.
 struct FloatingChatComposer: View {
     let placeholder: String
     @Binding var text: String
@@ -511,25 +511,15 @@ struct FloatingChatComposer: View {
     var onStop: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField(placeholder, text: $text, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .foregroundStyle(Theme.textPrimary)
-                .focused(focused)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 13)
-                .frame(minHeight: 48)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.border))
-                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+        HStack(alignment: .bottom, spacing: 8) {
+            ComposerBarField(placeholder: placeholder, text: $text, focused: focused)
+                .padding(.leading, 10)
             button
-                .frame(width: 48, height: 48)
-                .background(.regularMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(Theme.border))
-                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
         }
+        .padding(ComposerBar.inset)
+        .composerCapsule()
+        .contentShape(Rectangle())
+        .onTapGesture { focused.wrappedValue = true }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -540,27 +530,15 @@ struct FloatingChatComposer: View {
     private var button: some View {
         if running, let onStop {
             Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 48, height: 48)
-                    .background(Theme.danger, in: Circle())
+                ComposerBarIcon(systemImage: "stop.fill", filled: true, fill: Theme.danger)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Stop")
         } else {
             Button(action: onSend) {
-                Group {
-                    if busy {
-                        ProgressView().tint(Color.white)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(canSend ? Color.white : Theme.textSecondary)
-                    }
-                }
-                .frame(width: 48, height: 48)
-                .background(canSend || busy ? Theme.accent : Color.clear, in: Circle())
+                ComposerBarIcon(systemImage: "arrow.up", filled: canSend || busy, enabled: canSend, busy: busy)
             }
+            .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel("Send")
         }

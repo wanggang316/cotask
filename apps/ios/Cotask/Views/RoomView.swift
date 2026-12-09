@@ -498,8 +498,8 @@ struct RoomView: View {
     // MARK: - Footer
 
     /// The decision that waits for the person, then the comment box, which
-    /// floats over the end of the page: a round attach button, a capsule
-    /// field and a round send button.
+    /// floats over the end of the page: one frosted capsule with the attach
+    /// button, the field and the send button inside it.
     private var footer: some View {
         VStack(spacing: 10) {
             if store.room != nil, store.task != nil {
@@ -523,38 +523,29 @@ struct RoomView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.horizontal, 12)
             }
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 8) {
                 attachMenu
-                    .frame(width: 48, height: 48)
-                    .floatingCircle()
-                TextField(waitsForReply ? "Reply…" : "Add comment…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .foregroundStyle(Theme.textPrimary)
-                    .focused($composerFocused)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 13)
-                    .frame(minHeight: 48)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.border))
-                    .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+                ComposerBarField(
+                    placeholder: waitsForReply ? "Reply…" : "Add comment…",
+                    text: $draft,
+                    focused: $composerFocused
+                )
                 Button {
                     let text = draft
                     _Concurrency.Task {
                         if await store.post(text) { draft = "" }
                     }
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(canSend ? Color.white : Theme.textSecondary)
-                        .frame(width: 48, height: 48)
-                        .background(canSend ? Theme.accent : Color.clear, in: Circle())
+                    ComposerBarIcon(systemImage: "arrow.up", filled: canSend, enabled: canSend)
                 }
-                .floatingCircle()
+                .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
             }
+            .padding(ComposerBar.inset)
+            .composerCapsule()
+            .contentShape(Rectangle())
+            .onTapGesture { composerFocused = true }
         }
     }
 
@@ -564,17 +555,7 @@ struct RoomView: View {
         } onError: { message in
             store.errorMessage = message
         } label: {
-            Group {
-                if store.isUploading {
-                    ProgressView().tint(Theme.textSecondary)
-                } else {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(Theme.textPrimary)
-                }
-            }
-            .frame(width: 48, height: 48)
-            .contentShape(Circle())
+            ComposerBarIcon(systemImage: "plus", busy: store.isUploading)
         }
         .accessibilityLabel("Attach files")
     }
@@ -841,15 +822,6 @@ private struct PropertyChip<Content: View>: View {
     }
 }
 
-private extension View {
-    /// A round button that floats over the page.
-    func floatingCircle() -> some View {
-        self
-            .background(.regularMaterial, in: Circle())
-            .overlay(Circle().strokeBorder(Theme.border))
-            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
-    }
-}
 
 /// The first entry of the activity: who created the issue, and when.
 private struct CreatedRow: View {
