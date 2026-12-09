@@ -13,15 +13,16 @@ import {
   Download,
   Plus,
   Pause,
-  Wrench,
+  Terminal,
   X,
 } from "lucide-react";
 import type { BotOutputLine, ChannelEvent, Project, ProjectBot } from "@cotask/core";
 import { useAuth } from "@/auth/AuthContext";
-import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
 import { ActivityCard, AgentMark, Line, Quote, Strong } from "@/components/room/RoomTimeline";
+import { ChoiceCard } from "@/components/chat/ChoiceCard";
+import { ConversationTime, MyBubble, PersonBubble, WorkingLine, showsTime } from "@/components/chat/Conversation";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
 import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
@@ -169,7 +170,6 @@ export function ChannelPage() {
           />
 
           <div className="shrink-0 px-4 pb-4">
-            {bot.data?.ask && <AskCard projectId={projectId} bot={bot.data} />}
             {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} jobId={bot.data?.working ? bot.data.jobId : undefined} />}
           </div>
         </div>
@@ -369,6 +369,7 @@ function Timeline({
   }, [count, working, outputSize]);
   const me = useAuth().user?.id;
   const who: BotWho = { name: bot?.agentName || "Bot", provider: bot?.agentProvider };
+  const lastBotMessage = [...events].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
 
   return (
     <div ref={scrollRef} role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -381,17 +382,27 @@ function Timeline({
             the project.
           </div>
         ) : (
-          <ol className="flex flex-col gap-3">
-            {events.map((ev) => (
-              <li key={ev.seq}>
-                <Event projectId={projectId} ev={ev} me={me} bot={who} />
+          <ol className="flex flex-col gap-4">
+            {events.map((ev, i) => (
+              <li key={ev.seq} className="flex flex-col gap-4">
+                {ev.type === "message" && showsTime(ev.createdAt, events[i - 1]?.createdAt) && (
+                  <ConversationTime time={ev.createdAt} />
+                )}
+                <Event
+                  projectId={projectId}
+                  ev={ev}
+                  me={me}
+                  bot={who}
+                  events={events}
+                  open={!!bot?.ask && ev.seq === lastBotMessage}
+                />
               </li>
             ))}
           </ol>
         )}
         {working && !loading && (
           <div className="mt-3">
-            <WorkingCard bot={who} lines={lines} />
+            <WorkingSteps bot={who} lines={lines} />
           </div>
         )}
         <div ref={endRef} />
@@ -423,48 +434,31 @@ function turnReplied(events: ChannelEvent[]): boolean {
 }
 
 /**
- * The card of a running turn of the bot: the text that the agent writes and
- * a short line for each of its steps, as they come. The final reply replaces
- * it; the history does not keep it.
+ * The answer to come while the bot works: the text that it writes and a
+ * quiet line for each of its steps, as they come, then a line that it works.
+ * The final reply replaces it; the history does not keep it.
  */
-function WorkingCard({ bot, lines }: { bot: BotWho; lines: BotOutputLine[] }) {
+function WorkingSteps({ bot, lines }: { bot: BotWho; lines: BotOutputLine[] }) {
   return (
-    <article
+    <div
       role="status"
       aria-label={`${bot.name} is working`}
-      className="rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 [overflow-wrap:anywhere]"
+      className="flex flex-col gap-2.5 text-[13px] [overflow-wrap:anywhere]"
     >
-      <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
-        <BotMark bot={bot} />
-        <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
-        <span className="text-[var(--color-accent)]">is working</span>
-        <span aria-hidden className="ml-auto flex h-4 items-center gap-1">
-          {[0, 150, 300].map((d) => (
-            <span
-              key={d}
-              className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-faint)]"
-              style={{ animationDelay: `${d}ms` }}
-            />
-          ))}
-        </span>
-      </div>
-      {lines.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1.5 text-[13px]">
-          {lines.map((l) =>
-            l.kind === "step" ? (
-              <div key={l.seq} className="flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">
-                <Wrench size={12} className="shrink-0 text-[var(--color-faint)]" />
-                <span className="min-w-0 truncate">{l.text}</span>
-              </div>
-            ) : (
-              <div key={l.seq} className="text-[var(--color-muted)]">
-                <Markdown content={l.text} />
-              </div>
-            ),
-          )}
-        </div>
+      {lines.map((l) =>
+        l.kind === "step" ? (
+          <div key={l.seq} className="flex items-center gap-2 text-[12.5px] text-[var(--color-muted)]">
+            <span className="flex w-[18px] shrink-0 justify-center text-[var(--color-faint)]">
+              <Terminal size={13} />
+            </span>
+            <span className="min-w-0 truncate">{l.text}</span>
+          </div>
+        ) : (
+          <Markdown key={l.seq} content={l.text} />
+        ),
       )}
-    </article>
+      <WorkingLine text={`${bot.name} is working…`} />
+    </div>
   );
 }
 
@@ -478,16 +472,21 @@ function Event({
   ev,
   me,
   bot,
+  events,
+  open,
 }: {
   projectId: string;
   ev: ChannelEvent;
   me: string | undefined;
   bot: BotWho;
+  events: ChannelEvent[];
+  /** Whether the bot still waits on this message, a question. */
+  open: boolean;
 }) {
   const p = ev.payload;
   switch (ev.type) {
     case "message":
-      if (str(p.by) === "bot") return <BotMessage ev={ev} bot={bot} />;
+      if (str(p.by) === "bot") return <BotMessage projectId={projectId} ev={ev} bot={bot} events={events} open={open} />;
       return <PersonMessage ev={ev} me={me} />;
     case "notice":
       return (
@@ -605,80 +604,77 @@ function ClippedQuote({ text }: { text: string }) {
   );
 }
 
-const ASK_LABEL: Record<string, string> = {
-  waiting: "asks you",
-  escalate: "needs your decision",
-  stopped: "stopped",
-};
-
-/** A message of the bot, as a card: mark, name, what it waits for, time since; then the text and its options. */
-function BotMessage({ ev, bot }: { ev: ChannelEvent; bot: BotWho }) {
+/**
+ * A message of the bot: its text on the page, with no box, as an answer in
+ * a chat. A question with options ends with a card of them: a click answers
+ * while the bot waits; later, the card shows the answer.
+ */
+function BotMessage({
+  projectId,
+  ev,
+  bot,
+  events,
+  open,
+}: {
+  projectId: string;
+  ev: ChannelEvent;
+  bot: BotWho;
+  events: ChannelEvent[];
+  open: boolean;
+}) {
   const p = ev.payload;
   const status = str(p.status);
-  const ask = ASK_LABEL[status];
+  const asks = status === "waiting" || status === "escalate";
   const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+  const title = status === "escalate" ? `${bot.name} needs your decision` : `${bot.name} asks you`;
+  const post = usePostChannelMessage(projectId);
   return (
-    <ActivityCard
-      time={ev.createdAt}
-      head={
-        <>
-          <BotMark bot={bot} />
-          <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
-          {ask && (
-            <span
-              className={cn(
-                status === "stopped" ? "text-[var(--color-faint)]" : "font-medium text-[var(--color-warm)]",
-              )}
-            >
-              {ask}
-            </span>
-          )}
-        </>
-      }
-    >
+    <div className="flex flex-col gap-2.5 text-[13px] [overflow-wrap:anywhere]">
+      {status === "stopped" && <p className="text-[12px] text-[var(--color-faint)]">Stopped</p>}
+      {asks && options.length === 0 && <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>}
       <Markdown content={str(p.text)} />
-      {options.length > 0 && (
-        <ol className="mt-2 flex flex-col gap-1 text-[12.5px] text-[var(--color-muted)]">
-          {options.map((o, i) => (
-            <li key={i}>
-              {i + 1}. <span className="text-[var(--color-fg)]">{o}</span>
-              {i === p.recommended && (
-                <span className="ml-1.5 text-[11.5px] font-medium text-[var(--color-accent)]">Recommended</span>
-              )}
-            </li>
-          ))}
-        </ol>
+      {asks && options.length > 0 && (
+        <ChoiceCard
+          title={title}
+          options={options}
+          recommended={typeof p.recommended === "number" ? p.recommended : -1}
+          chosen={chosenOption(ev, events, options)}
+          enabled={open && !post.isPending}
+          onChoose={(o) => post.mutate(o)}
+          error={post.error?.message}
+        />
       )}
-    </ActivityCard>
+    </div>
   );
 }
 
-/** A message of a person, the current user included: avatar, name ("You"), time since, text and files. */
+/** The option that a person answered a question with: the first message of a person after it, when it says one. */
+function chosenOption(ev: ChannelEvent, events: ChannelEvent[], options: string[]): number | undefined {
+  const next = events.find((e) => e.seq > ev.seq && e.type === "message");
+  if (!next || str(next.payload.by) === "bot") return undefined;
+  const i = options.indexOf(str(next.payload.text).trim());
+  return i >= 0 ? i : undefined;
+}
+
+/** A message of a person: yours as a bubble on the right, another person's as a bubble on the left under their name. */
 function PersonMessage({ ev, me }: { ev: ChannelEvent; me: string | undefined }) {
   const userId = str(ev.payload.userId);
-  const name = ev.author || "A person";
   const text = str(ev.payload.text);
   const files = messageFiles(ev.payload);
+  if (me && userId === me) {
+    return <MyBubble text={text}>{files.length > 0 && <MessageFiles files={files} align="end" />}</MyBubble>;
+  }
   return (
-    <ActivityCard
-      time={ev.createdAt}
-      head={
-        <>
-          <UserAvatar name={name} id={userId || name} size={20} />
-          <span className="font-semibold text-[var(--color-fg-strong)]">{me && userId === me ? "You" : name}</span>
-        </>
-      }
-    >
-      {text && <Markdown content={text} />}
-      {files.length > 0 && <MessageFiles files={files} />}
-    </ActivityCard>
+    <PersonBubble name={ev.author || "A person"} userId={userId} text={text}>
+      {files.length > 0 && <MessageFiles files={files} align="start" />}
+    </PersonBubble>
   );
 }
 
 /** The files of a message: images as pictures, other files as rows to download. */
-function MessageFiles({ files }: { files: MessageFile[] }) {
+function MessageFiles({ files, align }: { files: MessageFile[]; align: "start" | "end" }) {
   return (
-    <ul aria-label="Files" className="mt-2 flex flex-wrap gap-1.5">
+    <ul aria-label="Files" className={cn("mt-1.5 flex flex-wrap gap-1.5", align === "end" ? "justify-end" : "justify-start")}>
       {files.map((f) => (
         <li key={f.id}>
           <MessageFileItem file={f} />
@@ -793,42 +789,6 @@ function Proposal({ projectId, ev, bot }: { projectId: string; ev: ChannelEvent;
         <p className="mt-2 text-[12px] text-[var(--color-danger-fg)]">{decide.error.message}</p>
       )}
     </ActivityCard>
-  );
-}
-
-/** The question that the bot waits on. An option answers it as a message of the person. */
-function AskCard({ projectId, bot }: { projectId: string; bot: ProjectBot }) {
-  const ask = bot.ask!;
-  const name = bot.agentName || "The bot";
-  const post = usePostChannelMessage(projectId);
-  return (
-    <section
-      aria-label="Decision"
-      className="mx-auto mb-2 max-w-[760px] rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2.5"
-    >
-      <h3 className="text-[13px] font-semibold text-[var(--color-fg-strong)]">
-        {ask.status === "escalate" ? `${name} needs your decision` : `${name} asks you`}
-      </h3>
-      {ask.options.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {ask.options.map((o, i) => (
-            <Button
-              key={i}
-              variant={i === ask.recommended ? "primary" : "secondary"}
-              size="sm"
-              disabled={post.isPending}
-              onClick={() => post.mutate(o)}
-              title={i === ask.recommended ? "Recommended" : undefined}
-            >
-              {o}
-            </Button>
-          ))}
-        </div>
-      ) : (
-        <p className="mt-1 text-[12px] text-[var(--color-faint)]">Reply in the box below.</p>
-      )}
-      {post.error && <p className="mt-2 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
-    </section>
   );
 }
 
