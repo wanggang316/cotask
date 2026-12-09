@@ -265,7 +265,10 @@ struct RoomView: View {
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                // A plain stack: an issue has a bounded activity, and the
+                // estimated heights of a lazy stack jump as rows appear,
+                // which made the end of the page flicker in and out.
+                VStack(alignment: .leading, spacing: 14) {
                     header
                     Divider().overlay(Theme.border).padding(.top, 10)
                     Text("Activity")

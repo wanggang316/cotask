@@ -465,49 +465,63 @@ final class ScrollEndState {
     var atEnd = false
 }
 
-/// Tells whether the end of a scroll view is on screen, from where its
-/// content ends. It reads the geometry of the content, not the appearance of
-/// a lazy row: a state that a lazy row sets as it appears can lay the rows
-/// out again, make it disappear, and loop for ever. The two thresholds keep
-/// it from flipping at the border.
+/// Tells whether the end of a scroll view is on screen. From iOS 18 the
+/// scroll view says it (onScrollGeometryChange). Before, it compares where
+/// the content ends with the height of the scroll view, with two thresholds,
+/// and keeps its own copy of the answer so that it never reads the state it
+/// writes.
 private struct ScrollEndObserver: ViewModifier {
     let state: ScrollEndState
     @State private var height: CGFloat = 0
+    @State private var last = false
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .coordinateSpace(name: scrollEndSpace)
-            .background(
-                GeometryReader { geometry in
-                    Color.clear
-                        .onAppear { height = geometry.size.height }
-                        .onChange(of: geometry.size.height) { _, new in height = new }
-                }
-            )
-            .onPreferenceChange(ScrollContentBottom.self) { bottom in
-                guard height > 0 else { return }
-                let rest = bottom - height
-                if state.atEnd, rest > 160 {
-                    state.atEnd = false
-                } else if !state.atEnd, rest < 60 {
-                    state.atEnd = true
-                }
+        if #available(iOS 18, *) {
+            content.onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.containerSize.height - g.contentInsets.bottom >= g.contentSize.height - 60
+            } action: { _, atEnd in
+                state.atEnd = atEnd
             }
+        } else {
+            content
+                .coordinateSpace(name: scrollEndSpace)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear
+                            .onAppear { height = geometry.size.height }
+                            .onChange(of: geometry.size.height) { _, new in height = new }
+                    }
+                )
+                .onPreferenceChange(ScrollContentBottom.self) { bottom in
+                    guard height > 0 else { return }
+                    let rest = bottom - height
+                    let atEnd = last ? rest <= 160 : rest < 60
+                    guard atEnd != last else { return }
+                    last = atEnd
+                    state.atEnd = atEnd
+                }
+        }
     }
 }
 
 extension View {
     /// On the content of a scroll view (its stack): reports where it ends,
-    /// for `observesScrollEnd` on the scroll view.
+    /// for `observesScrollEnd` on the scroll view before iOS 18.
+    @ViewBuilder
     func reportsScrollEnd() -> some View {
-        background(
-            GeometryReader { geometry in
-                Color.clear.preference(
-                    key: ScrollContentBottom.self,
-                    value: geometry.frame(in: .named(scrollEndSpace)).maxY
-                )
-            }
-        )
+        if #available(iOS 18, *) {
+            self
+        } else {
+            background(
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: ScrollContentBottom.self,
+                        value: geometry.frame(in: .named(scrollEndSpace)).maxY
+                    )
+                }
+            )
+        }
     }
 
     /// On a scroll view whose content reports its end: keeps `state` up to
@@ -562,9 +576,9 @@ struct ScrollToEndButton: View {
 
 extension View {
     /// Shows the scroll-to-end button at the bottom right of a scroll view,
-    /// above the send button, while `show` holds. It sits at the edge, where
-    /// it covers the least of the content. Put it inside the ScrollViewReader.
-    /// The button shows while `enabled` holds and the end is not on screen.
+    /// above the send button, while `enabled` holds and the end is not on
+    /// screen. It sits at the edge, where it covers the least of the content.
+    /// Put it inside the ScrollViewReader.
     func scrollToEndButton(_ state: ScrollEndState, enabled: Bool, proxy: ScrollViewProxy) -> some View {
         overlay(alignment: .bottomTrailing) {
             ScrollToEndHost(state: state, enabled: enabled, proxy: proxy)
