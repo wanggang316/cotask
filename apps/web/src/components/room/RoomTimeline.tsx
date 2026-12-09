@@ -4,7 +4,8 @@ import type { Attachment, Room, RoomAuthor, RoomEvent, Task } from "@cotask/core
 import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
-import { formatTime } from "@/lib/format";
+import { formatRelative, formatTime } from "@/lib/format";
+import { useUsers } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 import { ImageViewer } from "@/components/ui/ImageViewer";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "./RoomFiles";
@@ -95,15 +96,11 @@ export function RoomTimeline({
           Activity
           <span className="h-px flex-1 bg-[var(--color-hairline)]" />
         </h3>
+        {task && <CreatedLine task={task} me={me} />}
         {loading ? (
-          <div className="text-[12.5px] text-[var(--color-faint)]">Loading the activity…</div>
-        ) : count === 0 ? (
-          <div className="text-[12.5px] leading-relaxed text-[var(--color-faint)]">
-            No activity yet.
-            {task?.description ? "" : " Write a comment to say what you need."}
-          </div>
-        ) : (
-          <ol className="flex flex-col gap-3">
+          <div className="mt-3 text-[12.5px] text-[var(--color-faint)]">Loading the activity…</div>
+        ) : count === 0 ? null : (
+          <ol className="mt-3 flex flex-col gap-3">
             {events.map((ev) => (
               <li key={ev.seq}>
                 <TimelineEvent
@@ -450,68 +447,88 @@ const ASK_LABEL: Record<string, string> = {
   escalate: "needs you",
 };
 
+/** The first line of the activity: who created the issue, and when. */
+function CreatedLine({ task, me }: { task: Task; me: string | undefined }) {
+  const users = useUsers();
+  const creator = task.createdBy ? users.data?.find((u) => u.id === task.createdBy) : undefined;
+  const who = task.createdBy && task.createdBy === me ? "You" : creator?.name;
+  return (
+    <Line time={task.createdAt}>
+      {who ? (
+        <>
+          <span className="font-medium text-[var(--color-fg)]">{who}</span> created the issue
+        </>
+      ) : (
+        "The issue was created"
+      )}
+    </Line>
+  );
+}
+
 /**
- * A comment of the owner or of an agent: the dot of its role, its name and
- * the time, then the text in Markdown.
+ * A comment of the owner or of an agent, as a card: the mark of its role, its
+ * name and the time since, then the text in Markdown.
  */
 function AgentComment({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefined }) {
   const p = ev.payload;
   const ask = ASK_LABEL[str(p.status)];
+  const color = roleColor(owner ? OWNER_ROLE : "agent");
   return (
-    <article className="flex gap-2.5">
-      <span
-        aria-hidden
-        className="mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full"
-        style={{ backgroundColor: `color-mix(in srgb, ${roleColor(owner ? OWNER_ROLE : "agent")} 18%, transparent)` }}
-      >
-        <span
-          className="h-2 w-2 rounded-full"
-          style={{ backgroundColor: roleColor(owner ? OWNER_ROLE : "agent") }}
-        />
-      </span>
-      <div className="min-w-0 flex-1">
-        <CommentHead time={ev.createdAt}>
-          <span className="font-medium text-[var(--color-fg)]">
+    <CommentCard
+      time={ev.createdAt}
+      head={
+        <>
+          <span
+            aria-hidden
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+            style={{ backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)` }}
+          >
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+          </span>
+          <span className="font-medium text-[var(--color-fg-strong)]">
             {owner ? owner.agentName || "Owner" : "Agent"}
           </span>
           {owner?.agentName && <span className="text-[var(--color-faint)]">Owner</span>}
           {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
-        </CommentHead>
-        <div className="mt-1 [overflow-wrap:anywhere]">
-          <Markdown content={str(p.text)} />
-        </div>
-      </div>
-    </article>
+        </>
+      }
+    >
+      <Markdown content={str(p.text)} />
+    </CommentCard>
   );
 }
 
-/** A comment of a person, the current user included: avatar, name, time, text. */
+/** A comment of a person, the current user included: avatar, name, time since, text. */
 function PersonComment({ ev, author, me }: { ev: RoomEvent; author: RoomAuthor | null; me: string | undefined }) {
   const name = author ? (author.id === me ? "You" : author.name) : "A person";
   return (
-    <article className="flex gap-2.5">
-      <span className="mt-[3px] shrink-0">
-        <UserAvatar name={author?.name ?? "?"} id={author?.id ?? ""} size={18} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <CommentHead time={ev.createdAt}>
-          <span className="font-medium text-[var(--color-fg)]">{name}</span>
-        </CommentHead>
-        <div className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-          {str(ev.payload.text)}
-        </div>
+    <CommentCard
+      time={ev.createdAt}
+      head={
+        <>
+          <UserAvatar name={author?.name ?? "?"} id={author?.id ?? ""} size={20} />
+          <span className="font-medium text-[var(--color-fg-strong)]">{name}</span>
+        </>
+      }
+    >
+      <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-fg-strong)]">
+        {str(ev.payload.text)}
       </div>
-    </article>
+    </CommentCard>
   );
 }
 
-function CommentHead({ children, time }: { children: React.ReactNode; time: string }) {
+function CommentCard({ head, time, children }: { head: React.ReactNode; time: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[24px]">
-      {children}
-      <span className="text-[var(--color-faint)]">·</span>
-      <span className="shrink-0 text-[11px] text-[var(--color-faint)]">{formatTime(time)}</span>
-    </div>
+    <article className="rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-elevated)]/40 px-3.5 py-3 [overflow-wrap:anywhere]">
+      <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+        {head}
+        <span className="shrink-0 text-[11.5px] text-[var(--color-faint)]" title={new Date(time).toLocaleString()}>
+          · {formatRelative(time)}
+        </span>
+      </div>
+      <div className="mt-2">{children}</div>
+    </article>
   );
 }
 

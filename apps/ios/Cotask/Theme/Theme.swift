@@ -89,6 +89,11 @@ enum Theme {
     static let groupedBackground = Color(light: Color(hex: "#F2F2F7"), dark: Color(hex: "#121212"))
     static let groupedRow = Color(light: Color(hex: "#FFFFFF"), dark: Color(hex: "#222222"))
 
+    // Issue detail: the card that holds the properties and the comments, and
+    // the fill of a property chip on it.
+    static let softCard = Color(light: Color(hex: "#F4F4F6"), dark: Color(hex: "#1C1C1E"))
+    static let chipFill = Color(light: Color(hex: "#E8E8EC"), dark: Color(hex: "#2A2A2D"))
+
     // Text
     static let textPrimary = Color(light: Color(hex: "#1C1C1F"), dark: Color(hex: "#E8E8E8"))
     static let textSecondary = Color(light: Color(hex: "#5F6168"), dark: Color(hex: "#8E8E93"))

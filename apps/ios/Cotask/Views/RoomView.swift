@@ -127,7 +127,7 @@ struct RoomView: View {
 
     /// The properties of the issue, each a menu that saves at once.
     private func properties(_ task: Task) -> some View {
-        FlowLayout(spacing: 6) {
+        FlowLayout(spacing: 8) {
             if store.states.isEmpty {
                 Menu {
                     ForEach(TaskStatus.allCases) { s in
@@ -175,7 +175,8 @@ struct RoomView: View {
             } label: {
                 PropertyChip {
                     PriorityIndicator(priority: task.priority)
-                    Text(task.priority.title)
+                    Text(task.priority == .none ? "Priority" : task.priority.title)
+                        .foregroundStyle(task.priority == .none ? Theme.textSecondary : Theme.textPrimary)
                 }
             }
 
@@ -206,12 +207,12 @@ struct RoomView: View {
                 PropertyChip {
                     if let assignee {
                         UserAvatar(name: assignee.name.isEmpty ? assignee.email : assignee.name,
-                                   avatarUrl: assignee.avatarUrl, size: 16)
+                                   avatarUrl: assignee.avatarUrl, size: 20)
                         Text(assignee.name)
                     } else {
                         Image(systemName: "person.crop.circle.dashed")
                             .foregroundStyle(Theme.textSecondary)
-                        Text("Unassigned").foregroundStyle(Theme.textSecondary)
+                        Text("Assignee").foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
@@ -234,8 +235,16 @@ struct RoomView: View {
                     Text("\(estimate)")
                 }
             }
-            ForEach(task.labels) { LabelChip(label: $0) }
+            ForEach(task.labels) { label in
+                PropertyChip {
+                    Circle().fill(Theme.custom(label.color)).frame(width: 9, height: 9)
+                    Text(label.name)
+                }
+            }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     // MARK: - Edit sheet
@@ -279,17 +288,15 @@ struct RoomView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     header
-                    HStack(spacing: 10) {
-                        SectionTitle("Activity")
-                        Rectangle().fill(Theme.border).frame(height: 1)
-                    }
-                    .padding(.top, 8)
-                    if store.events.isEmpty {
-                        Text(store.task?.description.isEmpty == false
-                             ? "No activity yet."
-                             : "No activity yet. Write a comment to say what you need.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textSecondary)
+                    Divider().overlay(Theme.border).padding(.horizontal, -16).padding(.top, 8)
+                    Text("Activity")
+                        .font(.headline)
+                        .foregroundStyle(Theme.textSecondary)
+                    if let task = store.task {
+                        CreatedRow(
+                            who: createdByName(task),
+                            time: task.createdAt
+                        )
                     }
                     ForEach(store.events) { ev in
                         RoomEventRow(
@@ -304,6 +311,8 @@ struct RoomView: View {
                         .id(ev.seq)
                     }
                     Color.clear.frame(height: 1).id("end")
+                    // Room for the floating comment box.
+                    Color.clear.frame(height: 8)
                 }
                 .padding(16)
             }
@@ -322,10 +331,10 @@ struct RoomView: View {
     @ViewBuilder
     private var header: some View {
         if let task = store.task {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     Text(task.identifier)
-                        .font(.caption.monospaced())
+                        .font(.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     if let room = store.room {
                         RoomStatusChip(status: room.status)
@@ -341,7 +350,7 @@ struct RoomView: View {
                     beginEdit(task)
                 } label: {
                     Text(task.title)
-                        .font(.title3.weight(.semibold))
+                        .font(.title2.weight(.bold))
                         .foregroundStyle(Theme.textPrimary)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -361,20 +370,21 @@ struct RoomView: View {
                     .font(.caption)
                 }
 
+                properties(task)
+
                 if task.description.isEmpty {
                     Button {
                         beginEdit(task)
                     } label: {
                         Text("Add a description…")
                             .font(.body)
+                            .padding(.top, 2)
                             .foregroundStyle(Theme.textSecondary.opacity(0.7))
                     }
                     .buttonStyle(.plain)
                 } else {
                     MarkdownText(content: task.description, style: .body)
                 }
-
-                properties(task)
 
                 if let room = store.room, !room.roles.isEmpty {
                     RoleChips(room: room)
@@ -499,6 +509,9 @@ struct RoomView: View {
 
     // MARK: - Footer
 
+    /// The decision that waits for the person, then the comment box, which
+    /// floats over the end of the page: a round attach button, a capsule
+    /// field and a round send button.
     private var footer: some View {
         VStack(spacing: 10) {
             if store.room != nil, store.task != nil {
@@ -507,44 +520,60 @@ struct RoomView: View {
             composer
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(Theme.surface)
-        .overlay(alignment: .top) { Divider().overlay(Theme.border) }
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(alignment: .bottom) {
+            LinearGradient(colors: [Theme.background.opacity(0), Theme.background],
+                           startPoint: .top, endPoint: .center)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
     }
 
     private var composer: some View {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    attachMenu
-                    TextField(waitsForReply ? "Reply…" : "Leave a comment…", text: $draft, axis: .vertical)
-                        .lineLimit(1...6)
-                        .textFieldStyle(.plain)
-                        .foregroundStyle(Theme.textPrimary)
-                        .focused($composerFocused)
-                        .padding(.vertical, 6)
-                    Button {
-                        let text = draft
-                        _Concurrency.Task {
-                            if await store.post(text) { draft = "" }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
-                    }
-                    .disabled(!canSend)
-                    .accessibilityLabel("Send")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .panel()
-
-                Text(composerHint)
+        VStack(alignment: .leading, spacing: 6) {
+            if let hint = composerHint {
+                Text(hint)
                     .font(.caption2)
                     .foregroundStyle(Theme.textSecondary)
-                    .padding(.leading, 4)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Theme.background.opacity(0.9), in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
+            HStack(alignment: .bottom, spacing: 10) {
+                attachMenu
+                    .frame(width: 48, height: 48)
+                    .floatingCircle()
+                TextField(waitsForReply ? "Reply…" : "Add comment…", text: $draft, axis: .vertical)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .foregroundStyle(Theme.textPrimary)
+                    .focused($composerFocused)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 13)
+                    .frame(minHeight: 48)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.border))
+                    .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+                Button {
+                    let text = draft
+                    _Concurrency.Task {
+                        if await store.post(text) { draft = "" }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(canSend ? Color.white : Theme.textSecondary)
+                        .frame(width: 48, height: 48)
+                        .background(canSend ? Theme.accent : Color.clear, in: Circle())
+                }
+                .floatingCircle()
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+            }
+        }
     }
 
     private var attachMenu: some View {
@@ -558,11 +587,12 @@ struct RoomView: View {
                     ProgressView().tint(Theme.textSecondary)
                 } else {
                     Image(systemName: "paperclip")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
                 }
             }
-            .frame(width: 28, height: 34)
+            .frame(width: 48, height: 48)
+            .contentShape(Circle())
         }
         .accessibilityLabel("Attach files")
     }
@@ -573,16 +603,25 @@ struct RoomView: View {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isPosting
     }
 
-    private var composerHint: String {
+    /// A line above the comment box, only when the person should know it.
+    private var composerHint: String? {
         if store.isUploading { return "Uploading…" }
         if let room = store.room, !room.hasWorkflow {
             return store.task?.projectId == nil
                 ? "Comments stay with the issue. Add it to a project for agents to work on it."
                 : "No agent works on this project yet. An owner or admin sets up its workflow."
         }
-        if store.room?.owner != nil { return "The owner reads your comment." }
         if waitsForReply { return "An agent waits for your reply." }
-        return "The next agent turn reads your comment."
+        return nil
+    }
+
+    /// The name of the person who created the issue, or nil when an agent or
+    /// a schedule created it.
+    private func createdByName(_ task: Task) -> String? {
+        guard let id = task.createdBy else { return nil }
+        if id == meId { return "You" }
+        guard let user = app.data.user(for: id) else { return nil }
+        return user.name.isEmpty ? user.email : user.name
     }
 
     // MARK: - Files
@@ -824,13 +863,46 @@ private struct PropertyChip<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        HStack(spacing: 5) { content }
-            .font(.footnote)
+        HStack(spacing: 6) { content }
+            .font(.subheadline)
             .foregroundStyle(Theme.textPrimary)
             .lineLimit(1)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .overlay(Capsule().strokeBorder(Theme.border))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Theme.chipFill, in: Capsule())
             .contentShape(Capsule())
+    }
+}
+
+private extension View {
+    /// A round button that floats over the page.
+    func floatingCircle() -> some View {
+        self
+            .background(.regularMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(Theme.border))
+            .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+    }
+}
+
+/// The first entry of the activity: who created the issue, and when.
+private struct CreatedRow: View {
+    let who: String?
+    let time: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "circle")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(who.map { "\($0) created the issue" } ?? "The issue was created")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                Text(TimeFormatting.full(time))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
     }
 }
