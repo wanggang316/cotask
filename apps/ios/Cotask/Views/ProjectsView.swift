@@ -390,7 +390,10 @@ struct RepoPickerSheet: View {
         FormSheet(
             title: "GitHub repository",
             submitLabel: "Done",
-            canSubmit: trimmed != RepoGroup.short(selection),
+            // Done takes what is typed only when it names a repository, or
+            // when it is empty, which removes the repository.
+            canSubmit: trimmed != RepoGroup.short(selection)
+                && (trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":")),
             onClose: { dismiss() },
             onSubmit: { choose(trimmed) }
         ) {
@@ -407,7 +410,9 @@ struct RepoPickerSheet: View {
                         .keyboardType(.asciiCapable)
                         .submitLabel(.done)
                         .focused($typing)
-                        .onSubmit { choose(trimmed) }
+                        .onSubmit {
+                            if trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":") { choose(trimmed) }
+                        }
                     if !draft.isEmpty {
                         Button {
                             draft = ""
