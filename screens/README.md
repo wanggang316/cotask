@@ -43,3 +43,21 @@ from a local build of `2eba741` with the marker moved out of the
 `LazyVStack` (not committed). That build shows no scroll-to-end button
 after the top, because a marker outside the lazy stack appears at once, so
 it is not the fix.
+
+## Third round: `24c3053`
+
+The `24c3053` build still freezes on the first drag down (main thread at
+100% CPU; the sample is in the preference and geometry code of
+`ComposerKit.swift`, `reportsScrollEnd` / `ScrollEndObserver`).
+`after3-light-b-frozen.png` is that frame. With the writes to `atEnd`
+removed, it does not freeze, so the loop is: `atEnd` changes, `RoomView`
+renders its body again, the `LazyVStack` lays out its rows again and its
+estimated height moves by more than the thresholds, and `atEnd` changes back.
+
+`after3-local-fix.patch` (not committed) keeps `atEnd` in an `@Observable`
+object that only a small view with the button reads, so a change of
+`atEnd` does not render `RoomView` again. With it: no freeze in long drags
+and flings up and down; the button hides at the end, shows again after a
+scroll up, and its tap scrolls to the end. `after3-light-a/b/c.png` and
+`after3-dark-b.png` come from `24c3053` with this patch; it does not change
+what the page shows.

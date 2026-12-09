@@ -1,0 +1,53 @@
+diff --git a/apps/ios/Cotask/Views/RoomView.swift b/apps/ios/Cotask/Views/RoomView.swift
+index 617cafa..f6acaf0 100644
+--- a/apps/ios/Cotask/Views/RoomView.swift
++++ b/apps/ios/Cotask/Views/RoomView.swift
+@@ -33,7 +33,7 @@ struct RoomView: View {
+     @State private var creatingSubTask = false
+     @FocusState private var composerFocused: Bool
+     /// The end of the activity is on screen.
+-    @State private var atEnd = false
++    @State private var endBox = EndBox()
+ 
+     init(taskId: String, onTaskChanged: @escaping (Task) -> Void = { _ in }) {
+         self.onTaskChanged = onTaskChanged
+@@ -298,10 +298,10 @@ struct RoomView: View {
+                 .padding(16)
+                 .reportsScrollEnd()
+             }
+-            .observesScrollEnd($atEnd)
++            .observesScrollEnd(Binding(get: { endBox.atEnd }, set: { endBox.atEnd = $0 }))
+             .scrollDismissesKeyboard(.interactively)
+             .dismissesKeyboardOnTap()
+-            .scrollToEndButton(show: !atEnd && !store.isLoading && !store.events.isEmpty, proxy: proxy)
++            .overlay(alignment: .bottomTrailing) { EndButtonHost(box: endBox, enabled: !store.isLoading && !store.events.isEmpty, proxy: proxy) }
+             // The issue opens at its top; a new entry of the activity, such
+             // as the comment just sent, scrolls to the end.
+             .onChange(of: store.events.count) { old, new in
+@@ -902,3 +902,26 @@ extension View {
+             .clipShape(RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+     }
+ }
++
++
++@Observable final class EndBox { var atEnd = false }
++
++private struct EndButtonHost: View {
++    let box: EndBox
++    let enabled: Bool
++    let proxy: ScrollViewProxy
++    var body: some View {
++        let show = enabled && !box.atEnd
++        ZStack {
++            if show {
++                ScrollToEndButton {
++                    withAnimation(.snappy) { proxy.scrollTo(scrollEndID, anchor: .bottom) }
++                }
++                .padding(.trailing, 21)
++                .padding(.bottom, 10)
++                .transition(.opacity.combined(with: .scale(scale: 0.8)))
++            }
++        }
++        .animation(.snappy(duration: 0.2), value: show)
++    }
++}
