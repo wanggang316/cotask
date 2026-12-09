@@ -742,7 +742,7 @@ private struct RoleChips: View {
             ForEach(roles) { role in
                 let working = role.role == ownerRole && (room.owner?.working ?? false)
                 HStack(spacing: 6) {
-                    AgentMark(role: role.role, size: 18)
+                    AgentMark(role: role.role, provider: role.agentProvider, size: 18)
                     Text(role.name.capitalizedFirst).foregroundStyle(Theme.textPrimary)
                     Text(role.agentName.isEmpty ? "No agent" : role.agentName)
                         .foregroundStyle(role.agentName.isEmpty ? Theme.warmAccent : Theme.textSecondary)

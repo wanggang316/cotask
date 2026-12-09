@@ -77,7 +77,7 @@ struct RoomEventRow: View {
         case "turn_finished":
             if p.str("status") != "completed" {
                 ActivityLine(time: event.createdAt, danger: true) {
-                    AgentMark(role: p.str("role"), size: ActivityStyle.lineAvatar)
+                    AgentMark(role: p.str("role"), provider: provider(p.str("role")), size: ActivityStyle.lineAvatar)
                 } text: {
                     strong(roleName(p.str("role"))) + plain("’s turn ended: \(p.str("status"))" + suffix(" — ", p.str("reason")))
                 }
@@ -136,7 +136,7 @@ struct RoomEventRow: View {
         if by == ownerRole || by == "agent" || by == "bot" {
             let role = by == "agent" ? nil : store.role(by)
             ActivityCard(time: event.createdAt) {
-                AgentMark(role: by, size: ActivityStyle.avatar)
+                AgentMark(role: by, provider: by == "agent" ? "" : provider(by), size: ActivityStyle.avatar)
             } name: {
                 agentTitle(role: role, key: by)
             } detail: {
@@ -164,10 +164,14 @@ struct RoomEventRow: View {
 
     /// The name of an agent in a head: the role (Owner, Reviewer…), then its
     /// agent in the secondary colour.
+    /// The name of an agent in a head: its role (Owner, Review…). Its mark
+    /// says which agent it is.
     private func agentTitle(role: RoomRole?, key: String) -> Text {
-        let name = role?.name.capitalizedFirst ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent")
-        guard let agent = role?.agentName, !agent.isEmpty else { return Text(name) }
-        return Text(name) + Text("  " + agent).font(.footnote.weight(.regular)).foregroundColor(Theme.textSecondary)
+        Text(role?.name.capitalizedFirst ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent"))
+    }
+
+    private func provider(_ role: String) -> String {
+        store.role(role)?.agentProvider ?? ""
     }
 
     // MARK: - Changes
@@ -290,15 +294,13 @@ struct RoomEventRow: View {
         let attempt = p.int("attempt")
         let jobId = p.str("jobId")
         let live = store.isLive(jobId: jobId)
-        let agent = store.role(role)?.agentName ?? ""
         return Button {
             onOpenTurn(jobId)
         } label: {
             ActivityLine(time: event.createdAt, chevron: !jobId.isEmpty) {
-                AgentMark(role: role, size: ActivityStyle.lineAvatar)
+                AgentMark(role: role, provider: provider(role), size: ActivityStyle.lineAvatar)
             } text: {
                 strong(roleName(role))
-                    + (agent.isEmpty ? plain("") : plain(" " + agent))
                     + (live
                         ? plain(" is working").foregroundColor(Theme.accent)
                         : plain(attempt > 1 ? " took turn \(attempt)" : " took a turn"))
@@ -492,13 +494,9 @@ private struct DeliveryCard: View {
         let problems = p.strings("problems")
         let name = (role?.name ?? p.str("role")).capitalizedFirst
         ActivityCard(time: event.createdAt) {
-            AgentMark(role: p.str("role"), size: ActivityStyle.avatar)
+            AgentMark(role: p.str("role"), provider: role?.agentProvider ?? "", size: ActivityStyle.avatar)
         } name: {
-            if let agent = role?.agentName, !agent.isEmpty {
-                Text(name) + Text("  " + agent).font(.footnote.weight(.regular)).foregroundColor(Theme.textSecondary)
-            } else {
-                Text(name)
-            }
+            Text(name)
         } detail: {
             if !verdict.isEmpty {
                 VerdictPill(verdict: verdict)
@@ -663,15 +661,25 @@ func shortRepo(_ repo: String) -> String {
 
 // MARK: - Pieces
 
-/// An agent: a sparkle in the colour of its role, on a tint of it.
+/// An agent: the brand mark of its provider (Claude, Codex…) in a circle,
+/// or, for a provider without one, a sparkle in the colour of its role.
 struct AgentMark: View {
     let role: String
+    var provider: String = ""
     var size: CGFloat = 22
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        if AgentIconTile.hasMark(provider) {
+            AgentIconTile(provider: provider, size: size, circle: true)
+        } else {
+            sparkle
+        }
+    }
+
+    private var sparkle: some View {
         let color = RoleColor.color(role.isEmpty ? "agent" : role)
-        ZStack {
+        return ZStack {
             Circle().fill(color.opacity(scheme == .dark ? 0.3 : 0.16))
             Image(systemName: "sparkle")
                 .font(.system(size: size * 0.5, weight: .semibold))

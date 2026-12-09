@@ -180,19 +180,22 @@ struct RoomRole: Decodable, Hashable, Identifiable {
     let role: String
     let agentId: String
     let agentName: String
+    /// The provider of the agent (claude, codex…), for its brand mark.
+    let agentProvider: String
     /// What the role does, for a role of the state table.
     let label: String
 
     var id: String { role }
     var name: String { label.isEmpty ? role : label }
 
-    enum CodingKeys: String, CodingKey { case role, agentId, agentName, label }
+    enum CodingKeys: String, CodingKey { case role, agentId, agentName, agentProvider, label }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         role = c.text(.role)
         agentId = c.text(.agentId)
         agentName = c.text(.agentName)
+        agentProvider = c.text(.agentProvider)
         label = c.text(.label)
     }
 }

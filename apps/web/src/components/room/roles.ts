@@ -27,11 +27,15 @@ export interface RoleInfo {
   /** What the role does: its label in a state table project, or its key. */
   name: string;
   agentName: string;
+  /** The provider of the agent, for its brand mark. */
+  agentProvider?: string;
 }
 
 /** The display name and the agent of each role of a room, by role key. */
 export function roleInfo(
-  roles: { role: string; agentName: string; label: string }[],
+  roles: { role: string; agentName: string; agentProvider?: string; label: string }[],
 ): Map<string, RoleInfo> {
-  return new Map(roles.map((r) => [r.role, { name: r.label || r.role, agentName: r.agentName }]));
+  return new Map(
+    roles.map((r) => [r.role, { name: r.label || r.role, agentName: r.agentName, agentProvider: r.agentProvider }]),
+  );
 }

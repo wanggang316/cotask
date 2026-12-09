@@ -161,6 +161,8 @@ type RoomRole struct {
 	Role      string `json:"role"`
 	AgentID   string `json:"agentId"`
 	AgentName string `json:"agentName"`
+	// AgentProvider is the provider of the agent, for its brand mark.
+	AgentProvider string `json:"agentProvider"`
 	// Label is what the role does, for a role of the state table: the names
 	// of the skills of its states, or "Owner".
 	Label string `json:"label"`

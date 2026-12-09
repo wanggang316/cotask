@@ -25,6 +25,7 @@ import { PRIORITY_META, STATUS_META, type Attachment, type Priority, type Projec
 import { PriorityIcon } from "@/components/PriorityIcon";
 import { StatusIcon } from "@/components/StatusIcon";
 import { useProjectStates } from "@/hooks/roomQueries";
+import { AgentIcon, hasAgentMark } from "@/components/agents/AgentIcon";
 import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
@@ -252,10 +253,9 @@ function TimelineEvent({
           onClick={() => onOpenTurn(str(p.jobId))}
           className="group -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-[var(--radius-md)] px-1.5 py-1 text-left text-[12.5px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
         >
-          <AgentMark role={role} size={18} />
+          <AgentMark role={role} provider={info?.agentProvider} size={18} />
           <span className="min-w-0 truncate">
             <Strong>{titleCase(info?.name ?? role)}</Strong>
-            {info?.agentName ? ` · ${info.agentName}` : ""}
             {live ? (
               <span className="text-[var(--color-accent)]"> is working</span>
             ) : attempt > 1 ? (
@@ -278,7 +278,7 @@ function TimelineEvent({
       const status = str(p.status);
       if (status === "completed") return null;
       return (
-        <Line tone="danger" time={ev.createdAt} icon={<AgentMark role={str(p.role)} size={18} />}>
+        <Line tone="danger" time={ev.createdAt} icon={<AgentMark role={str(p.role)} provider={roles.get(str(p.role))?.agentProvider} size={18} />}>
           The turn of {titleCase(roles.get(str(p.role))?.name ?? str(p.role))} ended: {status}
           {str(p.reason) && ` — ${str(p.reason)}`}
         </Line>
@@ -529,8 +529,22 @@ function CreatedLine({ task, me }: { task: Task; me: string | undefined }) {
   );
 }
 
-/** An agent: a sparkle in the color of its role, on a tint of it. */
-function AgentMark({ role, size = 20 }: { role: string; size?: number }) {
+/**
+ * An agent: the brand mark of its provider (Claude, Codex…) in a circle, or,
+ * for a provider without one, a sparkle in the color of its role.
+ */
+function AgentMark({ role, provider, size = 20 }: { role: string; provider?: string; size?: number }) {
+  if (hasAgentMark(provider)) {
+    return (
+      <span
+        aria-hidden
+        className="flex shrink-0 items-center justify-center rounded-full bg-[var(--color-elevated)] text-[var(--color-fg-strong)]"
+        style={{ width: size, height: size }}
+      >
+        <AgentIcon provider={provider} size={Math.round(size * 0.6)} />
+      </span>
+    );
+  }
   const color = roleColor(role || "agent");
   return (
     <span
@@ -543,14 +557,13 @@ function AgentMark({ role, size = 20 }: { role: string; size?: number }) {
   );
 }
 
-/** The name of an agent in a head: its role, then its agent, fainter. */
+/** The name of an agent in a head: its role. Its mark says which agent it is. */
 function AgentName({ role, info }: { role: string; info: RoleInfo | undefined }) {
   const name = titleCase(info?.name ?? (role === "bot" ? "Bot" : role === OWNER_ROLE ? "Owner" : "Agent"));
   return (
-    <>
-      <span className="font-semibold text-[var(--color-fg-strong)]">{name}</span>
-      {info?.agentName && <span className="text-[var(--color-faint)]">{info.agentName}</span>}
-    </>
+    <span className="font-semibold text-[var(--color-fg-strong)]" title={info?.agentName || undefined}>
+      {name}
+    </span>
   );
 }
 
@@ -565,7 +578,7 @@ function AgentComment({ ev, role, info }: { ev: RoomEvent; role: string; info: R
       time={ev.createdAt}
       head={
         <>
-          <AgentMark role={role === "agent" ? "" : role} />
+          <AgentMark role={role === "agent" ? "" : role} provider={role === "agent" ? undefined : info?.agentProvider} />
           <AgentName role={role} info={role === "agent" ? undefined : info} />
           {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
         </>
@@ -901,7 +914,7 @@ function Delivery({ ev, role: info }: { ev: RoomEvent; role: RoleInfo | undefine
       time={ev.createdAt}
       head={
         <>
-          <AgentMark role={role} />
+          <AgentMark role={role} provider={info?.agentProvider} />
           <AgentName role={role} info={info ?? { name: role, agentName: "" }} />
           {verdict && (
             <span
