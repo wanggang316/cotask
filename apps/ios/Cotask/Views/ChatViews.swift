@@ -91,9 +91,7 @@ private struct NewChatView: View {
             Theme.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 14) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 26))
-                        .foregroundStyle(Theme.textSecondary)
+                    AgentMark(role: "agent", provider: agent?.provider ?? "", size: 52)
                     Text("Chat with your agent")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
@@ -143,7 +141,7 @@ private struct NewChatView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                AgentIconTile(provider: agent?.provider)
+                AgentMark(role: "agent", provider: agent?.provider ?? "", size: 24)
                 Text(agent?.name ?? "Agent")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.textPrimary)
@@ -154,11 +152,10 @@ private struct NewChatView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.textSecondary)
             }
-            .padding(.leading, 6)
+            .padding(.leading, 5)
             .padding(.trailing, 12)
-            .padding(.vertical, 6)
-            .background(Theme.panel, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.border))
+            .padding(.vertical, 5)
+            .background(Theme.chipFill, in: Capsule())
         }
         .padding(.top, 6)
     }
@@ -253,10 +250,11 @@ private struct ChatHistoryView: View {
                 Section {
                     ForEach(group.sessions) { session in
                         Button { onSelect(session) } label: {
-                            HistoryRow(session: session, current: session.id == currentId)
+                            HistoryRow(session: session, agent: chat.agent(session.agentId), current: session.id == currentId)
                         }
-                        .listRowBackground(Theme.background)
+                        .listRowBackground(session.id == currentId ? Theme.softCard : Theme.background)
                         .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 _Concurrency.Task { await chat.delete(session) }
@@ -273,13 +271,11 @@ private struct ChatHistoryView: View {
                         }
                     }
                 } header: {
-                    HStack(spacing: 10) {
-                        Text(group.title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.textSecondary)
-                        Rectangle().fill(Theme.border).frame(height: 1)
-                    }
-                    .textCase(nil)
+                    Text(group.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .textCase(nil)
+                        .padding(.top, 6)
                 }
             }
         }
@@ -288,28 +284,47 @@ private struct ChatHistoryView: View {
     }
 }
 
+/// A chat of the history: the mark of its agent, its title, the agent and
+/// the time since; a dot when the agent answered since it was read.
 private struct HistoryRow: View {
     let session: ChatSession
+    let agent: Agent?
     let current: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title.isEmpty ? "Untitled chat" : session.title)
+                    .font(.subheadline.weight(session.hasUnread || current ? .semibold : .regular))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text([agent?.name, Self.when(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
             if session.hasUnread {
                 Circle().fill(Theme.accent).frame(width: 8, height: 8)
                     .accessibilityLabel("Unread")
             }
-            Text(session.title.isEmpty ? "Untitled chat" : session.title)
-                .font(.body.weight(current ? .semibold : .regular))
-                .foregroundStyle(session.hasUnread || current ? Theme.textPrimary : Theme.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 12)
-            Text(TimeFormatting.compact(session.updatedAt))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary.opacity(0.8))
-                .monospacedDigit()
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+
+    /// When the chat last changed, by calendar day as its group: the time
+    /// today, "Yesterday", else the date ("Dec 7").
+    static func when(_ string: String) -> String {
+        guard let d = DateFormatting.date(from: string) else { return "" }
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        if cal.isDate(d, equalTo: Date(), toGranularity: .year) {
+            return d.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return d.formatted(date: .abbreviated, time: .omitted)
     }
 }
 
@@ -386,9 +401,9 @@ struct ChatSessionView: View {
                             .lineLimit(1)
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(agent.isOnline ? Theme.status(.done) : Theme.textSecondary)
+                                .fill(agent.isOnline ? Theme.success : Theme.textSecondary.opacity(0.5))
                                 .frame(width: 6, height: 6)
-                            Text("\(agent.name) · \(agent.provider)")
+                            Text(store.pending.isRunning ? "\(agent.name) is working" : agent.isOnline ? agent.name : "\(agent.name) · offline")
                         }
                         .font(.caption2)
                         .foregroundStyle(Theme.textSecondary)
@@ -417,23 +432,38 @@ struct ChatSessionView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.messages.isEmpty && !store.pending.isRunning {
-                        EmptyStateView(
-                            icon: "cpu",
-                            title: agent?.name ?? "Agent",
-                            message: "Ask the agent anything. It works on the machine of its owner."
-                        )
+                        VStack(spacing: 10) {
+                            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 44)
+                            Text(agent?.name ?? "Agent")
+                                .font(.headline)
+                                .foregroundStyle(Theme.textPrimary)
+                            Text("Ask the agent anything. It works on the machine of its owner.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 48)
                     }
-                    ForEach(store.messages) { message in
-                        MessageBubble(message: message) {
+                    ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
+                        if ConversationTime.shows(message.createdAt, after: index > 0 ? store.messages[index - 1].createdAt : nil) {
+                            ConversationTime(time: message.createdAt)
+                        }
+                        ChatMessageRow(message: message) {
                             if let id = message.taskId { openWork = WorkRef(id: id) }
                         }
                     }
                     if store.pending.isRunning {
                         liveWork
                     } else if store.pending.status == "failed" {
-                        Text("The agent could not answer. Try again.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.danger)
+                        HStack(spacing: ActivityStyle.lineSpacing) {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: ActivityStyle.iconColumn)
+                            Text("The agent could not answer. Try again.")
+                                .font(.footnote)
+                        }
+                        .foregroundStyle(Theme.danger)
                     }
                     if let error = store.errorMessage {
                         ErrorBanner(message: error) { store.errorMessage = nil }
@@ -458,20 +488,17 @@ struct ChatSessionView: View {
         }
     }
 
-    /// The work of the agent while it answers.
+    /// The work of the agent while it answers: its steps as they come,
+    /// then a line that it works.
     private var liveWork: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small).tint(Theme.accent)
-                Text(store.pending.status == "queued" ? "Waiting for the agent…" : "Working…")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-            }
+        VStack(alignment: .leading, spacing: 10) {
             if showTimeline {
-                ForEach(store.live) { TurnItem(message: $0) }
+                LiveSteps(messages: store.live)
             }
+            WorkingLine(text: store.pending.status == "queued" ? "Waiting for the machine of \(agent?.name ?? "the agent")…" : "\(agent?.name ?? "The agent") is working…")
         }
-        .padding(.trailing, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 
     private var composer: some View {
@@ -545,48 +572,29 @@ struct FloatingChatComposer: View {
     }
 }
 
-private struct MessageBubble: View {
+/// A message of the chat: yours as a bubble on the right, the agent's as
+/// its text on the page with how long it worked below.
+private struct ChatMessageRow: View {
     let message: ChatMessage
     let onOpenWork: () -> Void
 
     var body: some View {
         if message.isUser {
-            Text(message.content)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Theme.accent.opacity(0.25))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 48)
+            MyBubble(text: message.content)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let reason = message.failureReason, !reason.isEmpty, message.content.isEmpty {
-                    Text(reason)
+                    SwiftUI.Label(reason, systemImage: "exclamationmark.circle")
                         .font(.footnote)
                         .foregroundStyle(Theme.danger)
                 } else {
-                    MarkdownText(content: message.content)
+                    MarkdownText(content: message.content, style: ActivityStyle.text)
                 }
-                HStack(spacing: 8) {
-                    if message.taskId != nil {
-                        Button("Show work", action: onOpenWork)
-                            .font(.caption2)
-                            .tint(Theme.textSecondary)
-                    }
-                    if let ms = message.elapsedMs {
-                        Text(String(format: "%.1fs", Double(ms) / 1000))
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
+                if message.taskId != nil || message.elapsedMs != nil {
+                    WorkedFooter(elapsedMs: message.elapsedMs, onOpen: message.taskId == nil ? nil : onOpenWork)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .panel()
-            .padding(.trailing, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -626,5 +634,274 @@ struct TaskWorkSheet: View {
             messages = (try? await APIClient.shared.turnMessages(jobId: jobId)) ?? []
             loaded = true
         }
+    }
+}
+
+// MARK: - Conversation
+//
+// The chat and the bot channel are conversations: what you write is a
+// tinted bubble on the right; what the agent answers is its text on the
+// page, with no box, its steps as quiet lines and how long it worked below.
+// They share the colours, marks and type of the issue page; a time shows
+// between messages when a while has passed, not on every message.
+
+/// The fill of your bubble: a tint of the accent.
+private let myBubbleFill = Color(light: Theme.accent.opacity(0.12), dark: Theme.accent.opacity(0.24))
+
+/// What you wrote: a bubble on the right.
+struct MyBubble<Extra: View>: View {
+    let text: String
+    @ViewBuilder var extra: Extra
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if !text.isEmpty {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(myBubbleFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            extra
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+    }
+}
+
+extension MyBubble where Extra == EmptyView {
+    init(text: String) {
+        self.text = text
+        self.extra = EmptyView()
+    }
+}
+
+/// What another person wrote: their avatar and name, then a bubble on the left.
+struct PersonBubble<Extra: View>: View {
+    let name: String
+    let avatarUrl: String?
+    let text: String
+    @ViewBuilder var extra: Extra
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                UserAvatar(name: name, avatarUrl: avatarUrl, size: 18)
+                Text(name)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            if !text.isEmpty {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            extra
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 48)
+    }
+}
+
+/// A step of the agent while it works, as a quiet line: an icon and what it
+/// does.
+struct AgentStepLine: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        HStack(spacing: ActivityStyle.lineSpacing) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: ActivityStyle.iconColumn)
+            Text(text).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .font(.footnote)
+        .foregroundStyle(Theme.textSecondary)
+    }
+}
+
+/// The steps of a turn so far, for the answer to come: the text as it is
+/// written, each tool call as a line.
+struct LiveSteps: View {
+    let messages: [TaskMessage]
+
+    var body: some View {
+        ForEach(messages) { m in
+            switch m.type {
+            case "text":
+                MarkdownText(content: m.content, style: ActivityStyle.text)
+            case "tool_use":
+                AgentStepLine(icon: "terminal", text: [m.tool, Self.summary(m.input?.text ?? "")]
+                    .filter { !$0.isEmpty }.joined(separator: "  "))
+            case "error":
+                AgentStepLine(icon: "exclamationmark.circle", text: m.content)
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    static func summary(_ text: String) -> String {
+        String((text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? "").prefix(80))
+    }
+}
+
+/// That the agent works: a spinner and a short line.
+struct WorkingLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: ActivityStyle.lineSpacing) {
+            ProgressView().controlSize(.small)
+                .frame(width: ActivityStyle.iconColumn)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+        }
+    }
+}
+
+/// The time between two messages, centred, when a while has passed:
+/// "Today 14:05", "Yesterday 09:12", "Dec 7 19:10".
+struct ConversationTime: View {
+    let time: String
+
+    var body: some View {
+        Text(Self.label(time))
+            .font(.caption)
+            .foregroundStyle(Theme.textSecondary.opacity(0.8))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+            .accessibilityLabel(TimeFormatting.full(time))
+    }
+
+    static func label(_ string: String) -> String {
+        guard let d = DateFormatting.date(from: string) else { return "" }
+        let cal = Calendar.current
+        let clock = d.formatted(date: .omitted, time: .shortened)
+        if cal.isDateInToday(d) { return "Today " + clock }
+        if cal.isDateInYesterday(d) { return "Yesterday " + clock }
+        if cal.isDate(d, equalTo: Date(), toGranularity: .year) {
+            return d.formatted(.dateTime.month(.abbreviated).day()) + " " + clock
+        }
+        return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// Whether a time goes above a message: the first one, or 30 minutes
+    /// or more after the one before.
+    static func shows(_ time: String, after previous: String?) -> Bool {
+        guard let previous else { return true }
+        guard let a = DateFormatting.date(from: previous), let b = DateFormatting.date(from: time) else { return false }
+        return b.timeIntervalSince(a) >= 30 * 60
+    }
+}
+
+/// How long the agent worked on an answer: "Worked 1m 33s ›"; a tap opens
+/// the work.
+struct WorkedFooter: View {
+    let elapsedMs: Int?
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        Button {
+            onOpen?()
+        } label: {
+            HStack(spacing: 4) {
+                Text(elapsedMs.map { "Worked " + Self.duration($0) } ?? "Show work")
+                if onOpen != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(onOpen == nil)
+    }
+
+    /// "8.2s", "1m 33s".
+    static func duration(_ ms: Int) -> String {
+        let seconds = Double(ms) / 1000
+        if seconds < 60 { return String(format: "%.1fs", seconds) }
+        let whole = Int(seconds.rounded())
+        return "\(whole / 60)m \(whole % 60)s"
+    }
+}
+
+/// A question of the agent with options, as a card in the conversation:
+/// the question on top, each option as a row. While the agent waits, a tap
+/// answers; once answered, the chosen row has a check and the card says so.
+struct ChoiceCard: View {
+    let title: String
+    let options: [String]
+    let recommended: Int
+    /// The option that was chosen, if any.
+    let chosen: Int?
+    let enabled: Bool
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+            ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                Button {
+                    onChoose(option)
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(option)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .multilineTextAlignment(.leading)
+                            if index == recommended {
+                                Text("Recommended")
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if chosen == index {
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        chosen == index ? Theme.chipFill : (chosen == nil ? Theme.chipFill.opacity(0.6) : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled || chosen != nil)
+                .accessibilityAddTraits(chosen == index ? .isSelected : [])
+            }
+            if chosen != nil {
+                Text("Selected")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 2)
+            }
+        }
+        .padding(8)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

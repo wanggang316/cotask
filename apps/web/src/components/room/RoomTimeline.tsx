@@ -546,7 +546,7 @@ function CreatedLine({ task, me }: { task: Task; me: string | undefined }) {
  * An agent: the brand mark of its provider (Claude, Codex…) in a circle, or,
  * for a provider without one, a sparkle in the color of its role.
  */
-function AgentMark({ role, provider, size = 20 }: { role: string; provider?: string; size?: number }) {
+export function AgentMark({ role, provider, size = 20 }: { role: string; provider?: string; size?: number }) {
   if (hasAgentMark(provider)) {
     return (
       <span
@@ -625,7 +625,7 @@ function PersonComment({ ev, author, me }: { ev: RoomEvent; author: RoomAuthor |
  * Every card has the same fill, corners and head: avatar or agent mark, name,
  * what it is, and the time since on the right.
  */
-function ActivityCard({ head, time, children }: { head: React.ReactNode; time: string; children: React.ReactNode }) {
+export function ActivityCard({ head, time, children }: { head: React.ReactNode; time: string; children: React.ReactNode }) {
   return (
     <article className="rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 [overflow-wrap:anywhere]">
       <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
@@ -637,12 +637,12 @@ function ActivityCard({ head, time, children }: { head: React.ReactNode; time: s
   );
 }
 
-function Strong({ children }: { children: React.ReactNode }) {
+export function Strong({ children }: { children: React.ReactNode }) {
   return <span className="font-medium text-[var(--color-fg)]">{children}</span>;
 }
 
 /** The time since a moment, with the full date on hover. */
-function Time({ time }: { time: string }) {
+export function Time({ time }: { time: string }) {
   return (
     <time
       dateTime={time}
@@ -655,7 +655,7 @@ function Time({ time }: { time: string }) {
 }
 
 /** Words that belong to the line above, indented under its sentence. */
-function Quote({ children }: { children: React.ReactNode }) {
+export function Quote({ children }: { children: React.ReactNode }) {
   return (
     <div className="ml-[26px] border-l-2 border-[var(--color-hairline)] pl-3 text-[12.5px] text-[var(--color-muted)] [overflow-wrap:anywhere]">
       {children}
@@ -667,7 +667,7 @@ function Quote({ children }: { children: React.ReactNode }) {
  * A line of the activity, for what happened: an icon in a column of its
  * own, one sentence, and the time since.
  */
-function Line({
+export function Line({
   children,
   time,
   icon,

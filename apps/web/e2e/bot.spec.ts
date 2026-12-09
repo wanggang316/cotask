@@ -56,12 +56,12 @@ test("the bot of a project creates an issue, proposes a change and asks with opt
 
   // A question with options: the recommended one is the primary button.
   await write(page, "Plan the week");
-  await expect(page.getByText("The bot asks you")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Decision" }).getByText(/asks you$/)).toBeVisible();
   await expect(channel.getByText("What comes first this week?")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("channel.png"), animations: "disabled" });
-  await page.getByRole("button", { name: "Features first" }).click();
+  await page.getByRole("region", { name: "Decision" }).getByRole("button", { name: /^Features first/ }).click();
   await expect(channel.getByText("Features first, then.")).toBeVisible();
-  await expect(page.getByText("The bot asks you")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Decision" }).getByText("Selected", { exact: true })).toBeVisible();
 });
 
 test("a person sends a file to the bot, which reads it", async ({ page }, testInfo) => {

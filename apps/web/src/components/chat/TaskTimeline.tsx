@@ -121,9 +121,20 @@ export function TimelineItem({ msg }: { msg: TaskMessage }) {
  * Live, in-flight view of a running task: thinking, tool calls and partial
  * output streamed in via SSE into the ['task-messages', taskId] cache.
  */
-export function TaskTimeline({ taskId }: { taskId: string }) {
+export function TaskTimeline({ taskId, bare = false }: { taskId: string; bare?: boolean }) {
   const messages = useTaskMessages(taskId);
   const list = messages.data ?? [];
+
+  // Bare: the steps alone, in the flow of a conversation.
+  if (bare) {
+    return (
+      <div className="space-y-2.5">
+        {list.map((m) => (
+          <TimelineItem key={`${m.taskId}-${m.seq}`} msg={m} />
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]/40 p-3.5">
