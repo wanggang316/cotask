@@ -80,3 +80,17 @@ the observer depend on it.
 `after4-light-b.png` and `after4-dark-c.png` come from `2bd9d11` with
 `after4-vstack.patch`. The channel and the chat session pages were not
 checked.
+
+## Fifth round: `2a8ead2`
+
+No freeze on the issue page in 5 runs of drags and flings up and down
+without a patch. But the scroll-to-end button never hid at the end: on
+iOS 26.2 at the end of the page the scroll geometry was contentOffset.y 778,
+containerSize.height 653, contentSize.height 1561, contentInsets top 116 and
+bottom 105. `containerSize` already excludes the insets, so
+`contentOffset.y + containerSize.height - contentInsets.bottom` is 1326 and
+never reaches 1501. `after5-end-formula.patch` uses
+`visibleRect.maxY >= contentSize.height - 60`; with it the button hides at
+the end, shows after a scroll up, and its tap scrolls to the end (2 full
+runs, no freeze). `after5-light-b.png` is from that build. The chat session
+and the channel were not checked.
