@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlarmClock,
   Bell,
   BellOff,
   Check,
   CheckCheck,
+  ChevronRight,
+  Circle,
   CircleAlert,
   CircleCheck,
+  CircleDot,
   GitPullRequest,
   Github,
   Inbox as InboxIcon,
@@ -18,7 +21,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import type { Notification } from "@cotask/core";
+import { INBOX_GROUPS, inboxGroupOf, type InboxGroup, type Notification } from "@cotask/core";
 import { Avatar } from "@/components/Avatar";
 import { AgentIcon, hasAgentMark } from "@/components/agents/AgentIcon";
 import { RoomPanel } from "@/components/room/RoomPanel";
@@ -266,6 +269,41 @@ function shortUntil(iso: string): string {
 
 type Tab = "all" | "needs";
 
+/** The glyph of a group header, in the colour of the agents' status. */
+const GROUP_ICONS: Record<InboxGroup, ReactNode> = {
+  needs: <CircleAlert size={14} className="text-[var(--color-warm)]" />,
+  working: <CircleDot size={14} className="text-[var(--color-accent)]" />,
+  idle: <Circle size={14} className="text-[var(--color-faint)]" />,
+  done: <CircleCheck size={14} className="text-[var(--color-status-done)]" />,
+};
+
+/** Groups that start folded: closed work. */
+const FOLDED_BY_DEFAULT: InboxGroup[] = ["done"];
+const FOLD_KEY = "cotask.inbox.folded";
+
+/** The folded groups of the inbox, kept across reloads. */
+function useFoldedGroups() {
+  const [state, setState] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  const isFolded = useCallback(
+    (key: InboxGroup) => state[key] ?? FOLDED_BY_DEFAULT.includes(key),
+    [state],
+  );
+  const toggle = useCallback((key: InboxGroup) => {
+    setState((prev) => {
+      const next = { ...prev, [key]: !(prev[key] ?? FOLDED_BY_DEFAULT.includes(key)) };
+      localStorage.setItem(FOLD_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  return { isFolded, toggle };
+}
+
 /**
  * The inbox, the way Linear has it: one row for each task that the person
  * follows, with its latest activity. A click opens the room of the task on
@@ -289,14 +327,27 @@ export function InboxPage() {
     return () => closeRoom();
   }, [closeRoom]);
 
+  const folded = useFoldedGroups();
   const all = inbox.data ?? [];
-  const needs = all.filter((n) => n.type === "needs_input" && !n.snoozedUntil);
-  const rows = useMemo(() => {
+  const needs = all.filter((n) => inboxGroupOf(n) === "needs" && !n.snoozedUntil);
+  // The rows are grouped by what the agents of their task do: what waits for
+  // the person first, closed work last. Inside a group the newest come
+  // first, and the snoozed rows last.
+  const groups = useMemo(() => {
     const list = tab === "needs" ? needs : all;
-    // The snoozed rows come last.
-    return [...list].sort((a, b) => Number(!!a.snoozedUntil) - Number(!!b.snoozedUntil));
+    return INBOX_GROUPS.map((g) => ({
+      ...g,
+      items: list
+        .filter((n) => inboxGroupOf(n) === g.key)
+        .sort((a, b) => Number(!!a.snoozedUntil) - Number(!!b.snoozedUntil)),
+    })).filter((g) => g.items.length > 0);
   }, [tab, all, needs]);
-  const selected = rows.find((n) => n.taskId === roomTaskId) ?? null;
+  // The rows that J/K walk: those of the open groups.
+  const rows = useMemo(
+    () => groups.flatMap((g) => (folded.isFolded(g.key) ? [] : g.items)),
+    [groups, folded],
+  );
+  const selected = all.find((n) => n.taskId === roomTaskId) ?? null;
 
   function open(n: Notification) {
     openRoom(n.taskId);
@@ -411,7 +462,7 @@ export function InboxPage() {
           </Dropdown>
         </header>
 
-        <div role="listbox" aria-label="Notifications" className="min-h-0 flex-1 overflow-y-auto py-1">
+        <div role="listbox" aria-label="Notifications" className="min-h-0 flex-1 overflow-y-auto pb-1">
           {inbox.isLoading ? (
             <div className="flex h-40 items-center justify-center gap-2 text-[13px] text-[var(--color-faint)]">
               <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />
@@ -419,7 +470,7 @@ export function InboxPage() {
             </div>
           ) : inbox.error ? (
             <p className="px-4 py-6 text-[12.5px] text-[var(--color-danger-fg)]">{inbox.error.message}</p>
-          ) : rows.length === 0 ? (
+          ) : groups.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 px-6 py-20 text-center">
               <InboxIcon size={28} className="text-[var(--color-faint)]" />
               <p className="text-[13.5px] font-medium text-[var(--color-fg)]">
@@ -432,9 +483,51 @@ export function InboxPage() {
               </p>
             </div>
           ) : (
-            rows.map((n) => (
-              <InboxRow key={n.id} n={n} selected={selected?.id === n.id} onOpen={() => open(n)} />
-            ))
+            groups.map((g) => {
+              const isFolded = folded.isFolded(g.key);
+              const unread = g.items.filter((n) => !n.readAt).length;
+              return (
+                <section key={g.key} aria-label={g.label}>
+                  <button
+                    type="button"
+                    onClick={() => folded.toggle(g.key)}
+                    aria-expanded={!isFolded}
+                    className="sticky top-0 z-10 flex h-9 w-full items-center gap-2 border-b border-[var(--color-hairline)] bg-[var(--color-elevated)]/70 px-3 text-left backdrop-blur-md focus-ring md:px-4"
+                  >
+                    <ChevronRight
+                      size={13}
+                      className={cn(
+                        "shrink-0 text-[var(--color-faint)] transition-transform duration-150",
+                        !isFolded && "rotate-90",
+                      )}
+                    />
+                    {GROUP_ICONS[g.key]}
+                    <span className="truncate text-[13px] font-medium text-[var(--color-fg-strong)]">{g.label}</span>
+                    <span className="text-[12px] tabular-nums text-[var(--color-faint)]">{g.items.length}</span>
+                    {isFolded && unread > 0 && (
+                      <span className="ml-auto text-[11.5px] tabular-nums text-[var(--color-faint)]">
+                        {unread} unread
+                      </span>
+                    )}
+                  </button>
+                  {/* The rows stay mounted so that folding can animate their
+                      height (grid rows 1fr → 0fr); a folded group is inert. */}
+                  <div
+                    inert={isFolded}
+                    className={cn(
+                      "grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
+                      isFolded ? "invisible grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
+                    )}
+                  >
+                    <div className="min-h-0 overflow-hidden">
+                      {g.items.map((n) => (
+                        <InboxRow key={n.id} n={n} selected={selected?.id === n.id} onOpen={() => open(n)} />
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              );
+            })
           )}
         </div>
       </div>

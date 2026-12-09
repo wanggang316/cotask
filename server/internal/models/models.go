@@ -152,6 +152,9 @@ type NotificationTask struct {
 	State      string     `json:"state"`
 	Priority   Priority   `json:"priority"`
 	ProjectID  *string    `json:"projectId"`
+	// RoomStatus is the status of the agents of the task: idle, working,
+	// needs_input, error or done. The inbox groups its rows by it.
+	RoomStatus string `json:"roomStatus"`
 }
 
 // Notification is one row of the inbox of a person: the latest activity of a

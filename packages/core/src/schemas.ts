@@ -1339,6 +1339,8 @@ export const notificationSchema = z.object({
     state: z.string(),
     priority: z.number().int(),
     projectId: z.string().nullable(),
+    /** What the agents of the task are doing; the inbox groups by it. */
+    roomStatus: roomStatusSchema,
   }),
   createdAt: z.string(),
   sortAt: z.string(),
@@ -1346,6 +1348,28 @@ export const notificationSchema = z.object({
   readAt: z.string().nullable(),
 });
 export type Notification = z.infer<typeof notificationSchema>;
+
+/**
+ * The groups of the inbox, by what the agents of a task are doing, in the
+ * order the inbox shows them: what waits for the person first, then what
+ * agents work on, then what nobody works on, then what is closed.
+ */
+export const INBOX_GROUPS = [
+  { key: "needs", label: "Needs you" },
+  { key: "working", label: "Working" },
+  { key: "idle", label: "Idle" },
+  { key: "done", label: "Done" },
+] as const;
+export type InboxGroup = (typeof INBOX_GROUPS)[number]["key"];
+
+/** The inbox group of a row. */
+export function inboxGroupOf(n: Notification): InboxGroup {
+  const t = n.task;
+  if (t.status === "done" || t.status === "canceled" || t.roomStatus === "done") return "done";
+  if (t.roomStatus === "needs_input" || t.roomStatus === "error") return "needs";
+  if (t.roomStatus === "working") return "working";
+  return "idle";
+}
 
 export const inboxCountSchema = z.object({
   unread: z.number().int(),

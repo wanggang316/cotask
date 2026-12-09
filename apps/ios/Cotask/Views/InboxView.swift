@@ -9,10 +9,23 @@ struct InboxView: View {
     @State private var path: [InboxRoute] = []
     @State private var onlyNeedsInput = false
     @State private var snoozing: InboxItem?
+    private let folded = FoldedInboxGroups()
 
     private var inbox: InboxStore { store.inbox }
 
     private var rows: [InboxItem] { onlyNeedsInput ? inbox.needsInput : inbox.items }
+
+    /// The rows grouped by what the agents of their task do: what waits for
+    /// the person first, closed work last. Inside a group the newest come
+    /// first, and the snoozed rows last.
+    private var groups: [(group: InboxGroup, items: [InboxItem])] {
+        let rows = rows
+        return InboxGroup.allCases.compactMap { group in
+            let items = rows.filter { $0.group == group }
+            guard !items.isEmpty else { return nil }
+            return (group, items.filter { !$0.isSnoozed } + items.filter(\.isSnoozed))
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -76,44 +89,58 @@ struct InboxView: View {
                         .listRowBackground(Theme.background)
                         .listRowSeparator(.hidden)
                 }
-                ForEach(rows) { item in
-                    Button {
-                        path.append(InboxRoute(taskId: item.taskId))
-                        if item.isUnread { act { await inbox.setRead(item, true) } }
-                    } label: {
-                        InboxRow(item: item)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                    .listRowBackground(Theme.background)
-                    .listRowSeparator(.hidden)
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            act { await inbox.setRead(item, item.isUnread) }
-                        } label: {
-                            SwiftUI.Label(item.isUnread ? "Read" : "Unread",
-                                          systemImage: item.isUnread ? "envelope.open" : "envelope.badge")
-                        }
-                        .tint(Theme.accent)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            act { await inbox.archive(item) }
-                        } label: {
-                            SwiftUI.Label("Delete", systemImage: "trash")
-                        }
-                        Button {
-                            if item.isSnoozed {
-                                act { await inbox.snooze(item, until: nil) }
-                            } else {
-                                snoozing = item
+                ForEach(groups, id: \.group) { section in
+                    Section {
+                        if !folded.isFolded(section.group) {
+                            ForEach(section.items) { item in
+                                Button {
+                                    path.append(InboxRoute(taskId: item.taskId))
+                                    if item.isUnread { act { await inbox.setRead(item, true) } }
+                                } label: {
+                                    InboxRow(item: item)
+                                }
+                                .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                                .listRowBackground(Theme.background)
+                                .listRowSeparator(.hidden)
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    Button {
+                                        act { await inbox.setRead(item, item.isUnread) }
+                                    } label: {
+                                        SwiftUI.Label(item.isUnread ? "Read" : "Unread",
+                                                      systemImage: item.isUnread ? "envelope.open" : "envelope.badge")
+                                    }
+                                    .tint(Theme.accent)
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        act { await inbox.archive(item) }
+                                    } label: {
+                                        SwiftUI.Label("Delete", systemImage: "trash")
+                                    }
+                                    Button {
+                                        if item.isSnoozed {
+                                            act { await inbox.snooze(item, until: nil) }
+                                        } else {
+                                            snoozing = item
+                                        }
+                                    } label: {
+                                        SwiftUI.Label(item.isSnoozed ? "Unsnooze" : "Snooze", systemImage: "alarm")
+                                    }
+                                    .tint(Theme.warmAccent)
+                                }
+                                .contextMenu { menu(for: item) }
                             }
-                        } label: {
-                            SwiftUI.Label(item.isSnoozed ? "Unsnooze" : "Snooze", systemImage: "alarm")
                         }
-                        .tint(Theme.warmAccent)
+                    } header: {
+                        InboxGroupHeader(
+                            group: section.group,
+                            count: section.items.count,
+                            unread: section.items.filter(\.isUnread).count,
+                            folded: folded.isFolded(section.group),
+                            onToggle: { withAnimation(.snappy) { folded.toggle(section.group) } }
+                        )
                     }
-                    .contextMenu { menu(for: item) }
                 }
             }
             .listStyle(.plain)
@@ -184,6 +211,75 @@ struct InboxView: View {
             }
             .accessibilityLabel("Inbox options")
         }
+    }
+}
+
+/// Which inbox groups are folded, kept across launches. Done starts folded.
+struct FoldedInboxGroups: DynamicProperty {
+    private static let key = "inbox.foldedGroups"
+
+    @State private var overrides: [String: Bool] = Self.load()
+
+    private static func load() -> [String: Bool] {
+        guard let raw = UserDefaults.standard.string(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: Bool].self, from: Data(raw.utf8))) ?? [:]
+    }
+
+    func isFolded(_ group: InboxGroup) -> Bool {
+        overrides[group.rawValue] ?? (group == .done)
+    }
+
+    func toggle(_ group: InboxGroup) {
+        overrides[group.rawValue] = !isFolded(group)
+        if let data = try? JSONEncoder().encode(overrides) {
+            UserDefaults.standard.set(String(decoding: data, as: UTF8.self), forKey: Self.key)
+        }
+    }
+}
+
+/// The header of an inbox group, as the issue list has it: a tap folds it.
+/// A folded group still says how many of its rows are unread.
+private struct InboxGroupHeader: View {
+    let group: InboxGroup
+    let count: Int
+    let unread: Int
+    let folded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 8) {
+                Image(systemName: group.symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(group.color)
+                Text(group.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textSecondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                Spacer(minLength: 0)
+                if folded && unread > 0 {
+                    Text("\(unread) unread")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(UndimmedButtonStyle())
+        .accessibilityLabel("\(group.title), \(count) issues")
+        .accessibilityValue(folded ? "Collapsed" : "Expanded")
+        .textCase(nil)
+        .padding(.vertical, 2)
     }
 }
 
