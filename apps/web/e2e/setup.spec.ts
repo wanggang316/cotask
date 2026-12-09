@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createProject, modal, openWorkflow } from "./helpers";
-import { call, readWorld } from "./world";
+import { call, claimInstallation, githubEvent, readWorld } from "./world";
 
 test("a new project gets its state table, owner and repository in one step", async ({ page }) => {
   await page.goto("/");
@@ -59,6 +59,66 @@ test("a new project takes a GitHub repository, and the Workflow page changes it"
   await page.getByLabel("GitHub repository", { exact: true }).fill("not a repository");
   await page.getByLabel("GitHub repository", { exact: true }).press("Enter");
   await expect(page.getByText(/the repository must be owner\/name/)).toBeVisible();
+});
+
+test("the repository field offers the repositories of the GitHub App and keeps what is typed", async ({ page }) => {
+  await githubEvent("installation", {
+    action: "created",
+    installation: { id: 9002, repository_selection: "all", account: { login: "acct-9002", type: "User", avatar_url: "" } },
+    repositories: [{ full_name: "acct-9002/web" }, { full_name: "acct-9002/api" }],
+  });
+  await claimInstallation(9002);
+
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /Engineering/ }).first()).toBeVisible();
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByPlaceholder("Engineering").fill("Picker");
+  const repo = page.getByLabel("GitHub repository", { exact: true });
+  await repo.click();
+  const list = page.getByRole("listbox", { name: "Repositories of your GitHub" });
+  await expect(list.getByRole("option", { name: "acct-9002/api" })).toBeVisible();
+  await list.scrollIntoViewIfNeeded();
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+    await page.screenshot({ path: test.info().outputPath(`repo-picker-new-${theme}.png`) });
+  }
+  // Typing filters the list; a click picks a repository.
+  await repo.fill("we");
+  await expect(list.getByRole("option", { name: "acct-9002/api" })).toHaveCount(0);
+  await list.getByRole("option", { name: "acct-9002/web" }).click();
+  await expect(repo).toHaveValue("acct-9002/web");
+  await expect(list).toHaveCount(0);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await openWorkflow(page, "Picker");
+  const field = page.getByLabel("GitHub repository", { exact: true });
+  await expect(field).toHaveValue("https://github.com/acct-9002/web");
+  // The keys pick a repository too, and Enter then saves the form.
+  await field.fill("api");
+  await field.press("ArrowDown");
+  await page.getByRole("listbox", { name: "Repositories of your GitHub" }).scrollIntoViewIfNeeded();
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+    await page.screenshot({ path: test.info().outputPath(`repo-picker-settings-${theme}.png`) });
+  }
+  await field.press("Enter");
+  await expect(field).toHaveValue("acct-9002/api");
+  await field.press("Enter");
+  await expect.poll(async () => {
+    const projects = await call<{ name: string; repoUrl?: string }[]>("GET", "/projects");
+    return projects.find((p) => p.name === "Picker")?.repoUrl;
+  }).toBe("https://github.com/acct-9002/api");
+
+  // A repository that the App does not see is typed as it is.
+  await expect(field).toHaveValue("https://github.com/acct-9002/api");
+  await field.fill("someone/else");
+  await expect(page.getByRole("listbox", { name: "Repositories of your GitHub" })).toHaveCount(0);
+  await field.press("Enter");
+  await expect.poll(async () => {
+    const projects = await call<{ name: string; repoUrl?: string }[]>("GET", "/projects");
+    return projects.find((p) => p.name === "Picker")?.repoUrl;
+  }).toBe("https://github.com/someone/else");
 });
 
 test("a line of the state table, the owner and the states are changed on the Workflow page", async ({ page }) => {

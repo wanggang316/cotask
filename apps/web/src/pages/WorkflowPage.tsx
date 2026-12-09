@@ -719,10 +719,9 @@ function Repos({ project }: { project: Project }) {
         }}
       >
         <span className="w-[140px] shrink-0 text-[12.5px] text-[var(--color-fg)]">GitHub repository</span>
-        <RepoUrlInput
-          name="repoUrl"
-          defaultValue={project.repoUrl}
-          placeholder="owner/name or a git URL"
+        <RepoUrlField
+          defaultValue={project.repoUrl ?? ""}
+          placeholder="Pick a repo or type owner/name"
           aria-label="GitHub repository"
           className="min-w-[200px] flex-1"
         />
@@ -796,5 +795,24 @@ function Repos({ project }: { project: Project }) {
       )}
       {setRepo.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{setRepo.error.message}</p>}
     </section>
+  );
+}
+
+/** The repository field of the repository form: a named, uncontrolled value for FormData. */
+function RepoUrlField({
+  defaultValue,
+  ...props
+}: {
+  defaultValue: string;
+  placeholder: string;
+  className?: string;
+  "aria-label": string;
+}) {
+  const [value, setValue] = useState(defaultValue);
+  return (
+    <>
+      <RepoUrlInput {...props} value={value} onValueChange={setValue} />
+      <input type="hidden" name="repoUrl" value={value} />
+    </>
   );
 }
