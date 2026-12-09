@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronDown, ChevronLeft, History, MessageSquare } from "lucide-react";
@@ -20,6 +20,7 @@ import { SessionList } from "@/components/chat/SessionList";
 import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
 import { Button } from "@/components/ui/Button";
+import { ScrollToEndButton } from "@/components/ui/ScrollToEndButton";
 import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
 import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useAuth } from "@/auth/AuthContext";
@@ -57,6 +58,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
 
   // Mark the session read on open and whenever new messages land.
   const messageCount = messages.data?.length ?? 0;
+  const messagesRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!session?.hasUnread) return;
     void api.chat.markRead(sessionId).then(() => {
@@ -103,7 +105,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
       </div>
 
       {/* Messages */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
+      <div ref={messagesRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
         {messages.isLoading ? (
           <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--color-faint)]">
             <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />
@@ -123,6 +125,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
             />
           </div>
         )}
+        <ScrollToEndButton scrollRef={messagesRef} />
       </div>
 
       {/* Composer */}

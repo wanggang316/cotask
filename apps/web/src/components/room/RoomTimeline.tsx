@@ -8,6 +8,7 @@ import { formatRelative, formatTime } from "@/lib/format";
 import { useUsers } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 import { ImageViewer } from "@/components/ui/ImageViewer";
+import { ScrollToEndButton } from "@/components/ui/ScrollToEndButton";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "./RoomFiles";
 import { OWNER_ROLE, roleColor, roleInfo, type RoleInfo } from "./roles";
 
@@ -122,6 +123,7 @@ export function RoomTimeline({
         )}
       </section>
       <div ref={endRef} />
+      <ScrollToEndButton scrollRef={scrollRef} />
     </div>
   );
 }

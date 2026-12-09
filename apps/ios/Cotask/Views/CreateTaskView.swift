@@ -171,11 +171,7 @@ struct CreateTaskView: View {
 
     private var statusChip: some View {
         Menu {
-            ForEach(TaskStatus.allCases) { s in
-                Button { status = s } label: {
-                    SwiftUI.Label(s.title, systemImage: s == status ? "checkmark" : s.symbolName)
-                }
-            }
+            StatusMenuItems(selection: $status)
         } label: {
             PropertyPill(text: status.title, active: true) { StatusIcon(status: status, size: 14) }
         }
@@ -185,11 +181,10 @@ struct CreateTaskView: View {
     private var stateChip: some View {
         let current = states.state(stateId) ?? states.first
         return Menu {
-            ForEach(states) { s in
-                Button { stateId = s.id } label: {
-                    SwiftUI.Label(s.name, systemImage: s.id == current?.id ? "checkmark" : s.category.symbolName)
-                }
-            }
+            StateMenuItems(states: states, selection: Binding(
+                get: { current?.id ?? "" },
+                set: { stateId = $0 }
+            ))
         } label: {
             PropertyPill(text: current?.name ?? "State", active: true) {
                 StatusIcon(status: current?.category ?? .backlog, size: 14)
@@ -199,11 +194,7 @@ struct CreateTaskView: View {
 
     private var priorityChip: some View {
         Menu {
-            ForEach(Priority.allCases.reversed()) { p in
-                Button { priority = p } label: {
-                    if p == priority { SwiftUI.Label(p.title, systemImage: "checkmark") } else { Text(p.title) }
-                }
-            }
+            PriorityMenuItems(selection: $priority)
         } label: {
             PropertyPill(text: priority == .none ? "Priority" : priority.title, active: priority != .none) {
                 PriorityIndicator(priority: priority)
@@ -213,15 +204,10 @@ struct CreateTaskView: View {
 
     private var assigneeChip: some View {
         Menu {
-            Button { assigneeId = nil } label: {
-                if assigneeId == nil { SwiftUI.Label("No assignee", systemImage: "checkmark") } else { Text("No assignee") }
-            }
-            Divider()
-            ForEach(data.users) { user in
-                Button { assigneeId = user.id } label: {
-                    if assigneeId == user.id { SwiftUI.Label(user.name, systemImage: "checkmark") } else { Text(user.name) }
-                }
-            }
+            AssigneeMenuItems(users: data.users, selection: Binding(
+                get: { assigneeId ?? "" },
+                set: { assigneeId = $0.isEmpty ? nil : $0 }
+            ))
         } label: {
             if let user = data.user(for: assigneeId) {
                 PropertyPill(text: user.name, active: true) { UserAvatar(name: user.name, avatarUrl: user.avatarUrl, size: 20) }

@@ -58,6 +58,111 @@ struct StatusIcon: View {
     }
 }
 
+// MARK: - Menu icons
+
+/// A view drawn as a picture, for the icon of a menu item. A menu draws an
+/// SF Symbol in one colour and cannot show a view, but keeps the colours of a
+/// picture: so the coloured status icons, the priority bars and the avatars
+/// of the chips show in their menus too.
+@MainActor
+enum MenuIcon {
+    static func image(_ content: some View, scheme: ColorScheme, scale: CGFloat) -> Image {
+        let renderer = ImageRenderer(content: content.environment(\.colorScheme, scheme))
+        renderer.scale = scale
+        guard let ui = renderer.uiImage else { return Image(systemName: "circle") }
+        return Image(uiImage: ui.withRenderingMode(.alwaysOriginal))
+    }
+}
+
+/// The items of a menu that picks a status, each with its coloured icon.
+struct StatusMenuItems: View {
+    @Binding var selection: TaskStatus
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("Status", selection: $selection) {
+            ForEach(TaskStatus.allCases) { s in
+                SwiftUI.Label { Text(s.title) } icon: {
+                    MenuIcon.image(StatusIcon(status: s, size: 17), scheme: scheme, scale: scale)
+                }
+                .tag(s)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+/// The items of a menu that picks a state of a project, by id.
+struct StateMenuItems: View {
+    let states: [ProjectState]
+    @Binding var selection: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("State", selection: $selection) {
+            ForEach(states) { state in
+                SwiftUI.Label { Text(state.name) } icon: {
+                    MenuIcon.image(StatusIcon(status: state.category, size: 17), scheme: scheme, scale: scale)
+                }
+                .tag(state.id)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+/// The items of a menu that picks a priority, each with its bars.
+struct PriorityMenuItems: View {
+    @Binding var selection: Priority
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("Priority", selection: $selection) {
+            ForEach(Priority.allCases.reversed()) { p in
+                SwiftUI.Label { Text(p.title) } icon: {
+                    MenuIcon.image(PriorityIndicator(priority: p), scheme: scheme, scale: scale)
+                }
+                .tag(p)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+/// The items of a menu that picks an assignee, each member with an avatar.
+/// The empty id stands for no assignee.
+struct AssigneeMenuItems: View {
+    let users: [User]
+    @Binding var selection: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("Assignee", selection: $selection) {
+            SwiftUI.Label { Text("No assignee") } icon: {
+                MenuIcon.image(
+                    Image(systemName: "person.crop.circle.dashed")
+                        .font(.system(size: 19))
+                        .foregroundStyle(Theme.textSecondary),
+                    scheme: scheme, scale: scale
+                )
+            }
+            .tag("")
+            ForEach(users) { user in
+                let name = user.name.isEmpty ? user.email : user.name
+                SwiftUI.Label { Text(name) } icon: {
+                    MenuIcon.image(UserAvatar(name: name, avatarUrl: nil, size: 22), scheme: scheme, scale: scale)
+                }
+                .tag(user.id)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
 // MARK: - Priority indicator
 
 /// Compact bar-style priority indicator (Linear-style ascending bars).
