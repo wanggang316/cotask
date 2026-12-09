@@ -144,6 +144,13 @@ struct ChannelView: View {
             .dismissesKeyboardOnTap()
             .scrollToEndButton(end, enabled: !store.events.isEmpty, proxy: proxy)
             .onAppear { scrollToEnd(proxy, animated: false) }
+            // The footer (the question of the bot, the message box) gets its
+            // height after the first layout; scroll again once it has it.
+            .task {
+                try? await _Concurrency.Task.sleep(for: .milliseconds(250))
+                scrollToEnd(proxy, animated: false)
+            }
+            .onChange(of: store.bot?.ask) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.workingLines) { _, _ in scrollToEnd(proxy, animated: true) }
         }
@@ -433,7 +440,9 @@ struct ChannelView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
+        // Opaque: the channel scrolls under the footer.
         .background(Theme.warmAccent.opacity(0.08))
+        .background(Theme.background)
         .clipShape(RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ActivityStyle.radius).strokeBorder(Theme.warmAccent.opacity(0.45)))
     }
@@ -620,13 +629,16 @@ private struct WorkingCard: View {
             }
             ForEach(lines) { line in
                 if line.isStep {
+                    // As a step of a turn in the chat (TurnItem).
                     HStack(spacing: 6) {
                         Image(systemName: "wrench.and.screwdriver")
-                            .font(.caption2)
                         Text(line.text).lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
+                    .padding(10)
+                    .panel()
                 } else {
                     MarkdownText(content: line.text, style: ActivityStyle.text)
                         .foregroundStyle(Theme.textSecondary)

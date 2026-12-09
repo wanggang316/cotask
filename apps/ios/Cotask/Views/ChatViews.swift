@@ -299,7 +299,7 @@ private struct HistoryRow: View {
                     .font(.subheadline.weight(session.hasUnread || current ? .semibold : .regular))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
-                Text([agent?.name, relative(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
+                Text([agent?.name, Self.when(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
@@ -312,6 +312,19 @@ private struct HistoryRow: View {
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+
+    /// When the chat last changed, by calendar day as its group: the time
+    /// today, "Yesterday", else the date ("Dec 7").
+    static func when(_ string: String) -> String {
+        guard let d = DateFormatting.date(from: string) else { return "" }
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        if cal.isDate(d, equalTo: Date(), toGranularity: .year) {
+            return d.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return d.formatted(date: .abbreviated, time: .omitted)
     }
 }
 
