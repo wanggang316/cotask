@@ -144,6 +144,9 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
+            // No gap between a group's last row and the next header.
+            .listSectionSpacing(0)
+            .environment(\.defaultMinListHeaderHeight, 0)
             .scrollContentBackground(.hidden)
             .refreshable { await inbox.load() }
         }
@@ -272,14 +275,15 @@ private struct InboxGroupHeader: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .frame(minHeight: 32)
+            .frame(height: 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(UndimmedButtonStyle())
         .accessibilityLabel("\(group.title), \(count) issues")
         .accessibilityValue(folded ? "Collapsed" : "Expanded")
         .textCase(nil)
-        .padding(.vertical, 2)
+        // One 36pt line, without the list's own padding above and below.
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
     }
 }
 
