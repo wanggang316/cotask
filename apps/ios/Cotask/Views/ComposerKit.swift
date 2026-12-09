@@ -479,7 +479,9 @@ private struct ScrollEndObserver: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height - g.contentInsets.bottom >= g.contentSize.height - 60
+                // The visible part of the content: containerSize already
+                // leaves out the insets, so offset + size falls short.
+                g.visibleRect.maxY >= g.contentSize.height - 60
             } action: { _, atEnd in
                 state.atEnd = atEnd
             }
