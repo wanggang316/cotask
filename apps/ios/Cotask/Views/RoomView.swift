@@ -401,7 +401,7 @@ struct RoomView: View {
                 withAnimation { subTasksOpen.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    SectionTitle("Sub-issues")
+                    SectionTitle("Sub-tasks")
                     Text("\(done)/\(store.subTasks.count)")
                         .font(.footnote.monospacedDigit())
                     Image(systemName: "chevron.right")

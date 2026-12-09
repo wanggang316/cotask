@@ -353,8 +353,8 @@ struct RoomEventRow: View {
 
     private var subtaskText: Text {
         let id = strong(p.str("identifier"))
-        if p.bool("created") { return plain("Sub-issue ") + id + plain(" created") }
-        return plain("Sub-issue ") + id + plain(" is ") + strong(p.str("state"))
+        if p.bool("created") { return plain("Sub-task ") + id + plain(" created") }
+        return plain("Sub-task ") + id + plain(" is ") + strong(p.str("state"))
     }
 
     private func labelsText(added: [String], removed: [String]) -> Text {

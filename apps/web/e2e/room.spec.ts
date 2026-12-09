@@ -74,7 +74,7 @@ test("a review sends the issue back once, and the timeline says so", async ({ pa
 
   await openBoard(page);
   await openRoom(page, title);
-  await expect(room(page).getByText("sent back", { exact: true })).toBeVisible();
+  await expect(room(page).getByText("Sent back", { exact: true })).toBeVisible();
   await expect(room(page).getByText(/from In Review/).first()).toBeVisible();
 });
 

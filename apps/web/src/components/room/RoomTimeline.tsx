@@ -1,6 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlarmClock, AlertTriangle, ArrowRight, ChevronRight, Download, FolderGit2, GitPullRequest, Terminal } from "lucide-react";
-import type { Attachment, Room, RoomAuthor, RoomEvent, Task } from "@cotask/core";
+import {
+  AlarmClock,
+  AlertTriangle,
+  Boxes,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  CirclePlay,
+  Download,
+  FolderGit2,
+  Gauge,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  Layers,
+  Paperclip,
+  Pencil,
+  Sparkle,
+  Tag,
+  Terminal,
+  UserRound,
+} from "lucide-react";
+import { PRIORITY_META, STATUS_META, type Attachment, type Priority, type ProjectState, type Room, type RoomAuthor, type RoomEvent, type Task, type TaskStatus } from "@cotask/core";
+import { PriorityIcon } from "@/components/PriorityIcon";
+import { StatusIcon } from "@/components/StatusIcon";
+import { useProjectStates } from "@/hooks/roomQueries";
 import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
@@ -79,6 +103,7 @@ export function RoomTimeline({
   }, []);
 
   const roles = roleInfo(room?.roles ?? []);
+  const states = useProjectStates(task?.projectId).data ?? [];
   const liveJobId = room?.run?.waitKind === "turn" ? room.run.jobId : "";
   const ownerJobId = room?.owner?.working ? room.owner.jobId : "";
 
@@ -108,6 +133,7 @@ export function RoomTimeline({
                   ev={ev}
                   me={me}
                   roles={roles}
+                  states={states}
                   fileGone={
                     ev.type === "attachment" && !!files && !files.some((f) => f.id === str(ev.payload.id))
                   }
@@ -132,6 +158,7 @@ function TimelineEvent({
   ev,
   me,
   roles,
+  states,
   fileGone,
   live,
   onOpenTurn,
@@ -140,6 +167,8 @@ function TimelineEvent({
   /** The id of the current user. */
   me: string | undefined;
   roles: Map<string, RoleInfo>;
+  /** The states of the project, for the icon of a move. */
+  states: ProjectState[];
   /** The file of an attachment event was deleted. */
   fileGone: boolean;
   live: boolean;
@@ -148,13 +177,17 @@ function TimelineEvent({
   const p = ev.payload;
   switch (ev.type) {
     case "message":
-      if (str(p.by) === OWNER_ROLE || str(p.by) === "agent") {
-        return <AgentComment ev={ev} owner={str(p.by) === OWNER_ROLE ? roles.get(OWNER_ROLE) : undefined} />;
+      if (str(p.by) === OWNER_ROLE || str(p.by) === "agent" || str(p.by) === "bot") {
+        return <AgentComment ev={ev} role={str(p.by)} info={roles.get(str(p.by))} />;
       }
       return <PersonComment ev={ev} author={ev.author} me={me} />;
 
     case "run_started":
-      return <Divider>{str(p.name) || str(p.workflow)} started</Divider>;
+      return (
+        <Line time={ev.createdAt} icon={<CirclePlay size={13} />}>
+          <Strong>{str(p.name) || str(p.workflow)}</Strong> started
+        </Line>
+      );
 
     case "run_finished": {
       const status = str(p.status);
@@ -173,7 +206,7 @@ function TimelineEvent({
       return (
         <div className="flex flex-col gap-1">
           {to && (
-            <Line time={ev.createdAt}>
+            <Line time={ev.createdAt} icon={<StatusIcon status={categoryOf(to, states)} size={13} />}>
               {str(p.by) === "user" ? (
                 <>
                   <Who author={ev.author} me={me} /> moved the issue
@@ -181,23 +214,28 @@ function TimelineEvent({
               ) : (
                 (MOVED_BY[str(p.by)] ?? "Moved")
               )}
-              {from ? ` from ${from}` : ""}
-              <ArrowRight size={11} className="mx-1 inline text-[var(--color-faint)]" />
-              <span className="font-medium text-[var(--color-fg)]">{to}</span>
+              {from ? (
+                <>
+                  {" "}
+                  from <span className="text-[var(--color-fg)]">{from}</span>
+                </>
+              ) : (
+                ""
+              )}{" "}
+              to <Strong>{to}</Strong>
             </Line>
           )}
-          {str(p.comment) && (
-            <div className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 px-3 py-2 text-[12.5px] text-[var(--color-muted)]">
-              {str(p.comment)}
-            </div>
-          )}
+          {str(p.comment) && <Quote>{str(p.comment)}</Quote>}
         </div>
       );
     }
 
+    case "field_changed":
+      return <FieldChange ev={ev} me={me} roles={roles} />;
+
     case "workspace":
       return (
-        <Line time={ev.createdAt} icon={<FolderGit2 size={12} />}>
+        <Line time={ev.createdAt} icon={<FolderGit2 size={13} />}>
           Workspace ready
           {str(p.branch) && (
             <span className="ml-1.5 font-mono text-[11px] text-[var(--color-fg)]">{str(p.branch)}</span>
@@ -208,27 +246,29 @@ function TimelineEvent({
     case "turn_started": {
       const role = str(p.role);
       const attempt = num(p.attempt);
+      const info = roles.get(role);
       return (
         <button
           onClick={() => onOpenTurn(str(p.jobId))}
-          className="group flex w-full items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] px-3 py-2 text-left text-[12.5px] transition-colors hover:border-[var(--color-line-strong)] hover:bg-[var(--color-elevated)]/50 focus-ring"
+          className="group -mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-[var(--radius-md)] px-1.5 py-1 text-left text-[12.5px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-elevated)]/60 focus-ring"
         >
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: roleColor(role) }} />
-          <span className="font-medium text-[var(--color-fg)]">{roles.get(role)?.name ?? role}</span>
-          <span className="truncate text-[var(--color-faint)]">
-            {roles.get(role)?.agentName || "agent"}
-            {attempt > 1 ? `, turn ${attempt}` : ""}
+          <AgentMark role={role} size={18} />
+          <span className="min-w-0 truncate">
+            <Strong>{titleCase(info?.name ?? role)}</Strong>
+            {info?.agentName ? ` · ${info.agentName}` : ""}
+            {live ? (
+              <span className="text-[var(--color-accent)]"> is working</span>
+            ) : attempt > 1 ? (
+              ` took turn ${attempt}`
+            ) : (
+              " took a turn"
+            )}
           </span>
-          {live && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-accent)]">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-              Working
-            </span>
-          )}
-          <span className="ml-auto text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</span>
+          {live && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-accent)]" />}
+          <Time time={ev.createdAt} />
           <ChevronRight
             size={13}
-            className="text-[var(--color-faint)] transition-transform group-hover:translate-x-0.5"
+            className="shrink-0 text-[var(--color-faint)] transition-transform group-hover:translate-x-0.5"
           />
         </button>
       );
@@ -238,8 +278,8 @@ function TimelineEvent({
       const status = str(p.status);
       if (status === "completed") return null;
       return (
-        <Line tone="danger" time={ev.createdAt}>
-          The turn of {roles.get(str(p.role))?.name ?? str(p.role)} ended: {status}
+        <Line tone="danger" time={ev.createdAt} icon={<AgentMark role={str(p.role)} size={18} />}>
+          The turn of {titleCase(roles.get(str(p.role))?.name ?? str(p.role))} ended: {status}
           {str(p.reason) && ` — ${str(p.reason)}`}
         </Line>
       );
@@ -251,48 +291,13 @@ function TimelineEvent({
     case "attachment":
       return <AttachmentEvent ev={ev} me={me} gone={fileGone} />;
 
-    case "pull_request": {
-      const number = (
-        <a
-          href={str(p.url)}
-          target="_blank"
-          rel="noreferrer"
-          title={str(p.title) || str(p.repo)}
-          className="font-mono text-[11px] text-[var(--color-fg)] underline-offset-2 hover:underline focus-ring"
-        >
-          #{num(p.number)}
-        </a>
-      );
-      const action = str(p.action);
-      const failed = Array.isArray(p.failedChecks)
-        ? p.failedChecks.filter((x): x is string => typeof x === "string")
-        : [];
-      return (
-        <Line
-          time={ev.createdAt}
-          icon={<GitPullRequest size={12} />}
-          tone={action === "checks_failed" ? "danger" : "muted"}
-        >
-          {action === "checks_failed" ? (
-            <>
-              Checks failed on {number}
-              {failed.length > 0 ? `: ${failed.join(", ")}` : ""}
-            </>
-          ) : action === "checks_passed" ? (
-            <>Checks passed on {number}</>
-          ) : (
-            <>
-              Pull request {number} {action}
-            </>
-          )}
-        </Line>
-      );
-    }
+    case "pull_request":
+      return <PullRequestEvent ev={ev} />;
 
     case "wakeup": {
       const by = str(p.by);
       return (
-        <Line time={ev.createdAt} icon={<AlarmClock size={12} />}>
+        <Line time={ev.createdAt} icon={<AlarmClock size={13} />}>
           Wakeup
           {by === "user" ? (
             <>
@@ -311,16 +316,21 @@ function TimelineEvent({
 
     case "subtask":
       return (
-        <Line time={ev.createdAt}>
-          Sub-task{" "}
-          <span className="font-mono text-[11px] text-[var(--color-fg)]">{str(p.identifier)}</span>{" "}
-          {p.created === true ? "created" : `is ${str(p.state)}`}
+        <Line time={ev.createdAt} icon={<Layers size={13} />}>
+          Sub-task <Strong>{str(p.identifier)}</Strong>{" "}
+          {p.created === true ? (
+            "created"
+          ) : (
+            <>
+              is <Strong>{str(p.state)}</Strong>
+            </>
+          )}
         </Line>
       );
 
     case "attention":
       return (
-        <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2 text-[12.5px] text-[var(--color-fg)]">
+        <div className="flex items-start gap-2 rounded-[var(--radius-lg)] bg-[color-mix(in_srgb,var(--color-warm)_10%,transparent)] px-3.5 py-2.5 text-[12.5px] text-[var(--color-fg)]">
           <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--color-warm)]" />
           <span className="[overflow-wrap:anywhere]">{str(p.reason)}</span>
         </div>
@@ -328,25 +338,21 @@ function TimelineEvent({
 
     case "resolved":
       return (
-        <Line time={ev.createdAt}>
+        <Line time={ev.createdAt} icon={<CheckCircle2 size={13} />}>
           {str(p.by) === "user" ? <Who author={ev.author} me={me} /> : (ADDED_BY[str(p.by)] ?? "A person")} chose:{" "}
-          {str(p.action)}
+          <Strong>{str(p.action)}</Strong>
         </Line>
       );
 
     case "input_requested":
       if (!str(p.text)) return null;
-      return (
-        <div className="rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-bg)]/40 px-3 py-2 text-[12.5px] text-[var(--color-muted)]">
-          {str(p.text)}
-        </div>
-      );
+      return <Quote>{str(p.text)}</Quote>;
 
     case "exec":
       return (
         <Line
           time={ev.createdAt}
-          icon={<Terminal size={12} />}
+          icon={<Terminal size={13} />}
           tone={str(p.outcome) === "failure" ? "danger" : "muted"}
         >
           Step <span className="font-mono text-[11px] text-[var(--color-fg)]">{str(p.stepId)}</span>:{" "}
@@ -399,8 +405,8 @@ function AttachmentEvent({ ev, me, gone }: { ev: RoomEvent; me: string | undefin
   const [enlarged, setEnlarged] = useState(false);
   const close = useCallback(() => setEnlarged(false), []);
   return (
-    <div className="flex flex-col gap-1.5">
-      <Line time={ev.createdAt}>
+    <div className="flex flex-col gap-1.5 [&>*:not(:first-child)]:ml-[26px]">
+      <Line time={ev.createdAt} icon={<Paperclip size={13} />}>
         {str(p.by) === "user" ? <Who author={ev.author} me={me} /> : (ADDED_BY[str(p.by)] ?? "An agent")} added a
         file
         {gone && <span className="text-[var(--color-faint)]">: {name} (deleted)</span>}
@@ -449,16 +455,33 @@ const ASK_LABEL: Record<string, string> = {
   escalate: "needs you",
 };
 
+/** "owner" → "Owner". */
+function titleCase(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/** The category of a state, by its name, for its icon. */
+function categoryOf(name: string, states: ProjectState[]): TaskStatus {
+  const lower = name.toLowerCase();
+  const state = states.find((s) => s.name.toLowerCase() === lower);
+  if (state) return state.category as TaskStatus;
+  const known = (Object.keys(STATUS_META) as TaskStatus[]).find((k) => STATUS_META[k].label.toLowerCase() === lower);
+  return known ?? "in_progress";
+}
+
 /** The first line of the activity: who created the issue, and when. */
 function CreatedLine({ task, me }: { task: Task; me: string | undefined }) {
   const users = useUsers();
   const creator = task.createdBy ? users.data?.find((u) => u.id === task.createdBy) : undefined;
   const who = task.createdBy && task.createdBy === me ? "You" : creator?.name;
   return (
-    <Line time={task.createdAt}>
+    <Line
+      time={task.createdAt}
+      icon={creator ? <UserAvatar name={creator.name} id={creator.id} size={18} /> : undefined}
+    >
       {who ? (
         <>
-          <span className="font-medium text-[var(--color-fg)]">{who}</span> created the issue
+          <Strong>{who}</Strong> created the issue
         </>
       ) : (
         "The issue was created"
@@ -467,36 +490,50 @@ function CreatedLine({ task, me }: { task: Task; me: string | undefined }) {
   );
 }
 
-/**
- * A comment of the owner or of an agent, as a card: the mark of its role, its
- * name and the time since, then the text in Markdown.
- */
-function AgentComment({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefined }) {
-  const p = ev.payload;
-  const ask = ASK_LABEL[str(p.status)];
-  const color = roleColor(owner ? OWNER_ROLE : "agent");
+/** An agent: a sparkle in the color of its role, on a tint of it. */
+function AgentMark({ role, size = 20 }: { role: string; size?: number }) {
+  const color = roleColor(role || "agent");
   return (
-    <CommentCard
+    <span
+      aria-hidden
+      className="flex shrink-0 items-center justify-center rounded-full"
+      style={{ width: size, height: size, backgroundColor: `color-mix(in srgb, ${color} 16%, transparent)`, color }}
+    >
+      <Sparkle size={Math.round(size * 0.55)} strokeWidth={2.4} />
+    </span>
+  );
+}
+
+/** The name of an agent in a head: its role, then its agent, fainter. */
+function AgentName({ role, info }: { role: string; info: RoleInfo | undefined }) {
+  const name = titleCase(info?.name ?? (role === "bot" ? "Bot" : role === OWNER_ROLE ? "Owner" : "Agent"));
+  return (
+    <>
+      <span className="font-semibold text-[var(--color-fg-strong)]">{name}</span>
+      {info?.agentName && <span className="text-[var(--color-faint)]">{info.agentName}</span>}
+    </>
+  );
+}
+
+/**
+ * A comment of the owner, of an agent or of the bot, as a card: the mark and
+ * name of its role, its agent and the time since, then the text in Markdown.
+ */
+function AgentComment({ ev, role, info }: { ev: RoomEvent; role: string; info: RoleInfo | undefined }) {
+  const ask = ASK_LABEL[str(ev.payload.status)];
+  return (
+    <ActivityCard
       time={ev.createdAt}
       head={
         <>
-          <span
-            aria-hidden
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
-            style={{ backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)` }}
-          >
-            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
-          </span>
-          <span className="font-medium text-[var(--color-fg-strong)]">
-            {owner ? owner.agentName || "Owner" : "Agent"}
-          </span>
-          {owner?.agentName && <span className="text-[var(--color-faint)]">Owner</span>}
+          <AgentMark role={role === "agent" ? "" : role} />
+          <AgentName role={role} info={role === "agent" ? undefined : info} />
           {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
         </>
       }
     >
-      <Markdown content={str(p.text)} />
-    </CommentCard>
+      <Markdown content={str(ev.payload.text)} />
+    </ActivityCard>
   );
 }
 
@@ -504,46 +541,67 @@ function AgentComment({ ev, owner }: { ev: RoomEvent; owner: RoleInfo | undefine
 function PersonComment({ ev, author, me }: { ev: RoomEvent; author: RoomAuthor | null; me: string | undefined }) {
   const name = author ? (author.id === me ? "You" : author.name) : "A person";
   return (
-    <CommentCard
+    <ActivityCard
       time={ev.createdAt}
       head={
         <>
           <UserAvatar name={author?.name ?? "?"} id={author?.id ?? ""} size={20} />
-          <span className="font-medium text-[var(--color-fg-strong)]">{name}</span>
+          <span className="font-semibold text-[var(--color-fg-strong)]">{name}</span>
         </>
       }
     >
-      <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--color-fg-strong)]">
-        {str(ev.payload.text)}
-      </div>
-    </CommentCard>
+      <Markdown content={str(ev.payload.text)} />
+    </ActivityCard>
   );
 }
 
-function CommentCard({ head, time, children }: { head: React.ReactNode; time: string; children: React.ReactNode }) {
+/**
+ * A card of the activity, for what someone wrote: a comment or a delivery.
+ * Every card has the same fill, corners and head: avatar or agent mark, name,
+ * what it is, and the time since on the right.
+ */
+function ActivityCard({ head, time, children }: { head: React.ReactNode; time: string; children: React.ReactNode }) {
   return (
-    <article className="rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-elevated)]/40 px-3.5 py-3 [overflow-wrap:anywhere]">
+    <article className="rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 [overflow-wrap:anywhere]">
       <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
         {head}
-        <span className="shrink-0 text-[11.5px] text-[var(--color-faint)]" title={new Date(time).toLocaleString()}>
-          · {formatRelative(time)}
-        </span>
+        <Time time={time} />
       </div>
-      <div className="mt-2">{children}</div>
+      <div className="mt-2 text-[13px]">{children}</div>
     </article>
   );
 }
 
-function Divider({ children }: { children: React.ReactNode }) {
+function Strong({ children }: { children: React.ReactNode }) {
+  return <span className="font-medium text-[var(--color-fg)]">{children}</span>;
+}
+
+/** The time since a moment, with the full date on hover. */
+function Time({ time }: { time: string }) {
   return (
-    <div className="flex items-center gap-3 pt-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--color-faint)]">
-      <span className="h-px flex-1 bg-[var(--color-hairline)]" />
+    <time
+      dateTime={time}
+      title={new Date(time).toLocaleString()}
+      className="ml-auto shrink-0 pl-2 text-[11.5px] text-[var(--color-faint)]"
+    >
+      {formatRelative(time)}
+    </time>
+  );
+}
+
+/** Words that belong to the line above, indented under its sentence. */
+function Quote({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="ml-[26px] border-l-2 border-[var(--color-hairline)] pl-3 text-[12.5px] text-[var(--color-muted)] [overflow-wrap:anywhere]">
       {children}
-      <span className="h-px flex-1 bg-[var(--color-hairline)]" />
     </div>
   );
 }
 
+/**
+ * A line of the activity, for what happened: an icon in a column of its
+ * own, one sentence, and the time since.
+ */
 function Line({
   children,
   time,
@@ -558,16 +616,224 @@ function Line({
   return (
     <div
       className={cn(
-        "flex items-center gap-1.5 text-[12px]",
+        "flex items-center gap-2 text-[12.5px]",
         tone === "danger" ? "text-[var(--color-danger-fg)]" : "text-[var(--color-muted)]",
       )}
     >
-      {icon && <span className="shrink-0 text-[var(--color-faint)]">{icon}</span>}
+      <span className="flex w-[18px] shrink-0 items-center justify-center text-[var(--color-faint)]">
+        {icon ?? <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-border)]" />}
+      </span>
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-      {time && (
-        <span className="ml-auto shrink-0 pl-2 text-[10.5px] text-[var(--color-faint)]">{formatTime(time)}</span>
-      )}
+      {time && <Time time={time} />}
     </div>
+  );
+}
+
+/** Who made an event that is not a move: a person, or a role. */
+function Actor({ ev, me, roles }: { ev: RoomEvent; me: string | undefined; roles: Map<string, RoleInfo> }) {
+  const by = str(ev.payload.by);
+  if (ev.author || by === "user") return <Who author={ev.author} me={me} />;
+  if (by === OWNER_ROLE) return <Strong>{titleCase(roles.get(OWNER_ROLE)?.name ?? "Owner")}</Strong>;
+  return <Strong>{ADDED_BY[by] ?? (titleCase(roles.get(by)?.name ?? by) || "Someone")}</Strong>;
+}
+
+function text(v: unknown): string {
+  return typeof v === "number" ? String(v) : str(v);
+}
+
+function names(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/**
+ * A change of one field: priority, assignee, labels, project, due date,
+ * estimate, title, or the status of an issue without a project.
+ */
+function FieldChange({ ev, me, roles }: { ev: RoomEvent; me: string | undefined; roles: Map<string, RoleInfo> }) {
+  const p = ev.payload;
+  const from = text(p.from);
+  const to = text(p.to);
+  const who = <Actor ev={ev} me={me} roles={roles} />;
+  switch (str(p.field)) {
+    case "priority": {
+      const old = (num(p.from) as Priority) ?? 0;
+      const next = (num(p.to) as Priority) ?? 0;
+      return (
+        <Line time={ev.createdAt} icon={<PriorityIcon priority={next} size={14} />}>
+          {who}{" "}
+          {next === 0 ? (
+            "removed the priority"
+          ) : old === 0 ? (
+            <>
+              set the priority to <Strong>{PRIORITY_META[next].label}</Strong>
+            </>
+          ) : (
+            <>
+              changed the priority from <span className="text-[var(--color-fg)]">{PRIORITY_META[old].label}</span> to{" "}
+              <Strong>{PRIORITY_META[next].label}</Strong>
+            </>
+          )}
+        </Line>
+      );
+    }
+    case "assignee":
+      return (
+        <Line time={ev.createdAt} icon={to ? <UserAvatar name={to} id={to} size={18} /> : <UserRound size={13} />}>
+          {who}{" "}
+          {!to ? (
+            <>
+              unassigned <Strong>{from || "the issue"}</Strong>
+            </>
+          ) : ev.author && ev.author.name === to ? (
+            "self-assigned the issue"
+          ) : (
+            <>
+              assigned the issue to <Strong>{to}</Strong>
+            </>
+          )}
+        </Line>
+      );
+    case "labels": {
+      const added = names(p.added);
+      const removed = names(p.removed);
+      return (
+        <Line time={ev.createdAt} icon={<Tag size={13} />}>
+          {who}
+          {added.length > 0 && (
+            <>
+              {added.length === 1 ? " added the label " : " added the labels "}
+              <Strong>{added.join(", ")}</Strong>
+            </>
+          )}
+          {added.length > 0 && removed.length > 0 && " and"}
+          {removed.length > 0 && (
+            <>
+              {removed.length === 1 ? " removed the label " : " removed the labels "}
+              <Strong>{removed.join(", ")}</Strong>
+            </>
+          )}
+        </Line>
+      );
+    }
+    case "project":
+      return (
+        <Line time={ev.createdAt} icon={<Boxes size={13} />}>
+          {who}{" "}
+          {to ? (
+            <>
+              moved the issue to <Strong>{to}</Strong>
+            </>
+          ) : (
+            <>
+              removed the issue from <Strong>{from}</Strong>
+            </>
+          )}
+        </Line>
+      );
+    case "dueDate":
+      return (
+        <Line time={ev.createdAt} icon={<Calendar size={13} />}>
+          {who}{" "}
+          {to ? (
+            <>
+              set the due date to <Strong>{new Date(to).toLocaleDateString(undefined, { dateStyle: "medium" })}</Strong>
+            </>
+          ) : (
+            "removed the due date"
+          )}
+        </Line>
+      );
+    case "estimate":
+      return (
+        <Line time={ev.createdAt} icon={<Gauge size={13} />}>
+          {who}{" "}
+          {to ? (
+            <>
+              set the estimate to <Strong>{to}</Strong>
+            </>
+          ) : (
+            "removed the estimate"
+          )}
+        </Line>
+      );
+    case "title":
+      return (
+        <Line time={ev.createdAt} icon={<Pencil size={13} />}>
+          {who} renamed the issue to <Strong>{to}</Strong>
+        </Line>
+      );
+    case "status": {
+      const next = (to in STATUS_META ? to : "backlog") as TaskStatus;
+      return (
+        <Line time={ev.createdAt} icon={<StatusIcon status={next} size={13} />}>
+          {who} changed the status from{" "}
+          <span className="text-[var(--color-fg)]">{STATUS_META[from as TaskStatus]?.label ?? from}</span> to{" "}
+          <Strong>{STATUS_META[next].label}</Strong>
+        </Line>
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+const PR_ACTION: Record<string, { label: string; color: string }> = {
+  merged: { label: "Merged", color: "#8b5cf6" },
+  closed: { label: "Closed", color: "var(--color-danger-fg)" },
+  checks_failed: { label: "Checks failed", color: "var(--color-danger-fg)" },
+  checks_passed: { label: "Checks passed", color: "var(--color-status-done)" },
+  opened: { label: "Opened", color: "var(--color-status-done)" },
+  linked: { label: "Linked", color: "var(--color-muted)" },
+};
+
+/**
+ * What happened to a pull request, as a card that opens it: its state icon,
+ * its title, what happened, and the repository and number.
+ */
+function PullRequestEvent({ ev }: { ev: RoomEvent }) {
+  const p = ev.payload;
+  const action = str(p.action);
+  const number = num(p.number);
+  const failed = names(p.failedChecks);
+  const meta = PR_ACTION[action] ?? { label: titleCase(action.replace(/_/g, " ")), color: "var(--color-muted)" };
+  const Icon = action === "merged" ? GitMerge : action === "closed" ? GitPullRequestClosed : GitPullRequest;
+  const sentence =
+    action === "checks_failed"
+      ? `Checks failed on #${number}${failed.length > 0 ? `: ${failed.join(", ")}` : ""}`
+      : action === "checks_passed"
+        ? `Checks passed on #${number}`
+        : `Pull request #${number} ${action}`;
+  const repo = str(p.repo).split("/").pop() ?? "";
+  return (
+    <a
+      href={str(p.url)}
+      target="_blank"
+      rel="noreferrer"
+      className="flex items-start gap-2.5 rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 text-[12.5px] transition-colors hover:bg-[var(--color-elevated)] focus-ring"
+    >
+      <Icon size={15} className="mt-0.5 shrink-0" style={{ color: meta.color }} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-[var(--color-fg-strong)]">
+          {str(p.title) || `Pull request #${number}`}
+        </span>
+        <span
+          className={cn(
+            "mt-0.5 block [overflow-wrap:anywhere]",
+            action === "checks_failed" ? "text-[var(--color-danger-fg)]" : "text-[var(--color-muted)]",
+          )}
+        >
+          {sentence}
+          {repo && <span className="text-[var(--color-faint)]"> · {repo}</span>}
+        </span>
+      </span>
+      <span
+        className="shrink-0 rounded-full px-2 py-px text-[11px] font-medium"
+        style={{ color: meta.color, backgroundColor: `color-mix(in srgb, ${meta.color} 14%, transparent)` }}
+      >
+        {meta.label}
+      </span>
+      <Time time={ev.createdAt} />
+    </a>
   );
 }
 
@@ -576,7 +842,7 @@ const VERDICT_BAD = new Set(["blocked", "incomplete"]);
 
 /** A verdict of the state table that reads better in other words. */
 const VERDICT_TEXT: Record<string, string> = {
-  changes: "sent back",
+  changes: "Sent back",
 };
 
 function verdictColor(verdict: string): string {
@@ -585,35 +851,40 @@ function verdictColor(verdict: string): string {
   return "var(--color-status-in_progress)";
 }
 
-/** What a role handed over: the body of its delivery, with its verdict. */
+/** What a role handed over, as a card like a comment, with its verdict. */
 function Delivery({ ev, role: info }: { ev: RoomEvent; role: RoleInfo | undefined }) {
   const p = ev.payload;
   const role = str(p.role);
-  const agentName = info?.agentName ?? "";
   const verdict = str(p.verdict);
-  const problems = Array.isArray(p.problems) ? p.problems.filter((x): x is string => typeof x === "string") : [];
+  const problems = names(p.problems);
   return (
-    <article className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] shadow-[inset_0_1px_0_0_#ffffff0a,var(--shadow-sm)]">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-hairline)] px-3 py-2 text-[12px]">
-        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: roleColor(role) }} />
-        <span className="font-medium text-[var(--color-fg)]">{info?.name ?? role}</span>
-        {agentName && <span className="text-[var(--color-faint)]">{agentName}</span>}
-        <span className="font-mono text-[11px] text-[var(--color-faint)]">{str(p.name)}</span>
-        {verdict && (
-          <span className="font-medium" style={{ color: verdictColor(verdict) }}>
-            {VERDICT_TEXT[verdict] ?? verdict}
-          </span>
-        )}
-        <span className="ml-auto text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</span>
-      </div>
-      <div className="px-3 py-2.5">
-        <Markdown content={str(p.body)} />
-      </div>
+    <ActivityCard
+      time={ev.createdAt}
+      head={
+        <>
+          <AgentMark role={role} />
+          <AgentName role={role} info={info ?? { name: role, agentName: "" }} />
+          {verdict && (
+            <span
+              className="rounded-full px-2 py-px text-[11px] font-medium"
+              style={{
+                color: verdictColor(verdict),
+                backgroundColor: `color-mix(in srgb, ${verdictColor(verdict)} 14%, transparent)`,
+              }}
+            >
+              {VERDICT_TEXT[verdict] ?? titleCase(verdict)}
+            </span>
+          )}
+        </>
+      }
+    >
+      <Markdown content={str(p.body)} />
       {problems.length > 0 && (
-        <div className="border-t border-[var(--color-hairline)] px-3 py-2 text-[12px] text-[var(--color-warm)]">
+        <div className="mt-2 flex items-start gap-1.5 text-[12px] text-[var(--color-warm)]">
+          <AlertTriangle size={12} className="mt-0.5 shrink-0" />
           Incomplete: {problems.join("; ")}
         </div>
       )}
-    </article>
+    </ActivityCard>
   );
 }
