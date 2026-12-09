@@ -33,7 +33,7 @@ struct RoomView: View {
     @State private var creatingSubTask = false
     @FocusState private var composerFocused: Bool
     /// The end of the activity is on screen.
-    @State private var atEnd = false
+    @State private var end = ScrollEndState()
 
     init(taskId: String, onTaskChanged: @escaping (Task) -> Void = { _ in }) {
         self.onTaskChanged = onTaskChanged
@@ -298,10 +298,10 @@ struct RoomView: View {
                 .padding(16)
                 .reportsScrollEnd()
             }
-            .observesScrollEnd($atEnd)
+            .observesScrollEnd(end)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
-            .scrollToEndButton(show: !atEnd && !store.isLoading && !store.events.isEmpty, proxy: proxy)
+            .scrollToEndButton(end, enabled: !store.isLoading && !store.events.isEmpty, proxy: proxy)
             // The issue opens at its top; a new entry of the activity, such
             // as the comment just sent, scrolls to the end.
             .onChange(of: store.events.count) { old, new in

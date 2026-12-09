@@ -721,7 +721,7 @@ struct ActivityLine<Icon: View>: View {
                 .frame(width: ActivityStyle.iconColumn, height: ActivityStyle.iconColumn)
             // The time keeps together; when the sentence fills the line,
             // it moves to the next one as a whole.
-            (text + Text("   " + relative(time).replacingOccurrences(of: " ", with: "\u{00A0}"))
+            (text + Text("\u{00A0}\u{00A0}·\u{00A0}\u{00A0}" + relative(time).replacingOccurrences(of: " ", with: "\u{00A0}"))
                 .foregroundColor(Theme.textSecondary.opacity(0.75)))
                 .font(.footnote)
                 .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
