@@ -45,8 +45,13 @@ test("a person sets and cancels the wakeups of a task in its room", async ({ pag
   wakeups = await call<Wakeup[]>("GET", `/tasks/${task.id}/wakeups`);
   expect(wakeups.map((w) => w.cron).sort()).toEqual(["", "30 8 * * 1-5"]);
 
-  // Cancel the first one.
-  await list.getByRole("button", { name: "Cancel wakeup 1" }).click();
+  // Cancel the first one. The list is in the order of the next run, which
+  // depends on the time of day the test runs, so find it by its text.
+  await list
+    .getByRole("listitem")
+    .filter({ hasText: "Check whether the release went out." })
+    .getByRole("button", { name: /^Cancel wakeup/ })
+    .click();
   await expect(list).not.toContainText("Check whether the release went out.");
   wakeups = await call<Wakeup[]>("GET", `/tasks/${task.id}/wakeups`);
   expect(wakeups).toHaveLength(1);
