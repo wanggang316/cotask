@@ -435,17 +435,75 @@ extension View {
 /// The id of the end of a scrolling list of a page with a message box.
 let scrollEndID = "end"
 
-/// The end of a scrolling list. It tells whether the end is on screen, so the
-/// page can offer a button that scrolls to it.
+/// The end of a scrolling list: the place the scroll-to-end button scrolls to.
 struct ScrollEndMarker: View {
-    @Binding var visible: Bool
-
     var body: some View {
         Color.clear
             .frame(height: 1)
             .id(scrollEndID)
-            .onAppear { visible = true }
-            .onDisappear { visible = false }
+    }
+}
+
+/// The name of the coordinate space of a scroll view whose end is observed.
+private let scrollEndSpace = "scroll-end"
+
+/// Where the bottom of the content of a scroll view is, in the scroll view.
+private struct ScrollContentBottom: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Tells whether the end of a scroll view is on screen, from where its
+/// content ends. It reads the geometry of the content, not the appearance of
+/// a lazy row: a state that a lazy row sets as it appears can lay the rows
+/// out again, make it disappear, and loop for ever. The two thresholds keep
+/// it from flipping at the border.
+private struct ScrollEndObserver: ViewModifier {
+    @Binding var atEnd: Bool
+    @State private var height: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: scrollEndSpace)
+            .background(
+                GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { height = geometry.size.height }
+                        .onChange(of: geometry.size.height) { _, new in height = new }
+                }
+            )
+            .onPreferenceChange(ScrollContentBottom.self) { bottom in
+                guard height > 0 else { return }
+                let rest = bottom - height
+                if atEnd, rest > 160 {
+                    atEnd = false
+                } else if !atEnd, rest < 60 {
+                    atEnd = true
+                }
+            }
+    }
+}
+
+extension View {
+    /// On the content of a scroll view (its stack): reports where it ends,
+    /// for `observesScrollEnd` on the scroll view.
+    func reportsScrollEnd() -> some View {
+        background(
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: ScrollContentBottom.self,
+                    value: geometry.frame(in: .named(scrollEndSpace)).maxY
+                )
+            }
+        )
+    }
+
+    /// On a scroll view whose content reports its end: sets `atEnd` while
+    /// the end of the content is on screen.
+    func observesScrollEnd(_ atEnd: Binding<Bool>) -> some View {
+        modifier(ScrollEndObserver(atEnd: atEnd))
     }
 }
 

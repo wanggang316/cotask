@@ -667,11 +667,12 @@ func shortRepo(_ repo: String) -> String {
 struct AgentMark: View {
     let role: String
     var size: CGFloat = 22
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let color = RoleColor.color(role.isEmpty ? "agent" : role)
         ZStack {
-            Circle().fill(color.opacity(0.16))
+            Circle().fill(color.opacity(scheme == .dark ? 0.3 : 0.16))
             Image(systemName: "sparkle")
                 .font(.system(size: size * 0.5, weight: .semibold))
                 .foregroundStyle(color)
@@ -757,12 +758,14 @@ struct ActivityCard<Avatar: View, Name: View, Detail: View, Content: View>: View
                     .lineLimit(1)
                 detail
                     .font(.footnote)
-                Spacer(minLength: 4)
-                Text(relative(time))
+                // The time follows the name, as on a line of the activity, so
+                // the eye finds it in one place on every row.
+                Text("·  " + relative(time))
                     .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.textSecondary.opacity(0.75))
                     .lineLimit(1)
                     .fixedSize()
+                Spacer(minLength: 0)
             }
             content
         }

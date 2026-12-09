@@ -128,10 +128,12 @@ struct ChannelView: View {
                     if let lines = store.workingLines {
                         WorkingBubble(name: botName, lines: lines).id(Self.bubbleID)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd($atEnd)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
             .scrollToEndButton(show: !atEnd && !store.events.isEmpty, proxy: proxy)

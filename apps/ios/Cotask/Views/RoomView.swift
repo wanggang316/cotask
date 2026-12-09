@@ -293,10 +293,12 @@ struct RoomView: View {
                         )
                         .id(ev.seq)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd($atEnd)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
             .scrollToEndButton(show: !atEnd && !store.isLoading && !store.events.isEmpty, proxy: proxy)

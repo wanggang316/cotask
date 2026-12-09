@@ -439,10 +439,12 @@ struct ChatSessionView: View {
                         ErrorBanner(message: error) { store.errorMessage = nil }
                             .padding(.horizontal, -16)
                     }
-                    ScrollEndMarker(visible: $atEnd)
+                    ScrollEndMarker()
                 }
                 .padding(16)
+                .reportsScrollEnd()
             }
+            .observesScrollEnd($atEnd)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
             .scrollToEndButton(show: !atEnd && !store.messages.isEmpty, proxy: proxy)
