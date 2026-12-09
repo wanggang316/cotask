@@ -28,7 +28,7 @@ import { useProjectStates } from "@/hooks/roomQueries";
 import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
-import { formatRelative, formatTime } from "@/lib/format";
+import { formatRelative } from "@/lib/format";
 import { useUsers } from "@/hooks/queries";
 import { cn } from "@/lib/cn";
 import { ImageViewer } from "@/components/ui/ImageViewer";
