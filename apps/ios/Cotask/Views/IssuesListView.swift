@@ -86,10 +86,11 @@ struct IssuesListView: View {
                         onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
                         onCreate: { createIn = NewIssueTarget(status: group.category, stateId: group.stateId) }
                     )
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
                 }
             }
         }
-        .listStyle(.plain)
+        .issueGroupListStyle()
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationDestination(for: String.self) { id in
@@ -595,7 +596,7 @@ struct IssueGroupHeader: View {
                     Image(systemName: "plus")
                         .font(.body.weight(.medium))
                         .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
@@ -603,7 +604,19 @@ struct IssueGroupHeader: View {
             }
         }
         .textCase(nil)
-        .padding(.vertical, 2)
+        .frame(minHeight: 36)
+    }
+}
+
+extension View {
+    /// A plain list whose status groups sit close together, as in Linear:
+    /// no gap between sections and no minimum header height (the defaults
+    /// spaced collapsed groups about 80pt apart).
+    func issueGroupListStyle() -> some View {
+        self
+            .listStyle(.plain)
+            .listSectionSpacing(0)
+            .environment(\.defaultMinListHeaderHeight, 0)
     }
 }
 
