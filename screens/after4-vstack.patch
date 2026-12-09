@@ -1,0 +1,13 @@
+diff --git a/apps/ios/Cotask/Views/RoomView.swift b/apps/ios/Cotask/Views/RoomView.swift
+index 09da148..c626966 100644
+--- a/apps/ios/Cotask/Views/RoomView.swift
++++ b/apps/ios/Cotask/Views/RoomView.swift
+@@ -265,7 +265,7 @@ struct RoomView: View {
+     private var timeline: some View {
+         ScrollViewReader { proxy in
+             ScrollView {
+-                LazyVStack(alignment: .leading, spacing: 14) {
++                VStack(alignment: .leading, spacing: 14) {
+                     header
+                     Divider().overlay(Theme.border).padding(.top, 10)
+                     Text("Activity")

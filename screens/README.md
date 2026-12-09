@@ -61,3 +61,22 @@ and flings up and down; the button hides at the end, shows again after a
 scroll up, and its tap scrolls to the end. `after3-light-a/b/c.png` and
 `after3-dark-b.png` come from `24c3053` with this patch; it does not change
 what the page shows.
+
+## Fourth round: `2bd9d11`
+
+The `2bd9d11` build froze on the first drag down in every run. Sample: the
+main thread updates the view graph without end (layout of the safe area
+inset and the geometry of `reportsScrollEnd`). One cause:
+`ScrollEndObserver` reads `state.atEnd` in `onPreferenceChange`, which makes
+the observer depend on it.
+
+- `after4-local-fix.patch`: the observer reads an untracked copy of the
+  value. Better, but it still froze in 3 of about 14 runs.
+- `after4-vstack.patch`: `VStack` in place of `LazyVStack` for the issue
+  page, no other change. No freeze in 9 runs (drags and flings up and down);
+  the button hides at the end, shows after a scroll up, and its tap scrolls
+  to the end.
+
+`after4-light-b.png` and `after4-dark-c.png` come from `2bd9d11` with
+`after4-vstack.patch`. The channel and the chat session pages were not
+checked.

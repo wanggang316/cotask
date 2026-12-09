@@ -1,0 +1,31 @@
+diff --git a/apps/ios/Cotask/Views/ComposerKit.swift b/apps/ios/Cotask/Views/ComposerKit.swift
+index f4202c0..c8f10e4 100644
+--- a/apps/ios/Cotask/Views/ComposerKit.swift
++++ b/apps/ios/Cotask/Views/ComposerKit.swift
+@@ -463,6 +463,10 @@ private struct ScrollContentBottom: SwiftUI.PreferenceKey {
+ @Observable
+ final class ScrollEndState {
+     var atEnd = false
++    @ObservationIgnored private var shadow = false
++    /// The value, read without a dependency on it.
++    var peek: Bool { shadow }
++    func set(_ value: Bool) { shadow = value; atEnd = value }
+ }
+ 
+ /// Tells whether the end of a scroll view is on screen, from where its
+@@ -487,10 +491,11 @@ private struct ScrollEndObserver: ViewModifier {
+             .onPreferenceChange(ScrollContentBottom.self) { bottom in
+                 guard height > 0 else { return }
+                 let rest = bottom - height
+-                if state.atEnd, rest > 160 {
+-                    state.atEnd = false
+-                } else if !state.atEnd, rest < 60 {
+-                    state.atEnd = true
++                let now = state.peek
++                if now, rest > 160 {
++                    state.set(false)
++                } else if !now, rest < 60 {
++                    state.set(true)
+                 }
+             }
+     }
