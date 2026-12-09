@@ -163,31 +163,14 @@ private struct NewChatView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message \(agent?.name ?? "the agent")…", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .foregroundStyle(Theme.textPrimary)
-                .focused($focused)
-                .padding(.vertical, 8)
-            Button(action: send) {
-                if sending {
-                    ProgressView().controlSize(.small).frame(width: 28, height: 28)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
-                }
-            }
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .panel()
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Theme.surface)
+        FloatingChatComposer(
+            placeholder: "Message \(agent?.name ?? "the agent")…",
+            text: $draft,
+            focused: $focused,
+            canSend: canSend,
+            busy: sending,
+            onSend: send
+        )
     }
 
     /// The agent to offer first: one whose machine is online.
@@ -367,6 +350,7 @@ struct ChatSessionView: View {
     @State private var store: ChatSessionStore
     @State private var draft = ""
     @State private var openWork: WorkRef?
+    @FocusState private var composerFocused: Bool
     /// Settings > Chat > Show live timeline.
     @State private var showTimeline = PreferenceKey.chatShowTimeline.defaultValue
 
@@ -484,46 +468,94 @@ struct ChatSessionView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message \(agent?.name ?? "the agent")…", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.vertical, 8)
-            if store.pending.isRunning {
-                Button {
-                    _Concurrency.Task { await store.cancel() }
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Theme.danger)
+        FloatingChatComposer(
+            placeholder: "Message \(agent?.name ?? "the agent")…",
+            text: $draft,
+            focused: $composerFocused,
+            canSend: canSend,
+            running: store.pending.isRunning,
+            onSend: {
+                let text = draft
+                _Concurrency.Task {
+                    if await store.send(text) { draft = "" }
                 }
-                .accessibilityLabel("Stop")
-            } else {
-                Button {
-                    let text = draft
-                    _Concurrency.Task {
-                        if await store.send(text) { draft = "" }
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(canSend ? Theme.accent : Theme.textSecondary.opacity(0.4))
-                }
-                .disabled(!canSend)
-                .accessibilityLabel("Send")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .panel()
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Theme.surface)
+            },
+            onStop: { _Concurrency.Task { await store.cancel() } }
+        )
     }
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isSending
+    }
+}
+
+/// The message box of a chat: a capsule field and a round send button that
+/// float over the end of the page, with no bar under them. The button fills
+/// with the accent once there is something to send, and turns into a stop
+/// button while the agent answers.
+struct FloatingChatComposer: View {
+    let placeholder: String
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    let canSend: Bool
+    var busy = false
+    var running = false
+    let onSend: () -> Void
+    var onStop: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField(placeholder, text: $text, axis: .vertical)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundStyle(Theme.textPrimary)
+                .focused(focused)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 13)
+                .frame(minHeight: 48)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Theme.border))
+                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+            button
+                .frame(width: 48, height: 48)
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Theme.border))
+                .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var button: some View {
+        if running, let onStop {
+            Button(action: onStop) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 48, height: 48)
+                    .background(Theme.danger, in: Circle())
+            }
+            .accessibilityLabel("Stop")
+        } else {
+            Button(action: onSend) {
+                Group {
+                    if busy {
+                        ProgressView().tint(Color.white)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(canSend ? Color.white : Theme.textSecondary)
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .background(canSend || busy ? Theme.accent : Color.clear, in: Circle())
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
+        }
     }
 }
 
