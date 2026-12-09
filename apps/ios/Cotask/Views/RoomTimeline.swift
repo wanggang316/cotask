@@ -87,7 +87,11 @@ struct RoomEventRow: View {
         case "attachment":
             attachment
         case "pull_request":
-            PullRequestEventCard(payload: p, time: event.createdAt)
+            if ["linked", "opened"].contains(p.str("action")) {
+                PullRequestEventCard(payload: p, time: event.createdAt)
+            } else {
+                pullRequestLine
+            }
         case "subtask":
             ActivityLine(time: event.createdAt) {
                 LineSymbol("square.on.square")
@@ -294,7 +298,7 @@ struct RoomEventRow: View {
                 AgentMark(role: role, size: ActivityStyle.lineAvatar)
             } text: {
                 strong(roleName(role))
-                    + (agent.isEmpty ? plain("") : plain(" · " + agent))
+                    + (agent.isEmpty ? plain("") : plain(" " + agent))
                     + (live
                         ? plain(" is working").foregroundColor(Theme.accent)
                         : plain(attempt > 1 ? " took turn \(attempt)" : " took a turn"))
@@ -346,6 +350,37 @@ struct RoomEventRow: View {
                 .buttonStyle(.plain)
                 .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
             }
+        }
+    }
+
+    /// What happened to a pull request after it was linked: one line, the
+    /// state icon in its colour, the checks that failed.
+    private var pullRequestLine: some View {
+        let action = p.str("action")
+        let failed = p.strings("failedChecks")
+        let ref = shortRepo(p.str("repo")) + "#\(p.int("number"))"
+        let kind: PullRequestIcon.Kind = switch action {
+        case "merged": .merged
+        case "closed": .closed
+        case "checks_failed": .failed
+        default: .open
+        }
+        return ActivityLine(time: event.createdAt) {
+            PullRequestIcon(state: kind)
+        } text: {
+            switch action {
+            case "checks_failed":
+                plain("Checks failed on ") + strong(ref)
+                    + (failed.isEmpty ? plain("") : plain(": ") + plain(failed.joined(separator: ", ")).foregroundColor(Theme.danger))
+            case "checks_passed": plain("Checks passed on ") + strong(ref)
+            case "merged": strong(ref) + plain(" was merged")
+            case "closed": strong(ref) + plain(" was closed without a merge")
+            default: strong(ref) + plain(" " + action.replacingOccurrences(of: "_", with: " "))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let url = URL(string: p.str("url")) { UIApplication.shared.open(url) }
         }
     }
 
@@ -683,7 +718,10 @@ struct ActivityLine<Icon: View>: View {
         HStack(alignment: .center, spacing: ActivityStyle.lineSpacing) {
             icon
                 .frame(width: ActivityStyle.iconColumn, height: ActivityStyle.iconColumn)
-            (text + Text("  ·  " + relative(time)).foregroundColor(Theme.textSecondary.opacity(0.8)))
+            // The time keeps together; when the sentence fills the line,
+            // it moves to the next one as a whole.
+            (text + Text("   " + relative(time).replacingOccurrences(of: " ", with: "\u{00A0}"))
+                .foregroundColor(Theme.textSecondary.opacity(0.75)))
                 .font(.footnote)
                 .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -742,9 +780,7 @@ private struct AttentionCard: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(Theme.warmAccent)
-            Text(text)
-                .foregroundStyle(Theme.textPrimary)
-            Spacer(minLength: 0)
+            MarkdownText(content: text, style: .footnote)
         }
         .font(.footnote)
         .padding(ActivityStyle.padding)

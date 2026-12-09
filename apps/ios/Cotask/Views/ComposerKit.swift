@@ -470,14 +470,16 @@ struct ScrollToEndButton: View {
 }
 
 extension View {
-    /// Shows the scroll-to-end button at the bottom of a scroll view, above
-    /// the message box, while `show` holds. Put it inside the ScrollViewReader.
+    /// Shows the scroll-to-end button at the bottom right of a scroll view,
+    /// above the send button, while `show` holds. It sits at the edge, where
+    /// it covers the least of the content. Put it inside the ScrollViewReader.
     func scrollToEndButton(show: Bool, proxy: ScrollViewProxy) -> some View {
-        overlay(alignment: .bottom) {
+        overlay(alignment: .bottomTrailing) {
             if show {
                 ScrollToEndButton {
                     withAnimation(.snappy) { proxy.scrollTo(scrollEndID, anchor: .bottom) }
                 }
+                .padding(.trailing, 21)
                 .padding(.bottom, 10)
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }

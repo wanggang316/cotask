@@ -291,8 +291,45 @@ function TimelineEvent({
     case "attachment":
       return <AttachmentEvent ev={ev} me={me} gone={fileGone} />;
 
-    case "pull_request":
-      return <PullRequestEvent ev={ev} />;
+    case "pull_request": {
+      // The first event of a pull request is a card; what follows is a line.
+      const action = str(p.action);
+      if (action === "linked" || action === "opened") return <PullRequestEvent ev={ev} />;
+      const failed = names(p.failedChecks);
+      const meta = PR_ACTION[action] ?? { label: action, color: "var(--color-muted)" };
+      const Icon = action === "merged" ? GitMerge : action === "closed" ? GitPullRequestClosed : GitPullRequest;
+      const ref = (
+        <a
+          href={str(p.url)}
+          target="_blank"
+          rel="noreferrer"
+          title={str(p.title) || str(p.repo)}
+          className="font-medium text-[var(--color-fg)] underline-offset-2 hover:underline focus-ring"
+        >
+          #{num(p.number)}
+        </a>
+      );
+      return (
+        <Line time={ev.createdAt} icon={<Icon size={13} style={{ color: meta.color }} />}>
+          {action === "checks_failed" ? (
+            <>
+              Checks failed on {ref}
+              {failed.length > 0 && <span className="text-[var(--color-danger-fg)]">: {failed.join(", ")}</span>}
+            </>
+          ) : action === "checks_passed" ? (
+            <>Checks passed on {ref}</>
+          ) : action === "merged" ? (
+            <>Pull request {ref} merged</>
+          ) : action === "closed" ? (
+            <>Pull request {ref} closed without a merge</>
+          ) : (
+            <>
+              Pull request {ref} {action.replace(/_/g, " ")}
+            </>
+          )}
+        </Line>
+      );
+    }
 
     case "wakeup": {
       const by = str(p.by);
@@ -332,7 +369,9 @@ function TimelineEvent({
       return (
         <div className="flex items-start gap-2 rounded-[var(--radius-lg)] bg-[color-mix(in_srgb,var(--color-warm)_10%,transparent)] px-3.5 py-2.5 text-[12.5px] text-[var(--color-fg)]">
           <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--color-warm)]" />
-          <span className="[overflow-wrap:anywhere]">{str(p.reason)}</span>
+          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <Markdown content={str(p.reason)} />
+          </div>
         </div>
       );
 

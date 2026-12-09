@@ -275,6 +275,7 @@ struct RoomView: View {
                     if let task = store.task {
                         CreatedRow(
                             who: createdByName(task),
+                            avatarName: task.createdBy.flatMap { app.data.user(for: $0) }.map { $0.name.isEmpty ? $0.email : $0.name },
                             avatarUrl: task.createdBy.flatMap { app.data.user(for: $0)?.avatarUrl },
                             time: task.createdAt
                         )
@@ -867,13 +868,15 @@ private extension View {
 /// The first entry of the activity: who created the issue, and when.
 private struct CreatedRow: View {
     let who: String?
+    /// The name of the person, for the initials of the avatar ("You" is not a name).
+    var avatarName: String?
     var avatarUrl: String?
     let time: String
 
     var body: some View {
         ActivityLine(time: time) {
             if let who {
-                UserAvatar(name: who, avatarUrl: avatarUrl, size: ActivityStyle.lineAvatar)
+                UserAvatar(name: avatarName ?? who, avatarUrl: avatarUrl, size: ActivityStyle.lineAvatar)
             } else {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 13, weight: .medium))

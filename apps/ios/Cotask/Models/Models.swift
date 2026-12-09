@@ -357,8 +357,16 @@ enum DateFormatting {
         return f
     }()
 
+    /// A day without a time, such as a due date: "2026-12-16".
+    private static let day: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate]
+        f.timeZone = .current
+        return f
+    }()
+
     static func date(from string: String) -> Date? {
-        isoFractional.date(from: string) ?? iso.date(from: string)
+        isoFractional.date(from: string) ?? iso.date(from: string) ?? day.date(from: string)
     }
 
     static func shortDate(from string: String) -> String? {
