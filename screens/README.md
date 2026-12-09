@@ -94,3 +94,15 @@ never reaches 1501. `after5-end-formula.patch` uses
 the end, shows after a scroll up, and its tap scrolls to the end (2 full
 runs, no freeze). `after5-light-b.png` is from that build. The chat session
 and the channel were not checked.
+
+## Sixth round: `b6de01d`
+
+No local patch. Issue page: 2 full runs, no freeze; the button hides at the
+end, shows after a scroll up, and its tap scrolls to the end.
+
+`seed/seed3.py` adds a chat session with 40 messages and 40 events in the
+channel of the project. Chat session (in a sheet, so no pull past the top):
+slow and fast scrolls up and down, no freeze, the button works the same way.
+Channel: 2 runs of 8 slow scrolls up, flings to the top and to the end, slow
+scrolls down; no freeze, and the button works the same way.
+`after6-chat.png` and `after6-channel.png` show the middle of each page.
