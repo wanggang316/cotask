@@ -291,6 +291,16 @@ struct ChannelView: View {
         default: nil
         }
         return VStack(alignment: .leading, spacing: 10) {
+            // The channel has several people: the bot says who it is when
+            // it speaks after someone else.
+            if speaksAfterSomeoneElse(event) {
+                HStack(spacing: 6) {
+                    botMark(18)
+                    Text(botName)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+            }
             if let label {
                 Text(label)
                     .font(.footnote.weight(.medium))
@@ -309,6 +319,12 @@ struct ChannelView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Whether the message before this one, if any, is not the bot's.
+    private func speaksAfterSomeoneElse(_ event: ChannelEvent) -> Bool {
+        guard let previous = store.events.last(where: { $0.seq < event.seq && $0.type == "message" }) else { return true }
+        return previous.payload.str("by") != "bot"
     }
 
     /// The option that a person answered a question with: the first message

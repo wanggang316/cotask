@@ -628,8 +628,17 @@ function BotMessage({
   const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
   const title = status === "escalate" ? `${bot.name} needs your decision` : `${bot.name} asks you`;
   const post = usePostChannelMessage(projectId);
+  // The channel has several people: the bot says who it is when it speaks after someone else.
+  const previous = [...events].reverse().find((e) => e.seq < ev.seq && e.type === "message");
+  const named = !previous || str(previous.payload.by) !== "bot";
   return (
     <div className="flex flex-col gap-2.5 text-[13px] [overflow-wrap:anywhere]">
+      {named && (
+        <div className="flex items-center gap-1.5 text-[12px]">
+          <BotMark bot={bot} size={16} />
+          <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
+        </div>
+      )}
       {status === "stopped" && <p className="text-[12px] text-[var(--color-faint)]">Stopped</p>}
       {asks && options.length === 0 && <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>}
       <Markdown content={str(p.text)} />
