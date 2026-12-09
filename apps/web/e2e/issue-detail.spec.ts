@@ -51,3 +51,20 @@ test("an issue without a project opens its detail and takes comments", async ({ 
   await say(page, "The one with the quiet keys.");
   await expect(panel.getByRole("log", { name: "Activity" }).getByText("The one with the quiet keys.")).toBeVisible();
 });
+
+test("a long activity shows a button that scrolls to its end", async ({ page }) => {
+  const title = "A long talk";
+  const task = await createTask(title, "Backlog");
+  for (let i = 1; i <= 25; i++) {
+    await call("POST", `/tasks/${task.id}/room/messages`, { text: `Comment ${i} of a long talk.` });
+  }
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+  // The issue opens at its top; the end is out of view.
+  await expect(panel.getByRole("heading", { level: 2 })).toBeInViewport();
+  const toEnd = panel.getByRole("button", { name: "Scroll to the end" });
+  await toEnd.click();
+  await expect(panel.getByText("Comment 25 of a long talk.")).toBeInViewport();
+  await expect(toEnd).toHaveCount(0);
+});
