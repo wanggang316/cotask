@@ -128,33 +128,63 @@ struct ProjectDetailView: View {
         } else if !tasksLoaded {
             ProgressView().tint(Theme.textSecondary).frame(maxHeight: .infinity)
         } else {
-            IssueGroupList(
-                groups: issueGroups(tasks, states: data.states(for: projectId)),
-                isFolded: folded.isFolded,
-                onToggle: folded.toggle,
-                onCreate: project.isArchived ? nil : { group in
-                    createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
-                }
-            ) { task in
-                TaskRow(task: task, projectName: nil)
-                    .issueRowActions(
-                        task: task,
-                        onToggleDone: {
-                            _Concurrency.Task {
-                                await data.toggleDone(task)
-                                await loadTasks()
-                            }
-                        },
-                        onDelete: {
-                            _Concurrency.Task {
-                                if await data.deleteTask(task) { tasks.removeAll { $0.id == task.id } }
-                            }
+            List {
+                ForEach(issueGroups(tasks, states: data.states(for: projectId))) { group in
+                    Section {
+                        if !folded.isFolded(group) {
+                            ForEach(group.tasks) { task in row(task) }
                         }
-                    )
+                    } header: {
+                        IssueGroupHeader(
+                            group: group,
+                            folded: folded.isFolded(group),
+                            onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
+                            onCreate: project.isArchived ? nil : {
+                                createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
+                            }
+                        )
+                    }
+                }
             }
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .refreshable { await loadTasks() }
+        }
+    }
+
+    private func row(_ task: Task) -> some View {
+        ZStack {
+            // A view link, not a value: this page itself can be pushed by a
+            // view link (from the bot), and a pushed value would pop it.
+            NavigationLink {
+                issue(task.id)
+            } label: { EmptyView() }.opacity(0)
+            TaskRow(task: task, projectName: nil)
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowBackground(Theme.background)
+        .listRowSeparatorTint(Theme.border)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                _Concurrency.Task {
+                    if await data.deleteTask(task) { tasks.removeAll { $0.id == task.id } }
+                }
+            } label: {
+                SwiftUI.Label("Delete", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                _Concurrency.Task {
+                    await data.toggleDone(task)
+                    await loadTasks()
+                }
+            } label: {
+                SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
+                              systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
+            }
+            .tint(Theme.status(.done))
         }
     }
 
