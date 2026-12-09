@@ -143,10 +143,11 @@ struct ProjectDetailView: View {
                                 createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
                             }
                         )
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
                     }
                 }
             }
-            .listStyle(.plain)
+            .issueGroupListStyle()
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .refreshable { await loadTasks() }

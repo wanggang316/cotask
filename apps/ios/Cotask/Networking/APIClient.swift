@@ -600,6 +600,16 @@ struct TaskQuery: Equatable {
             case .position: return "Manual"
             }
         }
+        /// The SF Symbol of the sort in its menu.
+        var symbolName: String {
+            switch self {
+            case .updated: return "clock.arrow.circlepath"
+            case .created: return "calendar.badge.plus"
+            case .priority: return "chart.bar"
+            case .title: return "textformat"
+            case .position: return "hand.draw"
+            }
+        }
     }
 
     enum SortDir: String, CaseIterable, Identifiable {
