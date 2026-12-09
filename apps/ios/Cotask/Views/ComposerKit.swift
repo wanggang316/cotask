@@ -429,3 +429,94 @@ extension View {
         toolbar(.hidden, for: .tabBar)
     }
 }
+
+// MARK: - Pages with a message box at the bottom
+
+/// The id of the end of a scrolling list of a page with a message box.
+let scrollEndID = "end"
+
+/// The end of a scrolling list. It tells whether the end is on screen, so the
+/// page can offer a button that scrolls to it.
+struct ScrollEndMarker: View {
+    @Binding var visible: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(height: 1)
+            .id(scrollEndID)
+            .onAppear { visible = true }
+            .onDisappear { visible = false }
+    }
+}
+
+/// A small round button with a down arrow, over the message box: it scrolls
+/// a long page to its end.
+struct ScrollToEndButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .frame(width: 38, height: 38)
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Theme.border))
+                .shadow(color: .black.opacity(0.1), radius: 8, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scroll to the end")
+    }
+}
+
+extension View {
+    /// Shows the scroll-to-end button at the bottom of a scroll view, above
+    /// the message box, while `show` holds. Put it inside the ScrollViewReader.
+    func scrollToEndButton(show: Bool, proxy: ScrollViewProxy) -> some View {
+        overlay(alignment: .bottom) {
+            if show {
+                ScrollToEndButton {
+                    withAnimation(.snappy) { proxy.scrollTo(scrollEndID, anchor: .bottom) }
+                }
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: show)
+    }
+
+    /// A tap on the page, outside a field, hides the keyboard. Buttons and
+    /// links still get their taps.
+    func dismissesKeyboardOnTap() -> some View {
+        simultaneousGesture(
+            TapGesture().onEnded {
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                )
+            }
+        )
+    }
+
+    /// The backdrop of a message box that floats at the bottom of a page: a
+    /// translucent material that fades in from the top, so the page shows
+    /// through above the box and is frosted behind it and down to the edge.
+    func composerBackdrop() -> some View {
+        background(alignment: .bottom) {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black.opacity(0.85), location: 0.35),
+                            .init(color: .black, location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
+    }
+}

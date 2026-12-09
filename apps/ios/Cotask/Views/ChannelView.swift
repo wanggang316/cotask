@@ -21,6 +21,8 @@ struct ChannelView: View {
     @FocusState private var composerFocused: Bool
     @State private var previewURL: URL?
     @State private var gallery: ImageGallery?
+    /// The end of the channel is on screen.
+    @State private var atEnd = false
 
     init(project: Project, opensProject: Bool = false) {
         self.project = project
@@ -126,10 +128,13 @@ struct ChannelView: View {
                     if let lines = store.workingLines {
                         WorkingBubble(name: botName, lines: lines).id(Self.bubbleID)
                     }
+                    ScrollEndMarker(visible: $atEnd)
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
+            .dismissesKeyboardOnTap()
+            .scrollToEndButton(show: !atEnd && !store.events.isEmpty, proxy: proxy)
             .onAppear { scrollToEnd(proxy, animated: false) }
             .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.workingLines) { _, _ in scrollToEnd(proxy, animated: true) }
@@ -346,7 +351,7 @@ struct ChannelView: View {
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 8)
-        .background(Theme.background)
+        .composerBackdrop()
     }
 
     /// The question that the bot waits on. An option answers it as a message.

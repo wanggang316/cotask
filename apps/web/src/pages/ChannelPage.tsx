@@ -52,6 +52,7 @@ import { useSchedules } from "@/hooks/scheduleQueries";
 import { useUIStore } from "@/store/useUIStore";
 import { useResizableWidth } from "@/hooks/useResizableWidth";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
+import { ScrollToEndButton } from "@/components/ui/ScrollToEndButton";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v : "";
@@ -360,6 +361,7 @@ function Timeline({
   bot: ProjectBot | undefined;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const count = events.length;
   const replied = turnReplied(events);
   const working = !!bot?.working && !replied;
@@ -372,7 +374,7 @@ function Timeline({
   const me = useAuth().user?.id;
 
   return (
-    <div role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+    <div ref={scrollRef} role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <div className="mx-auto flex max-w-[760px] flex-col">
         {loading ? (
           <div className="text-[12.5px] text-[var(--color-faint)]">Loading the channel…</div>
@@ -397,6 +399,7 @@ function Timeline({
         )}
         <div ref={endRef} />
       </div>
+      <ScrollToEndButton scrollRef={scrollRef} />
     </div>
   );
 }

@@ -123,6 +123,7 @@ private struct NewChatView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .dismissesKeyboardOnTap()
         }
         .safeAreaInset(edge: .bottom) { composer }
         .onAppear(perform: pickAgent)
@@ -349,6 +350,8 @@ struct ChatSessionView: View {
     @Environment(AppStore.self) private var app
     @State private var store: ChatSessionStore
     @State private var draft = ""
+    /// The end of the messages is on screen.
+    @State private var atEnd = false
     @State private var openWork: WorkRef?
     @FocusState private var composerFocused: Bool
     /// Settings > Chat > Show live timeline.
@@ -436,11 +439,13 @@ struct ChatSessionView: View {
                         ErrorBanner(message: error) { store.errorMessage = nil }
                             .padding(.horizontal, -16)
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    ScrollEndMarker(visible: $atEnd)
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
+            .dismissesKeyboardOnTap()
+            .scrollToEndButton(show: !atEnd && !store.messages.isEmpty, proxy: proxy)
             .onChange(of: store.messages.count) { _, _ in
                 withAnimation { proxy.scrollTo("end", anchor: .bottom) }
             }
@@ -526,6 +531,7 @@ struct FloatingChatComposer: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
+        .composerBackdrop()
     }
 
     @ViewBuilder

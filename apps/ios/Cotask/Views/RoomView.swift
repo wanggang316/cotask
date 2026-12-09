@@ -32,6 +32,8 @@ struct RoomView: View {
     @State private var showDeleteConfirm = false
     @State private var creatingSubTask = false
     @FocusState private var composerFocused: Bool
+    /// The end of the activity is on screen.
+    @State private var atEnd = false
 
     init(taskId: String, onTaskChanged: @escaping (Task) -> Void = { _ in }) {
         self.onTaskChanged = onTaskChanged
@@ -310,13 +312,13 @@ struct RoomView: View {
                         )
                         .id(ev.seq)
                     }
-                    Color.clear.frame(height: 1).id("end")
-                    // Room for the floating comment box.
-                    Color.clear.frame(height: 8)
+                    ScrollEndMarker(visible: $atEnd)
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
+            .dismissesKeyboardOnTap()
+            .scrollToEndButton(show: !atEnd && !store.isLoading && !store.events.isEmpty, proxy: proxy)
             // The issue opens at its top; a new entry of the activity, such
             // as the comment just sent, scrolls to the end.
             .onChange(of: store.events.count) { old, new in
@@ -522,12 +524,7 @@ struct RoomView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        .background(alignment: .bottom) {
-            LinearGradient(colors: [Theme.background.opacity(0), Theme.background],
-                           startPoint: .top, endPoint: .center)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+        .composerBackdrop()
     }
 
     private var composer: some View {
