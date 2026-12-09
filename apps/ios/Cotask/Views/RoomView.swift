@@ -132,13 +132,10 @@ struct RoomView: View {
         FlowLayout(spacing: 8) {
             if store.states.isEmpty {
                 Menu {
-                    ForEach(TaskStatus.allCases) { s in
-                        Button {
-                            _Concurrency.Task { await store.update(["status": AnyEncodable(s.rawValue)]) }
-                        } label: {
-                            SwiftUI.Label(s.title, systemImage: s == task.status ? "checkmark" : s.symbolName)
-                        }
-                    }
+                    StatusMenuItems(selection: Binding(
+                        get: { task.status },
+                        set: { s in _Concurrency.Task { await store.update(["status": AnyEncodable(s.rawValue)]) } }
+                    ))
                 } label: {
                     PropertyChip {
                         StatusIcon(status: task.status, size: 13)
@@ -147,13 +144,13 @@ struct RoomView: View {
                 }
             } else {
                 Menu {
-                    ForEach(store.states) { state in
-                        Button {
+                    StateMenuItems(states: store.states, selection: Binding(
+                        get: { task.stateId ?? "" },
+                        set: { id in
+                            guard let state = store.states.first(where: { $0.id == id }) else { return }
                             _Concurrency.Task { await store.move(to: state) }
-                        } label: {
-                            SwiftUI.Label(state.name, systemImage: state.id == task.stateId ? "checkmark" : state.category.symbolName)
                         }
-                    }
+                    ))
                 } label: {
                     PropertyChip {
                         StatusIcon(status: task.status, size: 13)
@@ -163,17 +160,10 @@ struct RoomView: View {
             }
 
             Menu {
-                ForEach(Priority.allCases.reversed()) { p in
-                    Button {
-                        _Concurrency.Task { await store.update(["priority": AnyEncodable(p.rawValue)]) }
-                    } label: {
-                        if p == task.priority {
-                            SwiftUI.Label(p.title, systemImage: "checkmark")
-                        } else {
-                            Text(p.title)
-                        }
-                    }
-                }
+                PriorityMenuItems(selection: Binding(
+                    get: { task.priority },
+                    set: { p in _Concurrency.Task { await store.update(["priority": AnyEncodable(p.rawValue)]) } }
+                ))
             } label: {
                 PropertyChip {
                     PriorityIndicator(priority: task.priority)
@@ -184,27 +174,14 @@ struct RoomView: View {
 
             let assignee = app.data.user(for: task.assigneeId)
             Menu {
-                Button {
-                    _Concurrency.Task { await store.update(["assigneeId": AnyEncodable(Optional<String>.none)]) }
-                } label: {
-                    if task.assigneeId == nil {
-                        SwiftUI.Label("No assignee", systemImage: "checkmark")
-                    } else {
-                        Text("No assignee")
-                    }
-                }
-                Divider()
-                ForEach(app.data.users) { user in
-                    Button {
-                        _Concurrency.Task { await store.update(["assigneeId": AnyEncodable(user.id)]) }
-                    } label: {
-                        if task.assigneeId == user.id {
-                            SwiftUI.Label(user.name, systemImage: "checkmark")
-                        } else {
-                            Text(user.name)
+                AssigneeMenuItems(users: app.data.users, selection: Binding(
+                    get: { task.assigneeId ?? "" },
+                    set: { id in
+                        _Concurrency.Task {
+                            await store.update(["assigneeId": AnyEncodable(id.isEmpty ? String?.none : String?.some(id))])
                         }
                     }
-                }
+                ))
             } label: {
                 PropertyChip {
                     if let assignee {
