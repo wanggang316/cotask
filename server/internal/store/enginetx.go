@@ -386,9 +386,9 @@ func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, error) {
 	var a engine.Agent
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT a.id, a.name, r.daemon_id, a.user_id, a.archived_at IS NOT NULL
+		`SELECT a.id, a.name, r.daemon_id, a.user_id, a.archived_at IS NOT NULL, r.provider
 		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id WHERE a.id = ?`, agentID).
-		Scan(&a.ID, &a.Name, &a.DaemonID, &a.UserID, &a.Archived)
+		Scan(&a.ID, &a.Name, &a.DaemonID, &a.UserID, &a.Archived, &a.Provider)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}

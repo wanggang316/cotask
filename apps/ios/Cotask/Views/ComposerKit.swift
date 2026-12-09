@@ -599,26 +599,111 @@ extension View {
         )
     }
 
-    /// The backdrop of a message box that floats at the bottom of a page: a
-    /// translucent material that fades in from the top, so the page shows
-    /// through above the box and is frosted behind it and down to the edge.
+    /// The backdrop of a message box that floats at the bottom of a page:
+    /// the page is frosted behind the box and darkens toward the edge, so
+    /// that the box stands out and the end of the page reads as an end.
     func composerBackdrop() -> some View {
         background(alignment: .bottom) {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .black.opacity(0.85), location: 0.35),
-                            .init(color: .black, location: 1),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black.opacity(0.8), location: 0.4),
+                                .init(color: .black, location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
+                LinearGradient(
+                    stops: [
+                        .init(color: Theme.composerShade.opacity(0), location: 0),
+                        .init(color: Theme.composerShade.opacity(0.55), location: 0.55),
+                        .init(color: Theme.composerShade.opacity(0.9), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
         }
+    }
+
+    /// The frosted capsule of a message box: material, a tint of the panel,
+    /// a hairline and a soft shadow. The buttons of the box sit inside it.
+    func composerCapsule(cornerRadius: CGFloat = ComposerBar.radius) -> some View {
+        background {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(shape.fill(Theme.composerFill))
+                .overlay(shape.strokeBorder(Theme.composerStroke, lineWidth: 1))
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        }
+    }
+}
+
+// MARK: - Message box
+
+/// The sizes of the message box at the bottom of the issue, chat and channel
+/// pages: one frosted capsule with a round attach button on the left, the
+/// field, and a round send button on the right. Both buttons are the same
+/// size and sit on the last line of the text, so their icons line up.
+enum ComposerBar {
+    /// The diameter of a button in the box.
+    static let button: CGFloat = 40
+    /// The space between the edge of the capsule and its buttons.
+    static let inset: CGFloat = 6
+    static var radius: CGFloat { (button + inset * 2) / 2 }
+    /// The size of the icons of the buttons.
+    static let iconSize: CGFloat = 17
+}
+
+/// A round button inside the message box. Filled with the accent, it is the
+/// send button that can send; otherwise it is a quiet tint of the text.
+struct ComposerBarIcon: View {
+    let systemImage: String
+    var filled = false
+    var enabled = true
+    var busy = false
+    var fill: Color? = nil
+
+    var body: some View {
+        Group {
+            if busy {
+                ProgressView().tint(filled ? .white : Theme.textSecondary)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.system(size: ComposerBar.iconSize, weight: .semibold))
+                    .foregroundStyle(filled ? Color.white : enabled ? Theme.textPrimary : Theme.textSecondary.opacity(0.6))
+            }
+        }
+        .frame(width: ComposerBar.button, height: ComposerBar.button)
+        .background(fill ?? (filled ? Theme.accent : Theme.textPrimary.opacity(0.08)), in: Circle())
+        .contentShape(Circle())
+    }
+}
+
+/// The field of the message box, padded so that one line of text is as high
+/// as the buttons beside it.
+struct ComposerBarField: View {
+    let placeholder: String
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    var lines: ClosedRange<Int> = 1...6
+
+    var body: some View {
+        TextField(placeholder, text: $text, axis: .vertical)
+            .lineLimit(lines)
+            .textFieldStyle(.plain)
+            .font(.body)
+            .foregroundStyle(Theme.textPrimary)
+            .focused(focused)
+            .padding(.vertical, 9)
+            .frame(minHeight: ComposerBar.button)
     }
 }

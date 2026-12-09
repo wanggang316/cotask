@@ -108,8 +108,10 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		}
 		if set.OwnerAgentID != "" {
 			room.Owner = &models.RoomOwner{AgentID: set.OwnerAgentID}
+			ownerProvider := ""
 			if a, err := tx.Agent(ctx, set.OwnerAgentID); err == nil {
 				room.Owner.AgentName = a.Name
+				ownerProvider = a.Provider
 			}
 			if ownerState != nil {
 				room.Owner.Working, room.Owner.JobID = ownerState.JobID != "", ownerState.JobID
@@ -118,7 +120,7 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 				}
 			}
 			room.Roles = append(room.Roles, models.RoomRole{
-				Role: engine.OwnerRole, AgentID: set.OwnerAgentID, AgentName: room.Owner.AgentName, Label: "Owner",
+				Role: engine.OwnerRole, AgentID: set.OwnerAgentID, AgentName: room.Owner.AgentName, AgentProvider: ownerProvider, Label: "Owner",
 			})
 		}
 		table, err := tx.Table(ctx, *task.ProjectID)
@@ -141,7 +143,7 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 				if !ok {
 					rr := models.RoomRole{Role: role, AgentID: row.AgentID, Label: label}
 					if a, err := tx.Agent(ctx, row.AgentID); err == nil {
-						rr.AgentName = a.Name
+						rr.AgentName, rr.AgentProvider = a.Name, a.Provider
 					}
 					index[role] = len(room.Roles)
 					room.Roles = append(room.Roles, rr)
@@ -167,7 +169,7 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 				rr := models.RoomRole{Role: role, AgentID: b.RoleAgents[role]}
 				if rr.AgentID != "" {
 					if a, err := tx.Agent(ctx, rr.AgentID); err == nil {
-						rr.AgentName = a.Name
+						rr.AgentName, rr.AgentProvider = a.Name, a.Provider
 					}
 				}
 				room.Roles = append(room.Roles, rr)

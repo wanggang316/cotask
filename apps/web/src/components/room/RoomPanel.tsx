@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUp, ChevronRight, PanelRightClose, Paperclip, Pencil, X } from "lucide-react";
+import { ArrowUp, ChevronRight, PanelRightClose, Pencil, Plus, X } from "lucide-react";
 import { DrawerTab } from "@/components/ui/Drawer";
 import type { ProjectState, Room, Task } from "@cotask/core";
 import { api } from "@/lib/api";
@@ -419,26 +419,12 @@ function RoomComposer({
   }
 
   const waitsForReply = room?.run?.waitKind === "input";
+  const canSend = !!draft.trim() && !post.isPending;
   const hasWorkflow = (room?.roles.length ?? 0) > 0 || !!room?.owner;
 
   return (
     <div className="shrink-0">
-      <div className="flex items-end gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2 shadow-[inset_0_1px_2px_#00000026] focus-within:border-[var(--color-accent)] focus-within:shadow-[inset_0_1px_2px_#00000026,0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]">
-        <textarea
-          ref={ref}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-          rows={1}
-          aria-label="Comment"
-          placeholder={waitsForReply ? "Reply…" : "Leave a comment…"}
-          className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
-        />
+      <div className="flex items-end gap-2 rounded-[22px] border border-[var(--color-border)] bg-[var(--color-panel)] p-1.5 shadow-[var(--shadow-md)] transition-[border-color,box-shadow] focus-within:border-[color-mix(in_srgb,var(--color-accent)_55%,var(--color-border))] focus-within:shadow-[var(--shadow-md),0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
         <input
           ref={fileInput}
           type="file"
@@ -456,26 +442,42 @@ function RoomComposer({
           disabled={uploading}
           title="Attach files"
           aria-label="Attach files"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-elevated)] text-[var(--color-fg)] transition-colors hover:brightness-95 focus-ring disabled:pointer-events-none disabled:opacity-40"
         >
           {uploading ? (
             <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />
           ) : (
-            <Paperclip size={15} />
+            <Plus size={16} />
           )}
         </button>
+        <textarea
+          ref={ref}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          rows={1}
+          aria-label="Comment"
+          placeholder={waitsForReply ? "Reply…" : "Leave a comment…"}
+          className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent py-1 text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+        />
         <button
           onClick={submit}
-          disabled={!draft.trim() || post.isPending}
+          disabled={!canSend}
           title="Send"
           aria-label="Send"
           className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-white transition-[filter,opacity] focus-ring",
-            "bg-gradient-to-b from-[var(--color-accent-hover)] to-[var(--color-accent)] shadow-[var(--shadow-sm),inset_0_1px_0_0_#ffffff33] hover:brightness-110",
-            "disabled:pointer-events-none disabled:opacity-40",
+            "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors focus-ring",
+            canSend
+              ? "bg-[var(--color-accent)] text-white hover:bg-[var(--color-accent-hover)]"
+              : "bg-[var(--color-elevated)] text-[var(--color-faint)]",
           )}
         >
-          <ArrowUp size={16} />
+          <ArrowUp size={16} strokeWidth={2.25} />
         </button>
       </div>
       <div className="mt-1.5 px-1 text-[11px] text-[var(--color-faint)]">

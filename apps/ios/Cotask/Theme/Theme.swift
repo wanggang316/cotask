@@ -94,6 +94,12 @@ enum Theme {
     static let softCard = Color(light: Color(hex: "#F4F4F6"), dark: Color(hex: "#1C1C1E"))
     static let chipFill = Color(light: Color(hex: "#E8E8EC"), dark: Color(hex: "#2A2A2D"))
 
+    // The message box at the bottom of a page: a frosted capsule, and the
+    // shade that the page darkens to under it.
+    static let composerFill = Color(light: Color.white.opacity(0.62), dark: Color(hex: "#2C2C2E").opacity(0.55))
+    static let composerStroke = Color(light: Color.black.opacity(0.08), dark: Color.white.opacity(0.10))
+    static let composerShade = Color(light: Color(hex: "#ECECEF"), dark: Color(hex: "#000000"))
+
     // Text
     static let textPrimary = Color(light: Color(hex: "#1C1C1F"), dark: Color(hex: "#E8E8E8"))
     static let textSecondary = Color(light: Color(hex: "#5F6168"), dark: Color(hex: "#8E8E93"))

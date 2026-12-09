@@ -652,6 +652,13 @@ struct EditProjectView: View {
 struct AgentIconTile: View {
     let provider: String?
     var size: CGFloat = 28
+    /// A circle, as an avatar in the activity of an issue, instead of a tile.
+    var circle = false
+
+    /// Whether the provider has a brand mark.
+    static func hasMark(_ provider: String?) -> Bool {
+        AgentIconTile(provider: provider).mark != nil
+    }
 
     /// The asset of the brand mark, and whether it is a one-colour template.
     private var mark: (name: String, template: Bool)? {
@@ -684,7 +691,7 @@ struct AgentIconTile: View {
         }
         .frame(width: size, height: size)
         .background(mark == nil ? Theme.accent.opacity(0.12) : Theme.textPrimary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: size / 4, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: circle ? size / 2 : size / 4, style: .continuous))
         .accessibilityHidden(true)
     }
 }

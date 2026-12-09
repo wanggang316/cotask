@@ -1023,6 +1023,11 @@ export const roomSchema = z.object({
         role: z.string(),
         agentId: z.string(),
         agentName: z.string(),
+        /** The provider of the agent (claude, codex…), for its brand mark. */
+        agentProvider: z
+          .string()
+          .optional()
+          .transform((v) => v ?? ""),
         /** What the role does, for a role of the state table. */
         label: z
           .string()

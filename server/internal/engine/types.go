@@ -281,6 +281,8 @@ type Agent struct {
 	Name     string
 	DaemonID string
 	UserID   string // the owner of the agent and of its machine
+	// Provider is the provider of the runtime of the agent: claude, codex…
+	Provider string
 	Archived bool
 }
 

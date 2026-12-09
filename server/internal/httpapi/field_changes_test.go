@@ -56,3 +56,25 @@ func TestAChangeOfAFieldIsInTheActivity(t *testing.T) {
 		t.Fatalf("title change = %v", got["title"])
 	}
 }
+
+// The roles of a room name the provider of their agent, for its brand mark.
+func TestTheRolesOfARoomNameTheProviderOfTheirAgent(t *testing.T) {
+	f := newRoomFixture(t)
+	c := f.c
+	_, data := c.do(http.MethodPost, "/tasks", map[string]any{"title": "Marks", "projectId": f.projectID, "stateId": f.states["Backlog"]})
+	var task struct{ ID string }
+	c.mustJSON(data, &task)
+	_, data = c.do(http.MethodGet, "/tasks/"+task.ID+"/room", nil)
+	var room struct {
+		Roles []struct{ Role, AgentProvider string }
+	}
+	c.mustJSON(data, &room)
+	if len(room.Roles) == 0 {
+		t.Fatalf("no roles: %s", data)
+	}
+	for _, r := range room.Roles {
+		if r.AgentProvider != "claude" {
+			t.Fatalf("role %s has provider %q, want claude", r.Role, r.AgentProvider)
+		}
+	}
+}
