@@ -130,19 +130,23 @@ struct ProjectDetailView: View {
         } else {
             List {
                 ForEach(issueGroups(tasks, states: data.states(for: projectId))) { group in
+                    // The header is the first row of its section, not a section header:
+                    // a List reloads a changed section header with a cross-fade, which
+                    // flashed on every fold. A row updates in place, so the chevron
+                    // turns and the rows below slide in and out as list rows do.
                     Section {
-                        if !folded.isFolded(group) {
-                            ForEach(group.tasks) { task in row(task) }
-                        }
-                    } header: {
                         IssueGroupHeader(
                             group: group,
                             folded: folded.isFolded(group),
-                            onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
+                            onToggle: { withAnimation(.easeInOut(duration: 0.25)) { folded.toggle(group) } },
                             onCreate: project.isArchived ? nil : {
                                 createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
                             }
                         )
+                        .issueGroupHeaderRow()
+                        if !folded.isFolded(group) {
+                            ForEach(group.tasks) { task in row(task) }
+                        }
                     }
                 }
             }

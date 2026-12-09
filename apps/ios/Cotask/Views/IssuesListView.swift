@@ -75,17 +75,21 @@ struct IssuesListView: View {
     private var taskList: some View {
         List {
             ForEach(groups) { group in
+                // The header is the first row of its section, not a section header:
+                // a List reloads a changed section header with a cross-fade, which
+                // flashed on every fold. A row updates in place, so the chevron
+                // turns and the rows below slide in and out as list rows do.
                 Section {
-                    if !folded.isFolded(group) {
-                        ForEach(group.tasks) { task in row(task) }
-                    }
-                } header: {
                     IssueGroupHeader(
                         group: group,
                         folded: folded.isFolded(group),
-                        onToggle: { withAnimation(.snappy) { folded.toggle(group) } },
+                        onToggle: { withAnimation(.easeInOut(duration: 0.25)) { folded.toggle(group) } },
                         onCreate: { createIn = NewIssueTarget(status: group.category, stateId: group.stateId) }
                     )
+                    .issueGroupHeaderRow()
+                    if !folded.isFolded(group) {
+                        ForEach(group.tasks) { task in row(task) }
+                    }
                 }
             }
         }
@@ -602,5 +606,15 @@ struct IssueGroupHeader: View {
         }
         .textCase(nil)
         .padding(.vertical, 2)
+    }
+}
+
+extension View {
+    /// Lays out an IssueGroupHeader as the first row of its section.
+    func issueGroupHeaderRow() -> some View {
+        self
+            .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 8))
+            .listRowBackground(Theme.background)
+            .listRowSeparator(.hidden)
     }
 }
