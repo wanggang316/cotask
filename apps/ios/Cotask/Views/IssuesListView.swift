@@ -73,59 +73,26 @@ struct IssuesListView: View {
     }
 
     private var taskList: some View {
-        List {
-            ForEach(groups) { group in
-                // The header is the first row of its section, not a section header:
-                // a List reloads a changed section header with a cross-fade, which
-                // flashed on every fold. A row updates in place, so the chevron
-                // turns and the rows below slide in and out as list rows do.
-                Section {
-                    IssueGroupHeader(
-                        group: group,
-                        folded: folded.isFolded(group),
-                        onToggle: { withAnimation(.easeInOut(duration: 0.25)) { folded.toggle(group) } },
-                        onCreate: { createIn = NewIssueTarget(status: group.category, stateId: group.stateId) }
-                    )
-                    .issueGroupHeaderRow()
-                    if !folded.isFolded(group) {
-                        ForEach(group.tasks) { task in row(task) }
-                    }
-                }
+        IssueGroupList(
+            groups: groups,
+            isFolded: folded.isFolded,
+            onToggle: folded.toggle,
+            onCreate: { group in
+                createIn = NewIssueTarget(status: group.category, stateId: group.stateId)
             }
+        ) { task in
+            TaskRow(task: task, projectName: data.projectName(for: task.projectId))
+                .issueRowActions(
+                    task: task,
+                    onToggleDone: { _Concurrency.Task { await data.toggleDone(task) } },
+                    onDelete: { _Concurrency.Task { await data.deleteTask(task) } }
+                )
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationDestination(for: String.self) { id in
             RoomView(taskId: id) { data.taskChanged($0) }.hidesTabBar()
         }
         .refreshable { await data.refreshTasks() }
-    }
-
-    private func row(_ task: Task) -> some View {
-        ZStack {
-            NavigationLink(value: task.id) { EmptyView() }.opacity(0)
-            TaskRow(task: task, projectName: data.projectName(for: task.projectId))
-        }
-        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        .listRowBackground(Theme.background)
-        .listRowSeparatorTint(Theme.border)
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                _Concurrency.Task { await data.deleteTask(task) }
-            } label: {
-                SwiftUI.Label("Delete", systemImage: "trash")
-            }
-        }
-        .swipeActions(edge: .leading) {
-            Button {
-                _Concurrency.Task { await data.toggleDone(task) }
-            } label: {
-                SwiftUI.Label(task.status == .done ? "Reopen" : "Done",
-                              systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark")
-            }
-            .tint(Theme.status(.done))
-        }
     }
 
     // MARK: - Toolbar
@@ -588,7 +555,7 @@ struct IssueGroupHeader: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(PlainTapButtonStyle())
             .accessibilityLabel("\(group.title), \(group.tasks.count) issues")
             .accessibilityValue(folded ? "Collapsed" : "Expanded")
 
@@ -609,12 +576,104 @@ struct IssueGroupHeader: View {
     }
 }
 
+// MARK: - Grouped list
+
+/// The issues in status groups, in a scroll view rather than a List: a List
+/// can only fade rows in place when a group folds, and a header that was off
+/// screen pops in mid-way. Here the rows of a group slide up under their
+/// pinned header and the groups below follow in one animation.
+struct IssueGroupList<Row: View>: View {
+    let groups: [IssueGroup]
+    let isFolded: (IssueGroup) -> Bool
+    let onToggle: (IssueGroup) -> Void
+    var onCreate: ((IssueGroup) -> Void)?
+    @ViewBuilder let row: (Task) -> Row
+
+    static var foldAnimation: Animation { .spring(response: 0.32, dampingFraction: 0.9) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                ForEach(groups) { group in
+                    Section {
+                        // The container's height animates with the fold and
+                        // clips the rows, which slide up under the header.
+                        VStack(spacing: 0) {
+                            if !isFolded(group) {
+                                rows(of: group)
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                    } header: {
+                        IssueGroupHeader(
+                            group: group,
+                            folded: isFolded(group),
+                            onToggle: { withAnimation(Self.foldAnimation) { onToggle(group) } },
+                            onCreate: onCreate.map { create -> () -> Void in { create(group) } }
+                        )
+                        .padding(.leading, 16)
+                        .padding(.trailing, 8)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
+                        .background(Theme.background)
+                        .zIndex(1)
+                    }
+                }
+            }
+            .padding(.bottom, 24)
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    private func rows(of group: IssueGroup) -> some View {
+        VStack(spacing: 0) {
+            ForEach(group.tasks) { task in
+                NavigationLink(value: task.id) {
+                    row(task)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(IssueRowButtonStyle())
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Theme.border).frame(height: 1 / 3).padding(.leading, 16)
+                }
+            }
+        }
+    }
+}
+
+/// A row that shows a light fill while pressed, as a list cell does.
+struct IssueRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .background(configuration.isPressed ? Theme.textSecondary.opacity(0.12) : Theme.background)
+    }
+}
+
+/// A button with no pressed state: the group header changes only its chevron
+/// when tapped (the default borderless style dimmed it, which flashed).
+struct PlainTapButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle())
+    }
+}
+
 extension View {
-    /// Lays out an IssueGroupHeader as the first row of its section.
-    func issueGroupHeaderRow() -> some View {
-        self
-            .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 8))
-            .listRowBackground(Theme.background)
-            .listRowSeparator(.hidden)
+    /// The actions of an issue row, in its context menu (long press).
+    func issueRowActions(task: Task, onToggleDone: @escaping () -> Void, onDelete: @escaping () -> Void) -> some View {
+        contextMenu {
+            Button(action: onToggleDone) {
+                SwiftUI.Label(task.status == .done ? "Reopen" : "Mark as done",
+                              systemImage: task.status == .done ? "arrow.uturn.backward" : "checkmark.circle")
+            }
+            Divider()
+            Button(role: .destructive, action: onDelete) {
+                SwiftUI.Label("Delete", systemImage: "trash")
+            }
+        }
     }
 }
