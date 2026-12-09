@@ -584,7 +584,9 @@ struct IssueGroupHeader: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            // No pressed state: the borderless style dimmed the title for a
+            // moment on every tap, which read as a flash.
+            .buttonStyle(UndimmedButtonStyle())
             .accessibilityLabel("\(group.title), \(group.tasks.count) issues")
             .accessibilityValue(folded ? "Collapsed" : "Expanded")
 
@@ -602,5 +604,12 @@ struct IssueGroupHeader: View {
         }
         .textCase(nil)
         .padding(.vertical, 2)
+    }
+}
+
+/// A button that keeps its label as it is while pressed.
+struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle())
     }
 }
