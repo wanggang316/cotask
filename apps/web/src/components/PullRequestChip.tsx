@@ -1,11 +1,11 @@
 import type { PullRequest } from "@cotask/core";
-import { Check, GitMerge, GitPullRequest, GitPullRequestClosed, X } from "lucide-react";
+import { GITHUB_FG, GitHubIcon, GitHubStateIcon, githubState } from "@/components/ui/GitHub";
 import { cn } from "@/lib/cn";
 
-const STATE_META: Record<PullRequest["state"], { label: string; color: string }> = {
-  open: { label: "open", color: "var(--color-status-done)" },
-  merged: { label: "merged", color: "var(--color-accent)" },
-  closed: { label: "closed", color: "var(--color-danger)" },
+const STATE_META: Record<PullRequest["state"], { label: string }> = {
+  open: { label: "open" },
+  merged: { label: "merged" },
+  closed: { label: "closed" },
 };
 
 const CHECKS_LABEL: Record<string, string> = {
@@ -36,9 +36,8 @@ export function pullRequestSummary(pr: PullRequest): string {
  * known, and the glyph has no state.
  */
 export function PullRequestStateIcon({ pr, size = 12 }: { pr: PullRequest; size?: number }) {
-  if (!pr.live) return <GitPullRequest size={size} className="shrink-0 text-[var(--color-faint)]" />;
-  const Icon = pr.state === "merged" ? GitMerge : pr.state === "closed" ? GitPullRequestClosed : GitPullRequest;
-  return <Icon size={size} className="shrink-0" style={{ color: STATE_META[pr.state].color }} />;
+  if (!pr.live) return <GitHubIcon name="pull" size={size} style={{ color: GITHUB_FG.neutral }} />;
+  return <GitHubStateIcon state={githubState(pr)} size={size} />;
 }
 
 /** The result of the checks of a pull request, when a webhook reports it. */
@@ -51,9 +50,9 @@ export function PullRequestChecks({ pr }: { pr: PullRequest }) {
   return (
     <span title={title} aria-label={title} className="inline-flex shrink-0 items-center">
       {pr.checks === "success" ? (
-        <Check size={10} strokeWidth={3.5} className="text-[var(--color-status-done)]" />
+        <GitHubIcon name="checkPassed" size={11} style={{ color: GITHUB_FG.open }} />
       ) : pr.checks === "failure" ? (
-        <X size={10} strokeWidth={3.5} className="text-[var(--color-danger)]" />
+        <GitHubIcon name="checkFailed" size={11} style={{ color: GITHUB_FG.closed }} />
       ) : (
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--color-status-in_progress)]" />
       )}

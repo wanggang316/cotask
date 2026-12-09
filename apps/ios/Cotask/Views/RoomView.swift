@@ -767,7 +767,7 @@ private struct PullRequestRow: View {
     var body: some View {
         let link = URL(string: pr.url)
         HStack(spacing: 10) {
-            PullRequestIcon(state: kind)
+            GitHubIcon(state.icon, color: state.color)
                 .frame(width: ActivityStyle.iconColumn)
             VStack(alignment: .leading, spacing: 2) {
                 Text(pr.title.isEmpty ? "Pull request #\(pr.number)" : pr.title)
@@ -779,12 +779,7 @@ private struct PullRequestRow: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 4)
-            Text(stateTitle)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PullRequestIcon(state: kind).color)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(PullRequestIcon(state: kind).color.opacity(0.14), in: Capsule())
+            GitHubStatePill(state: state)
         }
         .padding(.horizontal, ActivityStyle.padding)
         .padding(.vertical, 10)
@@ -794,21 +789,7 @@ private struct PullRequestRow: View {
         }
     }
 
-    private var kind: PullRequestIcon.Kind {
-        switch pr.state {
-        case .merged: return .merged
-        case .closed: return .closed
-        case .open: return pr.draft ? .draft : .open
-        }
-    }
-
-    private var stateTitle: String {
-        switch pr.state {
-        case .merged: return "Merged"
-        case .closed: return "Closed"
-        case .open: return pr.draft ? "Draft" : "Open"
-        }
-    }
+    private var state: GitHubState { GitHubState(pr: pr) }
 }
 
 /// The color of a role in a room, as in the web app.

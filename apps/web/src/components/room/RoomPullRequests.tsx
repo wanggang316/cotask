@@ -8,6 +8,7 @@ import {
   PullRequestStateIcon,
   pullRequestSummary,
 } from "@/components/PullRequestChip";
+import { GitHubStatePill, githubState } from "@/components/ui/GitHub";
 import { useLinkPullRequest, useUnlinkPullRequest } from "@/hooks/roomQueries";
 
 /**
@@ -68,6 +69,7 @@ export function RoomPullRequests({ taskId, pullRequests }: { taskId: string; pul
                 {pr.repo}#{pr.number}
               </span>
               <PullRequestChecks pr={pr} />
+              {pr.live && <GitHubStatePill state={githubState(pr)} />}
               {pr.live && (pr.additions > 0 || pr.deletions > 0) && (
                 <span className="shrink-0 font-mono text-[11px]">
                   <span className="text-[var(--color-status-done)]">+{pr.additions}</span>{" "}

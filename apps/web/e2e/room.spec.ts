@@ -393,7 +393,7 @@ test("a pull request is linked by its URL and shown on the card; a webhook makes
   await prs.getByRole("button", { name: "Link", exact: true }).click();
   await expect(prs.getByText("acme/app#12")).toBeVisible();
   await expect(prs.getByRole("link", { name: "Pull request #12" })).toHaveAttribute("href", url);
-  await expect(panel.getByText(/Pull request #12 linked/)).toBeVisible();
+  await expect(panel.getByText(/#12 linked/)).toBeVisible();
 
   // The chip on the card: only the link is known, so it has no state.
   const card = page.locator("div.cursor-grab").filter({ hasText: title });

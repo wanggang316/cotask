@@ -10,9 +10,6 @@ import {
   Download,
   FolderGit2,
   Gauge,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
   Layers,
   Paperclip,
   Pencil,
@@ -21,7 +18,8 @@ import {
   Terminal,
   UserRound,
 } from "lucide-react";
-import { PRIORITY_META, STATUS_META, type Attachment, type Priority, type ProjectState, type Room, type RoomAuthor, type RoomEvent, type Task, type TaskStatus } from "@cotask/core";
+import { GITHUB_FG, GitHubIcon, GitHubStateIcon, GitHubStatePill, githubState, type GitHubIconName, type GitHubState } from "@/components/ui/GitHub";
+import { PRIORITY_META, STATUS_META, type Attachment, type Priority, type ProjectState, type PullRequest, type Room, type RoomAuthor, type RoomEvent, type Task, type TaskStatus } from "@cotask/core";
 import { PriorityIcon } from "@/components/PriorityIcon";
 import { StatusIcon } from "@/components/StatusIcon";
 import { useProjectStates } from "@/hooks/roomQueries";
@@ -135,6 +133,7 @@ export function RoomTimeline({
                   me={me}
                   roles={roles}
                   states={states}
+                  pullRequests={task?.pullRequests}
                   fileGone={
                     ev.type === "attachment" && !!files && !files.some((f) => f.id === str(ev.payload.id))
                   }
@@ -160,6 +159,7 @@ function TimelineEvent({
   me,
   roles,
   states,
+  pullRequests,
   fileGone,
   live,
   onOpenTurn,
@@ -170,6 +170,8 @@ function TimelineEvent({
   roles: Map<string, RoleInfo>;
   /** The states of the project, for the icon of a move. */
   states: ProjectState[];
+  /** The pull requests of the task as they are now, for the state of a card. */
+  pullRequests: Task["pullRequests"] | undefined;
   /** The file of an attachment event was deleted. */
   fileGone: boolean;
   live: boolean;
@@ -294,10 +296,21 @@ function TimelineEvent({
     case "pull_request": {
       // The first event of a pull request is a card; what follows is a line.
       const action = str(p.action);
-      if (action === "linked" || action === "opened") return <PullRequestEvent ev={ev} />;
+      if (action === "linked" || action === "opened") {
+        const current = pullRequests?.find((pr) => pr.url === str(p.url) || (pr.number === num(p.number) && pr.repo === str(p.repo)));
+        return <PullRequestEvent ev={ev} current={current} />;
+      }
       const failed = names(p.failedChecks);
-      const meta = PR_ACTION[action] ?? { label: action, color: "var(--color-muted)" };
-      const Icon = action === "merged" ? GitMerge : action === "closed" ? GitPullRequestClosed : GitPullRequest;
+      const [icon, color]: [GitHubIconName, string] =
+        action === "merged"
+          ? ["merge", GITHUB_FG.merged]
+          : action === "closed"
+            ? ["closed", GITHUB_FG.closed]
+            : action === "checks_failed"
+              ? ["checkFailed", GITHUB_FG.closed]
+              : action === "checks_passed"
+                ? ["checkPassed", GITHUB_FG.open]
+                : ["pull", GITHUB_FG.neutral];
       const ref = (
         <a
           href={str(p.url)}
@@ -310,7 +323,7 @@ function TimelineEvent({
         </a>
       );
       return (
-        <Line time={ev.createdAt} icon={<Icon size={13} style={{ color: meta.color }} />}>
+        <Line time={ev.createdAt} icon={<GitHubIcon name={icon} size={14} style={{ color }} />}>
           {action === "checks_failed" ? (
             <>
               Checks failed on {ref}
@@ -829,62 +842,40 @@ function FieldChange({ ev, me, roles }: { ev: RoomEvent; me: string | undefined;
   }
 }
 
-const PR_ACTION: Record<string, { label: string; color: string }> = {
-  merged: { label: "Merged", color: "#8b5cf6" },
-  closed: { label: "Closed", color: "var(--color-danger-fg)" },
-  checks_failed: { label: "Checks failed", color: "var(--color-danger-fg)" },
-  checks_passed: { label: "Checks passed", color: "var(--color-status-done)" },
-  opened: { label: "Opened", color: "var(--color-status-done)" },
-  linked: { label: "Linked", color: "var(--color-muted)" },
-};
-
 /**
- * What happened to a pull request, as a card that opens it: its state icon,
- * its title, what happened, and the repository and number.
+ * A pull request that was linked or opened, as a card that opens it, as on
+ * GitHub: the icon of its state, its title, the repository and number, and
+ * the state pill. The state is the pull request's state now, when it is known.
  */
-function PullRequestEvent({ ev }: { ev: RoomEvent }) {
+function PullRequestEvent({ ev, current }: { ev: RoomEvent; current: PullRequest | undefined }) {
   const p = ev.payload;
-  const action = str(p.action);
   const number = num(p.number);
-  const failed = names(p.failedChecks);
-  const meta = PR_ACTION[action] ?? { label: titleCase(action.replace(/_/g, " ")), color: "var(--color-muted)" };
-  const Icon = action === "merged" ? GitMerge : action === "closed" ? GitPullRequestClosed : GitPullRequest;
-  const sentence =
-    action === "checks_failed"
-      ? `Checks failed on #${number}${failed.length > 0 ? `: ${failed.join(", ")}` : ""}`
-      : action === "checks_passed"
-        ? `Checks passed on #${number}`
-        : `Pull request #${number} ${action}`;
+  const state: GitHubState = current?.live ? githubState(current) : "open";
   const repo = str(p.repo).split("/").pop() ?? "";
   return (
     <a
       href={str(p.url)}
       target="_blank"
       rel="noreferrer"
-      className="flex items-start gap-2.5 rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 text-[12.5px] transition-colors hover:bg-[var(--color-elevated)] focus-ring"
+      aria-label={`Pull request #${number} ${str(p.action)}`}
+      className="flex items-center gap-2.5 rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 text-[12.5px] transition-colors hover:bg-[var(--color-elevated)] focus-ring"
     >
-      <Icon size={15} className="mt-0.5 shrink-0" style={{ color: meta.color }} />
+      <GitHubStateIcon state={state} size={16} />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium text-[var(--color-fg-strong)]">
           {str(p.title) || `Pull request #${number}`}
         </span>
-        <span
-          className={cn(
-            "mt-0.5 block [overflow-wrap:anywhere]",
-            action === "checks_failed" ? "text-[var(--color-danger-fg)]" : "text-[var(--color-muted)]",
-          )}
-        >
-          {sentence}
-          {repo && <span className="text-[var(--color-faint)]"> · {repo}</span>}
+        <span className="mt-0.5 block text-[var(--color-muted)]">
+          {repo && <>{repo}</>}#{number} {str(p.action)}
+          <span className="text-[var(--color-faint)]">
+            {" · "}
+            <time dateTime={ev.createdAt} title={new Date(ev.createdAt).toLocaleString()}>
+              {formatRelative(ev.createdAt)}
+            </time>
+          </span>
         </span>
       </span>
-      <span
-        className="shrink-0 rounded-full px-2 py-px text-[11px] font-medium"
-        style={{ color: meta.color, backgroundColor: `color-mix(in srgb, ${meta.color} 14%, transparent)` }}
-      >
-        {meta.label}
-      </span>
-      <Time time={ev.createdAt} />
+      <GitHubStatePill state={state} />
     </a>
   );
 }

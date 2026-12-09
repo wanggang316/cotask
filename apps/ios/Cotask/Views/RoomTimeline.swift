@@ -88,7 +88,7 @@ struct RoomEventRow: View {
             attachment
         case "pull_request":
             if ["linked", "opened"].contains(p.str("action")) {
-                PullRequestEventCard(payload: p, time: event.createdAt)
+                PullRequestEventCard(payload: p, time: event.createdAt, current: currentPullRequest)
             } else {
                 pullRequestLine
             }
@@ -361,19 +361,20 @@ struct RoomEventRow: View {
         let action = p.str("action")
         let failed = p.strings("failedChecks")
         let ref = shortRepo(p.str("repo")) + "#\(p.int("number"))"
-        let kind: PullRequestIcon.Kind = switch action {
-        case "merged": .merged
-        case "closed": .closed
-        case "checks_failed": .failed
-        default: .open
+        let (icon, color): (String, Color) = switch action {
+        case "merged": ("GitMerge", GitHubColor.merged)
+        case "closed": ("GitPullRequestClosed", GitHubColor.closed)
+        case "checks_failed": ("GitCheckFailed", GitHubColor.closed)
+        case "checks_passed": ("GitCheckPassed", GitHubColor.open)
+        default: ("GitPullRequest", GitHubColor.open)
         }
         return ActivityLine(time: event.createdAt) {
-            PullRequestIcon(state: kind)
+            GitHubIcon(icon, color: color, size: 15)
         } text: {
             switch action {
             case "checks_failed":
                 plain("Checks failed on ") + strong(ref)
-                    + (failed.isEmpty ? plain("") : plain(": ") + plain(failed.joined(separator: ", ")).foregroundColor(Theme.danger))
+                    + (failed.isEmpty ? plain("") : plain(": ") + plain(failed.joined(separator: ", ")).foregroundColor(GitHubColor.closed))
             case "checks_passed": plain("Checks passed on ") + strong(ref)
             case "merged": strong(ref) + plain(" was merged")
             case "closed": strong(ref) + plain(" was closed without a merge")
@@ -383,6 +384,13 @@ struct RoomEventRow: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if let url = URL(string: p.str("url")) { UIApplication.shared.open(url) }
+        }
+    }
+
+    /// The pull request of this event as the issue knows it now.
+    private var currentPullRequest: PullRequest? {
+        store.task?.pullRequests.first {
+            $0.number == p.int("number") && ($0.url == p.str("url") || $0.repo == p.str("repo"))
         }
     }
 
@@ -538,47 +546,39 @@ private struct VerdictPill: View {
 
 // MARK: - Pull requests
 
-/// What happened to a pull request, as a card: its state icon, its title,
-/// its repository and number, and what happened. A tap opens it.
+/// A pull request linked to the issue, as a card like GitHub's: the icon of
+/// its state, its title, repo#number and the time, and GitHub's state pill.
+/// The state is the one the pull request has now, from the issue. A tap
+/// opens it.
 private struct PullRequestEventCard: View {
     let payload: [String: JSONValue]
     let time: String
+    /// The pull request as the issue knows it now, for its state.
+    let current: PullRequest?
 
     var body: some View {
-        let action = payload.str("action")
-        let failed = payload.strings("failedChecks")
         let repo = payload.str("repo")
         let url = URL(string: payload.str("url"))
+        let state = current.map(GitHubState.init(pr:)) ?? .open
         Button {
             if let url { UIApplication.shared.open(url) }
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                PullRequestIcon(state: state(action))
+                GitHubIcon(state.icon, color: state.color)
                     .frame(width: ActivityStyle.iconColumn)
-                    .padding(.top, 1)
+                    .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(payload.str("title").isEmpty ? "Pull request #\(payload.int("number"))" : payload.str("title"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                        Text(shortRepo(repo) + "#\(payload.int("number"))")
-                            .font(.footnote.monospacedDigit())
-                        Text("·")
-                        Text(relative(time))
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    if action == "checks_failed", !failed.isEmpty {
-                        Text(failed.joined(separator: ", "))
-                            .font(.footnote)
-                            .foregroundStyle(Theme.danger)
-                            .lineLimit(2)
-                    }
+                    Text(shortRepo(repo) + "#\(payload.int("number"))  ·  " + relative(time))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
                 }
                 Spacer(minLength: 6)
-                PullRequestActionPill(action: action)
+                GitHubStatePill(state: state)
             }
             .padding(ActivityStyle.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -588,69 +588,106 @@ private struct PullRequestEventCard: View {
         .buttonStyle(.plain)
         .disabled(url == nil)
     }
-
-    private func state(_ action: String) -> PullRequestIcon.Kind {
-        switch action {
-        case "merged": return .merged
-        case "closed": return .closed
-        case "checks_failed": return .failed
-        default: return .open
-        }
-    }
 }
 
-/// The icon of a pull request, in the colour of its state, as on GitHub.
-struct PullRequestIcon: View {
-    enum Kind { case open, draft, merged, closed, failed }
-    let state: Kind
+/// The state of a pull request, with GitHub's icons (Octicons) and colours.
+enum GitHubState {
+    case open, draft, merged, closed
 
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(color)
-    }
-
-    private var symbol: String {
-        switch state {
-        case .merged: return "arrow.triangle.merge"
-        case .closed: return "xmark.circle"
-        case .draft: return "circle.dashed"
-        case .failed, .open: return "arrow.triangle.pull"
+    init(pr: PullRequest) {
+        switch pr.state {
+        case .merged: self = .merged
+        case .closed: self = .closed
+        case .open: self = pr.draft ? .draft : .open
         }
     }
 
+    var title: String {
+        switch self {
+        case .open: "Open"
+        case .draft: "Draft"
+        case .merged: "Merged"
+        case .closed: "Closed"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .open: "GitPullRequest"
+        case .draft: "GitPullRequestDraft"
+        case .merged: "GitMerge"
+        case .closed: "GitPullRequestClosed"
+        }
+    }
+
+    /// The colour of the icon on the page (GitHub's fg colours).
     var color: Color {
-        switch state {
-        case .merged: return Color(hex: "#8B5CF6")
-        case .closed, .failed: return Theme.danger
-        case .draft: return Theme.textSecondary
-        case .open: return Theme.success
+        switch self {
+        case .open: GitHubColor.open
+        case .draft: GitHubColor.neutral
+        case .merged: GitHubColor.merged
+        case .closed: GitHubColor.closed
+        }
+    }
+
+    /// The fill of the state pill (GitHub's emphasis colours).
+    var fill: Color {
+        switch self {
+        case .open: Color(light: Color(hex: "#1F883D"), dark: Color(hex: "#238636"))
+        case .draft: Color(light: Color(hex: "#6E7781"), dark: Color(hex: "#656C76"))
+        case .merged: Color(light: Color(hex: "#8250DF"), dark: Color(hex: "#8957E5"))
+        case .closed: Color(light: Color(hex: "#CF222E"), dark: Color(hex: "#DA3633"))
         }
     }
 }
 
-/// What happened to a pull request, as a small tinted capsule.
-private struct PullRequestActionPill: View {
-    let action: String
+/// GitHub's colours for the icons of pull requests and checks.
+enum GitHubColor {
+    static let open = Color(light: Color(hex: "#1A7F37"), dark: Color(hex: "#3FB950"))
+    static let merged = Color(light: Color(hex: "#8250DF"), dark: Color(hex: "#A371F7"))
+    static let closed = Color(light: Color(hex: "#CF222E"), dark: Color(hex: "#F85149"))
+    static let neutral = Color(light: Color(hex: "#59636E"), dark: Color(hex: "#9198A1"))
+}
+
+/// An Octicon of the app's assets, in a colour.
+struct GitHubIcon: View {
+    let name: String
+    let color: Color
+    var size: CGFloat = 16
+
+    init(_ name: String, color: Color, size: CGFloat = 16) {
+        self.name = name
+        self.color = color
+        self.size = size
+    }
 
     var body: some View {
-        let (text, color): (String, Color) = switch action {
-        case "merged": ("Merged", Color(hex: "#8B5CF6"))
-        case "closed": ("Closed", Theme.danger)
-        case "checks_failed": ("Checks failed", Theme.danger)
-        case "checks_passed": ("Checks passed", Theme.success)
-        case "opened": ("Opened", Theme.success)
-        case "linked": ("Linked", Theme.textSecondary)
-        default: (action.replacingOccurrences(of: "_", with: " ").capitalizedFirst, Theme.textSecondary)
-        }
-        Text(text)
-            .font(.caption.weight(.medium))
+        Image(name)
+            .resizable()
+            .renderingMode(.template)
+            .scaledToFit()
+            .frame(width: size, height: size)
             .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.14), in: Capsule())
+            .accessibilityHidden(true)
+    }
+}
+
+/// GitHub's state pill: the icon and the state in white on its colour.
+struct GitHubStatePill: View {
+    let state: GitHubState
+
+    var body: some View {
+        HStack(spacing: 4) {
+            GitHubIcon(state.icon, color: .white, size: 12)
+            Text(state.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(state.fill, in: Capsule())
     }
 }
 
