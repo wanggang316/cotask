@@ -288,35 +288,37 @@ struct InboxRoute: Hashable {
     let taskId: String
 }
 
-/// One row: the avatar of who acted with the type in the corner, the title
-/// of the task on one line, and who did what with the time.
+/// One row: the status of the task in front, the title of the task with the
+/// time and the unread dot, and who did what under it.
 private struct InboxRow: View {
     let item: InboxItem
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            InboxAvatar(item: item)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            InboxStatusIcon(item: item)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    if item.isUnread {
-                        Circle().fill(Theme.accent).frame(width: 8, height: 8)
-                            .accessibilityLabel("Unread")
-                    }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.task.title)
-                        .font(.body)
+                        .font(.body.weight(item.isUnread ? .medium : .regular))
                         .foregroundStyle(item.isUnread ? Theme.textPrimary : Theme.textSecondary)
                         .lineLimit(1)
-                }
-                HStack(alignment: .lastTextBaseline, spacing: 6) {
-                    (item.isSnoozed ? Text(Image(systemName: "alarm")) + Text(" ") : Text(""))
-                        + Text(item.summary)
                     Spacer(minLength: 4)
-                    Text(timeLabel).monospacedDigit()
+                    Text(timeLabel)
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textSecondary)
+                    Circle()
+                        .fill(item.isUnread ? Theme.accent : .clear)
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel(item.isUnread ? "Unread" : "")
+                        .accessibilityHidden(!item.isUnread)
                 }
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(2)
+                (item.isSnoozed ? Text(Image(systemName: "alarm")) + Text(" ") : Text(""))
+                    + Text(item.summary)
             }
+            .font(.subheadline)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(2)
         }
         .contentShape(Rectangle())
     }
@@ -343,63 +345,29 @@ private struct InboxRow: View {
     }
 }
 
-/// The avatar of who acted, with a badge of the type of the activity.
-private struct InboxAvatar: View {
+/// The status of the task of a row: a half filled amber ring when its agents
+/// wait for the person, red when they failed, else the issue's status.
+private struct InboxStatusIcon: View {
     let item: InboxItem
-    private let size: CGFloat = 44
 
     var body: some View {
-        face
-            .frame(width: size, height: size)
-            .overlay(alignment: .bottomTrailing) {
-                badge.offset(x: 3, y: 3)
-            }
-    }
-
-    @ViewBuilder
-    private var face: some View {
-        switch item.actor.kind {
-        case "user":
-            UserAvatar(name: item.actor.name, avatarUrl: item.actor.avatarUrl, size: size)
-        case "agent":
-            AgentIconTile(provider: item.actor.provider, size: size)
-                .clipShape(Circle())
-        default:
-            ZStack {
-                Circle().fill(Theme.textPrimary.opacity(0.06))
-                Image(systemName: item.actor.name == "GitHub"
-                      ? "arrow.triangle.pull" : "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: size * 0.4, weight: .medium))
-                    .foregroundStyle(Theme.textPrimary)
+        let closed = item.task.status == .done || item.task.status == .canceled
+        Group {
+            if !closed && item.task.roomStatus == .needsInput {
+                Image(systemName: "circle.righthalf.filled")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.roomStatus(.needsInput))
+                    .accessibilityLabel("Needs you")
+            } else if !closed && item.task.roomStatus == .error {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.roomStatus(.error))
+                    .accessibilityLabel("Error")
+            } else {
+                StatusIcon(status: item.task.status, size: 17)
+                    .accessibilityLabel(item.task.status.title)
             }
         }
+        .frame(width: 20)
     }
-
-    /// The symbol of the badge and its colour; nil colour is the neutral chip.
-    private var kind: (symbol: String, color: Color?) {
-        switch item.type {
-        case "needs_input": return ("exclamationmark", Theme.warmAccent)
-        case "assigned": return ("person.fill", Theme.accent)
-        case "completed": return ("checkmark", Theme.success)
-        case "canceled": return ("xmark", Theme.textSecondary)
-        case "pull_request": return ("chevron.left.forwardslash.chevron.right", nil)
-        case "subtask": return ("list.bullet.indent", nil)
-        default: return ("quote.opening", nil)
-        }
-    }
-
-    private var badge: some View {
-        let k = kind
-        return Image(systemName: k.symbol)
-            .font(.system(size: 9, weight: .heavy))
-            .foregroundStyle(k.color == nil ? Theme.textPrimary : .white)
-            .frame(width: 19, height: 19)
-            .background(Circle().fill(k.color ?? Theme.badgeChip))
-            .overlay(Circle().stroke(Theme.background, lineWidth: 2))
-    }
-}
-
-private extension Theme {
-    /// The neutral chip of a badge: light grey on white, dark grey on black.
-    static let badgeChip = Color(light: Color(hex: "#EDEDF0"), dark: Color(hex: "#2C2C2E"))
 }

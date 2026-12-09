@@ -3,25 +3,16 @@ import {
   AlarmClock,
   Bell,
   BellOff,
-  Check,
   CheckCheck,
   ChevronRight,
   CircleAlert,
   CircleCheck,
-  GitPullRequest,
-  Github,
   Inbox as InboxIcon,
-  ListTree,
-  MessageSquareText,
   MoreHorizontal,
   Trash2,
-  UserPlus,
-  Workflow,
-  X,
 } from "lucide-react";
 import { INBOX_GROUPS, inboxGroupOf, type InboxGroup, type Notification } from "@cotask/core";
-import { Avatar } from "@/components/Avatar";
-import { AgentIcon, hasAgentMark } from "@/components/agents/AgentIcon";
+import { StatusIcon } from "@/components/StatusIcon";
 import { RoomPanel } from "@/components/room/RoomPanel";
 import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
 import {
@@ -75,56 +66,27 @@ export function describe(n: Notification): string {
   }
 }
 
-const BADGES: Record<string, { icon: ReactNode; className: string }> = {
-  needs_input: { icon: <CircleAlert size={10} strokeWidth={2.6} />, className: "bg-[var(--color-warm)] text-white" },
-  comment: { icon: <MessageSquareText size={9} strokeWidth={2.6} />, className: "bg-[var(--color-fg-strong)] text-[var(--color-surface)]" },
-  assigned: { icon: <UserPlus size={9} strokeWidth={2.6} />, className: "bg-[var(--color-accent)] text-white" },
-  completed: { icon: <Check size={10} strokeWidth={3} />, className: "bg-[var(--color-status-done)] text-white" },
-  canceled: { icon: <X size={10} strokeWidth={3} />, className: "bg-[var(--color-status-canceled)] text-white" },
-  pull_request: { icon: <GitPullRequest size={9} strokeWidth={2.6} />, className: "bg-[var(--color-elevated)] text-[var(--color-fg-strong)]" },
-  subtask: { icon: <ListTree size={9} strokeWidth={2.6} />, className: "bg-[var(--color-elevated)] text-[var(--color-fg-strong)]" },
-};
-
-/** The avatar of who acted, with the type of the activity in the corner. */
-function ActorAvatar({ n, size = 36 }: { n: Notification; size?: number }) {
-  const a = n.actor;
-  let face: ReactNode;
-  if (a.kind === "user") {
-    face = <Avatar name={a.name} id={a.id} src={a.avatarUrl} size={size} />;
-  } else {
-    const github = a.kind === "system" && a.name === "GitHub";
-    face = (
-      <span
-        className={cn(
-          "flex items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-elevated)]",
-          a.kind === "agent" && !hasAgentMark(a.provider) ? "text-[var(--color-accent)]" : "text-[var(--color-fg-strong)]",
-        )}
-        style={{ width: size, height: size }}
-      >
-        {a.kind === "agent" ? (
-          <AgentIcon provider={a.provider} size={size * 0.55} />
-        ) : github ? (
-          <Github size={size * 0.55} />
-        ) : (
-          <Workflow size={size * 0.5} />
-        )}
-      </span>
-    );
+/**
+ * The status of a row's task, in front of the row: a half filled ring when its
+ * agents wait for the person, red when they failed, else the issue status.
+ */
+function RowStatus({ n }: { n: Notification }) {
+  const room = n.task.roomStatus;
+  if (n.task.status !== "done" && n.task.status !== "canceled") {
+    if (room === "needs_input") {
+      // A half filled ring: the work is half way and waits for the person.
+      return (
+        <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-label="Needs you" className="shrink-0">
+          <circle cx={8} cy={8} r={6.25} stroke="var(--color-warm)" strokeWidth={1.5} />
+          <path d="M8 3.5 A4.5 4.5 0 0 1 8 12.5 Z" fill="var(--color-warm)" />
+        </svg>
+      );
+    }
+    if (room === "error") {
+      return <CircleAlert size={16} className="shrink-0 text-[var(--color-danger)]" aria-label="Error" />;
+    }
   }
-  const badge = BADGES[n.type] ?? BADGES.comment;
-  return (
-    <span className="relative shrink-0" style={{ width: size, height: size }}>
-      {face}
-      <span
-        className={cn(
-          "absolute -bottom-0.5 -right-0.5 flex h-[17px] w-[17px] items-center justify-center rounded-full ring-2 ring-[var(--color-surface)]",
-          badge.className,
-        )}
-      >
-        {badge.icon}
-      </span>
-    </span>
-  );
+  return <StatusIcon status={n.task.status} size={16} />;
 }
 
 function SnoozeMenu({ onPick, trigger }: { onPick: (until: Date) => void; trigger: ReactNode }) {
@@ -177,36 +139,38 @@ function InboxRow({
       data-notification={n.id}
       onClick={onOpen}
       className={cn(
-        "group relative flex cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors",
+        "group relative flex cursor-pointer items-start gap-3 px-4 py-2.5 transition-colors",
         selected ? "bg-[var(--color-elevated)]" : "hover:bg-[var(--color-elevated)]/50",
       )}
     >
-      <ActorAvatar n={n} />
+      <span className="flex h-5 shrink-0 items-center self-start">
+        <RowStatus n={n} />
+      </span>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          {unread && <span aria-label="Unread" className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]" />}
+        <div className="flex items-center gap-2">
           <span
             className={cn(
-              "truncate text-[13.5px]",
+              "min-w-0 flex-1 truncate text-[13.5px]",
               unread ? "font-medium text-[var(--color-fg-strong)]" : "text-[var(--color-muted)]",
             )}
           >
             {n.task.title}
           </span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-2 text-[12.5px] text-[var(--color-faint)]">
-          <span className="min-w-0 flex-1 truncate">
-            {snoozed && <AlarmClock size={11} className="mr-1 inline -translate-y-px" />}
-            {describe(n)}
-          </span>
-          <span className="shrink-0 tabular-nums group-hover:invisible">
+          <span className="shrink-0 text-[12px] tabular-nums text-[var(--color-faint)] group-hover:invisible">
             {snoozed ? `until ${shortUntil(n.snoozedUntil!)}` : shortAgo(n.sortAt)}
           </span>
+          <span className="flex w-2 shrink-0 justify-center group-hover:invisible">
+            {unread && <span aria-label="Unread" className="h-2 w-2 rounded-full bg-[var(--color-accent)]" />}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate pr-4 text-[12.5px] text-[var(--color-faint)]">
+          {snoozed && <AlarmClock size={11} className="mr-1 inline -translate-y-px" />}
+          {describe(n)}
         </div>
       </div>
       {/* The actions of a row show on hover, over its time. */}
       <div
-        className="absolute bottom-1.5 right-3 hidden items-center gap-0.5 rounded-[var(--radius-md)] bg-[var(--color-surface)] p-0.5 shadow-[var(--shadow-pop)] group-hover:flex"
+        className="absolute right-3 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-md)] bg-[var(--color-surface)] p-0.5 shadow-[var(--shadow-pop)] group-hover:flex"
         onClick={(e) => e.stopPropagation()}
       >
         <button
