@@ -398,11 +398,13 @@ struct RepoPickerSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Theme.textSecondary)
-                    TextField("Search, or type owner/name or a git URL", text: $draft)
-                        .font(.body.monospaced())
+                    // An ASCII keyboard: a repository has no Chinese, and the
+                    // candidate bar of an input method would cover the list.
+                    TextField("Search or type owner/name", text: $draft)
+                        .font(.body)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                        .keyboardType(.asciiCapable)
                         .submitLabel(.done)
                         .focused($typing)
                         .onSubmit { choose(trimmed) }
@@ -422,7 +424,11 @@ struct RepoPickerSheet: View {
             }
 
             let shown = RepoGroup.filter(groups, draft)
-            if !trimmed.isEmpty && !groups.contains(where: { $0.repos.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame } }) {
+            // What is typed is offered as it is when it names a repository
+            // (owner/name or a URL) or when no repository matches it.
+            if !trimmed.isEmpty
+                && !groups.contains(where: { $0.repos.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame } })
+                && (trimmed.contains("/") || trimmed.contains(":") || shown.isEmpty) {
                 GroupSection {
                     Button {
                         choose(trimmed)
