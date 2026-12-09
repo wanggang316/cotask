@@ -73,7 +73,7 @@ final class InboxStore {
     }
 
     /// The rows that wait for the person's decision or answer.
-    var needsInput: [InboxItem] { items.filter { $0.type == "needs_input" && !$0.isSnoozed } }
+    var needsInput: [InboxItem] { items.filter { $0.group == .needs && !$0.isSnoozed } }
 
     func load() async {
         isLoading = true

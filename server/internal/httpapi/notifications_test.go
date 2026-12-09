@@ -16,7 +16,7 @@ type inboxRow struct {
 	ReadAt       *string
 	SnoozedUntil *string
 	Actor        struct{ Kind, ID, Name string }
-	Task         struct{ Identifier, Title string }
+	Task         struct{ Identifier, Title, RoomStatus string }
 }
 
 func inbox(c *client, query string) []inboxRow {
@@ -55,7 +55,7 @@ func TestInbox(t *testing.T) {
 	}
 	rows := inbox(owner, "")
 	if len(rows) != 1 || rows[0].Type != "comment" || rows[0].Text != "Looks good" || rows[0].Actor.Kind != "user" ||
-		rows[0].Task.Title != "Ship the inbox" || rows[0].ReadAt != nil {
+		rows[0].Task.Title != "Ship the inbox" || rows[0].Task.RoomStatus != "idle" || rows[0].ReadAt != nil {
 		t.Fatalf("owner inbox: %+v", rows)
 	}
 	if got := inbox(m, ""); len(got) != 0 {

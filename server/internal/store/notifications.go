@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
-		"log/slog"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -258,10 +258,12 @@ func (s *Store) NotifyAssigned(ctx context.Context, taskID, assigneeID string, b
 const notificationSelect = `
 	SELECT n.id, n.task_id, n.type, n.actor_kind, n.actor_id, n.actor_name, COALESCE(u.avatar_url, ''),
 	       COALESCE(r.provider, ''), n.text, n.created_at, n.sort_at, n.snoozed_until, n.read_at,
-	       t.identifier, t.title, t.status, COALESCE(ps.name, ''), t.priority, t.project_id
+	       t.identifier, t.title, t.status, COALESCE(ps.name, ''), t.priority, t.project_id,
+	       COALESCE(tc.status, '')
 	  FROM notifications n
 	  JOIN tasks t ON t.id = n.task_id
 	  LEFT JOIN project_states ps ON ps.id = t.state_id
+	  LEFT JOIN task_contexts tc ON tc.task_id = t.id
 	  LEFT JOIN users u ON n.actor_kind = 'user' AND u.id = n.actor_id
 	  LEFT JOIN agents a ON n.actor_kind = 'agent' AND a.id = n.actor_id
 	  LEFT JOIN runtimes r ON r.id = a.runtime_id`
@@ -273,13 +275,22 @@ func scanNotification(rows *sql.Rows) (models.Notification, error) {
 	var status string
 	err := rows.Scan(&n.ID, &n.TaskID, &n.Type, &n.Actor.Kind, &n.Actor.ID, &n.Actor.Name, &n.Actor.AvatarURL,
 		&n.Actor.Provider, &n.Text, &created, &sortAt, &snoozed, &read,
-		&n.Task.Identifier, &n.Task.Title, &status, &n.Task.State, &n.Task.Priority, &project)
+		&n.Task.Identifier, &n.Task.Title, &status, &n.Task.State, &n.Task.Priority, &project,
+		&n.Task.RoomStatus)
 	if err != nil {
 		return n, err
 	}
 	n.Task.ID = n.TaskID
 	n.Task.Status = models.TaskStatus(status)
 	n.Task.ProjectID = strPtr(project)
+	// The same rule as a task: no task context is an idle room, a done task
+	// a done one.
+	if n.Task.RoomStatus == "" {
+		n.Task.RoomStatus = "idle"
+	}
+	if n.Task.Status == models.StatusDone {
+		n.Task.RoomStatus = "done"
+	}
 	n.CreatedAt = parseTime(created)
 	n.SortAt = parseTime(sortAt)
 	n.SnoozedUntil = parseTimePtr(snoozed)
