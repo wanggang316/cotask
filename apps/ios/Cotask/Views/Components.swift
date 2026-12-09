@@ -172,7 +172,7 @@ struct StatusFilterMenuItems: View {
 
     var body: some View {
         Picker("Status", selection: $selection) {
-            SwiftUI.Label("Any status", systemImage: "circle.dashed").tag(TaskStatus?.none)
+            SwiftUI.Label("Any status", systemImage: "line.3.horizontal.decrease.circle").tag(TaskStatus?.none)
             ForEach(TaskStatus.allCases) { s in
                 SwiftUI.Label { Text(s.title) } icon: {
                     MenuIcon.image(StatusIcon(status: s, size: 17), scheme: scheme, scale: scale)
