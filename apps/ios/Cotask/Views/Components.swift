@@ -163,6 +163,48 @@ struct AssigneeMenuItems: View {
     }
 }
 
+/// The items of a filter menu on a status: "Any status", then each status
+/// with its coloured icon, as in the menus of an issue.
+struct StatusFilterMenuItems: View {
+    @Binding var selection: TaskStatus?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("Status", selection: $selection) {
+            SwiftUI.Label("Any status", systemImage: "circle.dashed").tag(TaskStatus?.none)
+            ForEach(TaskStatus.allCases) { s in
+                SwiftUI.Label { Text(s.title) } icon: {
+                    MenuIcon.image(StatusIcon(status: s, size: 17), scheme: scheme, scale: scale)
+                }
+                .tag(TaskStatus?.some(s))
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+/// The items of a filter menu on a priority: "Any priority", then each
+/// priority with its bars.
+struct PriorityFilterMenuItems: View {
+    @Binding var selection: Priority?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Picker("Priority", selection: $selection) {
+            SwiftUI.Label("Any priority", systemImage: "line.3.horizontal.decrease").tag(Priority?.none)
+            ForEach(Priority.allCases.reversed()) { p in
+                SwiftUI.Label { Text(p.title) } icon: {
+                    MenuIcon.image(PriorityIndicator(priority: p), scheme: scheme, scale: scale)
+                }
+                .tag(Priority?.some(p))
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
 // MARK: - Priority indicator
 
 /// Compact bar-style priority indicator (Linear-style ascending bars).

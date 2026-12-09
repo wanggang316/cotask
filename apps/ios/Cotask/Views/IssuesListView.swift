@@ -10,6 +10,8 @@ struct IssuesListView: View {
     @State private var searchText = ""
     @State private var searching = false
     @FocusState private var searchFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     private var data: TaskStore { store.data }
 
@@ -167,20 +169,33 @@ struct IssuesListView: View {
     /// The title: the chosen project, or all issues. A tap switches it.
     private var projectTitleMenu: some View {
         Menu {
-            Button {
-                selectProject(nil, none: false)
-            } label: { menuRow("All issues", selected: data.query.projectId == nil && !data.query.noProject) }
-            Button {
-                selectProject(nil, none: true)
-            } label: { menuRow("No project", selected: data.query.noProject) }
-            Divider()
-            ForEach(data.projects.filter { !$0.isArchived }) { project in
-                Button {
-                    selectProject(project.id, none: false)
-                } label: {
-                    menuRow(project.name, selected: data.query.projectId == project.id)
+            Picker("Project", selection: Binding(
+                get: { data.query.noProject ? "none" : (data.query.projectId ?? "all") },
+                set: { key in
+                    switch key {
+                    case "all": selectProject(nil, none: false)
+                    case "none": selectProject(nil, none: true)
+                    default: selectProject(key, none: false)
+                    }
+                }
+            )) {
+                SwiftUI.Label("All issues", systemImage: "square.stack").tag("all")
+                SwiftUI.Label("No project", systemImage: "circle.dashed").tag("none")
+            }
+            .pickerStyle(.inline)
+            Picker("Projects", selection: Binding(
+                get: { data.query.projectId ?? "" },
+                set: { selectProject($0, none: false) }
+            )) {
+                ForEach(data.projects.filter { !$0.isArchived }) { project in
+                    SwiftUI.Label { Text(project.name) } icon: {
+                        MenuIcon.image(ProjectDot(color: project.color, icon: project.icon, size: 16),
+                                       scheme: colorScheme, scale: displayScale)
+                    }
+                    .tag(project.id)
                 }
             }
+            .pickerStyle(.inline)
         } label: {
             HStack(spacing: 6) {
                 if let p = data.selectedProject {
@@ -229,15 +244,6 @@ struct IssuesListView: View {
         data.query.projectId = id
         data.query.noProject = none
         refresh()
-    }
-
-    @ViewBuilder
-    private func menuRow(_ title: String, selected: Bool) -> some View {
-        if selected {
-            SwiftUI.Label(title, systemImage: "checkmark")
-        } else {
-            Text(title)
-        }
     }
 
     // MARK: - Helpers
@@ -324,17 +330,10 @@ private struct FilterBar: View {
 
     private var statusMenu: some View {
         Menu {
-            Button {
-                data.query.status = nil
-                refresh()
-            } label: { menuRow("Any status", selected: data.query.status == nil) }
-            Divider()
-            ForEach(TaskStatus.allCases) { s in
-                Button {
-                    data.query.status = s
-                    refresh()
-                } label: { menuRow(s.title, selected: data.query.status == s) }
-            }
+            StatusFilterMenuItems(selection: Binding(
+                get: { data.query.status },
+                set: { data.query.status = $0; refresh() }
+            ))
         } label: {
             if let status = data.query.status {
                 chip(status.title, active: true) { StatusIcon(status: status, size: 11) }
@@ -346,17 +345,10 @@ private struct FilterBar: View {
 
     private var priorityMenu: some View {
         Menu {
-            Button {
-                data.query.priority = nil
-                refresh()
-            } label: { menuRow("Any priority", selected: data.query.priority == nil) }
-            Divider()
-            ForEach(Priority.allCases.reversed()) { p in
-                Button {
-                    data.query.priority = p
-                    refresh()
-                } label: { menuRow(p.title, selected: data.query.priority == p) }
-            }
+            PriorityFilterMenuItems(selection: Binding(
+                get: { data.query.priority },
+                set: { data.query.priority = $0; refresh() }
+            ))
         } label: {
             if let priority = data.query.priority {
                 chip(priority.title, active: true) { PriorityIndicator(priority: priority) }
@@ -372,14 +364,18 @@ private struct FilterBar: View {
                 get: { data.query.sortBy },
                 set: { data.query.sortBy = $0; refresh() }
             )) {
-                ForEach(TaskQuery.SortBy.allCases) { Text($0.title).tag($0) }
+                ForEach(TaskQuery.SortBy.allCases) {
+                    SwiftUI.Label($0.title, systemImage: $0.symbolName).tag($0)
+                }
             }
             Divider()
             Picker("Direction", selection: Binding(
                 get: { data.query.sortDir },
                 set: { data.query.sortDir = $0; refresh() }
             )) {
-                ForEach(TaskQuery.SortDir.allCases) { Text($0.title).tag($0) }
+                ForEach(TaskQuery.SortDir.allCases) {
+                    SwiftUI.Label($0.title, systemImage: $0 == .asc ? "arrow.up" : "arrow.down").tag($0)
+                }
             }
         } label: {
             chip(data.query.sortBy.title, active: false) {
@@ -387,15 +383,6 @@ private struct FilterBar: View {
             }
         }
         .accessibilityLabel("Sort")
-    }
-
-    @ViewBuilder
-    private func menuRow(_ title: String, selected: Bool) -> some View {
-        if selected {
-            SwiftUI.Label(title, systemImage: "checkmark")
-        } else {
-            Text(title)
-        }
     }
 
     private func refresh() {

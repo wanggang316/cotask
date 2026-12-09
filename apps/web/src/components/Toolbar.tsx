@@ -1,7 +1,14 @@
 import { PRIORITY_LIST, STATUS_LIST, type TaskSortBy } from "@cotask/core";
 import {
+  ArrowDown,
   ArrowDownUp,
+  ArrowUp,
+  BarChart3,
   Bot,
+  CalendarPlus,
+  GripVertical,
+  History,
+  Type,
   LayoutGrid,
   List as ListIcon,
   Plus,
@@ -28,6 +35,14 @@ const SORT_LABELS: Record<TaskSortBy, string> = {
   updated: "Updated",
   priority: "Priority",
   title: "Title",
+};
+
+const SORT_ICONS: Record<TaskSortBy, React.ReactNode> = {
+  position: <GripVertical size={13} />,
+  created: <CalendarPlus size={13} />,
+  updated: <History size={13} />,
+  priority: <BarChart3 size={13} />,
+  title: <Type size={13} />,
 };
 
 function scopeTitle(): string {
@@ -305,6 +320,7 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
                   selected={sortBy === key}
                   onClick={() => setSort(key, sortDir)}
                 >
+                  <span className="text-[var(--color-muted)]">{SORT_ICONS[key]}</span>
                   {SORT_LABELS[key]}
                 </DropdownItem>
               ))}
@@ -313,12 +329,14 @@ export function Toolbar({ embedded = false }: { embedded?: boolean } = {}) {
                 selected={sortDir === "asc"}
                 onClick={() => setSort(sortBy, "asc")}
               >
+                <ArrowUp size={13} className="text-[var(--color-muted)]" />
                 Ascending
               </DropdownItem>
               <DropdownItem
                 selected={sortDir === "desc"}
                 onClick={() => setSort(sortBy, "desc")}
               >
+                <ArrowDown size={13} className="text-[var(--color-muted)]" />
                 Descending
               </DropdownItem>
             </>
