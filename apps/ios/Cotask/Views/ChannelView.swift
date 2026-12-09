@@ -584,7 +584,7 @@ private struct WorkingSteps: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(lines) { line in
                 if line.isStep {
-                    StepLine(icon: "terminal", text: line.text)
+                    AgentStepLine(icon: "terminal", text: line.text)
                 } else {
                     MarkdownText(content: line.text, style: ActivityStyle.text)
                 }

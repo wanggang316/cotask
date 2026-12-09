@@ -711,7 +711,7 @@ struct PersonBubble<Extra: View>: View {
 
 /// A step of the agent while it works, as a quiet line: an icon and what it
 /// does.
-struct StepLine: View {
+struct AgentStepLine: View {
     let icon: String
     let text: String
 
@@ -739,10 +739,10 @@ struct LiveSteps: View {
             case "text":
                 MarkdownText(content: m.content, style: ActivityStyle.text)
             case "tool_use":
-                StepLine(icon: "terminal", text: [m.tool, Self.summary(m.input?.text ?? "")]
+                AgentStepLine(icon: "terminal", text: [m.tool, Self.summary(m.input?.text ?? "")]
                     .filter { !$0.isEmpty }.joined(separator: "  "))
             case "error":
-                StepLine(icon: "exclamationmark.circle", text: m.content)
+                AgentStepLine(icon: "exclamationmark.circle", text: m.content)
             default:
                 EmptyView()
             }
