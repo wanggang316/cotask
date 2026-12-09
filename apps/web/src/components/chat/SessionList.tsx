@@ -7,6 +7,7 @@ import { useChatSessions, useDeleteSession } from "@/hooks/chatQueries";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
+import { AgentMark } from "@/components/room/RoomTimeline";
 
 /** The chats in groups by time, newest first; empty groups left out. */
 export function groupChats(
@@ -46,10 +47,11 @@ export function SessionList({
   const deleteSession = useDeleteSession();
   const navigate = useNavigate();
 
-  const agentName = useMemo(() => {
-    const map = new Map((agents.data ?? []).map((a) => [a.id, a.name]));
-    return (id: string) => map.get(id) ?? "Agent";
+  const agentOf = useMemo(() => {
+    const map = new Map((agents.data ?? []).map((a) => [a.id, a]));
+    return (id: string) => map.get(id);
   }, [agents.data]);
+  const agentName = (id: string) => agentOf(id)?.name ?? "Agent";
 
   const groups = groupChats(sessions.data ?? []);
 
@@ -116,9 +118,7 @@ export function SessionList({
                       )}
                       title={`${s.title || "Untitled chat"} · ${agentName(s.agentId)}`}
                     >
-                      {s.hasUnread && !active && (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent)]" />
-                      )}
+                      <AgentMark role="agent" provider={agentOf(s.agentId)?.provider} size={18} />
                       <span
                         className={cn(
                           "min-w-0 flex-1 truncate text-[13px]",
@@ -131,6 +131,9 @@ export function SessionList({
                       >
                         {s.title || "Untitled chat"}
                       </span>
+                      {s.hasUnread && !active && (
+                        <span aria-label="Unread" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent)]" />
+                      )}
                       <span className="shrink-0 text-[11px] text-[var(--color-faint)] group-hover:hidden">
                         {formatRelative(s.updatedAt).replace(" ago", "")}
                       </span>

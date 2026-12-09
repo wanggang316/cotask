@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Bot, ChevronDown, ChevronLeft, History, MessageSquare } from "lucide-react";
+import { ChevronDown, ChevronLeft, History } from "lucide-react";
 import { AgentIconTile } from "@/components/agents/AgentIcon";
 import { useAgents, useSettings } from "@/hooks/queries";
 import {
@@ -19,6 +19,7 @@ import { api } from "@/lib/api";
 import { SessionList } from "@/components/chat/SessionList";
 import { MessageList } from "@/components/chat/MessageList";
 import { Composer } from "@/components/chat/Composer";
+import { AgentMark } from "@/components/room/RoomTimeline";
 import { Button } from "@/components/ui/Button";
 import { ScrollToEndButton } from "@/components/ui/ScrollToEndButton";
 import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
@@ -92,16 +93,16 @@ function Conversation({ sessionId }: { sessionId: string }) {
                     : "bg-[var(--color-faint)]",
                 )}
               />
-              {agent.name} · {agent.provider}
+              {running ? (
+                <span className="text-[var(--color-accent)]">{agent.name} is working</span>
+              ) : agent.runtimeStatus === "online" ? (
+                agent.name
+              ) : (
+                `${agent.name} · offline`
+              )}
             </div>
           )}
         </div>
-        {running && (
-          <span className="flex items-center gap-1.5 text-[11.5px] text-[var(--color-accent)]">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--color-accent)]" />
-            Running
-          </span>
-        )}
       </div>
 
       {/* Messages */}
@@ -113,7 +114,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
           </div>
         ) : messageCount === 0 && !running ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[var(--color-faint)]">
-            <Bot size={26} />
+            <AgentMark role="agent" provider={agent?.provider} size={40} />
             <div className="text-[13px]">Send a message to get started.</div>
           </div>
         ) : (
@@ -122,6 +123,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
               messages={messages.data ?? []}
               pending={pending.data}
               showTimeline={showTimeline}
+              agent={{ name: agent?.name ?? "Agent", provider: agent?.provider }}
             />
           </div>
         )}
@@ -191,9 +193,7 @@ function NewChat() {
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 text-center">
-        <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-panel)] text-[var(--color-faint)] shadow-[var(--shadow-md)]">
-          <MessageSquare size={22} />
-        </div>
+        <AgentMark role="agent" provider={agent?.provider} size={48} />
         <div className="font-display text-[18px] font-semibold text-[var(--color-fg-strong)]">
           Chat with your agent
         </div>

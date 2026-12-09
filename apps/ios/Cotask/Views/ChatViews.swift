@@ -91,9 +91,7 @@ private struct NewChatView: View {
             Theme.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 14) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 26))
-                        .foregroundStyle(Theme.textSecondary)
+                    AgentMark(role: "agent", provider: agent?.provider ?? "", size: 52)
                     Text("Chat with your agent")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
@@ -143,7 +141,7 @@ private struct NewChatView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                AgentIconTile(provider: agent?.provider)
+                AgentMark(role: "agent", provider: agent?.provider ?? "", size: 24)
                 Text(agent?.name ?? "Agent")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.textPrimary)
@@ -154,11 +152,10 @@ private struct NewChatView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.textSecondary)
             }
-            .padding(.leading, 6)
+            .padding(.leading, 5)
             .padding(.trailing, 12)
-            .padding(.vertical, 6)
-            .background(Theme.panel, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.border))
+            .padding(.vertical, 5)
+            .background(Theme.chipFill, in: Capsule())
         }
         .padding(.top, 6)
     }
@@ -253,10 +250,11 @@ private struct ChatHistoryView: View {
                 Section {
                     ForEach(group.sessions) { session in
                         Button { onSelect(session) } label: {
-                            HistoryRow(session: session, current: session.id == currentId)
+                            HistoryRow(session: session, agent: chat.agent(session.agentId), current: session.id == currentId)
                         }
-                        .listRowBackground(Theme.background)
+                        .listRowBackground(session.id == currentId ? Theme.softCard : Theme.background)
                         .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 _Concurrency.Task { await chat.delete(session) }
@@ -273,13 +271,11 @@ private struct ChatHistoryView: View {
                         }
                     }
                 } header: {
-                    HStack(spacing: 10) {
-                        Text(group.title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.textSecondary)
-                        Rectangle().fill(Theme.border).frame(height: 1)
-                    }
-                    .textCase(nil)
+                    Text(group.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .textCase(nil)
+                        .padding(.top, 6)
                 }
             }
         }
@@ -288,27 +284,33 @@ private struct ChatHistoryView: View {
     }
 }
 
+/// A chat of the history: the mark of its agent, its title, the agent and
+/// the time since; a dot when the agent answered since it was read.
 private struct HistoryRow: View {
     let session: ChatSession
+    let agent: Agent?
     let current: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title.isEmpty ? "Untitled chat" : session.title)
+                    .font(.subheadline.weight(session.hasUnread || current ? .semibold : .regular))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text([agent?.name, relative(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
             if session.hasUnread {
                 Circle().fill(Theme.accent).frame(width: 8, height: 8)
                     .accessibilityLabel("Unread")
             }
-            Text(session.title.isEmpty ? "Untitled chat" : session.title)
-                .font(.body.weight(current ? .semibold : .regular))
-                .foregroundStyle(session.hasUnread || current ? Theme.textPrimary : Theme.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 12)
-            Text(TimeFormatting.compact(session.updatedAt))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary.opacity(0.8))
-                .monospacedDigit()
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 }
@@ -386,9 +388,9 @@ struct ChatSessionView: View {
                             .lineLimit(1)
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(agent.isOnline ? Theme.status(.done) : Theme.textSecondary)
+                                .fill(agent.isOnline ? Theme.success : Theme.textSecondary.opacity(0.5))
                                 .frame(width: 6, height: 6)
-                            Text("\(agent.name) · \(agent.provider)")
+                            Text(store.pending.isRunning ? "\(agent.name) is working" : agent.isOnline ? agent.name : "\(agent.name) · offline")
                         }
                         .font(.caption2)
                         .foregroundStyle(Theme.textSecondary)
@@ -417,23 +419,35 @@ struct ChatSessionView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.messages.isEmpty && !store.pending.isRunning {
-                        EmptyStateView(
-                            icon: "cpu",
-                            title: agent?.name ?? "Agent",
-                            message: "Ask the agent anything. It works on the machine of its owner."
-                        )
+                        VStack(spacing: 10) {
+                            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 44)
+                            Text(agent?.name ?? "Agent")
+                                .font(.headline)
+                                .foregroundStyle(Theme.textPrimary)
+                            Text("Ask the agent anything. It works on the machine of its owner.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 48)
                     }
                     ForEach(store.messages) { message in
-                        MessageBubble(message: message) {
+                        ChatMessageCard(message: message, agent: agent, me: me) {
                             if let id = message.taskId { openWork = WorkRef(id: id) }
                         }
                     }
                     if store.pending.isRunning {
                         liveWork
                     } else if store.pending.status == "failed" {
-                        Text("The agent could not answer. Try again.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.danger)
+                        HStack(spacing: ActivityStyle.lineSpacing) {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: ActivityStyle.iconColumn)
+                            Text("The agent could not answer. Try again.")
+                                .font(.footnote)
+                        }
+                        .foregroundStyle(Theme.danger)
                     }
                     if let error = store.errorMessage {
                         ErrorBanner(message: error) { store.errorMessage = nil }
@@ -458,20 +472,37 @@ struct ChatSessionView: View {
         }
     }
 
-    /// The work of the agent while it answers.
+    private var me: User? {
+        if case .authenticated(let user) = app.phase { return user }
+        return nil
+    }
+
+    /// The work of the agent while it answers, as the card of its reply to
+    /// come: its mark, its name, what it does, then its steps.
     private var liveWork: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small).tint(Theme.accent)
-                Text(store.pending.status == "queued" ? "Waiting for the agent…" : "Working…")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 8) {
+                AgentMark(role: "agent", provider: agent?.provider ?? "", size: ActivityStyle.avatar)
+                Text(agent?.name ?? "Agent")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(store.pending.status == "queued" ? "is waiting for its machine" : "is working")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small)
             }
-            if showTimeline {
-                ForEach(store.live) { TurnItem(message: $0) }
+            if showTimeline, !store.live.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(store.live) { TurnItem(message: $0) }
+                }
             }
         }
-        .padding(.trailing, 24)
+        .padding(ActivityStyle.padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(agent?.name ?? "The agent") is working")
     }
 
     private var composer: some View {
@@ -545,49 +576,83 @@ struct FloatingChatComposer: View {
     }
 }
 
-private struct MessageBubble: View {
+/// A message of the chat, as a card of the activity of an issue: the
+/// avatar or the mark of the agent, the name, the time since; then the
+/// text. A reply of the agent ends with how long it took and a link to its
+/// work.
+private struct ChatMessageCard: View {
     let message: ChatMessage
+    let agent: Agent?
+    let me: User?
     let onOpenWork: () -> Void
 
     var body: some View {
         if message.isUser {
-            Text(message.content)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Theme.accent.opacity(0.25))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 48)
+            ActivityCard(time: message.createdAt) {
+                UserAvatar(name: me?.name ?? "You", avatarUrl: me?.avatarUrl, size: ActivityStyle.avatar)
+            } name: {
+                Text("You")
+            } detail: {
+                EmptyView()
+            } content: {
+                Text(message.content)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else {
-            VStack(alignment: .leading, spacing: 6) {
-                if let reason = message.failureReason, !reason.isEmpty, message.content.isEmpty {
-                    Text(reason)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.danger)
-                } else {
-                    MarkdownText(content: message.content)
-                }
-                HStack(spacing: 8) {
-                    if message.taskId != nil {
-                        Button("Show work", action: onOpenWork)
-                            .font(.caption2)
-                            .tint(Theme.textSecondary)
+            ActivityCard(time: message.createdAt) {
+                AgentMark(role: "agent", provider: agent?.provider ?? "", size: ActivityStyle.avatar)
+            } name: {
+                Text(agent?.name ?? "Agent")
+            } detail: {
+                EmptyView()
+            } content: {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let reason = message.failureReason, !reason.isEmpty, message.content.isEmpty {
+                        SwiftUI.Label(reason, systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                    } else {
+                        MarkdownText(content: message.content, style: ActivityStyle.text)
                     }
-                    if let ms = message.elapsedMs {
-                        Text(String(format: "%.1fs", Double(ms) / 1000))
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textSecondary)
+                    if message.taskId != nil || message.elapsedMs != nil {
+                        footer
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .panel()
-            .padding(.trailing, 24)
         }
+    }
+
+    /// How long the answer took, and a link to the work behind it.
+    private var footer: some View {
+        Button(action: onOpenWork) {
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                    .font(.caption2)
+                Text(message.elapsedMs.map { "Worked " + Self.duration($0) } ?? "Show work")
+                if message.taskId != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(message.taskId == nil)
+        .accessibilityLabel(message.taskId == nil ? "Time" : "Show work")
+    }
+
+    /// "8.2s", "1m 12s".
+    static func duration(_ ms: Int) -> String {
+        let seconds = Double(ms) / 1000
+        if seconds < 60 { return String(format: "%.1fs", seconds) }
+        let whole = Int(seconds.rounded())
+        return "\(whole / 60)m \(whole % 60)s"
     }
 }
 
