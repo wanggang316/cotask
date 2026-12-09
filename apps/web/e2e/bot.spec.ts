@@ -56,12 +56,12 @@ test("the bot of a project creates an issue, proposes a change and asks with opt
 
   // A question with options: the recommended one is the primary button.
   await write(page, "Plan the week");
-  await expect(page.getByText("The bot asks you")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Decision" }).getByText(/asks you$/)).toBeVisible();
   await expect(channel.getByText("What comes first this week?")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("channel.png"), animations: "disabled" });
   await page.getByRole("button", { name: "Features first" }).click();
   await expect(channel.getByText("Features first, then.")).toBeVisible();
-  await expect(page.getByText("The bot asks you")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Decision" })).toHaveCount(0);
 });
 
 test("a person sends a file to the bot, which reads it", async ({ page }, testInfo) => {
@@ -200,10 +200,10 @@ test("a person stops a running bot and keeps its partial output", async ({ page 
   await page.screenshot({ path: testInfo.outputPath("bot-stop-control.png") });
   await stop.click();
   await expect(bubble).toHaveCount(0);
-  await expect(channel.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(channel.getByText("stopped", { exact: true })).toBeVisible();
   await expect(channel.getByText("I checked the task list.")).toBeVisible();
   await page.reload();
-  await expect(channel.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(channel.getByText("stopped", { exact: true })).toBeVisible();
   await expect(channel.getByText("I checked the task list.")).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("bot-stopped.png") });
 });

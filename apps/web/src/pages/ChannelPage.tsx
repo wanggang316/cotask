@@ -5,13 +5,12 @@ import { Link, useParams } from "react-router-dom";
 import {
   ArrowUp,
   Square,
-  Bot,
+  Bell,
   Check,
   CircleAlert,
   Settings,
   Clock,
   Download,
-  Lightbulb,
   Plus,
   Pause,
   Wrench,
@@ -22,7 +21,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { UserAvatar } from "@/components/Avatar";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
-import { roleColor } from "@/components/room/roles";
+import { ActivityCard, AgentMark, Line, Quote, Strong } from "@/components/room/RoomTimeline";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
 import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
@@ -37,7 +36,6 @@ import {
   useProjectBot,
 } from "@/hooks/botQueries";
 import { cn } from "@/lib/cn";
-import { formatTime } from "@/lib/format";
 import { useTeamPath } from "@/team/TeamScope";
 import { useFilterStore } from "@/store/useFilterStore";
 import { ProjectTile } from "@/components/ProjectIcon";
@@ -78,8 +76,6 @@ function messageFiles(payload: Record<string, unknown>): MessageFile[] {
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
-
-const BOT_COLOR = roleColor("bot");
 
 /**
  * The page of a project. On the left, the channel (ADR 0015): the people of
@@ -372,6 +368,7 @@ function Timeline({
     endRef.current?.scrollIntoView({ block: "end" });
   }, [count, working, outputSize]);
   const me = useAuth().user?.id;
+  const who: BotWho = { name: bot?.agentName || "Bot", provider: bot?.agentProvider };
 
   return (
     <div ref={scrollRef} role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -387,14 +384,14 @@ function Timeline({
           <ol className="flex flex-col gap-3">
             {events.map((ev) => (
               <li key={ev.seq}>
-                <Event projectId={projectId} ev={ev} me={me} botName={bot?.agentName || "Bot"} />
+                <Event projectId={projectId} ev={ev} me={me} bot={who} />
               </li>
             ))}
           </ol>
         )}
         {working && !loading && (
           <div className="mt-3">
-            <WorkingBubble name={bot?.agentName || "Bot"} lines={lines} />
+            <WorkingCard bot={who} lines={lines} />
           </div>
         )}
         <div ref={endRef} />
@@ -402,6 +399,13 @@ function Timeline({
       <ScrollToEndButton scrollRef={scrollRef} />
     </div>
   );
+}
+
+/** The bot as the rows of the channel show it: the name and the brand of its agent. */
+type BotWho = { name: string; provider: string | undefined };
+
+function BotMark({ bot, size }: { bot: BotWho; size?: number }) {
+  return <AgentMark role="bot" provider={bot.provider} size={size} />;
 }
 
 /**
@@ -419,20 +423,33 @@ function turnReplied(events: ChannelEvent[]): boolean {
 }
 
 /**
- * The loading bubble of a running turn of the bot: the text that the agent
- * writes and a short line for each of its steps, as they come. The final
- * reply replaces it; the history does not keep it.
+ * The card of a running turn of the bot: the text that the agent writes and
+ * a short line for each of its steps, as they come. The final reply replaces
+ * it; the history does not keep it.
  */
-function WorkingBubble({ name, lines }: { name: string; lines: BotOutputLine[] }) {
+function WorkingCard({ bot, lines }: { bot: BotWho; lines: BotOutputLine[] }) {
   return (
-    <div className="flex justify-start">
-      <div role="status" aria-label={`${name} is working`} className="max-w-[88%]">
-        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: BOT_COLOR }} />
-          <span className="font-medium text-[var(--color-fg)]">{name}</span>
-          <span className="text-[var(--color-faint)]">working</span>
-        </div>
-        <div className="flex flex-col gap-1.5 rounded-[var(--radius-lg)] rounded-tl-[4px] border border-dashed border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
+    <article
+      role="status"
+      aria-label={`${bot.name} is working`}
+      className="rounded-[var(--radius-lg)] bg-[var(--color-elevated)]/60 px-3.5 py-3 [overflow-wrap:anywhere]"
+    >
+      <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+        <BotMark bot={bot} />
+        <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
+        <span className="text-[var(--color-accent)]">is working</span>
+        <span aria-hidden className="ml-auto flex h-4 items-center gap-1">
+          {[0, 150, 300].map((d) => (
+            <span
+              key={d}
+              className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-faint)]"
+              style={{ animationDelay: `${d}ms` }}
+            />
+          ))}
+        </span>
+      </div>
+      {lines.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1.5 text-[13px]">
           {lines.map((l) =>
             l.kind === "step" ? (
               <div key={l.seq} className="flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">
@@ -445,67 +462,71 @@ function WorkingBubble({ name, lines }: { name: string; lines: BotOutputLine[] }
               </div>
             ),
           )}
-          <span aria-hidden className="flex h-4 items-center gap-1">
-            {[0, 150, 300].map((d) => (
-              <span
-                key={d}
-                className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--color-faint)]"
-                style={{ animationDelay: `${d}ms` }}
-              />
-            ))}
-          </span>
         </div>
-      </div>
-    </div>
+      )}
+    </article>
   );
 }
 
+/**
+ * One row of the channel, in the two kinds of rows of the activity of an
+ * issue: a line for what happened (a turn, an action of the bot, a notice,
+ * a schedule), a card for what someone wrote (a message, a proposal).
+ */
 function Event({
   projectId,
   ev,
   me,
-  botName,
+  bot,
 }: {
   projectId: string;
   ev: ChannelEvent;
   me: string | undefined;
-  botName: string;
+  bot: BotWho;
 }) {
   const p = ev.payload;
   switch (ev.type) {
     case "message":
-      if (str(p.by) === "bot") return <BotMessage ev={ev} name={botName} />;
-      if (str(p.userId) === me) return <MyMessage ev={ev} />;
-      return <PersonMessage ev={ev} />;
+      if (str(p.by) === "bot") return <BotMessage ev={ev} bot={bot} />;
+      return <PersonMessage ev={ev} me={me} />;
     case "notice":
       return (
-        <Line icon={<CircleAlert size={13} />} time={ev.createdAt}>
+        <Line icon={<Bell size={13} />} time={ev.createdAt}>
           {str(p.text)}
         </Line>
       );
     case "schedule":
       return (
-        <Line icon={<Clock size={13} />} time={ev.createdAt}>
-          Schedule: {str(p.text)}
-        </Line>
+        <div className="flex flex-col gap-1.5">
+          <Line icon={<Clock size={13} />} time={ev.createdAt}>
+            {str(p.scheduleName) ? (
+              <>
+                The schedule <Strong>{str(p.scheduleName)}</Strong> woke <Strong>{bot.name}</Strong>
+              </>
+            ) : (
+              <>
+                A schedule woke <Strong>{bot.name}</Strong>
+              </>
+            )}
+          </Line>
+          {str(p.text) && <ClippedQuote text={str(p.text)} />}
+        </div>
       );
     case "action":
-      return (
-        <Line icon={<Wrench size={13} />} time={ev.createdAt}>
-          <span style={{ color: BOT_COLOR }}>{botName}</span> {str(p.text)}
-        </Line>
-      );
+      return <ActionLine ev={ev} bot={bot} />;
     case "quiet":
       return (
-        <Line icon={<Check size={13} />} time={ev.createdAt}>
-          <span style={{ color: BOT_COLOR }}>{botName}</span> had nothing to do
-          {str(p.text) ? `: ${str(p.text)}` : "."}
-        </Line>
+        <div className="flex flex-col gap-1.5">
+          <Line icon={<BotMark bot={bot} size={18} />} time={ev.createdAt}>
+            <Strong>{bot.name}</Strong> had nothing to do
+          </Line>
+          {str(p.text) && <ClippedQuote text={str(p.text)} />}
+        </div>
       );
     case "turn_started":
       return (
-        <Line icon={<Bot size={13} />} time={ev.createdAt}>
-          {botName} started a turn
+        <Line icon={<BotMark bot={bot} size={18} />} time={ev.createdAt}>
+          <Strong>{bot.name}</Strong> {num(p.attempt) > 1 ? `took turn ${num(p.attempt)}` : "took a turn"}
         </Line>
       );
     case "bot_status":
@@ -519,96 +540,145 @@ function Event({
         </Line>
       );
     case "proposal":
-      return <Proposal projectId={projectId} ev={ev} botName={botName} />;
+      return <Proposal projectId={projectId} ev={ev} bot={bot} />;
     default:
       return null;
   }
 }
 
-function BotMessage({ ev, name }: { ev: ChannelEvent; name: string }) {
-  const p = ev.payload;
-  const status = str(p.status);
-  const ask = status === "escalate" ? "Needs your decision" : status === "waiting" ? "Asks you" : "";
-  const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+/**
+ * What the bot did, read from the text of the event: a verb, the issue, the
+ * rest of the sentence and the words it wrote. "wrote in the room of COT-26:
+ * …" (older events) and "commented on COT-26" with a quote (newer ones) both
+ * read as a comment on COT-26.
+ */
+export function channelAction(p: Record<string, unknown>): {
+  verb: string;
+  ref: string;
+  rest: string;
+  quote: string;
+} {
+  const text = str(p.text);
+  const ref = str(p.identifier);
+  let quote = str(p.quote);
+  const legacy = "wrote in the room of ";
+  if (text.startsWith(legacy)) {
+    const body = text.slice(legacy.length);
+    const i = body.indexOf(":");
+    if (!quote && i >= 0) quote = body.slice(i + 1).trim();
+    return { verb: "commented on", ref: (i >= 0 ? body.slice(0, i) : body).trim(), rest: "", quote };
+  }
+  const at = ref ? text.indexOf(ref) : -1;
+  if (at >= 0) {
+    return { verb: text.slice(0, at).trim(), ref, rest: text.slice(at + ref.length), quote };
+  }
+  return { verb: text, ref: "", rest: "", quote };
+}
+
+function ActionLine({ ev, bot }: { ev: ChannelEvent; bot: BotWho }) {
+  const a = channelAction(ev.payload);
   return (
-    <div className="flex justify-start">
-      <div className="max-w-[88%]">
-        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: BOT_COLOR }} />
-          <span className="font-medium text-[var(--color-fg)]">{name}</span>
-          <span className="text-[var(--color-faint)]">Bot</span>
-          {status === "stopped" && <span>Stopped</span>}
-          {ask && <span className="font-medium text-[var(--color-warm)]">{ask}</span>}
-        </div>
-        <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-2.5 [overflow-wrap:anywhere]">
-          <Markdown content={str(p.text)} />
-          {options.length > 0 && (
-            <ol className="mt-2 flex flex-col gap-1 text-[12.5px] text-[var(--color-muted)]">
-              {options.map((o, i) => (
-                <li key={i}>
-                  {i + 1}. {o}
-                  {i === p.recommended && (
-                    <span className="ml-1.5 text-[var(--color-accent)]">recommended</span>
-                  )}
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-        <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
-      </div>
+    <div className="flex flex-col gap-1.5">
+      <Line icon={<BotMark bot={bot} size={18} />} time={ev.createdAt}>
+        <Strong>{bot.name}</Strong> {a.verb}
+        {a.ref && (
+          <>
+            {" "}
+            <Strong>{a.ref}</Strong>
+          </>
+        )}
+        {a.rest}
+      </Line>
+      {a.quote && <ClippedQuote text={a.quote} />}
     </div>
   );
 }
 
-function MyMessage({ ev }: { ev: ChannelEvent }) {
+/** Words under a line, kept to three lines; the full text is on hover. */
+function ClippedQuote({ text }: { text: string }) {
+  return (
+    <Quote>
+      <p title={text} className="line-clamp-3 whitespace-pre-wrap">
+        {text}
+      </p>
+    </Quote>
+  );
+}
+
+const ASK_LABEL: Record<string, string> = {
+  waiting: "asks you",
+  escalate: "needs your decision",
+  stopped: "stopped",
+};
+
+/** A message of the bot, as a card: mark, name, what it waits for, time since; then the text and its options. */
+function BotMessage({ ev, bot }: { ev: ChannelEvent; bot: BotWho }) {
+  const p = ev.payload;
+  const status = str(p.status);
+  const ask = ASK_LABEL[status];
+  const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+  return (
+    <ActivityCard
+      time={ev.createdAt}
+      head={
+        <>
+          <BotMark bot={bot} />
+          <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
+          {ask && (
+            <span
+              className={cn(
+                status === "stopped" ? "text-[var(--color-faint)]" : "font-medium text-[var(--color-warm)]",
+              )}
+            >
+              {ask}
+            </span>
+          )}
+        </>
+      }
+    >
+      <Markdown content={str(p.text)} />
+      {options.length > 0 && (
+        <ol className="mt-2 flex flex-col gap-1 text-[12.5px] text-[var(--color-muted)]">
+          {options.map((o, i) => (
+            <li key={i}>
+              {i + 1}. <span className="text-[var(--color-fg)]">{o}</span>
+              {i === p.recommended && (
+                <span className="ml-1.5 text-[11.5px] font-medium text-[var(--color-accent)]">Recommended</span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </ActivityCard>
+  );
+}
+
+/** A message of a person, the current user included: avatar, name ("You"), time since, text and files. */
+function PersonMessage({ ev, me }: { ev: ChannelEvent; me: string | undefined }) {
+  const userId = str(ev.payload.userId);
+  const name = ev.author || "A person";
   const text = str(ev.payload.text);
   const files = messageFiles(ev.payload);
   return (
-    <div className="flex justify-end">
-      <div className="flex max-w-[82%] flex-col items-end">
-        {text && (
-          <div className="rounded-[var(--radius-lg)] rounded-tr-[4px] bg-[color-mix(in_srgb,var(--color-accent)_18%,var(--color-elevated))] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-            <span className="whitespace-pre-wrap">{text}</span>
-          </div>
-        )}
-        {files.length > 0 && <MessageFiles files={files} align="end" />}
-        <div className="mt-1 pr-1 text-right text-[10.5px] text-[var(--color-faint)]">
-          {formatTime(ev.createdAt)}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PersonMessage({ ev }: { ev: ChannelEvent }) {
-  const name = ev.author || "A person";
-  return (
-    <div className="flex justify-start">
-      <div className="max-w-[82%]">
-        <div className="mb-1 flex items-center gap-1.5 pl-1 text-[11px]">
-          <UserAvatar name={name} id={str(ev.payload.userId) || name} size={16} />
-          <span className="font-medium text-[var(--color-fg)]">{name}</span>
-        </div>
-        {str(ev.payload.text) && (
-          <div className="rounded-[var(--radius-lg)] rounded-tl-[4px] bg-[var(--color-elevated)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
-            <span className="whitespace-pre-wrap">{str(ev.payload.text)}</span>
-          </div>
-        )}
-        {messageFiles(ev.payload).length > 0 && <MessageFiles files={messageFiles(ev.payload)} align="start" />}
-        <div className="mt-1 pl-1 text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</div>
-      </div>
-    </div>
+    <ActivityCard
+      time={ev.createdAt}
+      head={
+        <>
+          <UserAvatar name={name} id={userId || name} size={20} />
+          <span className="font-semibold text-[var(--color-fg-strong)]">{me && userId === me ? "You" : name}</span>
+        </>
+      }
+    >
+      {text && <Markdown content={text} />}
+      {files.length > 0 && <MessageFiles files={files} />}
+    </ActivityCard>
   );
 }
 
 /** The files of a message: images as pictures, other files as rows to download. */
-function MessageFiles({ files, align }: { files: MessageFile[]; align: "start" | "end" }) {
+function MessageFiles({ files }: { files: MessageFile[] }) {
   return (
-    <ul
-      aria-label="Files"
-      className={cn("mt-1.5 flex flex-wrap gap-1.5", align === "end" ? "justify-end" : "justify-start")}
-    >
+    <ul aria-label="Files" className="mt-2 flex flex-wrap gap-1.5">
       {files.map((f) => (
         <li key={f.id}>
           <MessageFileItem file={f} />
@@ -655,23 +725,27 @@ function MessageFileItem({ file }: { file: MessageFile }) {
 }
 
 /** A change of the settings that the bot proposes. An owner or an admin applies it with their own role. */
-function Proposal({ projectId, ev, botName }: { projectId: string; ev: ChannelEvent; botName: string }) {
+function Proposal({ projectId, ev, bot }: { projectId: string; ev: ChannelEvent; bot: BotWho }) {
   const p = ev.payload;
   const status = str(p.status);
   const decide = useDecideProposal(projectId);
   const { canManageTeam } = usePermissions();
   const decider = ev.author || "A person";
   return (
-    <div className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-3">
-      <div className="mb-1.5 flex items-center gap-1.5 text-[11px]">
-        <Lightbulb size={13} className="text-[var(--color-warm)]" />
-        <span className="font-medium text-[var(--color-fg)]">{botName} proposes a change</span>
-        <span className="ml-auto text-[10.5px] text-[var(--color-faint)]">{formatTime(ev.createdAt)}</span>
-      </div>
-      <p className="text-[13px] leading-relaxed text-[var(--color-fg-strong)] [overflow-wrap:anywhere]">
+    <ActivityCard
+      time={ev.createdAt}
+      head={
+        <>
+          <BotMark bot={bot} />
+          <span className="font-semibold text-[var(--color-fg-strong)]">{bot.name}</span>
+          <span className="text-[var(--color-faint)]">proposes a change</span>
+        </>
+      }
+    >
+      <p className="leading-relaxed text-[var(--color-fg-strong)]">
         {capitalize(str(p.summary))}
       </p>
-      <p className="mt-1 font-mono text-[11px] text-[var(--color-faint)] [overflow-wrap:anywhere]">
+      <p className="mt-1 font-mono text-[11px] text-[var(--color-faint)]">
         {str(p.method)} {str(p.path)}
       </p>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -718,19 +792,23 @@ function Proposal({ projectId, ev, botName }: { projectId: string; ev: ChannelEv
       {decide.error && (
         <p className="mt-2 text-[12px] text-[var(--color-danger-fg)]">{decide.error.message}</p>
       )}
-    </div>
+    </ActivityCard>
   );
 }
 
 /** The question that the bot waits on. An option answers it as a message of the person. */
 function AskCard({ projectId, bot }: { projectId: string; bot: ProjectBot }) {
   const ask = bot.ask!;
+  const name = bot.agentName || "The bot";
   const post = usePostChannelMessage(projectId);
   return (
-    <div className="mx-auto mb-2 max-w-[760px] rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[var(--color-panel)] px-3.5 py-2.5">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--color-warm)]">
-        {ask.status === "escalate" ? "The bot needs your decision" : "The bot asks you"}
-      </p>
+    <section
+      aria-label="Decision"
+      className="mx-auto mb-2 max-w-[760px] rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--color-warm)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-3 py-2.5"
+    >
+      <h3 className="text-[13px] font-semibold text-[var(--color-fg-strong)]">
+        {ask.status === "escalate" ? `${name} needs your decision` : `${name} asks you`}
+      </h3>
       {ask.options.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
           {ask.options.map((o, i) => (
@@ -750,7 +828,7 @@ function AskCard({ projectId, bot }: { projectId: string; bot: ProjectBot }) {
         <p className="mt-1 text-[12px] text-[var(--color-faint)]">Reply in the box below.</p>
       )}
       {post.error && <p className="mt-2 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
-    </div>
+    </section>
   );
 }
 
@@ -925,35 +1003,6 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
       )}
       {stop.error && <p role="alert">{stop.error.message}</p>}
       {post.error && <p className="mt-1.5 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
-    </div>
-  );
-}
-
-function Line({
-  children,
-  time,
-  icon,
-  tone = "muted",
-}: {
-  children: React.ReactNode;
-  time?: string;
-  icon?: React.ReactNode;
-  tone?: "muted" | "danger";
-}) {
-  return (
-    <div
-      className={cn(
-        "flex items-center gap-1.5 text-[12px]",
-        tone === "danger" ? "text-[var(--color-danger-fg)]" : "text-[var(--color-muted)]",
-      )}
-    >
-      {icon && <span className="shrink-0 text-[var(--color-faint)]">{icon}</span>}
-      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-      {time && (
-        <span className="ml-auto shrink-0 pl-2 text-[10.5px] text-[var(--color-faint)]">
-          {formatTime(time)}
-        </span>
-      )}
     </div>
   );
 }

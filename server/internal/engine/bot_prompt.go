@@ -204,7 +204,11 @@ func channelDigest(events []ChannelEvent) string {
 		case ChannelSchedule:
 			fmt.Fprintf(&b, "- A schedule woke you with these instructions:\n\n%s\n\n", indent(fence(clip(str(ev, "text")))))
 		case ChannelAction:
-			fmt.Fprintf(&b, "- You did: %s\n", str(ev, "text"))
+			if q := str(ev, "quote"); q != "" {
+				fmt.Fprintf(&b, "- You did: %s: %s\n", str(ev, "text"), firstLine(q))
+			} else {
+				fmt.Fprintf(&b, "- You did: %s\n", str(ev, "text"))
+			}
 		case ChannelProposal:
 			switch st := str(ev, "status"); st {
 			case "applied", "dismissed":

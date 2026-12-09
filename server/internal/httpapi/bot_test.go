@@ -112,6 +112,15 @@ func TestTheBotCreatesTasksAndAnswersInTheChannel(t *testing.T) {
 		t.Fatalf("the bot starts the task: %d %s", code, body)
 	}
 
+	// It comments on the task: the channel shows the words apart from the sentence.
+	if resp, data := bot.do(http.MethodPost, "/tasks/"+task.ID+"/room/messages", map[string]string{"text": "Owner: the export needs a header row.\nThanks."}); resp.StatusCode >= 300 {
+		t.Fatalf("the bot comments on the task: %d %s", resp.StatusCode, data)
+	}
+	if ev := f.lastOf("action"); ev == nil || ev.Payload["text"] != "commented on ENG-1" || ev.Payload["identifier"] != "ENG-1" ||
+		ev.Payload["quote"] != "Owner: the export needs a header row.\nThanks." {
+		t.Fatalf("the comment in the channel: %+v", ev)
+	}
+
 	// Another project is not its project.
 	_, data = c.do(http.MethodPost, "/projects", map[string]string{"name": "Other", "key": "OTH"})
 	var other struct{ ID string }

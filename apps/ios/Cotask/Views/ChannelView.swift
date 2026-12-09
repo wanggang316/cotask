@@ -112,11 +112,17 @@ struct ChannelView: View {
     }
 
     // MARK: - Timeline
+    //
+    // The channel uses the two kinds of rows of the activity of an issue
+    // (RoomTimeline.swift): a line for what happened (a turn, an action of
+    // the bot, a notice, a schedule) and a card for what someone wrote (a
+    // message of a person or of the bot, a proposal). Every row shows the
+    // time since, in one place.
 
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if store.events.isEmpty {
                         Text("Nothing happened in this channel yet. Ask the bot to plan the work, create issues, or report on the project.")
                             .font(.footnote)
@@ -126,7 +132,7 @@ struct ChannelView: View {
                         row(event).id(event.seq)
                     }
                     if let lines = store.workingLines {
-                        WorkingBubble(name: botName, lines: lines).id(Self.bubbleID)
+                        WorkingCard(name: botName, provider: botProvider, lines: lines).id(Self.bubbleID)
                     }
                     ScrollEndMarker()
                 }
@@ -143,7 +149,7 @@ struct ChannelView: View {
         }
     }
 
-    /// The scroll id of the loading bubble; the seqs of events are positive.
+    /// The scroll id of the card of a running turn; the seqs of events are positive.
     private static let bubbleID = -1
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -155,6 +161,13 @@ struct ChannelView: View {
         }
     }
 
+    private var botProvider: String { store.bot?.agentProvider ?? "" }
+
+    /// The mark of the bot: the brand of its agent, or a sparkle.
+    private func botMark(_ size: CGFloat) -> some View {
+        AgentMark(role: "bot", provider: botProvider, size: size)
+    }
+
     @ViewBuilder
     private func row(_ event: ChannelEvent) -> some View {
         let p = event.payload
@@ -162,116 +175,155 @@ struct ChannelView: View {
         case "message":
             if p.str("by") == "bot" {
                 botMessage(event)
-            } else if p.str("userId") == meId {
-                myMessage(event)
             } else {
                 personMessage(event)
             }
         case "notice":
-            ChannelLine(icon: "exclamationmark.circle", text: p.str("text"), time: event.createdAt)
+            ActivityLine(time: event.createdAt) {
+                ChannelSymbol("bell")
+            } text: {
+                Text(p.str("text"))
+            }
         case "schedule":
-            ChannelLine(icon: "clock", text: "Schedule: \(p.str("text"))", time: event.createdAt)
+            scheduleLine(event)
         case "action":
-            ChannelLine(icon: "wrench.and.screwdriver", text: "\(botName) \(p.str("text"))", time: event.createdAt)
+            actionLine(event)
         case "quiet":
-            ChannelLine(icon: "checkmark", text: "\(botName) had nothing to do.", time: event.createdAt)
+            VStack(alignment: .leading, spacing: 6) {
+                ActivityLine(time: event.createdAt) {
+                    botMark(ActivityStyle.lineAvatar)
+                } text: {
+                    strong(botName) + Text(" had nothing to do")
+                }
+                if !p.str("text").isEmpty {
+                    ChannelQuote(text: p.str("text"))
+                }
+            }
         case "turn_started":
-            ChannelLine(icon: "sparkles", text: "\(botName) started a turn", time: event.createdAt)
+            ActivityLine(time: event.createdAt) {
+                botMark(ActivityStyle.lineAvatar)
+            } text: {
+                strong(botName) + Text(p.int("attempt") > 1 ? " took turn \(p.int("attempt"))" : " took a turn")
+            }
         case "bot_status":
-            ChannelLine(
-                icon: p.str("status") == "failed" ? "exclamationmark.triangle" : "pause.circle",
-                text: p.str("text").isEmpty ? "The bot is \(p.str("status"))." : p.str("text"),
-                time: event.createdAt,
-                danger: p.str("status") == "failed"
-            )
+            let failed = p.str("status") == "failed"
+            ActivityLine(time: event.createdAt, danger: failed) {
+                ChannelSymbol(failed ? "exclamationmark.triangle" : "pause.circle", danger: failed)
+            } text: {
+                Text(p.str("text").isEmpty ? "The bot is \(p.str("status"))." : p.str("text"))
+            }
         case "proposal":
-            ProposalCard(event: event, botName: botName, canDecide: app.canManageTeam, store: store)
+            ProposalCard(event: event, botName: botName, provider: botProvider, canDecide: app.canManageTeam, store: store)
         default:
             EmptyView()
         }
     }
 
+    /// A name or a value in a sentence of a line.
+    private func strong(_ s: String) -> Text {
+        Text(s).foregroundColor(Theme.textPrimary).fontWeight(.medium)
+    }
+
+    /// A schedule that woke the bot, with what it asks below.
+    private func scheduleLine(_ event: ChannelEvent) -> some View {
+        let p = event.payload
+        let name = p.str("scheduleName")
+        return VStack(alignment: .leading, spacing: 6) {
+            ActivityLine(time: event.createdAt) {
+                ChannelSymbol("clock")
+            } text: {
+                name.isEmpty
+                    ? Text("A schedule woke ") + strong(botName)
+                    : Text("The schedule ") + strong(name) + Text(" woke ") + strong(botName)
+            }
+            if !p.str("text").isEmpty {
+                ChannelQuote(text: p.str("text"))
+            }
+        }
+    }
+
+    /// Something the bot did. A comment on an issue shows its words below
+    /// the line, as the comment of a move does on the issue page.
+    private func actionLine(_ event: ChannelEvent) -> some View {
+        let action = ChannelAction(event.payload)
+        return VStack(alignment: .leading, spacing: 6) {
+            ActivityLine(time: event.createdAt) {
+                botMark(ActivityStyle.lineAvatar)
+            } text: {
+                if let ref = action.ref {
+                    strong(botName) + Text(" " + action.verb + " ") + strong(ref) + Text(action.rest)
+                } else {
+                    strong(botName) + Text(" " + action.verb + action.rest)
+                }
+            }
+            if !action.quote.isEmpty {
+                ChannelQuote(text: action.quote)
+            }
+        }
+    }
+
+    /// A message of the bot, as a card: its mark, its name, what it waits
+    /// for, the time since; then the text and the options of its question.
     private func botMessage(_ event: ChannelEvent) -> some View {
         let p = event.payload
-        let ask: String? = switch p.str("status") {
-        case "stopped": "Stopped"
-        case "waiting": "asks you"
-        case "escalate": "needs you"
-        default: nil
-        }
         let options = p.strings("options")
         let recommended = p.int("recommended")
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                Text(botName).foregroundStyle(Theme.textPrimary)
-                Text("Bot").foregroundStyle(Theme.textSecondary)
-                if let ask {
-                    Text(ask).foregroundStyle(Theme.warmAccent)
-                }
+        return ActivityCard(time: event.createdAt) {
+            botMark(ActivityStyle.avatar)
+        } name: {
+            Text(botName)
+        } detail: {
+            switch p.str("status") {
+            case "waiting": Text("asks you").foregroundStyle(Theme.warmAccent).fontWeight(.medium)
+            case "escalate": Text("needs you").foregroundStyle(Theme.warmAccent).fontWeight(.medium)
+            case "stopped": Text("stopped").foregroundStyle(Theme.textSecondary)
+            default: EmptyView()
             }
-            .font(.caption2.weight(.medium))
-            .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 6) {
-                MarkdownText(content: p.str("text"))
-                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                    HStack(spacing: 6) {
-                        Text("\(index + 1). \(option)")
+        } content: {
+            VStack(alignment: .leading, spacing: 8) {
+                MarkdownText(content: p.str("text"), style: ActivityStyle.text)
+                if !options.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("\(index + 1).").monospacedDigit()
+                                Text(option).foregroundStyle(Theme.textPrimary)
+                                if index == recommended {
+                                    Text("Recommended")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
-                        if index == recommended {
-                            Text("recommended").foregroundStyle(Theme.accent)
                         }
                     }
-                    .font(.footnote)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .panel()
-            ChannelTime(event.createdAt).padding(.leading, 4)
         }
-        .padding(.trailing, 24)
     }
 
-    private func myMessage(_ event: ChannelEvent) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            if !event.payload.str("text").isEmpty {
-                Text(event.payload.str("text"))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Theme.accent.opacity(0.25))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            messageFiles(event.files, trailing: true)
-            ChannelTime(event.createdAt).padding(.trailing, 4)
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
-    }
-
+    /// A message of a person, the current user included, as a card: the
+    /// avatar, the name ("You"), the time since; then the text and files.
     private func personMessage(_ event: ChannelEvent) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(event.author.isEmpty ? "A person" : event.author)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.leading, 4)
-            if !event.payload.str("text").isEmpty {
-                Text(event.payload.str("text"))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .panel()
+        let p = event.payload
+        let mine = p.str("userId") == meId && meId != nil
+        let user = app.data.user(for: p.str("userId"))
+        let name = event.author.isEmpty ? (user?.name ?? "A person") : event.author
+        return ActivityCard(time: event.createdAt) {
+            UserAvatar(name: name, avatarUrl: user?.avatarUrl, size: ActivityStyle.avatar)
+        } name: {
+            Text(mine ? "You" : name)
+        } detail: {
+            EmptyView()
+        } content: {
+            VStack(alignment: .leading, spacing: 8) {
+                if !p.str("text").isEmpty {
+                    MarkdownText(content: p.str("text"), style: ActivityStyle.text)
+                }
+                messageFiles(event.files)
             }
-            messageFiles(event.files, trailing: false)
-            ChannelTime(event.createdAt).padding(.leading, 4)
         }
-        .padding(.trailing, 48)
     }
 
     // MARK: - Files
@@ -279,9 +331,9 @@ struct ChannelView: View {
     /// The files of a message: the images as thumbnails, the other files as
     /// rows with their size. A tap opens a file.
     @ViewBuilder
-    private func messageFiles(_ files: [Attachment], trailing: Bool) -> some View {
+    private func messageFiles(_ files: [Attachment]) -> some View {
         if !files.isEmpty {
-            VStack(alignment: trailing ? .trailing : .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(files) { file in
                     Button {
                         open(file, among: files)
@@ -293,14 +345,15 @@ struct ChannelView: View {
                                 Image(systemName: fileIcon(file.contentType))
                                     .foregroundStyle(Theme.textSecondary)
                                 Text(file.name).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
                                 Text(ByteFormatting.string(file.size))
                                     .foregroundStyle(Theme.textSecondary)
                             }
                             .font(.footnote)
                             .foregroundStyle(Theme.textPrimary)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .panel()
+                            .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                     .buttonStyle(.plain)
@@ -343,28 +396,29 @@ struct ChannelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12)
+                        RoundedRectangle(cornerRadius: ActivityStyle.radius)
                             .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
                     )
             } else {
                 composer
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
         .composerBackdrop()
     }
 
-    /// The question that the bot waits on. An option answers it as a message.
+    /// The question that the bot waits on, as the decision card of the issue
+    /// page. An option answers it as a message.
     private func askCard(_ ask: ProjectBotAsk) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(ask.status == "escalate" ? "The bot needs your decision" : "The bot asks you")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.warmAccent)
+            Text(ask.status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textPrimary)
             if ask.options.isEmpty {
                 Text("Reply in the box below.")
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -379,7 +433,9 @@ struct ChannelView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .panel()
+        .background(Theme.warmAccent.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ActivityStyle.radius).strokeBorder(Theme.warmAccent.opacity(0.45)))
     }
 
     @ViewBuilder
@@ -477,61 +533,62 @@ struct ChannelView: View {
     }
 }
 
-/// A change of the settings that the bot proposes. An owner or an admin
-/// applies it, and the change runs with the role of that person.
+/// A change of the settings that the bot proposes, as a card. An owner or
+/// an admin applies it, and the change runs with the role of that person.
 private struct ProposalCard: View {
     let event: ChannelEvent
     let botName: String
+    let provider: String
     let canDecide: Bool
     let store: ChannelStore
 
     var body: some View {
         let p = event.payload
         let status = p.str("status")
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "lightbulb")
-                    .foregroundStyle(Theme.warmAccent)
-                Text("\(botName) proposes a change")
+        ActivityCard(time: event.createdAt) {
+            AgentMark(role: "bot", provider: provider, size: ActivityStyle.avatar)
+        } name: {
+            Text(botName)
+        } detail: {
+            Text("proposes a change").foregroundStyle(Theme.textSecondary)
+        } content: {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(capitalized(p.str("summary")))
+                    .font(.subheadline)
                     .foregroundStyle(Theme.textPrimary)
-                Spacer(minLength: 4)
-                ChannelTime(event.createdAt)
-            }
-            .font(.caption.weight(.medium))
-            Text(capitalized(p.str("summary")))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-            if status == "pending" {
-                if canDecide {
-                    HStack(spacing: 10) {
-                        Button("Apply") {
-                            _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: true) }
+                if status == "pending" {
+                    if canDecide {
+                        HStack(spacing: 8) {
+                            Button("Apply") {
+                                _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.accent)
+                            Button("Dismiss") {
+                                _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: false) }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(Theme.textSecondary)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.accent)
-                        Button("Dismiss") {
-                            _Concurrency.Task { _ = await store.decide(seq: event.seq, apply: false) }
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Theme.textSecondary)
+                        .font(.footnote.weight(.medium))
+                        .controlSize(.small)
+                        .disabled(store.isDeciding)
+                    } else {
+                        Text("An owner or an admin of the team applies it.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
                     }
-                    .font(.footnote.weight(.medium))
-                    .disabled(store.isDeciding)
                 } else {
-                    Text("An owner or an admin of the team applies it.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            } else {
-                let who = event.author.isEmpty ? "a person" : event.author
-                Text(status == "applied" ? "Applied by \(who)" : "Dismissed by \(who)")
+                    let who = event.author.isEmpty ? "a person" : event.author
+                    SwiftUI.Label(
+                        status == "applied" ? "Applied by \(who)" : "Dismissed by \(who)",
+                        systemImage: status == "applied" ? "checkmark.circle.fill" : "xmark.circle"
+                    )
                     .font(.footnote)
                     .foregroundStyle(status == "applied" ? Theme.accent : Theme.textSecondary)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .panel()
     }
 
     private func capitalized(_ s: String) -> String {
@@ -540,75 +597,120 @@ private struct ProposalCard: View {
     }
 }
 
-/// The loading bubble of a running turn of the bot: the text that the agent
-/// writes and a short line for each of its steps, as they come. The final
-/// reply replaces it; the history does not keep it.
-private struct WorkingBubble: View {
+/// The card of a running turn of the bot: the text that the agent writes
+/// and a short line for each of its steps, as they come. The final reply
+/// replaces it; the history does not keep it.
+private struct WorkingCard: View {
     let name: String
+    let provider: String
     let lines: [BotOutputLine]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                Text(name).foregroundStyle(Theme.textPrimary)
-                Text("working").foregroundStyle(Theme.textSecondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AgentMark(role: "bot", provider: provider, size: ActivityStyle.avatar)
+                Text(name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("is working")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small)
             }
-            .font(.caption2.weight(.medium))
-            .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(lines) { line in
-                    if line.isStep {
-                        // `Label` alone is the label of a task.
-                        SwiftUI.Label(line.text, systemImage: "wrench.and.screwdriver")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                    } else {
-                        MarkdownText(content: line.text)
-                            .foregroundStyle(Theme.textSecondary)
+            ForEach(lines) { line in
+                if line.isStep {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.caption2)
+                        Text(line.text).lineLimit(1)
                     }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                } else {
+                    MarkdownText(content: line.text, style: ActivityStyle.text)
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                ProgressView()
-                    .controlSize(.small)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .panel()
         }
-        .padding(.trailing, 24)
+        .padding(ActivityStyle.padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(name) is working")
     }
 }
 
-private struct ChannelLine: View {
-    let icon: String
-    let text: String
-    let time: String
-    var danger = false
+/// What the bot did, read from the text of an action event: a verb, the
+/// issue it did it to, the rest of the sentence, and the words it wrote.
+/// "wrote in the room of COT-26: …" (older events) and "commented on
+/// COT-26" with a quote (newer ones) both read as a comment on COT-26.
+struct ChannelAction {
+    var verb: String
+    var ref: String?
+    var rest: String
+    var quote: String
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: icon)
-                .font(.caption2)
-                .foregroundStyle(Theme.textSecondary)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
-            Spacer(minLength: 4)
-            ChannelTime(time)
+    init(_ p: [String: JSONValue]) {
+        let text = p.str("text")
+        let ref = p.str("identifier")
+        quote = p.str("quote")
+        let legacy = "wrote in the room of "
+        if text.hasPrefix(legacy) {
+            let body = text.dropFirst(legacy.count)
+            let parts = body.split(separator: ":", maxSplits: 1)
+            verb = "commented on"
+            self.ref = parts.first.map { String($0).trimmingCharacters(in: .whitespaces) }
+            rest = ""
+            if quote.isEmpty, parts.count > 1 {
+                quote = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            }
+            return
+        }
+        if !ref.isEmpty, let range = text.range(of: ref) {
+            verb = String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            self.ref = ref
+            rest = String(text[range.upperBound...])
+        } else {
+            verb = text
+            self.ref = nil
+            rest = ""
         }
     }
 }
 
-private struct ChannelTime: View {
-    let value: String
-    init(_ value: String) { self.value = value }
+/// An SF Symbol as the icon of a line of the channel.
+private struct ChannelSymbol: View {
+    let name: String
+    var danger = false
+    init(_ name: String, danger: Bool = false) {
+        self.name = name
+        self.danger = danger
+    }
+
     var body: some View {
-        Text(TimeFormatting.short(value))
-            .font(.caption2)
-            .foregroundStyle(Theme.textSecondary.opacity(0.8))
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
+    }
+}
+
+/// Words that belong to the line above, indented under its sentence with a
+/// bar on the left; long words keep to three lines.
+private struct ChannelQuote: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Theme.border)
+                .frame(width: 3)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
     }
 }

@@ -64,7 +64,7 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 	out := models.ProjectBot{AgentID: p.BotAgentID, Status: engine.StatusIdle}
 	if p.BotAgentID != nil {
 		if ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), *p.BotAgentID); err == nil {
-			out.AgentName = ag.Name
+			out.AgentName, out.AgentProvider = ag.Name, ag.Provider
 		}
 	}
 	st, err := a.store.GetBotState(r.Context(), p.ID)
@@ -652,7 +652,7 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 	ctx := r.Context()
 	var t struct{ ID, Identifier, Title, State string }
 	_ = json.Unmarshal(resp, &t)
-	text := ""
+	text, quote, identifier := "", "", t.Identifier
 	switch action {
 	case "create":
 		if t.ID != "" {
@@ -677,7 +677,11 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 		}
 		var msg string
 		_ = json.Unmarshal(fields["text"], &msg)
-		text = fmt.Sprintf("wrote in the room of %s: %s", ref, firstLine(msg))
+		// The words go apart from the sentence, so that the channel shows
+		// them under it, as the comment of a move on the issue page.
+		text = "commented on " + ref
+		quote = strings.TrimSpace(msg)
+		identifier = ref
 	case "label":
 		var name string
 		_ = json.Unmarshal(fields["name"], &name)
@@ -711,8 +715,11 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 		}
 	}
 	payload := map[string]any{"text": text, "action": action}
-	if t.Identifier != "" {
-		payload["identifier"] = t.Identifier
+	if identifier != "" {
+		payload["identifier"] = identifier
+	}
+	if quote != "" {
+		payload["quote"] = quote
 	}
 	// The person who asked for the turn: the action is done for that person.
 	if bt.RequesterID != "" {

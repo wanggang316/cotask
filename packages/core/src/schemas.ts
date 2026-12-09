@@ -1160,6 +1160,11 @@ export const projectBotSchema = z.object({
     .string()
     .optional()
     .transform((v) => v ?? ""),
+  /** The provider of the agent of the bot, for its brand mark. */
+  agentProvider: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
   status: botStatusSchema.optional().transform((v) => v ?? "idle"),
   working: z.boolean().optional().default(false),
   jobId: z.string().optional(),
