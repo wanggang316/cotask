@@ -1,12 +1,44 @@
 import SwiftUI
 
+// MARK: - Style of the activity
+//
+// The activity of an issue has two kinds of rows, as in Linear:
+//
+// - A line, for what happened: a small icon in a 20pt column (the status
+//   icon, the priority bars, an avatar, an agent mark), then one sentence in
+//   footnote, the actor and the new value in the primary colour and the rest
+//   in the secondary colour, then the time since. No background.
+// - A card, for what someone wrote: a comment of a person, of the owner or of
+//   an agent, and the delivery of a role. Soft fill, 12pt corners, 12pt
+//   padding; a head with a 22pt avatar (a person) or agent mark (an agent),
+//   the name in semibold, what it is in the secondary colour, and the time
+//   since; then the text in subheadline.
+//
+// A pull request is a card of its own, a notice (attention) a tinted card.
+// Every card of the page uses `ActivityStyle.radius`.
+
+enum ActivityStyle {
+    static let radius: CGFloat = 12
+    static let padding: CGFloat = 12
+    /// The width of the icon column of a line, and the indent of what
+    /// belongs to a line, such as a quote.
+    static let iconColumn: CGFloat = 20
+    static let lineSpacing: CGFloat = 10
+    static let avatar: CGFloat = 22
+    static let lineAvatar: CGFloat = 18
+    /// The size of the text of a comment.
+    static let text: Font.TextStyle = .subheadline
+}
+
 /// One entry of the activity of an issue. It shows what a person must know:
-/// comments, deliveries, state changes and attention. A turn is one row; its
-/// tool calls are in the detail of the turn.
+/// comments, deliveries, changes and attention. A turn is one line; its tool
+/// calls are in the detail of the turn.
 struct RoomEventRow: View {
     let event: RoomEvent
     let meId: String?
     let store: RoomStore
+    /// The members of the team, for the avatars of the people.
+    var users: [User] = []
     let onOpenTurn: (String) -> Void
     let onOpenFile: (String) -> Void
 
@@ -17,121 +49,139 @@ struct RoomEventRow: View {
         case "message":
             message
         case "run_started":
-            DividerLine(text: (p.str("name").isEmpty ? p.str("workflow") : p.str("name")) + " started")
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("play.circle")
+            } text: {
+                strong(p.str("name").isEmpty ? p.str("workflow") : p.str("name")) + plain(" started")
+            }
         case "run_finished":
             if p.str("status") != "completed" {
-                Line(text: "\(p.str("workflow")) \(p.str("status"))" + suffix(": ", p.str("detail")),
-                     time: event.createdAt, danger: p.str("status") == "failed")
+                ActivityLine(time: event.createdAt, danger: p.str("status") == "failed") {
+                    LineSymbol("exclamationmark.circle", danger: p.str("status") == "failed")
+                } text: {
+                    strong(p.str("workflow")) + plain(" " + p.str("status") + suffix(": ", p.str("detail")))
+                }
             }
         case "state_changed":
             stateChanged
+        case "field_changed":
+            fieldChanged
         case "workspace":
-            Line(text: "Workspace ready" + suffix(" ", p.str("branch")), time: event.createdAt, icon: "folder")
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("folder")
+            } text: {
+                plain("Workspace ready") + (p.str("branch").isEmpty ? plain("") : plain(" on ") + code(p.str("branch")))
+            }
         case "turn_started":
-            turnRow
+            turnLine
         case "turn_finished":
             if p.str("status") != "completed" {
-                Line(text: "The turn of \(roleName(p.str("role"))) ended: \(p.str("status"))"
-                     + suffix(" — ", p.str("reason")),
-                     time: event.createdAt, danger: true)
+                ActivityLine(time: event.createdAt, danger: true) {
+                    AgentMark(role: p.str("role"), size: ActivityStyle.lineAvatar)
+                } text: {
+                    strong(roleName(p.str("role"))) + plain("’s turn ended: \(p.str("status"))" + suffix(" — ", p.str("reason")))
+                }
             }
         case "delivery":
             DeliveryCard(event: event, role: store.role(p.str("role")))
         case "attachment":
             attachment
         case "pull_request":
-            pullRequest
+            PullRequestEventCard(payload: p, time: event.createdAt)
         case "subtask":
-            Line(text: "Sub-task \(p.str("identifier")) " + (p.bool("created") ? "created" : "is \(p.str("state"))"),
-                 time: event.createdAt)
-        case "attention":
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(Theme.warmAccent)
-                Text(p.str("reason"))
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer(minLength: 0)
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("square.on.square")
+            } text: {
+                subtaskText
             }
-            .padding(10)
-            .background(Theme.warmAccent.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.warmAccent.opacity(0.4)))
+        case "attention":
+            AttentionCard(text: p.str("reason"))
         case "resolved":
-            Line(text: "\(actor(p.str("by"), fallback: "A person")) chose: \(p.str("action"))", time: event.createdAt)
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("checkmark.circle")
+            } text: {
+                strong(actorName(p.str("by"), fallback: "A person")) + plain(" chose ") + strong(p.str("action"))
+            }
         case "input_requested":
             if !p.str("text").isEmpty {
                 Quote(text: p.str("text"))
             }
         case "wakeup":
-            Line(text: wakeupText, time: event.createdAt, icon: "alarm")
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("alarm")
+            } text: {
+                wakeupText
+            }
         case "exec":
-            Line(text: "Step \(p.str("stepId")): \(p.str("outcome"))" + suffix(", ", p.str("detail")),
-                 time: event.createdAt, icon: "terminal", danger: p.str("outcome") == "failure")
+            ActivityLine(time: event.createdAt, danger: p.str("outcome") == "failure") {
+                LineSymbol("terminal", danger: p.str("outcome") == "failure")
+            } text: {
+                plain("Step ") + strong(p.str("stepId")) + plain(": " + p.str("outcome") + suffix(", ", p.str("detail")))
+            }
         default:
             EmptyView()
         }
     }
 
-    // MARK: - Messages
+    // MARK: - Comments
 
-    /// A comment of a person, of the owner or of an agent, as a card: who
-    /// wrote it and how long ago, then the text.
+    /// A comment of a person, of the owner or of an agent, as a card.
     @ViewBuilder
     private var message: some View {
         let by = p.str("by")
-        if by == ownerRole || by == "agent" {
-            agentMessage(owner: by == ownerRole ? store.role(ownerRole) : nil)
+        if by == ownerRole || by == "agent" || by == "bot" {
+            let role = by == "agent" ? nil : store.role(by)
+            ActivityCard(time: event.createdAt) {
+                AgentMark(role: by, size: ActivityStyle.avatar)
+            } name: {
+                agentTitle(role: role, key: by)
+            } detail: {
+                switch p.str("status") {
+                case "waiting": Text("asks you").foregroundStyle(Theme.warmAccent).fontWeight(.medium)
+                case "escalate": Text("needs you").foregroundStyle(Theme.warmAccent).fontWeight(.medium)
+                default: EmptyView()
+                }
+            } content: {
+                MarkdownText(content: p.str("text"), style: ActivityStyle.text)
+            }
         } else {
             let author = event.author
-            CommentCard(time: event.createdAt) {
-                UserAvatar(name: author?.name ?? "?", avatarUrl: nil, size: 26)
+            ActivityCard(time: event.createdAt) {
+                UserAvatar(name: author?.name ?? "?", avatarUrl: avatarURL(author?.id), size: ActivityStyle.avatar)
+            } name: {
                 Text(author == nil ? "A person" : (author?.id == meId ? "You" : author!.name))
-                    .foregroundStyle(Theme.textPrimary)
+            } detail: {
+                EmptyView()
             } content: {
-                MarkdownText(content: p.str("text"), style: .body)
+                MarkdownText(content: p.str("text"), style: ActivityStyle.text)
             }
         }
     }
 
-    private func agentMessage(owner: RoomRole?) -> some View {
-        let ask: String? = switch p.str("status") {
-        case "waiting": "asks you"
-        case "escalate": "needs you"
-        default: nil
-        }
-        let color = RoleColor.color(owner != nil ? ownerRole : "agent")
-        return CommentCard(time: event.createdAt) {
-            ZStack {
-                Circle().fill(color.opacity(0.18))
-                Image(systemName: "sparkle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(color)
-            }
-            .frame(width: 26, height: 26)
-            Text(owner.map { $0.agentName.isEmpty ? "Owner" : $0.agentName } ?? "Agent")
-                .foregroundStyle(Theme.textPrimary)
-            if let owner, !owner.agentName.isEmpty {
-                Text("Owner").font(.subheadline).foregroundStyle(Theme.textSecondary)
-            }
-            if let ask {
-                Text(ask).font(.subheadline.weight(.medium)).foregroundStyle(Theme.warmAccent)
-            }
-        } content: {
-            MarkdownText(content: p.str("text"), style: .body)
-        }
+    /// The name of an agent in a head: the role (Owner, Reviewer…), then its
+    /// agent in the secondary colour.
+    private func agentTitle(role: RoomRole?, key: String) -> Text {
+        let name = role?.name.capitalizedFirst ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent")
+        guard let agent = role?.agentName, !agent.isEmpty else { return Text(name) }
+        return Text(name) + Text("  " + agent).font(.footnote.weight(.regular)).foregroundColor(Theme.textSecondary)
     }
 
-    // MARK: - Other events
+    // MARK: - Changes
 
+    /// A move between states, with the status icon of the new state.
     @ViewBuilder
     private var stateChanged: some View {
         let to = p.str("to")
+        let from = p.str("from")
         VStack(alignment: .leading, spacing: 6) {
             if !to.isEmpty {
-                let by = p.str("by")
-                let who: String = by == "user" ? "\(person) moved the issue" : (movedBy[by] ?? "Moved")
-                Line(text: who + suffix(" from ", p.str("from")) + " → \(to)", time: event.createdAt)
+                ActivityLine(time: event.createdAt) {
+                    StatusIcon(status: category(of: to), size: 14)
+                } text: {
+                    actor + plain(" moved the issue")
+                        + (from.isEmpty ? plain("") : plain(" from ") + plain(from).foregroundColor(Theme.textPrimary))
+                        + plain(" to ") + strong(to)
+                }
             }
             if !p.str("comment").isEmpty {
                 Quote(text: p.str("comment"))
@@ -139,44 +189,116 @@ struct RoomEventRow: View {
         }
     }
 
-    private var turnRow: some View {
+    /// A change of one field: priority, assignee, labels, project, due
+    /// date, estimate, title, or the status of an issue without a project.
+    @ViewBuilder
+    private var fieldChanged: some View {
+        let from = p["from"]?.text ?? ""
+        let to = p["to"]?.text ?? ""
+        switch p.str("field") {
+        case "priority":
+            let old = Priority(rawValue: p.int("from")) ?? .none
+            let new = Priority(rawValue: p.int("to")) ?? .none
+            ActivityLine(time: event.createdAt) {
+                PriorityIndicator(priority: new)
+            } text: {
+                if new == .none {
+                    actor + plain(" removed the priority")
+                } else if old == .none {
+                    actor + plain(" set the priority to ") + strong(new.title)
+                } else {
+                    actor + plain(" changed the priority from ") + plain(old.title).foregroundColor(Theme.textPrimary)
+                        + plain(" to ") + strong(new.title)
+                }
+            }
+        case "assignee":
+            ActivityLine(time: event.createdAt) {
+                if to.isEmpty {
+                    LineSymbol("person.crop.circle.dashed")
+                } else {
+                    UserAvatar(name: to, avatarUrl: users.first { $0.name == to }?.avatarUrl, size: ActivityStyle.lineAvatar)
+                }
+            } text: {
+                if to.isEmpty {
+                    actor + plain(" unassigned ") + strong(from.isEmpty ? "the issue" : from)
+                } else if event.author != nil, to == event.author?.name {
+                    actor + plain(" self-assigned the issue")
+                } else {
+                    actor + plain(" assigned the issue to ") + strong(to)
+                }
+            }
+        case "labels":
+            let added = p.strings("added")
+            let removed = p.strings("removed")
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("tag")
+            } text: {
+                labelsText(added: added, removed: removed)
+            }
+        case "project":
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("square.stack")
+            } text: {
+                to.isEmpty
+                    ? actor + plain(" removed the issue from ") + strong(from)
+                    : actor + plain(" moved the issue to ") + strong(to)
+            }
+        case "dueDate":
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("calendar")
+            } text: {
+                to.isEmpty
+                    ? actor + plain(" removed the due date")
+                    : actor + plain(" set the due date to ") + strong(DateFormatting.shortDate(from: to) ?? to)
+            }
+        case "estimate":
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("gauge")
+            } text: {
+                to.isEmpty
+                    ? actor + plain(" removed the estimate")
+                    : actor + plain(" set the estimate to ") + strong(to)
+            }
+        case "title":
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("pencil")
+            } text: {
+                actor + plain(" renamed the issue to ") + strong(to)
+            }
+        case "status":
+            let new = TaskStatus(rawValue: to) ?? .backlog
+            ActivityLine(time: event.createdAt) {
+                StatusIcon(status: new, size: 14)
+            } text: {
+                actor + plain(" changed the status from ")
+                    + plain(TaskStatus(rawValue: from)?.title ?? from).foregroundColor(Theme.textPrimary)
+                    + plain(" to ") + strong(new.title)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    /// A turn of a role: its agent mark, its name and agent, and whether it
+    /// works now. A tap opens what the turn did.
+    private var turnLine: some View {
         let role = p.str("role")
         let attempt = p.int("attempt")
         let jobId = p.str("jobId")
         let live = store.isLive(jobId: jobId)
+        let agent = store.role(role)?.agentName ?? ""
         return Button {
             onOpenTurn(jobId)
         } label: {
-            HStack(spacing: 8) {
-                Circle().fill(RoleColor.color(role)).frame(width: 6, height: 6)
-                Text(roleName(role))
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                Text((store.role(role)?.agentName.isEmpty == false ? store.role(role)!.agentName : "agent")
-                     + (attempt > 1 ? ", turn \(attempt)" : ""))
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                if live {
-                    HStack(spacing: 4) {
-                        Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                        Text("Working")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(Theme.accent)
-                }
-                Spacer(minLength: 4)
-                Time(event.createdAt)
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textSecondary)
+            ActivityLine(time: event.createdAt, chevron: !jobId.isEmpty) {
+                AgentMark(role: role, size: ActivityStyle.lineAvatar)
+            } text: {
+                strong(roleName(role))
+                    + (agent.isEmpty ? plain("") : plain(" · " + agent))
+                    + (live
+                        ? plain(" is working").foregroundColor(Theme.accent)
+                        : plain(attempt > 1 ? " took turn \(attempt)" : " took a turn"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -187,10 +309,13 @@ struct RoomEventRow: View {
     private var attachment: some View {
         let id = p.str("id")
         let gone = !store.files.contains { $0.id == id }
-        VStack(alignment: .leading, spacing: 6) {
-            Line(text: "\(actor(p.str("by"), fallback: "An agent")) added a file"
-                 + (gone ? ": \(p.str("name")) (deleted)" : ""),
-                 time: event.createdAt)
+        VStack(alignment: .leading, spacing: 8) {
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("paperclip")
+            } text: {
+                strong(actorName(p.str("by"), fallback: "An agent")) + plain(" added a file")
+                    + (gone ? plain(": \(p.str("name")) (deleted)") : plain(""))
+            }
             if !gone, p.str("contentType").hasPrefix("image/") {
                 Button {
                     onOpenFile(id)
@@ -199,85 +324,123 @@ struct RoomEventRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Image \(p.str("name"))")
+                .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
             } else if !gone {
                 Button {
                     onOpenFile(id)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: fileIcon(p.str("contentType")))
+                            .foregroundStyle(Theme.textSecondary)
                         Text(p.str("name")).lineLimit(1)
+                        Spacer(minLength: 4)
                         Text(ByteFormatting.string(p.int("size")))
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .font(.footnote)
                     .foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .panel()
+                    .padding(.horizontal, ActivityStyle.padding)
+                    .padding(.vertical, 10)
+                    .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
             }
         }
-    }
-
-    @ViewBuilder
-    private var pullRequest: some View {
-        let action = p.str("action")
-        let number = "#\(p.int("number"))"
-        let failed = p.strings("failedChecks")
-        let text: String = switch action {
-        case "checks_failed": "Checks failed on \(number)" + (failed.isEmpty ? "" : ": " + failed.joined(separator: ", "))
-        case "checks_passed": "Checks passed on \(number)"
-        default: "Pull request \(number) \(action)"
-        }
-        Line(text: text, time: event.createdAt, icon: "arrow.triangle.pull", danger: action == "checks_failed")
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if let url = URL(string: p.str("url")) { UIApplication.shared.open(url) }
-            }
     }
 
     // MARK: - Words
+
+    private var subtaskText: Text {
+        let id = strong(p.str("identifier"))
+        if p.bool("created") { return plain("Sub-issue ") + id + plain(" created") }
+        return plain("Sub-issue ") + id + plain(" is ") + strong(p.str("state"))
+    }
+
+    private func labelsText(added: [String], removed: [String]) -> Text {
+        var text = actor
+        if !added.isEmpty {
+            text = text + plain(added.count == 1 ? " added the label " : " added the labels ")
+            text = text + strong(added.joined(separator: ", "))
+        }
+        if !added.isEmpty, !removed.isEmpty { text = text + plain(" and") }
+        if !removed.isEmpty {
+            text = text + plain(removed.count == 1 ? " removed the label " : " removed the labels ")
+            text = text + strong(removed.joined(separator: ", "))
+        }
+        return text
+    }
+
+    private func plain(_ s: String) -> Text { Text(s) }
+
+    private func strong(_ s: String) -> Text {
+        Text(s).fontWeight(.medium).foregroundColor(Theme.textPrimary)
+    }
+
+    private func code(_ s: String) -> Text {
+        Text(s).font(.footnote.monospaced()).foregroundColor(Theme.textPrimary)
+    }
+
+    /// Who made the event, for the start of a line.
+    private var actor: Text {
+        strong(actorName(p.str("by"), fallback: "Someone"))
+    }
 
     private var person: String {
         guard let author = event.author else { return "A person" }
         return author.id == meId ? "You" : author.name
     }
 
-    private func actor(_ by: String, fallback: String) -> String {
+    private func actorName(_ by: String, fallback: String) -> String {
+        if event.author != nil { return person }
         switch by {
         case "user": return person
-        case "owner": return "The owner"
+        case ownerRole: return store.role(ownerRole)?.name.capitalizedFirst ?? "Owner"
         case "agent": return "An agent"
         case "bot": return "The bot"
-        default: return fallback
+        case "workflow": return "Workflow"
+        case "github": return "GitHub"
+        case "": return fallback
+        default: return store.role(by)?.name.capitalizedFirst ?? by
         }
     }
 
-    private var wakeupText: String {
+    private func avatarURL(_ userId: String?) -> String? {
+        guard let userId else { return nil }
+        return users.first { $0.id == userId }?.avatarUrl
+    }
+
+    private var wakeupText: Text {
         let by = p.str("by")
-        var text = "Wakeup"
-        if !by.isEmpty { text += " set by " + actor(by, fallback: by).lowercased() }
-        if by == "user" { text = "Wakeup set by \(person)" }
-        if !p.str("instruction").isEmpty { text += ": " + p.str("instruction") }
+        var text = plain("Wakeup")
+        if !by.isEmpty || event.author != nil {
+            text = text + plain(" set by ") + strong(actorName(by, fallback: by))
+        }
+        if !p.str("instruction").isEmpty { text = text + plain(": " + p.str("instruction")) }
         return text
     }
 
-    private var movedBy: [String: String] {
-        [
-            "owner": "The owner moved the issue",
-            "agent": "An agent moved the issue",
-            "workflow": "The workflow moved the issue",
-            "github": "A merged pull request moved the issue",
-        ]
+    /// The category of a state, by its name, for its icon.
+    private func category(of state: String) -> TaskStatus {
+        store.states.first { $0.name.caseInsensitiveCompare(state) == .orderedSame }?.category
+            ?? TaskStatus.allCases.first { $0.title.caseInsensitiveCompare(state) == .orderedSame }
+            ?? .inProgress
     }
 
     private func roleName(_ key: String) -> String {
-        store.role(key)?.name ?? key
+        (store.role(key)?.name ?? key).capitalizedFirst
     }
 
     private func suffix(_ separator: String, _ value: String) -> String {
         value.isEmpty ? "" : separator + value
+    }
+}
+
+extension String {
+    /// The string with its first letter in upper case: "owner" → "Owner".
+    var capitalizedFirst: String {
+        guard let first else { return self }
+        return first.uppercased() + dropFirst()
     }
 }
 
@@ -292,132 +455,320 @@ private struct DeliveryCard: View {
         let p = event.payload
         let verdict = p.str("verdict")
         let problems = p.strings("problems")
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Circle().fill(RoleColor.color(p.str("role"))).frame(width: 6, height: 6)
-                Text(role?.name ?? p.str("role"))
-                    .foregroundStyle(Theme.textPrimary)
-                if let agent = role?.agentName, !agent.isEmpty {
-                    Text(agent).foregroundStyle(Theme.textSecondary)
-                }
-                if !verdict.isEmpty {
-                    Text(verdict == "changes" ? "sent back" : verdict)
-                        .fontWeight(.medium)
-                        .foregroundStyle(verdictColor(verdict))
-                }
-                Spacer(minLength: 4)
-                Time(event.createdAt)
+        let name = (role?.name ?? p.str("role")).capitalizedFirst
+        ActivityCard(time: event.createdAt) {
+            AgentMark(role: p.str("role"), size: ActivityStyle.avatar)
+        } name: {
+            if let agent = role?.agentName, !agent.isEmpty {
+                Text(name) + Text("  " + agent).font(.footnote.weight(.regular)).foregroundColor(Theme.textSecondary)
+            } else {
+                Text(name)
             }
-            .font(.caption)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            Divider().overlay(Theme.border)
-            MarkdownText(content: p.str("body"))
-                .padding(12)
+        } detail: {
+            if !verdict.isEmpty {
+                VerdictPill(verdict: verdict)
+            }
+        } content: {
+            MarkdownText(content: p.str("body"), style: ActivityStyle.text)
             if !problems.isEmpty {
-                Divider().overlay(Theme.border)
-                Text("Incomplete: " + problems.joined(separator: "; "))
-                    .font(.caption)
-                    .foregroundStyle(Theme.warmAccent)
-                    .padding(12)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text("Incomplete: " + problems.joined(separator: "; "))
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.warmAccent)
             }
         }
-        .panel()
+    }
+}
+
+/// The verdict of a delivery, as a small tinted capsule.
+private struct VerdictPill: View {
+    let verdict: String
+
+    var body: some View {
+        let color = Self.color(verdict)
+        Text(verdict == "changes" ? "Sent back" : verdict.capitalizedFirst)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
     }
 
-    private func verdictColor(_ verdict: String) -> Color {
-        if ["done", "clean", "merged", "spec", "success"].contains(verdict) { return Theme.status(.done) }
+    static func color(_ verdict: String) -> Color {
+        if ["done", "clean", "merged", "spec", "success"].contains(verdict) { return Theme.success }
         if ["blocked", "incomplete"].contains(verdict) { return Theme.danger }
         return Theme.status(.inProgress)
     }
 }
 
+// MARK: - Pull requests
+
+/// What happened to a pull request, as a card: its state icon, its title,
+/// its repository and number, and what happened. A tap opens it.
+private struct PullRequestEventCard: View {
+    let payload: [String: JSONValue]
+    let time: String
+
+    var body: some View {
+        let action = payload.str("action")
+        let failed = payload.strings("failedChecks")
+        let repo = payload.str("repo")
+        let url = URL(string: payload.str("url"))
+        Button {
+            if let url { UIApplication.shared.open(url) }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                PullRequestIcon(state: state(action))
+                    .frame(width: ActivityStyle.iconColumn)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(payload.str("title").isEmpty ? "Pull request #\(payload.int("number"))" : payload.str("title"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        Text(shortRepo(repo) + "#\(payload.int("number"))")
+                            .font(.footnote.monospacedDigit())
+                        Text("·")
+                        Text(relative(time))
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    if action == "checks_failed", !failed.isEmpty {
+                        Text(failed.joined(separator: ", "))
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 6)
+                PullRequestActionPill(action: action)
+            }
+            .padding(ActivityStyle.padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: ActivityStyle.radius))
+        }
+        .buttonStyle(.plain)
+        .disabled(url == nil)
+    }
+
+    private func state(_ action: String) -> PullRequestIcon.Kind {
+        switch action {
+        case "merged": return .merged
+        case "closed": return .closed
+        case "checks_failed": return .failed
+        default: return .open
+        }
+    }
+}
+
+/// The icon of a pull request, in the colour of its state, as on GitHub.
+struct PullRequestIcon: View {
+    enum Kind { case open, draft, merged, closed, failed }
+    let state: Kind
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(color)
+    }
+
+    private var symbol: String {
+        switch state {
+        case .merged: return "arrow.triangle.merge"
+        case .closed: return "xmark.circle"
+        case .draft: return "circle.dashed"
+        case .failed, .open: return "arrow.triangle.pull"
+        }
+    }
+
+    var color: Color {
+        switch state {
+        case .merged: return Color(hex: "#8B5CF6")
+        case .closed, .failed: return Theme.danger
+        case .draft: return Theme.textSecondary
+        case .open: return Theme.success
+        }
+    }
+}
+
+/// What happened to a pull request, as a small tinted capsule.
+private struct PullRequestActionPill: View {
+    let action: String
+
+    var body: some View {
+        let (text, color): (String, Color) = switch action {
+        case "merged": ("Merged", Color(hex: "#8B5CF6"))
+        case "closed": ("Closed", Theme.danger)
+        case "checks_failed": ("Checks failed", Theme.danger)
+        case "checks_passed": ("Checks passed", Theme.success)
+        case "opened": ("Opened", Theme.success)
+        case "linked": ("Linked", Theme.textSecondary)
+        default: (action.replacingOccurrences(of: "_", with: " ").capitalizedFirst, Theme.textSecondary)
+        }
+        Text(text)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+/// The name of a repository without its owner: "acme/app" → "app".
+func shortRepo(_ repo: String) -> String {
+    repo.split(separator: "/").last.map(String.init) ?? repo
+}
+
 // MARK: - Pieces
 
-private struct Line: View {
-    let text: String
-    var time: String?
-    var icon: String?
+/// An agent: a sparkle in the colour of its role, on a tint of it.
+struct AgentMark: View {
+    let role: String
+    var size: CGFloat = 22
+
+    var body: some View {
+        let color = RoleColor.color(role.isEmpty ? "agent" : role)
+        ZStack {
+            Circle().fill(color.opacity(0.16))
+            Image(systemName: "sparkle")
+                .font(.system(size: size * 0.5, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// An SF Symbol as the icon of a line.
+private struct LineSymbol: View {
+    let name: String
     var danger = false
+    init(_ name: String, danger: Bool = false) {
+        self.name = name
+        self.danger = danger
+    }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon ?? "circle")
-                .font(.system(size: icon == nil ? 9 : 12, weight: .semibold))
-                .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
-                .frame(width: 22)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(danger ? Theme.danger : Theme.textPrimary)
-                if let time {
-                    Text(TimeFormatting.full(time))
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            Spacer(minLength: 0)
-        }
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
     }
 }
 
-private struct Quote: View {
-    let text: String
-    var body: some View {
-        MarkdownView(content: text, style: .footnote)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.border))
-    }
-}
-
-private struct DividerLine: View {
-    let text: String
-    var body: some View {
-        HStack(spacing: 10) {
-            Rectangle().fill(Theme.border).frame(height: 1)
-            Text(text.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-                .fixedSize()
-            Rectangle().fill(Theme.border).frame(height: 1)
-        }
-        .padding(.top, 4)
-    }
-}
-
-private struct Time: View {
-    let value: String
-    init(_ value: String) { self.value = value }
-    var body: some View {
-        Text(TimeFormatting.short(value))
-            .font(.caption2)
-            .foregroundStyle(Theme.textSecondary.opacity(0.8))
-    }
-}
-
-/// A comment as a card: the writer and the time since on top, then the text.
-private struct CommentCard<Head: View, Content: View>: View {
+/// A line of the activity: an icon, one sentence and the time since.
+struct ActivityLine<Icon: View>: View {
     let time: String
-    @ViewBuilder let head: Head
+    var danger = false
+    var chevron = false
+    let icon: Icon
+    let text: Text
+
+    init(time: String, danger: Bool = false, chevron: Bool = false,
+         @ViewBuilder icon: () -> Icon, text: () -> Text) {
+        self.time = time
+        self.danger = danger
+        self.chevron = chevron
+        self.icon = icon()
+        self.text = text()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: ActivityStyle.lineSpacing) {
+            icon
+                .frame(width: ActivityStyle.iconColumn, height: ActivityStyle.iconColumn)
+            (text + Text("  ·  " + relative(time)).foregroundColor(Theme.textSecondary.opacity(0.8)))
+                .font(.footnote)
+                .foregroundStyle(danger ? Theme.danger : Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary.opacity(0.6))
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(TimeFormatting.full(time))
+    }
+}
+
+/// A card of the activity: an avatar, a name, what it is and the time
+/// since on top, then the content.
+struct ActivityCard<Avatar: View, Name: View, Detail: View, Content: View>: View {
+    let time: String
+    @ViewBuilder let avatar: Avatar
+    @ViewBuilder let name: Name
+    @ViewBuilder let detail: Detail
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                head
-                Text("· " + (DateFormatting.relative(from: time) ?? TimeFormatting.short(time)))
-                    .font(.subheadline)
+                avatar
+                name
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                detail
+                    .font(.footnote)
+                Spacer(minLength: 4)
+                Text(relative(time))
+                    .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
+                    .fixedSize()
             }
-            .font(.headline)
-            .lineLimit(1)
             content
         }
-        .padding(14)
+        .padding(ActivityStyle.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
     }
+}
+
+/// Something a person should look at, as a warm tinted card.
+private struct AttentionCard: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.warmAccent)
+            Text(text)
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 0)
+        }
+        .font(.footnote)
+        .padding(ActivityStyle.padding)
+        .background(Theme.warmAccent.opacity(0.1), in: RoundedRectangle(cornerRadius: ActivityStyle.radius, style: .continuous))
+    }
+}
+
+/// Words that belong to the line above, such as the comment of a move:
+/// indented under the sentence, with a bar on the left.
+private struct Quote: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Theme.border)
+                .frame(width: 3)
+            MarkdownText(content: text, style: .footnote)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
+    }
+}
+
+/// The time since a moment, as "14 hr. ago".
+func relative(_ time: String) -> String {
+    DateFormatting.relative(from: time) ?? TimeFormatting.short(time)
 }

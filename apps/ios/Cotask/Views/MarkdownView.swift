@@ -409,7 +409,9 @@ enum MarkdownInline {
         if let detector {
             let plain = String(result.characters)
             let ns = plain as NSString
-            for match in detector.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
+            // From the end, so that a shorter label leaves the places of the
+            // addresses before it as they are.
+            for match in detector.matches(in: plain, range: NSRange(location: 0, length: ns.length)).reversed() {
                 guard let url = match.url, url.scheme?.hasPrefix("http") == true,
                       let r = Range(match.range, in: plain) else { continue }
                 let start = plain.distance(from: plain.startIndex, to: r.lowerBound)
@@ -420,10 +422,55 @@ enum MarkdownInline {
                 if result[range].runs.contains(where: { $0.link != nil || $0.inlinePresentationIntent?.contains(.code) == true }) {
                     continue
                 }
-                result[range].link = url
+                if let label = GitHubLink.label(url) {
+                    var short = AttributedString(label)
+                    short.link = url
+                    short[AttributeScopes.SwiftUIAttributes.FontAttribute.self] =
+                        Font.system(style).weight(.medium)
+                    result.replaceSubrange(range, with: short)
+                } else {
+                    result[range].link = url
+                }
             }
         }
+
+        // Links written as their own address: [https://github.com/…](…).
+        let selfTitled: [(start: Int, length: Int, url: URL, label: String)] = result.runs.compactMap { run in
+            guard let url = run.link, let label = GitHubLink.label(url) else { return nil }
+            let text = String(result[run.range].characters)
+            guard text == url.absoluteString else { return nil }
+            let start = result.characters.distance(from: result.startIndex, to: run.range.lowerBound)
+            return (start, text.count, url, label)
+        }
+        for link in selfTitled.reversed() {
+            let lower = result.characters.index(result.startIndex, offsetBy: link.start)
+            let upper = result.characters.index(lower, offsetBy: link.length)
+            var short = AttributedString(link.label)
+            short.link = link.url
+            short[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = Font.system(style).weight(.medium)
+            result.replaceSubrange(lower..<upper, with: short)
+        }
         return result
+    }
+}
+
+/// A short label for an address of GitHub, as GitHub writes it:
+/// a pull request or an issue is "repo#12", a commit "repo@1a2b3c4".
+enum GitHubLink {
+    static func label(_ url: URL) -> String? {
+        guard url.host?.lowercased() == "github.com" else { return nil }
+        let parts = url.path.split(separator: "/").map(String.init)
+        guard parts.count >= 4 else { return nil }
+        let repo = parts[1]
+        switch parts[2] {
+        case "pull", "issues":
+            guard Int(parts[3]) != nil else { return nil }
+            return "\(repo)#\(parts[3])"
+        case "commit":
+            return "\(repo)@\(parts[3].prefix(7))"
+        default:
+            return nil
+        }
     }
 }
 

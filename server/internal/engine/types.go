@@ -431,6 +431,10 @@ const (
 	EventAttachment   = "attachment" // a file was added to the task
 	EventPullRequest  = "pull_request"
 	EventWakeup       = "wakeup" // a wakeup of the task fired
+	// EventFieldChanged records a change of one field of the task other than
+	// its state: priority, assignee, labels, project, due date, estimate,
+	// title, or the status of a task without a project.
+	EventFieldChanged = "field_changed"
 )
 
 // Message is a text that a person wrote in the room.

@@ -940,6 +940,8 @@ export const ROOM_EVENT_TYPES = [
   "subtask",
   "attachment",
   "pull_request",
+  "wakeup",
+  "field_changed",
 ] as const;
 export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
 
