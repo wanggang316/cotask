@@ -241,13 +241,7 @@ struct CreateProjectView: View {
                     autocapitalization: .characters,
                     transform: { String($0.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(6)) }
                 )
-                TextPill(
-                    title: "GitHub repo",
-                    systemImage: "chevron.left.forwardslash.chevron.right",
-                    placeholder: "owner/name or a git URL",
-                    text: $repoUrl,
-                    message: "Optional. The repository the agents of this project work in."
-                )
+                RepoPill(repoUrl: $repoUrl)
             }
         }
         .task {
@@ -333,6 +327,196 @@ struct ProjectLookPill: View {
             }
             .frame(width: 320)
             .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
+// MARK: - GitHub repository
+
+/// The repositories of one account that the GitHub App of the team can see.
+struct RepoGroup: Hashable {
+    let account: String
+    let repos: [String]
+
+    /// The groups of a connection to GitHub, by account, without the
+    /// suspended installations and the accounts without a repository.
+    static func from(_ github: GitHubConnection?) -> [RepoGroup] {
+        var byAccount: [String: Set<String>] = [:]
+        for inst in github?.installations ?? [] where !inst.suspended {
+            byAccount[inst.account, default: []].formUnion(inst.repos ?? [])
+        }
+        return byAccount
+            .filter { !$0.value.isEmpty }
+            .map { RepoGroup(account: $0.key, repos: $0.value.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) }
+            .sorted { $0.account.localizedCaseInsensitiveCompare($1.account) == .orderedAscending }
+    }
+
+    /// The groups whose repositories match what is typed. A value that is one
+    /// of the repositories shows them all, so it can be changed to another.
+    static func filter(_ groups: [RepoGroup], _ query: String) -> [RepoGroup] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty || groups.contains(where: { $0.repos.contains { $0.lowercased() == q } }) { return groups }
+        return groups.compactMap { g in
+            let repos = g.repos.filter { $0.lowercased().contains(q) }
+            return repos.isEmpty ? nil : RepoGroup(account: g.account, repos: repos)
+        }
+    }
+
+    /// owner/name of a repository URL of GitHub, else the value as it is.
+    static func short(_ value: String) -> String {
+        var s = value.trimmingCharacters(in: .whitespaces)
+        for prefix in ["https://github.com/", "http://github.com/", "git@github.com:"] where s.hasPrefix(prefix) {
+            s.removeFirst(prefix.count)
+        }
+        if s.hasSuffix(".git") { s.removeLast(4) }
+        return s
+    }
+}
+
+/// Picks the GitHub repository of a project: one of the repositories that
+/// the GitHub App of the team can see, or one typed as owner/name or a git URL.
+struct RepoPickerSheet: View {
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draft = ""
+    @State private var groups: [RepoGroup] = []
+    @State private var loaded = false
+    @FocusState private var typing: Bool
+
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        FormSheet(
+            title: "GitHub repository",
+            submitLabel: "Done",
+            // Done takes what is typed only when it names a repository, or
+            // when it is empty, which removes the repository.
+            canSubmit: trimmed != RepoGroup.short(selection)
+                && (trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":")),
+            onClose: { dismiss() },
+            onSubmit: { choose(trimmed) }
+        ) {
+            GroupSection {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Theme.textSecondary)
+                    // An ASCII keyboard: a repository has no Chinese, and the
+                    // candidate bar of an input method would cover the list.
+                    TextField("Search or type owner/name", text: $draft)
+                        .font(.body)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .submitLabel(.done)
+                        .focused($typing)
+                        .onSubmit {
+                            if trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":") { choose(trimmed) }
+                        }
+                    if !draft.isEmpty {
+                        Button {
+                            draft = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear the text")
+                    }
+                }
+            } footer: {
+                Text("Optional. The repository the agents of this project work in.")
+            }
+
+            let shown = RepoGroup.filter(groups, draft)
+            // What is typed is offered as it is when it names a repository
+            // (owner/name or a URL) or when no repository matches it.
+            if !trimmed.isEmpty
+                && !groups.contains(where: { $0.repos.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame } })
+                && (trimmed.contains("/") || trimmed.contains(":") || shown.isEmpty) {
+                GroupSection {
+                    Button {
+                        choose(trimmed)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "return")
+                                .foregroundStyle(Theme.textSecondary)
+                            Text("Use “\(trimmed)”")
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+            ForEach(shown, id: \.account) { group in
+                GroupSection {
+                    ForEach(group.repos, id: \.self) { repo in
+                        Button {
+                            choose(repo)
+                        } label: {
+                            HStack {
+                                Text(repo.split(separator: "/").last.map(String.init) ?? repo)
+                                    .foregroundStyle(Theme.textPrimary)
+                                Spacer(minLength: 8)
+                                if RepoGroup.short(selection).caseInsensitiveCompare(repo) == .orderedSame {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text(group.account)
+                }
+            }
+            if !loaded {
+                GroupSection {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            } else if groups.isEmpty {
+                GroupSection {
+                    EmptyView()
+                } footer: {
+                    Text("To pick from your repositories, connect GitHub in Me › Integrations.")
+                }
+            }
+            if !selection.isEmpty {
+                GroupSection {
+                    Button("Remove the repository", role: .destructive) { choose("") }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .onAppear { draft = RepoGroup.short(selection) }
+        .task {
+            groups = RepoGroup.from(try? await APIClient.shared.github())
+            loaded = true
+        }
+    }
+
+    private func choose(_ value: String) {
+        selection = value
+        dismiss()
+    }
+}
+
+/// The GitHub repository of a new project as a pill: a tap opens the picker.
+struct RepoPill: View {
+    @Binding var repoUrl: String
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            PropertyPill(repoUrl.isEmpty ? "GitHub repo" : RepoGroup.short(repoUrl),
+                         systemImage: "chevron.left.forwardslash.chevron.right",
+                         active: !repoUrl.isEmpty)
+        }
+        .sheet(isPresented: $open) {
+            RepoPickerSheet(selection: $repoUrl)
         }
     }
 }

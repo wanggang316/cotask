@@ -534,17 +534,39 @@ private struct GitHubRepoRow: View {
 
     @State private var url = ""
     @State private var base = ""
+    @State private var picking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SwiftUI.Label("GitHub repository", systemImage: "chevron.left.forwardslash.chevron.right")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Theme.textPrimary)
-            TextField("owner/name or a git URL", text: $url)
-                .font(.footnote.monospaced())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
+            Button {
+                picking = true
+            } label: {
+                HStack {
+                    Text(url.isEmpty ? "Choose a repository" : RepoGroup.short(url))
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(url.isEmpty ? Theme.textSecondary : Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("GitHub repository, \(url.isEmpty ? "none" : RepoGroup.short(url))")
+            .sheet(isPresented: $picking) {
+                // A repository is saved when it is picked, with the branch as it is.
+                RepoPickerSheet(selection: Binding(get: { url }, set: { picked in
+                    url = picked
+                    let b = base.trimmingCharacters(in: .whitespaces)
+                    _Concurrency.Task { await onSave(picked, b) }
+                }))
+            }
             HStack {
                 TextField("base branch", text: $base)
                     .font(.footnote.monospaced())
