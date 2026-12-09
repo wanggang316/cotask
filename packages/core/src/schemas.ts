@@ -1350,14 +1350,13 @@ export const notificationSchema = z.object({
 export type Notification = z.infer<typeof notificationSchema>;
 
 /**
- * The groups of the inbox, by what the agents of a task are doing, in the
- * order the inbox shows them: what waits for the person first, then what
- * agents work on, then what nobody works on, then what is closed.
+ * The groups of the inbox, in the order the inbox shows them: what waits for
+ * the person's decision or answer first, closed work last, the other
+ * activity between them.
  */
 export const INBOX_GROUPS = [
   { key: "needs", label: "Needs you" },
-  { key: "working", label: "Working" },
-  { key: "idle", label: "Idle" },
+  { key: "updates", label: "Updates" },
   { key: "done", label: "Done" },
 ] as const;
 export type InboxGroup = (typeof INBOX_GROUPS)[number]["key"];
@@ -1367,8 +1366,7 @@ export function inboxGroupOf(n: Notification): InboxGroup {
   const t = n.task;
   if (t.status === "done" || t.status === "canceled" || t.roomStatus === "done") return "done";
   if (t.roomStatus === "needs_input" || t.roomStatus === "error") return "needs";
-  if (t.roomStatus === "working") return "working";
-  return "idle";
+  return "updates";
 }
 
 export const inboxCountSchema = z.object({

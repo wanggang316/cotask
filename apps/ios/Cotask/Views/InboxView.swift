@@ -15,8 +15,8 @@ struct InboxView: View {
 
     private var rows: [InboxItem] { onlyNeedsInput ? inbox.needsInput : inbox.items }
 
-    /// The rows grouped by what the agents of their task do: what waits for
-    /// the person first, closed work last. Inside a group the newest come
+    /// What waits for the person's decision or answer first, closed work
+    /// last, the other activity between them. Inside a group the newest come
     /// first, and the snoozed rows last.
     private var groups: [(group: InboxGroup, items: [InboxItem])] {
         let rows = rows

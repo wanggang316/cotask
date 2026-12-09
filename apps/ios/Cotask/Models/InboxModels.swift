@@ -41,19 +41,18 @@ struct InboxTask: Decodable, Hashable {
     }
 }
 
-/// The groups of the inbox, by what the agents of a task are doing, in the
-/// order the inbox shows them: what waits for the person first, then what
-/// agents work on, then what nobody works on, then what is closed.
+/// The groups of the inbox, in the order the inbox shows them: what waits
+/// for the person's decision or answer first, closed work last, the other
+/// activity between them.
 enum InboxGroup: String, CaseIterable, Identifiable {
-    case needs, working, idle, done
+    case needs, updates, done
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .needs: return "Needs you"
-        case .working: return "Working"
-        case .idle: return "Idle"
+        case .updates: return "Updates"
         case .done: return "Done"
         }
     }
@@ -61,8 +60,7 @@ enum InboxGroup: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .needs: return "exclamationmark.circle.fill"
-        case .working: return "circle.inset.filled"
-        case .idle: return "circle"
+        case .updates: return "bell"
         case .done: return "checkmark.circle.fill"
         }
     }
@@ -70,8 +68,7 @@ enum InboxGroup: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .needs: return Theme.roomStatus(.needsInput)
-        case .working: return Theme.roomStatus(.working)
-        case .idle: return Theme.roomStatus(.idle)
+        case .updates: return Theme.textSecondary
         case .done: return Theme.roomStatus(.done)
         }
     }
@@ -94,13 +91,13 @@ struct InboxItem: Decodable, Identifiable, Hashable {
 
     var isUnread: Bool { readAt == nil }
 
-    /// The inbox group of the row, by the status of the task's agents.
+    /// The inbox group of the row: needs you when the task's agents wait for
+    /// the person, done when the task is closed, updates otherwise.
     var group: InboxGroup {
         if task.status == .done || task.status == .canceled || task.roomStatus == .done { return .done }
         switch task.roomStatus {
         case .needsInput, .error: return .needs
-        case .working: return .working
-        default: return .idle
+        default: return .updates
         }
     }
     var isSnoozed: Bool { snoozedUntil != nil }

@@ -6,10 +6,8 @@ import {
   Check,
   CheckCheck,
   ChevronRight,
-  Circle,
   CircleAlert,
   CircleCheck,
-  CircleDot,
   GitPullRequest,
   Github,
   Inbox as InboxIcon,
@@ -269,11 +267,10 @@ function shortUntil(iso: string): string {
 
 type Tab = "all" | "needs";
 
-/** The glyph of a group header, in the colour of the agents' status. */
+/** The glyph of a group header. */
 const GROUP_ICONS: Record<InboxGroup, ReactNode> = {
   needs: <CircleAlert size={14} className="text-[var(--color-warm)]" />,
-  working: <CircleDot size={14} className="text-[var(--color-accent)]" />,
-  idle: <Circle size={14} className="text-[var(--color-faint)]" />,
+  updates: <Bell size={14} className="text-[var(--color-faint)]" />,
   done: <CircleCheck size={14} className="text-[var(--color-status-done)]" />,
 };
 
@@ -330,8 +327,8 @@ export function InboxPage() {
   const folded = useFoldedGroups();
   const all = inbox.data ?? [];
   const needs = all.filter((n) => inboxGroupOf(n) === "needs" && !n.snoozedUntil);
-  // The rows are grouped by what the agents of their task do: what waits for
-  // the person first, closed work last. Inside a group the newest come
+  // What waits for the person's decision or answer comes first, closed work
+  // last, the other activity between them. Inside a group the newest come
   // first, and the snoozed rows last.
   const groups = useMemo(() => {
     const list = tab === "needs" ? needs : all;
