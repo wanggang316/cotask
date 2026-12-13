@@ -63,7 +63,12 @@ export function RepoUrlInput({
   const [active, setActive] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const shown = filterRepos(groups, value);
+  // A saved URL identifies the selection. Only edits narrow the list.
+  const [filtering, setFiltering] = useState(false);
+  const selectedRepo = value.trim().toLowerCase()
+    .replace(/^(?:https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/, "")
+    .replace(/\/$/, "").replace(/\.git$/, "");
+  const shown = filtering ? filterRepos(groups, value) : groups;
   const flat = shown.flatMap((g) => g.repos);
   const none = loaded && groups.length === 0;
 
@@ -103,11 +108,16 @@ export function RepoUrlInput({
           ref={inputRef}
           value={value}
           onChange={(e) => {
+            setFiltering(true);
             onValueChange(e.target.value);
             setOpen(true);
             setActive(-1);
           }}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            setFiltering(false);
+            setActive(-1);
+            setOpen(true);
+          }}
           onBlur={() => setOpen(false)}
           onKeyDown={onKeyDown}
           role="combobox"
@@ -135,7 +145,7 @@ export function RepoUrlInput({
               {g.repos.map((repo) => {
                 index += 1;
                 const i = index;
-                const selected = repo.toLowerCase() === value.trim().toLowerCase();
+                const selected = repo.toLowerCase() === selectedRepo;
                 return (
                   <div
                     key={repo}
