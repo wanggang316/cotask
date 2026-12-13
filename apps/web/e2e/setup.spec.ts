@@ -95,7 +95,9 @@ test("the repository field offers the repositories of the GitHub App and keeps w
   const field = page.getByLabel("GitHub repository", { exact: true });
   await expect(field).toHaveValue("https://github.com/acct-9002/web");
   // The keys pick a repository too, and Enter then saves the form.
-  await field.fill("api");
+  await field.focus();
+  await expect(list.getByRole("option", { name: "acct-9002/api" })).toBeVisible();
+  await expect(list.getByRole("option", { name: "acct-9002/web" })).toHaveAttribute("aria-selected", "true");
   await field.press("ArrowDown");
   await page.getByRole("listbox", { name: "Repositories of your GitHub" }).scrollIntoViewIfNeeded();
   for (const theme of ["light", "dark"] as const) {
