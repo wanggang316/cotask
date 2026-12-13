@@ -58,14 +58,15 @@ func runDaemonForeground(cmd *cobra.Command, st *appState) error {
 	host := deviceName()
 	logger := log.New(os.Stdout, "", log.LstdFlags)
 	return daemon.Run(cmd.Context(), daemon.Options{
-		APIURL:     st.client.BaseURL,
-		Token:      st.client.Token,
-		DaemonID:   id,
-		DeviceName: host,
-		DeviceKind: deviceKind(),
-		DeviceOS:   deviceOS(),
-		CLIVersion: cmd.Root().Version,
-		Log:        logger,
+		APIURL:      st.client.BaseURL,
+		Token:       st.client.Token,
+		DaemonID:    id,
+		DeviceName:  host,
+		DeviceKind:  deviceKind(),
+		DeviceOS:    deviceOS(),
+		CLIVersion:  cmd.Root().Version,
+		TurnWarning: turnWarning,
+		Log:         logger,
 	})
 }
 

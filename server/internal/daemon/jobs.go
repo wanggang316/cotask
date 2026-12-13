@@ -52,6 +52,16 @@ func (d *daemonRun) jobEnv(job map[string]string, extra ...string) []string {
 	return append(env, extra...)
 }
 
+// Like os/exec, use the last value when the job overrides PATH.
+func jobPath(env []string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if path, ok := strings.CutPrefix(env[i], "PATH="); ok {
+			return path
+		}
+	}
+	return ""
+}
+
 // finishJob reports the end of an exec or workspace job. These jobs have no
 // timeline of their own; the engine reads only the output or the error.
 func (d *daemonRun) finishJob(taskID, workDir, output string, err error) {

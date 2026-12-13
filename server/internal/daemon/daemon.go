@@ -49,7 +49,9 @@ type Options struct {
 	DeviceKind string
 	DeviceOS   string
 	CLIVersion string
-	Log        *log.Logger
+	// TurnWarning checks the CLI on the turn's PATH before the agent starts.
+	TurnWarning func(ctx context.Context, path, daemonVersion string) string
+	Log         *log.Logger
 }
 
 // Run starts the daemon and blocks until ctx is cancelled or a shutdown is
@@ -87,10 +89,11 @@ func Run(ctx context.Context, opts Options) error {
 
 	client := newAPIClient(opts.APIURL, opts.Token)
 	d := &daemonRun{
-		client: client,
-		logger: logger,
-		apiURL: opts.APIURL,
-		health: h,
+		client:      client,
+		turnWarning: opts.TurnWarning,
+		logger:      logger,
+		apiURL:      opts.APIURL,
+		health:      h,
 		register: models.RegisterRequest{
 			DaemonID:   opts.DaemonID,
 			DeviceName: opts.DeviceName,
@@ -188,9 +191,10 @@ func execPaths(found []discovered) map[string]string {
 
 // daemonRun holds the live state shared across the daemon's loops.
 type daemonRun struct {
-	client *apiClient
-	logger *log.Logger
-	apiURL string
+	client      *apiClient
+	turnWarning func(context.Context, string, string) string
+	logger      *log.Logger
+	apiURL      string
 	// register is the identity of the daemon that it sends with its runtimes.
 	register models.RegisterRequest
 	runtimes runtimeSet
@@ -411,8 +415,17 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		inputCh = inputs.ch
 	}
 
+	env := d.jobEnv(t.Env)
+	prompt := t.Prompt
+	if d.turnWarning != nil {
+		if warning := d.turnWarning(execCtx, jobPath(env), d.register.CLIVersion); warning != "" {
+			d.logger.Printf("task %s: %s", t.ID, warning)
+			prompt = warning + "\n\n" + prompt
+		}
+	}
+
 	b := agent.New(rt.provider, rt.execPath)
-	msgs, doneCh, err := b.Execute(execCtx, t.Prompt, agent.ExecOptions{
+	msgs, doneCh, err := b.Execute(execCtx, prompt, agent.ExecOptions{
 		Input:          inputCh,
 		Model:          t.Model,
 		ThinkingLevel:  t.ThinkingLevel,
@@ -420,7 +433,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		Instructions:   t.Instructions,
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
-		Env:            d.jobEnv(t.Env),
+		Env:            env,
 		WritableDirs:   gitCommonDirs(ctx, workDir),
 	})
 	if err != nil {

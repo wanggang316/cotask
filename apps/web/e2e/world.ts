@@ -175,6 +175,7 @@ export async function startWorld(): Promise<World> {
     COTASK_WORKSPACES: join(dir, "ws"),
     COTASK_DAEMON_ADDR: "127.0.0.1:19595",
     COTASK_DAEMON_POLL: "150ms",
+    COTASK_NO_UPDATE_CHECK: "1",
     COTASK_API: API_URL,
     COTASK_TOKEN: auth.token,
     ...identity,

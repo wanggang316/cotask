@@ -149,6 +149,18 @@ needs the `HOMEBREW_TAP_TOKEN` secret, a token that can push to the tap. At a
 terminal, the CLI checks the releases at most once a day and prints a line when
 a newer one exists; `COTASK_NO_UPDATE_CHECK=1` turns that off.
 
+At the start of each agent turn, the daemon checks `cotask --version` on
+the turn's PATH. It only runs a binary in its own directory or on its own
+absolute PATH. If the CLI is older than the daemon or the latest known CLI
+release, the daemon logs a warning and adds it to the agent prompt. The turn
+continues. After active turns finish, run `cotask upgrade` for Homebrew or
+replace the binary on PATH with the latest release.
+
+The check has a two-second timeout and uses the same daily release cache.
+`CI` and `COTASK_NO_UPDATE_CHECK` in the daemon environment disable the
+release lookup. The local comparison still runs. If the installed version
+is unknown, the daemon skips the warning.
+
 To build from source:
 
 ```bash

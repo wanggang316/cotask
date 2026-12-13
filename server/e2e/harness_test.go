@@ -145,6 +145,7 @@ func newWorldWith(t *testing.T, table bool, cli string) *world {
 		"COTASK_WORKSPACES=" + filepath.Join(dir, "ws"),
 		"COTASK_DAEMON_ADDR=" + freeAddr(t),
 		"COTASK_DAEMON_POLL=150ms",
+		"COTASK_NO_UPDATE_CHECK=1",
 		"COTASK_API=" + w.api,
 		"COTASK_TOKEN=" + w.token,
 	}, gitIdentity...)
