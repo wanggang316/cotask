@@ -145,6 +145,53 @@ test("the repository field offers the repositories of the GitHub App and keeps w
   }).toBe("https://github.com/someone/else");
 });
 
+test("repository searches keep the saved SSH URL and replace invalid drafts", async ({ page }) => {
+  await githubEvent("installation", {
+    action: "created",
+    installation: { id: 9003, repository_selection: "all", account: { login: "acct-9003", type: "User", avatar_url: "" } },
+    repositories: Array.from({ length: 31 }, (_, i) => ({ full_name: `acct-9003/service-${i}` })),
+  });
+  await claimInstallation(9003);
+  const project = await createProject("Transport", "TRN");
+  const ssh = "git@github.com:acct-9003/service-0.git";
+  await call("PATCH", `/projects/${project.id}`, { repoUrl: ssh });
+  await openWorkflow(page, project.name);
+  const field = page.getByLabel("GitHub repository", { exact: true });
+  const list = page.getByRole("listbox", { name: "Repositories of your GitHub" });
+  await expect(field).toHaveValue(ssh);
+  await field.focus();
+  await expect(list.getByRole("option", { name: "acct-9003/service-0" })).toBeVisible();
+  await field.press("ArrowUp");
+  const last = list.getByRole("option").last();
+  await expect(field).toHaveAttribute("aria-activedescendant", (await last.getAttribute("id"))!);
+  await expect(last).toBeInViewport({ ratio: 0.9 });
+  await page.screenshot({ path: test.info().outputPath("picker-keyboard.png") });
+
+  async function saveAndReload(expected: string) {
+    const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && r.url().endsWith(`/projects/${project.id}`));
+    await field.press("Enter");
+    expect((await saved).ok()).toBe(true);
+    await page.reload();
+    await expect(field).toHaveValue(expected);
+    await field.scrollIntoViewIfNeeded();
+  }
+
+  await field.fill("service-0");
+  await field.press("ArrowDown");
+  await field.press("Enter");
+  await expect(field).toHaveValue(ssh);
+  await saveAndReload(ssh);
+  await page.screenshot({ path: test.info().outputPath("picker-restored.png") });
+
+  await field.fill("acct-9003/service-1/");
+  await field.blur();
+  await field.focus();
+  await list.getByRole("option", { name: "acct-9003/service-1", exact: true }).click();
+  await expect(field).toHaveValue("acct-9003/service-1");
+  await saveAndReload("https://github.com/acct-9003/service-1");
+  await page.screenshot({ path: test.info().outputPath("picker-replaced.png") });
+});
+
 test("a line of the state table, the owner and the states are changed on the Workflow page", async ({ page }) => {
   const project = await createProject("Table Lab", "TAB");
   const agent = `agent:${readWorld().agentId}`;
