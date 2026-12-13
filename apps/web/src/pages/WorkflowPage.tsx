@@ -811,7 +811,7 @@ function RepoUrlField({
   const [value, setValue] = useState(defaultValue);
   return (
     <>
-      <RepoUrlInput {...props} value={value} onValueChange={setValue} />
+      <RepoUrlInput {...props} savedUrl={defaultValue} value={value} onValueChange={setValue} />
       <input type="hidden" name="repoUrl" value={value} />
     </>
   );
