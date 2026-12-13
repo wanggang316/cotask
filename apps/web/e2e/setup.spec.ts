@@ -98,8 +98,15 @@ test("the repository field offers the repositories of the GitHub App and keeps w
   await field.focus();
   await expect(list.getByRole("option", { name: "acct-9002/api" })).toBeVisible();
   await expect(list.getByRole("option", { name: "acct-9002/web" })).toHaveAttribute("aria-selected", "true");
-  await field.press("ArrowDown");
-  await page.getByRole("listbox", { name: "Repositories of your GitHub" }).scrollIntoViewIfNeeded();
+  // Other installations can precede this account in the shared test team.
+  const target = list.getByRole("option", { name: "acct-9002/api" });
+  const options = await list.getByRole("option").allTextContents();
+  for (const option of options) {
+    await field.press("ArrowDown");
+    if (option === "acct-9002/api") break;
+  }
+  await expect(field).toHaveAttribute("aria-activedescendant", (await target.getAttribute("id"))!);
+  await list.scrollIntoViewIfNeeded();
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
     await page.screenshot({ path: test.info().outputPath(`repo-picker-settings-${theme}.png`) });
@@ -112,8 +119,23 @@ test("the repository field offers the repositories of the GitHub App and keeps w
     return projects.find((p) => p.name === "Picker")?.repoUrl;
   }).toBe("https://github.com/acct-9002/api");
 
-  // A repository that the App does not see is typed as it is.
   await expect(field).toHaveValue("https://github.com/acct-9002/api");
+
+  // Selecting the current row must keep the saved transport.
+  const ssh = "ssh://git@github.com:22/acct-9002/api.git";
+  await field.fill(ssh);
+  await field.press("Enter");
+  await expect.poll(async () => {
+    const projects = await call<{ name: string; repoUrl?: string }[]>("GET", "/projects");
+    return projects.find((p) => p.name === "Picker")?.repoUrl;
+  }).toBe(ssh);
+  await expect(field).not.toBeFocused();
+  await field.focus();
+  await list.getByRole("option", { name: "acct-9002/api" }).click();
+  await expect(field).toHaveValue(ssh);
+  await page.screenshot({ path: test.info().outputPath("repo-picker-ssh.png") });
+
+  // A repository that the App does not see is typed as it is.
   await field.fill("someone/else");
   await expect(page.getByRole("listbox", { name: "Repositories of your GitHub" })).toHaveCount(0);
   await field.press("Enter");
