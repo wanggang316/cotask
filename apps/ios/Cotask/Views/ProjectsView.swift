@@ -387,6 +387,7 @@ struct RepoGroup: Hashable {
         let prefix = #"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com(?::22)?/)"#
         if let range = s.range(of: prefix, options: [.regularExpression, .caseInsensitive]) {
             s.removeSubrange(range)
+            while s.hasSuffix("/") { s.removeLast() }
             if s.hasSuffix(".git") { s.removeLast(4) }
         }
         return s
