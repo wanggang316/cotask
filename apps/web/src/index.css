@@ -382,6 +382,24 @@
   }
 }
 
+/* On short phones the keyboard leaves little space for the decision.
+   Reserve space for the card and composer controls before the draft grows. */
+@media (max-width: 767px) {
+  .room-footer[data-compact]:has(.room-decisions:not(:empty)) {
+    gap: 6px;
+    padding-block: 6px;
+
+    .room-decisions > section {
+      gap: 4px;
+      padding-block: 4px;
+    }
+
+    textarea {
+      max-height: max(32px, calc(var(--room-h) / 2 - 150px));
+    }
+  }
+}
+
 /* iOS zooms the page when a field with a font smaller than 16px gets the
    focus. On a touch screen the fields use 16px. */
 @media (pointer: coarse) and (max-width: 767px) {
