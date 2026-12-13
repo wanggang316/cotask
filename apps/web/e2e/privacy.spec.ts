@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const CONTACT = "1989wg@gmail.com";
+const CONTACT = "gumpwang2016@gmail.com";
 
 /** COTASK_SHOTS=<directory> saves the screenshots of this test too. */
 async function shot(page: Page, name: string): Promise<void> {
@@ -26,7 +26,13 @@ test.describe("privacy policy", () => {
     await expect(page.getByText("Identifies your account, decides if you can sign up", { exact: false })).toBeVisible();
     await expect(page.getByText("add you", { exact: false })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Delete your account" })).toBeVisible();
-    await expect(page.getByRole("link", { name: CONTACT }).first()).toHaveAttribute("href", `mailto:${CONTACT}`);
+    const contacts = page.locator('a[href^="mailto:"]');
+    await expect(contacts).toHaveCount(2);
+    for (const contact of await contacts.all()) {
+      await expect(contact).toBeVisible();
+      await expect(contact).toHaveText(CONTACT);
+      await expect(contact).toHaveAttribute("href", `mailto:${CONTACT}`);
+    }
     // The page is not the sign-in form.
     await expect(page.getByPlaceholder("you@example.com")).toHaveCount(0);
     await shot(page, "privacy.png");

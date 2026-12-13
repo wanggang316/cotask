@@ -4,7 +4,7 @@ import { LogoMark } from "@/components/Logo";
 
 export const PRIVACY_PATH = "/privacy";
 
-const CONTACT_EMAIL = "1989wg@gmail.com";
+const CONTACT_EMAIL = "gumpwang2016@gmail.com";
 const EFFECTIVE_DATE = "November 29, 2026";
 
 /** The Google sign-in data that the server keeps for a user. */

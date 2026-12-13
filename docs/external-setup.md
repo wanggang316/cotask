@@ -3,6 +3,10 @@
 This document records the identifiers that Cotask has in external services.
 None of them is a secret.
 
+## Privacy
+
+Privacy contact for [the public policy](https://cotask.gumpw.com/privacy): `gumpwang2016@gmail.com`.
+
 ## Apple
 
 | Item | Value |
