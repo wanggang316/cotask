@@ -4,6 +4,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -212,5 +216,54 @@ func TestJobEnvHasOnlyTheTeamOfTheJob(t *testing.T) {
 	}
 	if got := teams(d.jobEnv(nil)); len(got) != 0 {
 		t.Fatalf("a job without a task: %v", got)
+	}
+}
+
+func TestTurnWarningReachesAgentAndTurnCompletes(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "opencode")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s' \"$2\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	outputs := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/complete") {
+			var req models.CompleteRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			outputs <- req.Output
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	d.register.CLIVersion = "1.2.3"
+	calls := 0
+	d.turnWarning = func(_ context.Context, path, version string) string {
+		calls++
+		if path != dir || version != "1.2.3" {
+			t.Fatalf("probe got %q, %q", path, version)
+		}
+		if calls == 1 {
+			return "Warning: stale CLI"
+		}
+		return ""
+	}
+	rt := managedRuntime{provider: "opencode", execPath: bin}
+	task := &models.ClaimedTask{ID: "t1", WorkDir: dir, Prompt: "Do the work", Env: map[string]string{"PATH": dir}}
+	for _, want := range []string{"Warning: stale CLI\n\nDo the work", "Do the work"} {
+		d.runTask(t.Context(), rt, task)
+		select {
+		case got := <-outputs:
+			if got != want {
+				t.Fatalf("agent received %q, want %q", got, want)
+			}
+		default:
+			t.Fatal("turn did not complete")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("got %d checks for two turns", calls)
 	}
 }
