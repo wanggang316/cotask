@@ -106,15 +106,28 @@ func fetchLatestVersion(ctx context.Context) (string, error) {
 	return latest, nil
 }
 
+// Concurrent turns share a refresh. Waiters can leave at their own deadline.
+var releaseCheck = make(chan struct{}, 1)
+
 // latestVersion returns the newest release, from the cache when it is
 // younger than a day, else from GitHub. force skips the cache.
 func latestVersion(ctx context.Context, force bool) (string, error) {
+	select {
+	case releaseCheck <- struct{}{}:
+		defer func() { <-releaseCheck }()
+	case <-ctx.Done():
+		return readUpdateState().Latest, ctx.Err()
+	}
 	s := readUpdateState()
 	if !force && time.Since(s.CheckedAt) < updateCheckEvery {
 		return s.Latest, nil
 	}
 	v, err := fetchLatestVersion(ctx)
 	if err != nil {
+		// A separate CLI process can refresh the cache while we wait.
+		if newer := readUpdateState(); newer.CheckedAt.After(s.CheckedAt) {
+			return newer.Latest, err
+		}
 		// Do not ask again on every command while GitHub is unreachable.
 		s.CheckedAt = time.Now()
 		writeUpdateState(s)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -110,5 +111,68 @@ func TestLatestVersionCachesFirstFailure(t *testing.T) {
 	}
 	if got, _ := latestVersion(t.Context(), false); got != "" || calls != 1 {
 		t.Fatalf("got %q after %d calls", got, calls)
+	}
+}
+
+func TestLatestVersionCoalescesConcurrentRefreshes(t *testing.T) {
+	t.Setenv("COTASK_HOME", t.TempDir())
+	var calls atomic.Int32
+	started := make(chan struct{})
+	duplicate := make(chan struct{})
+	saved := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-duplicate:
+			case <-time.After(150 * time.Millisecond):
+			}
+			_, _ = w.Write([]byte(`[{"tag_name":"cli-v0.1.10"}]`))
+			return
+		}
+		// Make a duplicate fail only after the first request has saved its result.
+		close(duplicate)
+		<-saved
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	old := releasesURL
+	releasesURL = srv.URL
+	defer func() { releasesURL = old }()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	first := make(chan string, 1)
+	go func() {
+		v, _ := latestVersion(ctx, false)
+		first <- v
+		close(saved)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second, err := latestVersion(ctx, false)
+	v := <-first
+	cached := readUpdateState().Latest
+	if calls.Load() != 1 || v != "0.1.10" || second != v || cached != v || err != nil {
+		t.Fatalf("requests=%d first=%q second=%q cached=%q err=%v", calls.Load(), v, second, cached, err)
+	}
+}
+
+func TestLatestVersionKeepsSuccessDuringFailedRefresh(t *testing.T) {
+	t.Setenv("COTASK_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Another CLI process updated the shared cache during this request.
+		writeUpdateState(updateState{CheckedAt: time.Now(), Latest: "0.1.10"})
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	old := releasesURL
+	releasesURL = srv.URL
+	defer func() { releasesURL = old }()
+	v, err := latestVersion(t.Context(), false)
+	if err == nil || v != "0.1.10" || readUpdateState().Latest != v {
+		t.Fatalf("got %q, %v, cached %q", v, err, readUpdateState().Latest)
 	}
 }
