@@ -110,7 +110,7 @@ func fetchLatestVersion(ctx context.Context) (string, error) {
 // younger than a day, else from GitHub. force skips the cache.
 func latestVersion(ctx context.Context, force bool) (string, error) {
 	s := readUpdateState()
-	if !force && s.Latest != "" && time.Since(s.CheckedAt) < updateCheckEvery {
+	if !force && time.Since(s.CheckedAt) < updateCheckEvery {
 		return s.Latest, nil
 	}
 	v, err := fetchLatestVersion(ctx)
