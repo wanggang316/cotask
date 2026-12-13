@@ -142,7 +142,7 @@ cotask upgrade            # later: brew upgrade, then restarts a running daemon
 
 Each push to `main` that changes the CLI (a Go package that `cmd/cotask` builds
 from, or `go.mod`/`go.sum`) releases it: the `CLI release` workflow tags
-`cli-v<version>` (the next patch, or a higher `version` set in
+`cli-v<version>` (the next patch, or a higher `releaseBase` set in
 `server/cmd/cotask/main.go`), attaches macOS/Linux builds to a GitHub release
 and writes `Formula/cotask.rb` in `wanggang316/homebrew-tap`. The workflow
 needs the `HOMEBREW_TAP_TOKEN` secret, a token that can push to the tap. At a
@@ -159,7 +159,9 @@ replace the binary on PATH with the latest release.
 The check has a two-second timeout and uses the same daily release cache.
 `CI` and `COTASK_NO_UPDATE_CHECK` in the daemon environment disable the
 release lookup. The local comparison still runs. If the installed version
-is unknown, the daemon skips the warning.
+is unknown, the daemon skips the warning. Local builds report `dev` unless
+the build sets `main.version` with linker flags. The daemon skips the warning
+for an installed `dev` build.
 
 To build from source:
 

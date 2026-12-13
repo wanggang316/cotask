@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,5 +75,33 @@ func TestTurnWarningSkipsUntrustedPath(t *testing.T) {
 	turnWarning(t.Context(), dir, "1.0.0")
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("ran a binary from a job-only PATH")
+	}
+}
+
+func TestTurnWarningForSourceAndReleaseBuilds(t *testing.T) {
+	t.Setenv("COTASK_HOME", t.TempDir())
+	t.Setenv("CI", "")
+	t.Setenv("COTASK_NO_UPDATE_CHECK", "")
+	writeUpdateState(updateState{CheckedAt: time.Now(), Latest: "0.1.7"})
+	for _, tc := range []struct{ name, stamp, want string }{
+		{"source", "", ""},
+		{"release", "0.1.0", "installed cotask 0.1.0 is older than 0.1.7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := []string{"build", "-o", filepath.Join(dir, "cotask")}
+			if tc.stamp != "" {
+				args = append(args, "-ldflags", "-X main.version="+tc.stamp)
+			}
+			cmd := exec.Command("go", append(args, "../../cmd/cotask")...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build: %v: %s", err, out)
+			}
+			t.Setenv("PATH", dir)
+			got := turnWarning(t.Context(), dir, "dev")
+			if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+				t.Fatalf("warning = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
