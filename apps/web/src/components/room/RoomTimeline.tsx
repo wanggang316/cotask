@@ -109,11 +109,12 @@ export function RoomTimeline({
   return (
     <div
       ref={scrollRef}
+      data-testid="timeline-scroll"
       onScroll={(e) => {
         const el = e.currentTarget;
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
-      className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+      className="min-h-[40%] flex-1 overflow-y-auto px-4 py-4 md:min-h-0"
     >
       {header}
       <section role="log" aria-label="Activity" className={cn(header ? "mt-5" : undefined)}>

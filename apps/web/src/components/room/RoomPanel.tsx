@@ -249,14 +249,17 @@ export function RoomPanel({
             files={files.data}
             onOpenTurn={setTurnJobId}
           />
-          <footer className="flex max-h-[50%] md:max-h-[30%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3">
+          <footer
+            data-compact={viewport && viewport.height < 600 ? "" : undefined}
+            className="room-footer flex max-h-[50%] flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3 md:max-h-[30%] md:shrink-0"
+          >
             {r && t && (
               <div
                 ref={decisions.ref}
                 data-testid="decisions"
                 onScroll={decisions.onScroll}
                 className={cn(
-                  "-mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 empty:hidden",
+                  "room-decisions -mx-4 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-4 empty:hidden",
                   decisions.more && SCROLL_FADE,
                 )}
               >

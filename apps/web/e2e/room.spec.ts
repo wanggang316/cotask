@@ -667,8 +667,9 @@ async function expectTimelineUsable(page: Page, last: string): Promise<void> {
   const composer = panel.getByRole("textbox", { name: "Comment" });
   const viewport = page.viewportSize()!;
   await expect(composer).toBeInViewport();
-  const tl = (await timeline.boundingBox())!;
-  expect(tl.height).toBeGreaterThanOrEqual(viewport.height * 0.4);
+  const scrollArea = panel.getByTestId("timeline-scroll");
+  const height = await scrollArea.evaluate((el) => el.clientHeight);
+  expect(height).toBeGreaterThanOrEqual(Math.round(viewport.height * 0.4));
 
   const entry = timeline.getByText(last);
   await entry.scrollIntoViewIfNeeded();
@@ -684,12 +685,16 @@ async function expectTimelineUsable(page: Page, last: string): Promise<void> {
  */
 async function expectDecisionActionsInView(page: Page): Promise<void> {
   const decision = room(page).getByRole("region", { name: "Decision" });
+  await expect(decision.getByRole("heading", { name: "The owner needs your decision" })).toBeInViewport({ ratio: 1 });
   const actions = decision.getByRole("button");
   await expect(actions.first()).toBeVisible();
   for (const action of await actions.all()) {
     await expect(action).toBeInViewport({ ratio: 1 });
   }
   const text = decision.getByTestId("decision-body");
+  const body = (await text.boundingBox())!;
+  const action = (await actions.first().boundingBox())!;
+  expect(body.y + body.height).toBeLessThanOrEqual(action.y);
   expect(await text.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
 }
 
@@ -707,9 +712,14 @@ for (const size of [
       await composer.fill(Array.from({ length: 8 }, (_, i) => `Review point ${i + 1}`).join("\n"));
       await expect(composer).toBeInViewport({ ratio: 1 });
       await expectDecisionActionsInView(page);
-      await expect(panel.getByRole("heading", { name: "The owner needs your decision" })).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: testInfo.outputPath(`draft-${size.width}x${size.height}.png`), animations: "disabled" });
       await expectTimelineUsable(page, last);
+
+      const height = Math.round(size.height * 0.55);
+      await page.setViewportSize({ width: size.width, height });
+      await expectDecisionActionsInView(page);
+      await expectTimelineUsable(page, last);
+      await page.screenshot({ path: testInfo.outputPath(`draft-${size.width}x${height}.png`), animations: "disabled" });
     });
 
     test("the header and the footer leave the timeline a usable height", async ({ page }, testInfo) => {
@@ -731,6 +741,7 @@ for (const size of [
       await page.setViewportSize({ width: size.width, height: Math.round(size.height * 0.55) });
       await panel.getByRole("textbox", { name: "Comment" }).focus();
       await expectTimelineUsable(page, last);
+      await expectDecisionActionsInView(page);
       await page.screenshot({ path: testInfo.outputPath("room-keyboard.png"), animations: "disabled" });
     });
   });
