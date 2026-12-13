@@ -367,7 +367,9 @@ struct RepoGroup: Hashable {
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value != selection else { return nil }
         if value.isEmpty { return "" }
-        if value.caseInsensitiveCompare(short(selection)) == .orderedSame { return nil }
+        if !value.contains(":"), value.caseInsensitiveCompare(short(selection)) == .orderedSame {
+            return nil
+        }
 
         // Keep the accepted forms in sync with NormalizeRepoURL on the server.
         let patterns = [
@@ -382,9 +384,9 @@ struct RepoGroup: Hashable {
     /// owner/name of a repository URL of GitHub, else the value as it is.
     static func short(_ value: String) -> String {
         var s = value.trimmingCharacters(in: .whitespaces)
-        let prefixes = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/"]
-        if let prefix = prefixes.first(where: { s.hasPrefix($0) }) {
-            s.removeFirst(prefix.count)
+        let prefix = #"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com(?::22)?/)"#
+        if let range = s.range(of: prefix, options: [.regularExpression, .caseInsensitive]) {
+            s.removeSubrange(range)
             if s.hasSuffix(".git") { s.removeLast(4) }
         }
         return s
