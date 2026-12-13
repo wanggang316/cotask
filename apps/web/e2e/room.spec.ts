@@ -700,6 +700,18 @@ for (const size of [
   test.describe(`a crowded room on a phone of ${size.width}x${size.height}`, () => {
     test.use({ viewport: size });
 
+    test("a multi-line draft keeps the decision title and actions in view", async ({ page }, testInfo) => {
+      const { last } = await openCrowdedRoom(page, `draft-${size.width}x${size.height}`);
+      const panel = room(page);
+      const composer = panel.getByRole("textbox", { name: "Comment" });
+      await composer.fill(Array.from({ length: 8 }, (_, i) => `Review point ${i + 1}`).join("\n"));
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      await expectDecisionActionsInView(page);
+      await expect(panel.getByRole("heading", { name: "The owner needs your decision" })).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath(`draft-${size.width}x${size.height}.png`), animations: "disabled" });
+      await expectTimelineUsable(page, last);
+    });
+
     test("the header and the footer leave the timeline a usable height", async ({ page }, testInfo) => {
       const { last } = await openCrowdedRoom(page, `${size.width}x${size.height}`);
       await page.screenshot({ path: testInfo.outputPath("room.png"), animations: "disabled" });
