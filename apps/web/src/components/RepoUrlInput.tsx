@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Github } from "lucide-react";
 import { useGitHub } from "@/hooks/roomQueries";
@@ -49,11 +49,13 @@ export function filterRepos(groups: RepoGroup[], query: string): RepoGroup[] {
 // what is typed is kept as it is when it is none of them.
 export function RepoUrlInput({
   value,
+  savedUrl,
   onValueChange,
   className,
   ...props
 }: Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "defaultValue"> & {
   value: string;
+  savedUrl?: string;
   onValueChange: (value: string) => void;
 }) {
   const listId = useId();
@@ -61,11 +63,17 @@ export function RepoUrlInput({
   const { groups, loaded } = useKnownRepos();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const activeOption = useRef<HTMLDivElement>(null);
+
+  function revealActiveOption() {
+    activeOption.current?.scrollIntoView({ block: "nearest" });
+  }
+
+  useLayoutEffect(revealActiveOption, [active, open]);
 
   // A saved URL identifies the selection. Only edits narrow the list.
   const [filtering, setFiltering] = useState(false);
-  const selectedRepo = value.trim().toLowerCase()
+  const selectedRepo = (savedUrl ?? value).trim().toLowerCase()
     .replace(/^(?:https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)/, "")
     .replace(/\/$/, "").replace(/\.git$/, "");
   const shown = filtering ? filterRepos(groups, value) : groups;
@@ -73,7 +81,8 @@ export function RepoUrlInput({
   const none = loaded && groups.length === 0;
 
   function pick(repo: string) {
-    if (repo.toLowerCase() !== selectedRepo) onValueChange(repo);
+    // Only an explicit row choice can restore the original transport.
+    onValueChange(savedUrl && repo.toLowerCase() === selectedRepo ? savedUrl : repo);
     setOpen(false);
     setActive(-1);
   }
@@ -105,7 +114,6 @@ export function RepoUrlInput({
         />
         <Input
           {...props}
-          ref={inputRef}
           value={value}
           onChange={(e) => {
             setFiltering(true);
@@ -134,6 +142,8 @@ export function RepoUrlInput({
         <div
           id={listId}
           role="listbox"
+          // The opening animation scales the list during the first key press.
+          onAnimationEnd={revealActiveOption}
           aria-label="Repositories of your GitHub"
           // Keeps the focus in the input while a row is clicked.
           onMouseDown={(e) => e.preventDefault()}
@@ -149,11 +159,12 @@ export function RepoUrlInput({
                 return (
                   <div
                     key={repo}
+                    ref={i === active ? activeOption : null}
                     id={`${listId}-${i}`}
                     role="option"
                     aria-selected={selected}
                     onClick={() => pick(repo)}
-                    onMouseEnter={() => setActive(i)}
+                    onMouseMove={() => setActive(i)}
                     className={cn(
                       "flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[13px] text-[var(--color-fg)]",
                       i === active && "bg-[var(--color-elevated)]",
