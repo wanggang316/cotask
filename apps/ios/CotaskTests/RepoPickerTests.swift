@@ -9,6 +9,7 @@ final class RepoPickerTests: XCTestCase {
         XCTAssertNil(RepoGroup.change("ORG/api", from: ssh))
         XCTAssertNil(RepoGroup.change("org/api", from: "ssh://git@github.com/org/api.git"))
         XCTAssertNil(RepoGroup.change("org/api", from: "ssh://git@github.com:22/org/api.git"))
+        XCTAssertNil(RepoGroup.change("org/api", from: "ssh://git@github.com/org/api.git/"))
         XCTAssertEqual(RepoGroup.change("git@host:org/API.git", from: "git@host:org/api.git"), "git@host:org/API.git")
         XCTAssertEqual(RepoGroup.short("git@host:org/api.git"), "git@host:org/api.git")
         XCTAssertEqual(RepoGroup.change("org/web", from: ssh), "org/web")
