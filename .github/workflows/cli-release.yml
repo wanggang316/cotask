@@ -6,7 +6,7 @@ name: CLI release
 #
 # "Changes it" means a non-test Go file in a package that cmd/cotask builds
 # from, or server/go.mod / go.sum. The version is the patch after the newest
-# cli-v* tag; raising `version` in server/cmd/cotask/main.go above that tag
+# cli-v* tag; raising `releaseBase` in server/cmd/cotask/main.go above that tag
 # releases that version instead (for a minor or major bump).
 #
 # Needs the repository secret HOMEBREW_TAP_TOKEN: a token that can push to
@@ -102,7 +102,8 @@ jobs:
           set -euo pipefail
           git fetch --tags --force --quiet
           LAST=$(git tag --list 'cli-v*' --sort=-v:refname | head -1 | sed 's/^cli-v//')
-          BASE=$(sed -nE 's/^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' server/cmd/cotask/main.go)
+          BASE=$(sed -nE 's/^const releaseBase = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' server/cmd/cotask/main.go)
+          test -n "$BASE" || { echo "::error::Missing CLI release base"; exit 1; }
           if [ -z "$LAST" ]; then
             NEXT="$BASE"
           else

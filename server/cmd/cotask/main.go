@@ -12,8 +12,11 @@ import (
 	"github.com/gump/cotask/server/internal/cli"
 )
 
-// version is the build version, overridable via -ldflags "-X main.version=...".
-var version = "0.1.0"
+// The CLI release workflow reads this minimum version before it tags a build.
+const releaseBase = "0.1.0"
+
+// Release builds set this with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
