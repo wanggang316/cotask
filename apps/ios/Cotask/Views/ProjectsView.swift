@@ -362,13 +362,31 @@ struct RepoGroup: Hashable {
         }
     }
 
+    /// A short name for the current row must not replace its SSH transport.
+    static func change(_ draft: String, from selection: String) -> String? {
+        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value != selection else { return nil }
+        if value.isEmpty { return "" }
+        if value.caseInsensitiveCompare(short(selection)) == .orderedSame { return nil }
+
+        // Keep the accepted forms in sync with NormalizeRepoURL on the server.
+        let patterns = [
+            #"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"#,
+            #"^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_.~/-]+$"#,
+            #"^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9.-]+:[A-Za-z0-9_.~/-]+$"#,
+            #"^ssh://[A-Za-z0-9_.@:-]+/[A-Za-z0-9_.~/-]+$"#,
+        ]
+        return patterns.contains { value.range(of: $0, options: .regularExpression) != nil } ? value : nil
+    }
+
     /// owner/name of a repository URL of GitHub, else the value as it is.
     static func short(_ value: String) -> String {
         var s = value.trimmingCharacters(in: .whitespaces)
-        for prefix in ["https://github.com/", "http://github.com/", "git@github.com:"] where s.hasPrefix(prefix) {
+        let prefixes = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        if let prefix = prefixes.first(where: { s.hasPrefix($0) }) {
             s.removeFirst(prefix.count)
+            if s.hasSuffix(".git") { s.removeLast(4) }
         }
-        if s.hasSuffix(".git") { s.removeLast(4) }
         return s
     }
 }
@@ -387,13 +405,11 @@ struct RepoPickerSheet: View {
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
+        let change = RepoGroup.change(draft, from: selection)
         FormSheet(
             title: "GitHub repository",
             submitLabel: "Done",
-            // Done takes what is typed only when it names a repository, or
-            // when it is empty, which removes the repository.
-            canSubmit: trimmed != RepoGroup.short(selection)
-                && (trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":")),
+            canSubmit: change != nil,
             onClose: { dismiss() },
             onSubmit: { choose(trimmed) }
         ) {
@@ -410,9 +426,7 @@ struct RepoPickerSheet: View {
                         .keyboardType(.asciiCapable)
                         .submitLabel(.done)
                         .focused($typing)
-                        .onSubmit {
-                            if trimmed.isEmpty || trimmed.contains("/") || trimmed.contains(":") { choose(trimmed) }
-                        }
+                        .onSubmit { choose(trimmed) }
                     if !draft.isEmpty {
                         Button {
                             draft = ""
@@ -428,12 +442,9 @@ struct RepoPickerSheet: View {
                 Text("Optional. The repository the agents of this project work in.")
             }
 
-            let shown = RepoGroup.filter(groups, draft)
-            // What is typed is offered as it is when it names a repository
-            // (owner/name or a URL) or when no repository matches it.
-            if !trimmed.isEmpty
-                && !groups.contains(where: { $0.repos.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame } })
-                && (trimmed.contains("/") || trimmed.contains(":") || shown.isEmpty) {
+            let shown = trimmed == selection ? groups : RepoGroup.filter(groups, draft)
+            if change != nil && !trimmed.isEmpty
+                && !groups.contains(where: { $0.repos.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame } }) {
                 GroupSection {
                     Button {
                         choose(trimmed)
@@ -489,7 +500,7 @@ struct RepoPickerSheet: View {
             }
         }
         .presentationDetents([.large])
-        .onAppear { draft = RepoGroup.short(selection) }
+        .onAppear { draft = selection }
         .task {
             groups = RepoGroup.from(try? await APIClient.shared.github())
             loaded = true
@@ -497,7 +508,8 @@ struct RepoPickerSheet: View {
     }
 
     private func choose(_ value: String) {
-        selection = value
+        guard let change = RepoGroup.change(value, from: selection) else { return }
+        selection = change
         dismiss()
     }
 }
