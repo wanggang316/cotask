@@ -93,3 +93,22 @@ func TestIsHomebrewInstall(t *testing.T) {
 		t.Error("plain path seen as Homebrew")
 	}
 }
+
+func TestLatestVersionCachesFirstFailure(t *testing.T) {
+	t.Setenv("COTASK_HOME", t.TempDir())
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	old := releasesURL
+	releasesURL = srv.URL
+	defer func() { releasesURL = old }()
+	if _, err := latestVersion(t.Context(), false); err == nil {
+		t.Fatal("expected a release error")
+	}
+	if got, _ := latestVersion(t.Context(), false); got != "" || calls != 1 {
+		t.Fatalf("got %q after %d calls", got, calls)
+	}
+}
