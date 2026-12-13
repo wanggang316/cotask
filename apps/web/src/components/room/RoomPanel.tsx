@@ -249,7 +249,7 @@ export function RoomPanel({
             files={files.data}
             onOpenTurn={setTurnJobId}
           />
-          <footer className="flex max-h-[30%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3">
+          <footer className="flex max-h-[50%] md:max-h-[30%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[var(--color-border)] px-4 py-3">
             {r && t && (
               <div
                 ref={decisions.ref}

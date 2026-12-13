@@ -74,6 +74,7 @@ Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 - A pull request is linked by its URL; a signed webhook of an installation of the team makes it live with a failed check, and the card shows it.
 - The Settings page shows the accounts where the GitHub App is installed. The setup URL gives an installation to the team only when a fake GitHub (`e2e/fake-github.mjs`) confirms that the person can access it; otherwise the page says why.
 - On a screen of the size of a phone: the navigation is a drawer, the room takes the screen, and no page is wider than the screen.
+- At 375x667 and 390x844, the decision title and each action stay fully in view with an eight-line draft.
 - The board has a column for each state and shows the status of each room.
 - A member reads the Workflow page and the Members page without controls; the owner makes the member an admin, cannot leave as the last owner, and removes the member.
 - A user in two teams switches team with the switcher and sees only the projects of the selected team; a URL without a team opens the same page in the last used team.
