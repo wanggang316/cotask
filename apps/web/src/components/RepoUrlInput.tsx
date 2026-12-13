@@ -66,14 +66,14 @@ export function RepoUrlInput({
   // A saved URL identifies the selection. Only edits narrow the list.
   const [filtering, setFiltering] = useState(false);
   const selectedRepo = value.trim().toLowerCase()
-    .replace(/^(?:https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/, "")
+    .replace(/^(?:https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/)/, "")
     .replace(/\/$/, "").replace(/\.git$/, "");
   const shown = filtering ? filterRepos(groups, value) : groups;
   const flat = shown.flatMap((g) => g.repos);
   const none = loaded && groups.length === 0;
 
   function pick(repo: string) {
-    onValueChange(repo);
+    if (repo.toLowerCase() !== selectedRepo) onValueChange(repo);
     setOpen(false);
     setActive(-1);
   }
