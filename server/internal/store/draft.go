@@ -16,10 +16,15 @@ var ErrDraftOwnerUnavailable = fmt.Errorf("%w: the owner is unavailable. Restore
 func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error) {
 	project := *in.ProjectID
 	var state string
+	// A split can outlive its owner. Allow the same source to replay bindings
+	// and record failed handoffs without opening intake for new messages.
 	err := tx.QueryRowContext(ctx, `
         SELECT s.id FROM project_states s JOIN projects p ON p.id=s.project_id
-        WHERE p.id=? AND p.owner_agent_id IS NOT NULL AND s.name='Draft' COLLATE BINARY
-          AND s.category='backlog' AND s.handler IN ('','owner')`, project).Scan(&state)
+        WHERE p.id=? AND s.name='Draft' COLLATE BINARY
+          AND (p.owner_agent_id IS NOT NULL OR EXISTS (
+              SELECT 1 FROM channel_parts WHERE project_id=p.id AND source_seq=?
+          ))
+          AND s.category='backlog' AND s.handler IN ('','owner')`, project, in.SourceSeq).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		if in.SourceSeq == 0 {
 			return "", nil

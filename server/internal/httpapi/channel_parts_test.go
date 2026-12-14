@@ -101,3 +101,45 @@ func TestChannelDraftChangeWhileBotIdle(t *testing.T) {
 		t.Fatal("refresh woke the bot")
 	}
 }
+
+func TestChannelOwnerClearedBetweenParts(t *testing.T) {
+	f := draftProject(t)
+	setOwner := func(id string) {
+		t.Helper()
+		if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
+			t.Fatalf("set owner: %d", code)
+		}
+	}
+	f.say("Fix export. Fix search.")
+	seq := f.lastOf("message").Seq
+	bot := f.asAgent(f.mustClaim("turn"))
+	first := map[string]any{"projectId": f.projectID, "title": "Export", "sourceSeq": seq, "part": 1, "sourceText": "Fix export."}
+	second := map[string]any{"projectId": f.projectID, "title": "Search", "sourceSeq": seq, "part": 2, "sourceText": "Fix search."}
+	id := bot.mustCreate("/tasks", first)
+	action := f.lastOf("action").Seq
+	setOwner("")
+	if code := bot.status("POST", "/tasks", second); code != 409 {
+		t.Fatalf("missing owner: %d", code)
+	}
+	if bot.mustCreate("/tasks", first) != id || f.lastOf("action").Seq != action || f.c.status("GET", "/tasks/ENG-2", nil) != 404 {
+		t.Fatal("changed the binding or created an extra handoff while the owner was absent")
+	}
+	parts := channelPartsFor(t, f, seq)
+	if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[1].Handling != "failed" || parts[1].Identifier != "" || parts[1].SourceText != "Fix search." {
+		t.Fatalf("partial failure: %+v", parts)
+	}
+	f.say("Fix login.")
+	other := f.lastOf("message").Seq
+	if code := bot.status("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Login", "sourceSeq": other}); code != 400 || len(channelPartsFor(t, f, other)) != 0 {
+		t.Fatalf("unrelated intake without an owner: %d", code)
+	}
+	setOwner(f.agentID)
+	recovered := bot.mustCreate("/tasks", second)
+	if bot.mustCreate("/tasks", second) != recovered {
+		t.Fatal("retry changed the second binding")
+	}
+	parts = channelPartsFor(t, f, seq)
+	if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[1].Identifier != "ENG-2" || parts[1].Handling != "handed_off" {
+		t.Fatalf("after recovery: %+v", parts)
+	}
+}
