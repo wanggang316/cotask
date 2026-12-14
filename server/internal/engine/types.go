@@ -284,6 +284,7 @@ type Agent struct {
 	UserID   string // the owner of the agent and of its machine
 	// Provider is the provider of the runtime of the agent: claude, codex…
 	Provider string
+	Online   bool
 	Archived bool
 }
 

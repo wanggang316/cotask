@@ -327,6 +327,20 @@ var (
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
 )
 
+// The CLI searches by identifier before it edits a task. The list query
+// and teamTask restrict the results to the room of this turn.
+func ownerRequestAllowed(r *http.Request) bool {
+	path := strings.TrimPrefix(r.URL.Path, "/api")
+	if path == "/tasks" {
+		return r.Method == http.MethodPost || r.Method == http.MethodGet && r.URL.Query().Get("search") != ""
+	}
+	if match := reTask.FindStringSubmatch(path); match != nil {
+		// These two routes address daemon jobs directly and bypass teamTask.
+		return match[2] != "/cancel" && match[2] != "/messages"
+	}
+	return r.Method == http.MethodGet
+}
+
 // botGuard keeps a turn of a bot to its project. It runs after the
 // authentication, for every request that carries a turn token of a bot:
 //
@@ -344,6 +358,22 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			return
 		}
 		if bt == nil {
+			id, owner, err := a.store.OwnerTurn(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+			if errors.Is(err, store.ErrForbidden) {
+				writeErr(w, http.StatusUnauthorized, "the owner turn has ended")
+				return
+			}
+			if err != nil {
+				writeStoreErr(w, err)
+				return
+			}
+			if owner {
+				if !ownerRequestAllowed(r) {
+					writeErr(w, http.StatusForbidden, "the owner can only act on its task")
+					return
+				}
+				r = r.WithContext(context.WithValue(r.Context(), ownerTaskKey, id))
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

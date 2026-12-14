@@ -107,7 +107,8 @@ func (e *engineTx) SaveBotState(ctx context.Context, projectID string, st *engin
 
 func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64) ([]engine.ChannelEvent, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, ''),
+		        EXISTS (SELECT 1 FROM channel_parts p WHERE p.project_id=e.project_id AND p.source_seq=e.seq)
 		   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 		  WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq`, projectID, seq)
 	if err != nil {
@@ -118,7 +119,7 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 	for rows.Next() {
 		var ev engine.ChannelEvent
 		var payload, created string
-		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author); err != nil {
+		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author, &ev.HandedOff); err != nil {
 			return nil, err
 		}
 		ev.Payload = map[string]any{}

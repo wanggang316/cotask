@@ -17,8 +17,9 @@ import (
 const teamHeader = "X-Cotask-Team"
 
 const (
-	teamIDKey ctxKey = "teamID"
-	taskIDKey ctxKey = "taskID"
+	teamIDKey    ctxKey = "teamID"
+	taskIDKey    ctxKey = "taskID"
+	ownerTaskKey ctxKey = "ownerTask"
 )
 
 func teamIDFrom(ctx context.Context) string {
@@ -103,6 +104,11 @@ func (a *API) inTeam(kind string) func(http.Handler) http.Handler {
 	}
 }
 
+func ownerTask(r *http.Request) string {
+	id, _ := r.Context().Value(ownerTaskKey).(string)
+	return id
+}
+
 // teamTask finds the task of a /tasks/{id} route, by id or identifier, in
 // the team of the request, and puts its id into the context.
 func (a *API) teamTask(next http.Handler) http.Handler {
@@ -110,6 +116,10 @@ func (a *API) teamTask(next http.Handler) http.Handler {
 		t, err := a.store.TeamTask(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "id"))
 		if err != nil {
 			writeStoreErr(w, err)
+			return
+		}
+		if id := ownerTask(r); id != "" && id != t.ID {
+			writeErr(w, http.StatusForbidden, "the owner can only access its own room")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), taskIDKey, t.ID)))

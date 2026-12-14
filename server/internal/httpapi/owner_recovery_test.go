@@ -1,0 +1,165 @@
+package httpapi_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gump/cotask/server/internal/auth"
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/db"
+	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/httpapi"
+	"github.com/gump/cotask/server/internal/store"
+)
+
+func TestDraftRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "restart.db")
+	cfg := config.Config{UploadDir: t.TempDir()}
+	var closeServer func()
+	open := func() *httptest.Server {
+		if closeServer != nil {
+			closeServer()
+		}
+		database, err := db.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(httpapi.New(store.New(database), auth.NewIssuer("test-secret"), cfg).Router())
+		closeServer = func() {
+			srv.Close()
+			database.Close()
+		}
+		return srv
+	}
+	f := newTableFixtureOn(t, open())
+	defer func() { closeServer() }()
+	restart := func() {
+		f.c.base = open().URL + "/api"
+		f.restartDaemon()
+	}
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	f.say("First request")
+	seq := f.lastOf("message").Seq
+	restart()
+	bot := f.mustClaim("turn")
+	if !strings.Contains(bot.Prompt, "First request") {
+		t.Fatal("lost receipt")
+	}
+	task := f.asAgent(bot).mustCreate("/tasks", map[string]any{"title": "Export", "projectId": f.projectID, "sourceSeq": seq})
+	// Creation and handoff commit together. The bot has not delivered yet.
+	f.say("Still pending")
+	restart()
+	owner := f.mustClaim("turn")
+	if !strings.Contains(owner.Prompt, "First request") || strings.Contains(owner.Prompt, "Still pending") {
+		t.Fatal("room input crossed issues")
+	}
+	follow := f.mustClaim("turn")
+	if !strings.Contains(follow.Prompt, "Still pending") || strings.Contains(follow.Prompt, "First request") {
+		t.Fatal("replayed handed-off input or lost pending input")
+	}
+	finishOwnerJob(t, f, follow, "handled")
+	if code := f.c.status("POST", "/tasks/"+task+"/room/messages", map[string]string{"text": "More detail"}); code != 204 {
+		t.Fatal(code)
+	}
+	restart()
+	retry := f.mustClaim("turn")
+	if !strings.Contains(retry.Prompt, "First request") || !strings.Contains(retry.Prompt, "More detail") {
+		t.Fatal("lost owner input")
+	}
+	if code, _ := f.deliver(owner, "handled", "stale"); code != 409 {
+		t.Fatalf("stale delivery: %d", code)
+	}
+	if code, body := f.deliver(retry, "waiting", "Which format?"); code != 200 {
+		t.Fatal(body)
+	}
+	if code, _ := f.deliver(retry, "handled", "repeat"); code != 409 {
+		t.Fatalf("duplicate delivery: %d", code)
+	}
+	restart()
+	checkWork(t, f, "waiting")
+	if f.claim() != nil {
+		t.Fatal("completed work ran again")
+	}
+	_, data := f.c.do("GET", "/tasks", nil)
+	var tasks []taskView
+	f.c.mustJSON(data, &tasks)
+	if len(tasks) != 1 || tasks[0].ID != task {
+		t.Fatal("duplicate issue")
+	}
+}
+
+func TestOwnerTurnIsolation(t *testing.T) {
+	f := draftProject(t)
+	tasks := queueDrafts(t, f, 2)
+	a := f.mustClaim("turn")
+	actor := f.asAgent(a)
+	b := f.mustClaim("turn")
+	if code := actor.status("POST", "/tasks/"+b.ID+"/cancel", nil); code != 403 {
+		t.Errorf("cross-room cancel: %d", code)
+	}
+	if code := actor.status("GET", "/tasks/"+b.ID+"/messages", nil); code != 403 {
+		t.Errorf("cross-room job output: %d", code)
+	}
+	if code := actor.status("POST", "/tasks/"+tasks[1].ID+"/room/messages", map[string]string{"text": "Wrong room"}); code != 403 {
+		t.Errorf("cross-room write: %d", code)
+	}
+	if code := actor.status("PATCH", "/tasks/"+tasks[1].Identifier, map[string]string{"description": "Wrong task"}); code != 403 {
+		t.Errorf("cross-task update: %d", code)
+	}
+	if code := actor.status("GET", "/tasks", nil); code != 403 {
+		t.Errorf("owner listed unrelated issues: %d", code)
+	}
+	if code := actor.status("POST", "/tasks", map[string]string{"title": "Wrong parent", "parentId": tasks[1].ID}); code != 403 {
+		t.Errorf("cross-task subtask: %d", code)
+	}
+	resp, data := actor.do("GET", "/tasks?search=ENG", nil)
+	var visible []taskView
+	actor.mustJSON(data, &visible)
+	if resp.StatusCode != 200 || len(visible) != 1 || visible[0].ID != tasks[0].ID {
+		t.Fatalf("owner search: %s", data)
+	}
+	finishOwnerJob(t, f, a, "handled")
+	if code := actor.status("PATCH", "/tasks/"+tasks[0].ID, map[string]string{"description": "Late edit"}); code != 401 {
+		t.Errorf("stale owner: %d", code)
+	}
+}
+
+func TestDraftRestartAfterHeartbeatExpiry(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	f.say("Original receipt")
+	bot := f.mustClaim("turn")
+	f.say("Accepted follow-up")
+	if code, body := f.ackInputs(bot, f.inputs(bot)[0].ID); code != 204 {
+		t.Fatal(body)
+	}
+	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	sweep := func() {
+		if err := engine.New(st).SweepBots(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	sweep()
+	f.wantBotStatus("error")
+	if f.claim() != nil {
+		t.Fatal("queued a job on an offline machine")
+	}
+	f.restartDaemon()
+	sweep()
+	retry := f.mustClaim("turn")
+	if !strings.Contains(retry.Prompt, "Original receipt") || !strings.Contains(retry.Prompt, "Accepted follow-up") {
+		t.Fatal("lost receipt on restart")
+	}
+	finishOwnerJob(t, f, retry, "handled")
+	sweep()
+	if f.claim() != nil {
+		t.Fatal("replayed a delivered turn")
+	}
+}

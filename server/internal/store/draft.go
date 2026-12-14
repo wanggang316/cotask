@@ -173,19 +173,19 @@ func readySpec(description string) bool {
 // job and question together so a restart needs no separate status cache.
 func (s *Store) OwnerWork(ctx context.Context, project string) (map[int64]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
- SELECT p.source_seq, CASE
-   WHEN json_extract(c.state,'$.owner.ask.failed') THEN 'failed'
-   WHEN json_extract(c.state,'$.owner.ask') IS NOT NULL THEN 'waiting'
-   WHEN json_extract(c.state,'$.owner.replied') THEN ''
-   WHEN j.status='queued' THEN 'queued'
-   WHEN j.status IN ('running','dispatched') THEN 'active'
-   WHEN j.status IN ('failed','cancelled') THEN 'failed'
-   ELSE '' END
- FROM channel_parts p
- JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
- JOIN task_contexts c ON c.task_id=t.id
- LEFT JOIN agent_tasks j ON j.id=json_extract(c.state,'$.owner.jobId')
- WHERE p.project_id=? AND p.handling!='canceled' AND t.status NOT IN ('done','canceled')`, project)
+        SELECT p.source_seq, CASE
+          WHEN json_extract(c.state,'$.owner.ask.failed') THEN 'failed'
+          WHEN json_extract(c.state,'$.owner.ask') IS NOT NULL THEN 'waiting'
+          WHEN json_extract(c.state,'$.owner.replied') THEN ''
+          WHEN j.status='queued' THEN 'queued'
+          WHEN j.status IN ('running','dispatched') THEN 'active'
+          WHEN j.status IN ('failed','cancelled') THEN 'failed'
+          ELSE '' END
+        FROM channel_parts p
+        JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
+        JOIN task_contexts c ON c.task_id=t.id
+        LEFT JOIN agent_tasks j ON j.id=json_extract(c.state,'$.owner.jobId')
+        WHERE p.project_id=? AND p.handling!='canceled' AND t.status NOT IN ('done','canceled')`, project)
 	if err != nil {
 		return nil, err
 	}

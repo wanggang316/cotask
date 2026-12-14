@@ -121,6 +121,8 @@ type BotState struct {
 	// Failed is why the last turn failed; the next turn clears it.
 	Failed string `json:"failed,omitempty"`
 
+	// RetryIntake holds an interrupted Draft turn until the runtime returns.
+	RetryIntake     bool    `json:"retryIntake,omitempty"`
 	PreviousStopped bool    `json:"previousStopped,omitempty"`
 	Ask             *BotAsk `json:"ask,omitempty"`
 }
@@ -148,10 +150,11 @@ func (s *BotState) Status() string {
 
 // ChannelEvent is a stored event of the channel of a project.
 type ChannelEvent struct {
-	Seq     int64
-	Type    string
-	Payload map[string]any
-	At      time.Time
+	HandedOff bool // The receipt already belongs to an issue room.
+	Seq       int64
+	Type      string
+	Payload   map[string]any
+	At        time.Time
 	// Author is the name of the person who made the event.
 	Author string
 }
@@ -517,6 +520,18 @@ func (b *botOp) reconcile(projectID string) error {
 		return b.save()
 	}
 
+	if b.st.RetryIntake {
+		agent, err := b.tx.Agent(b.ctx, p.BotAgentID)
+		if err != nil {
+			return err
+		}
+		if !agent.Online {
+			return b.save()
+		}
+		b.st.RetryIntake = false
+		b.st.WakeAfter = 0
+		b.st.Failed = ""
+	}
 	// Events of the tasks of the project become notices of the channel.
 	texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
 	if err != nil {
@@ -548,6 +563,9 @@ func (b *botOp) reconcile(projectID string) error {
 		return b.save()
 	}
 	last := events[len(events)-1].Seq
+	// A retry must keep unrelated input even if the bot committed a handoff
+	// before it stopped. Keep the action in the digest for context.
+	events = slices.DeleteFunc(events, func(ev ChannelEvent) bool { return ev.HandedOff })
 	events = b.st.unsteered(events)
 	if b.interrupted {
 		b.st.WakeAfter = last
@@ -558,6 +576,7 @@ func (b *botOp) reconcile(projectID string) error {
 			return b.save()
 		}
 		b.st.read(last)
+		b.st.Attempts = 0
 		return b.save()
 	}
 	b.st.WakeAfter = 0
@@ -682,13 +701,22 @@ func (b *botOp) poll() (running bool, err error) {
 			reason += ": " + line
 		}
 	}
-	if !expired && attempts < botMaxAttempts {
+	if expired && attempts < botMaxAttempts {
+		rows, err := b.tx.Table(b.ctx, b.p.ID)
+		if err != nil {
+			return false, err
+		}
+		st.RetryIntake = slices.ContainsFunc(rows, func(row workflow.Row) bool { return draftIntake(b.p, row) })
+	}
+	if (!expired || st.RetryIntake) && attempts < botMaxAttempts {
 		// The events of the failed turn wake the bot again, with the
 		// messages that it accepted while it ran.
 		st.ReadSeq = st.PrevSeq
 		st.Steered = nil
 		st.Attempts = attempts
-		return false, nil
+		if !expired {
+			return false, nil
+		}
 	}
 	st.Failed = reason
 	return false, b.event(ChannelStatus, map[string]any{"status": "failed", "text": "The bot could not work: " + reason})

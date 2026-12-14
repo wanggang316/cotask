@@ -8,6 +8,10 @@ import (
 	"github.com/gump/cotask/server/internal/workflow"
 )
 
+func draftIntake(p *BotProject, row workflow.Row) bool {
+	return row.State == "Draft" && row.Category == "backlog" && row.Handler != workflow.HandlerAgent && p.OwnerAgentID != ""
+}
+
 // The rules of the bot ship with cotask: each release updates every project.
 // The skill "bot" of the team holds the notes of the team, below them.
 const botRules = `## Your job
@@ -92,7 +96,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, error) {
 		return "", err
 	}
 	for _, row := range rows {
-		if row.State == "Draft" && row.Category == "backlog" && row.Handler != workflow.HandlerAgent && p.OwnerAgentID != "" {
+		if draftIntake(p, row) {
 			fmt.Fprintf(&s, "## Draft intake overrides the requirement interview and task creation rules above\n\nAnswer status questions without creating a task. Use the project and room data. For one clear new problem, immediately run `cotask task create \"<title>\" --project %s --source-seq <message number>`. Use the number of the original message. This creates one Draft and sends the original input to its owner. Do not interview, move it or post another room message. Report the returned key only after success. A receipt alone does not mean a handoff. If the owner is unavailable, report the original message number and ask for the owner to be restored or replaced. On a request to retry, use that original number.\n\n", p.Key)
 		}
 	}

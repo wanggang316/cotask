@@ -31,6 +31,7 @@ type TaskInput struct {
 // TaskFilter expresses the list/board query. Empty slices/nil mean "no
 // constraint on this dimension".
 type TaskFilter struct {
+	TaskID     string // Restrict an owner search to its task.
 	Statuses   []models.TaskStatus
 	Priorities []models.Priority
 	ProjectID  *string // filter to a specific project
@@ -191,6 +192,10 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 	where := []string{"t.team_id = ?"}
 	args := []any{teamID}
 
+	if f.TaskID != "" {
+		where = append(where, "t.id = ?")
+		args = append(args, f.TaskID)
+	}
 	if len(f.Statuses) > 0 {
 		ph := make([]string, len(f.Statuses))
 		for i, st := range f.Statuses {

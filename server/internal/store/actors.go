@@ -56,3 +56,25 @@ func noteParent(ctx context.Context, q dbtx, taskID string) (string, error) {
 func (s *Store) NoteParent(ctx context.Context, taskID string) (string, error) {
 	return noteParent(ctx, s.db, taskID)
 }
+
+// OwnerTurn returns the room of an owner token and whether it can still act.
+// A daemon can remain dispatched after the owner has delivered its reply.
+func (s *Store) OwnerTurn(ctx context.Context, token string) (string, bool, error) {
+	if token == "" {
+		return "", false, nil
+	}
+	var task string
+	var active bool
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(j.room_task_id, ''),
+               j.status IN ('running', 'dispatched') AND json_extract(c.state, '$.owner.jobId') IS j.id
+               AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
+          FROM agent_tasks j LEFT JOIN task_contexts c ON c.task_id = j.room_task_id
+         WHERE j.token = ? AND j.role = 'owner'`, token).Scan(&task, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err == nil && !active {
+		return "", false, ErrForbidden
+	}
+	return task, active, err
+}

@@ -17,6 +17,7 @@ import (
 func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.TaskFilter{
+		TaskID:  ownerTask(r),
 		Search:  q.Get("search"),
 		SortBy:  q.Get("sortBy"),
 		SortDir: q.Get("sortDir"),
@@ -120,6 +121,10 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		if req.ProjectID == nil || *req.ProjectID == "" {
 			req.ProjectID = parent.ProjectID
 		}
+	}
+	if id := ownerTask(r); id != "" && (parentID == nil || *parentID != id) {
+		writeErr(w, http.StatusForbidden, "the owner can only create a sub-task of its task")
+		return
 	}
 	t, created, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
 		ViaBot:      a.actor(r).By == engine.BotRole,
