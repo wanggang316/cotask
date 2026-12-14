@@ -121,7 +121,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			req.ProjectID = parent.ProjectID
 		}
 	}
-	t, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
+	t, created, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
 		ViaBot:      a.actor(r).By == engine.BotRole,
 		SourceSeq:   req.SourceSeq,
 		Title:       req.Title,
@@ -139,6 +139,10 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeTaskErr(w, err)
+		return
+	}
+	if !created {
+		a.writeTask(w, r, http.StatusCreated, t.ID)
 		return
 	}
 	if by := a.actor(r).By; by != "user" && parentID != nil {

@@ -46,17 +46,17 @@ type TaskFilter struct {
 }
 
 // CreateTask adds a task to the team. The project and the parent of the
-// task are of the same team.
-func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*models.Task, error) {
+// task are of the same team. The bool is false on a replay.
+func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*models.Task, bool, error) {
 	if in.SourceSeq != 0 && (!in.ViaBot || in.ProjectID == nil || *in.ProjectID == "" || in.ParentID != nil) {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
 	if in.Status == "" {
 		in.Status = models.StatusBacklog
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 
@@ -67,27 +67,27 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 		var key string
 		if err := tx.QueryRowContext(ctx, `SELECT key FROM projects WHERE id = ? AND team_id = ?`, *in.ProjectID, teamID).Scan(&key); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("%w: project", ErrNotFound)
+				return nil, false, fmt.Errorf("%w: project", ErrNotFound)
 			}
-			return nil, err
+			return nil, false, err
 		}
 		if in.ViaBot && in.ParentID == nil {
 			existing, err := prepareDraft(ctx, tx, &in)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if existing != "" {
 				tx.Rollback()
 				task, err := s.GetTask(ctx, existing)
 				if err == nil && (task.ProjectID == nil || *task.ProjectID != *in.ProjectID) {
-					return nil, ErrNotFound
+					return nil, false, ErrNotFound
 				}
-				return task, err
+				return task, false, err
 			}
 		}
 		number, err = s.nextTaskNumber(ctx, tx, *in.ProjectID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		identifier = fmt.Sprintf("%s-%d", key, number)
 
@@ -99,14 +99,14 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 			st, err = firstStateOf(ctx, tx, *in.ProjectID, in.Status)
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		stateID, in.Status = st.id, st.category
 	} else {
 		// Inbox tasks (no project) get a TASK-N sequence of the team.
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id IS NULL AND team_id = ?`, teamID).Scan(&number); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		identifier = fmt.Sprintf("TASK-%d", number)
 	}
@@ -114,10 +114,10 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	if in.ParentID != nil {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ? AND team_id = ?`, *in.ParentID, teamID).Scan(&n); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if n == 0 {
-			return nil, fmt.Errorf("%w: parent task", ErrNotFound)
+			return nil, false, fmt.Errorf("%w: parent task", ErrNotFound)
 		}
 	}
 
@@ -136,20 +136,21 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt, nullStr(in.ParentID), nullIfEmpty(in.CreatedBy))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := setTaskLabelsTx(ctx, tx, id, in.LabelIDs); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if in.SourceSeq != 0 {
 		if err := recordDraft(ctx, tx, in, id, identifier); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return s.GetTask(ctx, id)
+	task, err := s.GetTask(ctx, id)
+	return task, true, err
 }
 
 // GetTask returns a task by id, of any team. A handler finds the task of a

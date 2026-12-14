@@ -312,3 +312,29 @@ func TestDraftArchivedOwnerRetry(t *testing.T) {
 		t.Fatalf("expected one handoff, got %d", actions)
 	}
 }
+
+func TestDraftReplayPreservesDismissedAssignment(t *testing.T) {
+	f := draftProject(t)
+	f.say("Fix export.")
+	source := f.lastOf("message")
+	bot := f.asAgent(f.mustClaim("turn"))
+	input := map[string]any{"projectId": f.projectID, "title": "Fix export", "sourceSeq": source.Seq}
+	id := bot.mustCreate("/tasks", input)
+	if code := bot.status("PATCH", "/tasks/"+id, map[string]any{"assigneeId": source.Payload["userId"]}); code != 200 {
+		t.Fatalf("assign: %d", code)
+	}
+	if rows := inbox(f.c, ""); len(rows) != 1 || rows[0].Type != "assigned" {
+		t.Fatalf("assignment: %+v", rows)
+	}
+	f.c.status("POST", "/notifications/read-all", nil)
+	f.c.status("POST", "/notifications/archive-read", nil)
+	if len(inbox(f.c, "")) != 0 {
+		t.Fatal("assignment was not dismissed")
+	}
+	if got := bot.mustCreate("/tasks", input); got != id {
+		t.Fatal("duplicate issue")
+	}
+	if rows := inbox(f.c, ""); len(rows) != 0 {
+		t.Fatalf("replay restored dismissed assignment: %+v", rows)
+	}
+}
