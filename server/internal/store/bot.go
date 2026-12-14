@@ -109,7 +109,9 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 		   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-		  WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq`, projectID, seq)
+		  WHERE e.project_id = ? AND e.seq > ?
+            AND NOT (e.type='message' AND json_extract(e.payload,'$.sourceSeq') IS NOT NULL)
+            ORDER BY e.seq`, projectID, seq)
 	if err != nil {
 		return nil, err
 	}

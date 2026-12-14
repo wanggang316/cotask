@@ -43,7 +43,9 @@ func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error
 	err = tx.QueryRowContext(ctx, `
         SELECT json_extract(payload,'$.userId'), COALESCE(json_extract(payload,'$.text'),'')
         FROM project_events WHERE project_id=? AND seq=? AND type='message'
-          AND json_extract(payload,'$.by')='user'`, project, in.SourceSeq).Scan(&in.CreatedBy, &in.Description)
+          AND json_extract(payload,'$.by')='user' AND json_extract(payload,'$.replyTo') IS NULL
+          AND EXISTS (SELECT 1 FROM projects p JOIN members m ON m.team_id=p.team_id
+            WHERE p.id=project_events.project_id AND m.user_id=json_extract(project_events.payload,'$.userId'))`, project, in.SourceSeq).Scan(&in.CreatedBy, &in.Description)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: expected a channel message from a person", ErrInvalidState)
 	}
@@ -69,6 +71,9 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 	}
 	message["sourceSeq"] = in.SourceSeq
 	if err := appendRoomEvent(ctx, tx, id, engine.Event{Type: engine.EventMessage, Payload: message}); err != nil {
+		return err
+	}
+	if err := appendPendingReplies(ctx, tx, project, in.SourceSeq, id); err != nil {
 		return err
 	}
 	queued, err := engine.QueueDraftOwner(ctx, &engineTx{tx: tx}, id)

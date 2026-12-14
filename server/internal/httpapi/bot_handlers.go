@@ -84,6 +84,10 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 }
 
 type channelMessageRequest struct {
+	ReplyTo *struct {
+		ProjectID string `json:"projectId"`
+		Seq       int64  `json:"seq"`
+	} `json:"replyTo"`
 	Text string `json:"text"`
 	// FileIDs are files of the channel that the person uploaded for this
 	// message (POST /projects/{id}/channel/files).
@@ -132,7 +136,20 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
-	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
+	if ref := req.ReplyTo; ref != nil {
+		if ref.ProjectID != projectID || ref.Seq <= 0 {
+			writeErr(w, 400, "invalid channel reference")
+			return
+		}
+		user := userIDFrom(r.Context())
+		task, err := a.store.ReplyChannel(r.Context(), projectID, user, ref.Seq, engine.ChannelPost(engine.Person(user), strings.TrimSpace(req.Text), files, clientID))
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		a.engine.OnBotChange(projectID, false)
+		a.reconcile(r, task)
+	} else if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}

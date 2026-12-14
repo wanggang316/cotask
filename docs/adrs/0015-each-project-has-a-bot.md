@@ -51,3 +51,7 @@ For a recoverable send, POST to `/projects/{id}/channel/messages/{clientId}` wit
 Each send or retry belongs to the login and team active when the person taps the button. A login or team change stops further requests for that attempt. The original user can recover the saved message manually, even if the app switched back to the same team.
 
 On launch, the channel reads each saved message independently. If it cannot read a record, it leaves the file in place, warns the user and shows the other messages.
+
+## Quoted replies
+
+A channel POST can include `replyTo` with the channel `projectId` and event `seq`. The server checks the project and resolves the selected user or owner message to the original receipt. It stores the quoted text and sequence with the reply. Only the issue bound to that receipt gets the input. Until the binding exists, the channel event holds the input. The first handoff copies pending replies from current members in sequence before it queues the owner. A receipt that never becomes an issue has no room destination. The bot does not read quoted replies as input.
