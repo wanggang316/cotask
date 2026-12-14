@@ -542,8 +542,8 @@ func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Eve
 		return err
 	}
 	if ev.Type == engine.EventMessage && ev.Payload["by"] == engine.OwnerRole && ev.Payload["status"] != nil {
-		_, err := e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,task_id,room_seq)
-        SELECT DISTINCT ?, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
+		_, err := e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,project_id,task_id,room_seq)
+        SELECT DISTINCT ?, c.project_id, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
         FROM channel_parts c JOIN tasks t ON t.id = c.task_id AND t.project_id = c.project_id
         WHERE c.task_id = ? AND c.project_id = COALESCE(?, c.project_id)`,
 			ev.Payload["jobId"], taskID, ev.Payload["projectId"])

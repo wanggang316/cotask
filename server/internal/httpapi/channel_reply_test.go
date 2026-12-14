@@ -114,7 +114,7 @@ func TestOwnerRelayDuringBotTurn(t *testing.T) {
 }
 
 func TestOwnerRelayRecovery(t *testing.T) {
-	for _, mode := range []string{"reconnect", "revoked", "restored", "moved"} {
+	for _, mode := range []string{"reconnect", "revoked", "restored", "unlinked", "moved"} {
 		t.Run(mode, func(t *testing.T) {
 			srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
 			f := newTableFixtureOn(t, srv)
@@ -146,13 +146,24 @@ func TestOwnerRelayRecovery(t *testing.T) {
 			}
 			exec("DROP TRIGGER fail_post")
 			switch mode {
-			case "revoked", "restored":
+			case "revoked", "restored", "unlinked":
+				if mode == "unlinked" {
+					// A channel receipt can disappear before the owner is revoked.
+					exec("DELETE FROM channel_parts WHERE task_id=?", task.ID)
+				}
 				setOwner := func(id string) {
 					if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
 						t.Fatal(code)
 					}
 				}
 				setOwner("")
+				var pending int
+				if err := st.DB().QueryRow("SELECT count(*) FROM owner_relays WHERE task_id=?", task.ID).Scan(&pending); err != nil || pending != 0 {
+					t.Fatalf("pending after revocation: %d, %v", pending, err)
+				}
+				if mode == "unlinked" {
+					return
+				}
 				if mode == "restored" {
 					setOwner(f.agentID)
 				}

@@ -46,9 +46,9 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
-	var task string
+	var task, project string
 	var seq int64
-	err = tx.QueryRowContext(ctx, "DELETE FROM owner_relays WHERE job_id=? RETURNING task_id,room_seq", job).Scan(&task, &seq)
+	err = tx.QueryRowContext(ctx, "DELETE FROM owner_relays WHERE job_id=? RETURNING project_id,task_id,room_seq", job).Scan(&project, &task, &seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -58,10 +58,10 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
 
 	// A delayed post must still belong to this project and its current owner.
 	// Discard revoked work so a later grant cannot publish old private text.
-	var project, key, quote, status, text string
+	var key, quote, status, text string
 	var source int64
 	var part int
-	err = tx.QueryRowContext(ctx, `SELECT p.id,t.identifier,c.source_seq,c.part,
+	err = tx.QueryRowContext(ctx, `SELECT t.identifier,c.source_seq,c.part,
         COALESCE(NULLIF(json_extract(original.payload,'$.text'),''),NULLIF(json_extract(e.payload,'$.text'),''),json_extract(e.payload,'$.files[0].name'),''),
         json_extract(r.payload,'$.status'),json_extract(r.payload,'$.text')
         FROM channel_parts c JOIN tasks t ON t.id=c.task_id AND t.project_id=c.project_id
@@ -82,7 +82,7 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
         JOIN agent_tasks j ON j.id=? AND j.room_task_id=t.id AND j.role='owner' AND j.agent_id=p.owner_agent_id
         JOIN agents a ON a.id=j.agent_id AND a.team_id=p.team_id AND a.archived_at IS NULL
         JOIN members m ON m.team_id=p.team_id AND m.user_id=j.user_id
-        WHERE c.task_id=? AND j.status!='cancelled' AND COALESCE(json_extract(r.payload,'$.projectId'),p.id)=p.id`, seq, job, task).Scan(&project, &key, &source, &part, &quote, &status, &text)
+        WHERE c.task_id=? AND j.status!='cancelled' AND c.project_id=?`, seq, job, task, project).Scan(&key, &source, &part, &quote, &status, &text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", tx.Commit()
 	}
