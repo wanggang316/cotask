@@ -65,6 +65,7 @@ func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 type taskCreateRequest struct {
+	SourceSeq   int64    `json:"sourceSeq,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Status      string   `json:"status"`
@@ -121,6 +122,8 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
+		ViaBot:      a.actor(r).By == engine.BotRole,
+		SourceSeq:   req.SourceSeq,
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      status,

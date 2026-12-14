@@ -12,6 +12,8 @@ import (
 
 // TaskInput carries fields for creating a task.
 type TaskInput struct {
+	ViaBot      bool
+	SourceSeq   int64
 	Title       string
 	Description string
 	Status      models.TaskStatus
@@ -46,6 +48,9 @@ type TaskFilter struct {
 // CreateTask adds a task to the team. The project and the parent of the
 // task are of the same team.
 func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*models.Task, error) {
+	if in.SourceSeq != 0 && (!in.ViaBot || in.ProjectID == nil || *in.ProjectID == "" || in.ParentID != nil) {
+		return nil, ErrForbidden
+	}
 	if in.Status == "" {
 		in.Status = models.StatusBacklog
 	}
@@ -65,6 +70,30 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 				return nil, fmt.Errorf("%w: project", ErrNotFound)
 			}
 			return nil, err
+		}
+		if in.ViaBot && in.SourceSeq == 0 && in.ParentID == nil {
+			var enabled bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_states s JOIN projects p ON p.id=s.project_id
+ WHERE p.id=? AND p.owner_agent_id IS NOT NULL AND s.name='Draft' AND s.category='backlog' AND s.handler IN ('','owner'))`, *in.ProjectID).Scan(&enabled); err != nil {
+				return nil, err
+			}
+			if enabled {
+				return nil, fmt.Errorf("%w: use --source-seq to hand new problems to the owner", ErrForbidden)
+			}
+		}
+		if in.SourceSeq != 0 {
+			existing, err := prepareDraft(ctx, tx, &in)
+			if err != nil {
+				return nil, err
+			}
+			if existing != "" {
+				tx.Rollback()
+				task, err := s.GetTask(ctx, existing)
+				if err == nil && (task.ProjectID == nil || *task.ProjectID != *in.ProjectID) {
+					return nil, ErrNotFound
+				}
+				return task, err
+			}
 		}
 		number, err = s.nextTaskNumber(ctx, tx, *in.ProjectID)
 		if err != nil {
@@ -121,6 +150,11 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	}
 	if err := setTaskLabelsTx(ctx, tx, id, in.LabelIDs); err != nil {
 		return nil, err
+	}
+	if in.SourceSeq != 0 {
+		if err := recordDraft(ctx, tx, in, id, identifier); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

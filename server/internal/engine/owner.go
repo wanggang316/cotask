@@ -455,6 +455,9 @@ func (o *op) digest(events []RoomEvent) string {
 				who = "The bot of the project"
 			}
 			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
+			if ev.Payload["sourceSeq"] != nil {
+				b.WriteString(channelFiles(ChannelEvent{Payload: ev.Payload}))
+			}
 		case EventDelivery:
 			fmt.Fprintf(&b, "- %s delivered a result with the verdict `%s`:\n\n%s\n\n", o.roleName(str(ev, "role")), str(ev, "verdict"), indent(clip(str(ev, "body"))))
 		case EventStateChanged:
