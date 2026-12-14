@@ -338,11 +338,9 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
 	}
 	os.Replied = true
-	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq, "ownerGeneration": os.Generation, "transferGeneration": os.TransferGeneration}
-	if os.ProjectID != "" {
-		payload["projectId"] = os.ProjectID
-	}
-	return o.event(EventMessage, payload)
+	return o.event(EventMessage, map[string]any{
+		"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq,
+	})
 }
 
 // ownerPrompt writes the prompt of one owner turn. The first turn of a

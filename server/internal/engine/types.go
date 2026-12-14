@@ -184,16 +184,12 @@ type Context struct {
 // OwnerState is the owner's part of a task context. The owner is not a step
 // of a run: events of the room wake it for one turn.
 type OwnerState struct {
-	TransferGeneration int64 `json:"transferGeneration,omitempty"`
-
-	Generation int64  `json:"generation,omitempty"`
-	ProjectID  string `json:"projectId,omitempty"` // The project that started the turn, even if the task moves.
-	AgentID    string `json:"agentId,omitempty"`
-	SessionID  string `json:"sessionId,omitempty"`
-	WorkDir    string `json:"workDir,omitempty"` // the owner's own directory on its daemon
-	JobID      string `json:"jobId,omitempty"`   // the running turn
-	Token      string `json:"token,omitempty"`
-	Replied    bool   `json:"replied,omitempty"` // the running turn delivered its reply
+	AgentID   string `json:"agentId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon
+	JobID     string `json:"jobId,omitempty"`   // the running turn
+	Token     string `json:"token,omitempty"`
+	Replied   bool   `json:"replied,omitempty"` // the running turn delivered its reply
 	// ReadSeq is the last room event that an owner turn received. PrevSeq is
 	// the value before the running turn, to give the events again to a
 	// second attempt.
@@ -206,6 +202,11 @@ type OwnerState struct {
 	Handled map[string]int `json:"handled,omitempty"`
 	// Ask is set while the owner waits for the person.
 	Ask *OwnerAsk `json:"ask,omitempty"`
+
+	// The turn keeps the grant and project it started with.
+	ProjectID          string `json:"projectId,omitempty"`
+	Generation         int64  `json:"generation,omitempty"`
+	TransferGeneration int64  `json:"transferGeneration,omitempty"`
 }
 
 // OwnerAsk is what the owner needs from the person.

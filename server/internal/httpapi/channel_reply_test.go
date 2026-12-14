@@ -612,7 +612,7 @@ func TestOwnerTransferHistory(t *testing.T) {
 			for _, project := range []string{dest, f.projectID} {
 				move(project)
 				reject()
-				srv, st = restartTestServer(t, srv, st, f.c)
+				srv, st, _ = restartTestServer(t, srv, st, f.c)
 				reject()
 				// Do not sweep in B. A pending post must not revive on return.
 				var n int
@@ -646,6 +646,79 @@ func TestOwnerTransferHistory(t *testing.T) {
 			}
 			if f.lastOf("message").Payload["text"] != "Fresh" {
 				t.Fatal("missing fresh post")
+			}
+		})
+	}
+}
+
+func TestOwnerTransferNotice(t *testing.T) {
+	for _, mode := range []string{"sweep", "restart", "failure"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			id := f.c.mustCreate("/tasks", map[string]string{"projectId": f.projectID, "title": "Export", "stateId": f.states["Backlog"]})
+			dest := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+			if code := f.c.status("POST", "/projects/"+dest+"/table/install", map[string]string{"agentId": f.agentID}); code != 200 {
+				t.Fatal(code)
+			}
+			escalate := func(text string) {
+				t.Helper()
+				if code := f.c.status("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Need help"}); code != 204 {
+					t.Fatal(code)
+				}
+				j := f.mustClaim("turn")
+				if mode == "failure" {
+					f.fail(j, text)
+					f.fail(f.mustClaim("turn"), text)
+					return
+				}
+				if code, b := f.deliver(j, "escalate", text); code != 200 {
+					t.Fatal(code, b)
+				}
+				f.complete(j, "", "session")
+			}
+			sweep := func() {
+				t.Helper()
+				for range 2 {
+					if err := api.SweepBotsForTest(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			escalate("Old blocker")
+			for _, project := range []string{dest, f.projectID} {
+				if code := f.c.status("PATCH", "/tasks/"+id, map[string]string{"projectId": project}); code != 200 {
+					t.Fatal(code)
+				}
+			}
+			if mode != "sweep" {
+				_, _, api = restartTestServer(t, srv, st, f.c)
+			}
+			sweep()
+			if events := f.channel(); len(events) != 0 {
+				t.Errorf("stale channel events: %v", events)
+			}
+			if job := f.claim(); job != nil {
+				t.Fatalf("unexpected %s turn, includes old text: %t", job.Env["COTASK_ROLE"], strings.Contains(job.Prompt, "Old blocker"))
+			}
+			escalate("Current blocker")
+			sweep()
+			notices := 0
+			for _, e := range f.channel() {
+				if e.Type == "notice" {
+					notices++
+					text := e.Payload["text"].(string)
+					if !strings.Contains(text, "Current blocker") || strings.Contains(text, "Old blocker") {
+						t.Error(text)
+					}
+				}
+			}
+			if notices != 1 {
+				t.Fatalf("got %d notices, want one", notices)
+			}
+			bot := f.mustClaim("turn")
+			if bot.Env["COTASK_ROLE"] != "bot" || strings.Contains(bot.Prompt, "Old blocker") || !strings.Contains(bot.Prompt, "Current blocker") {
+				t.Error(bot.Prompt)
 			}
 		})
 	}

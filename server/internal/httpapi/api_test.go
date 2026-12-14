@@ -229,7 +229,7 @@ func TestFullFlow(t *testing.T) {
 }
 
 // restartTestServer closes the HTTP server and reopens its SQLite file.
-func restartTestServer(t *testing.T, srv *httptest.Server, st *store.Store, c *client) (*httptest.Server, *store.Store) {
+func restartTestServer(t *testing.T, srv *httptest.Server, st *store.Store, c *client) (*httptest.Server, *store.Store, *httpapi.API) {
 	t.Helper()
 	var path string
 	if err := st.DB().QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
@@ -245,8 +245,9 @@ func restartTestServer(t *testing.T, srv *httptest.Server, st *store.Store, c *c
 	}
 	t.Cleanup(func() { d.Close() })
 	st = store.New(d)
-	srv = httptest.NewServer(httpapi.New(st, auth.NewIssuer("test-secret"), config.Config{UploadDir: t.TempDir(), CORSOrigin: "*"}).Router())
+	api := httpapi.New(st, auth.NewIssuer("test-secret"), config.Config{UploadDir: t.TempDir(), CORSOrigin: "*"})
+	srv = httptest.NewServer(api.Router())
 	t.Cleanup(srv.Close)
 	c.base = srv.URL + "/api"
-	return srv, st
+	return srv, st, api
 }
