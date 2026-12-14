@@ -166,33 +166,34 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 
 // checkDraftMove runs after state resolution, in the task update transaction.
 // A status patch must follow the same rules as a move by state ID.
-func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields map[string]any) error {
+// It returns the project whose channel needs a refresh after commit.
+func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields map[string]any) (string, error) {
 	if _, projectChange := fields["project_id"]; !projectChange && fields["state_id"] == nil && fields["status"] == nil {
-		return nil
+		return "", nil
 	}
 	var project, handling, current, description, original string
 	err := tx.QueryRowContext(ctx, `SELECT c.project_id, c.handling, COALESCE(t.state_id,''), t.description, c.source_text
         FROM channel_parts c JOIN tasks t ON t.id=c.task_id
         WHERE c.task_id=? AND c.handling NOT IN ('started','forwarded')`, id).Scan(&project, &handling, &current, &description, &original)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if next, ok := fields["project_id"]; ok && next != project {
-		return ErrForbidden
+		return "", ErrForbidden
 	}
 	target, _ := fields["state_id"].(string)
 	if target == "" || target == current {
-		return nil
+		return "", nil
 	}
 	var name, category string
 	if err := tx.QueryRowContext(ctx, "SELECT name,category FROM project_states WHERE id=?", target).Scan(&name, &category); err != nil {
-		return err
+		return "", err
 	}
 	if actor != "user" && actor != engine.OwnerRole {
-		return ErrForbidden
+		return "", ErrForbidden
 	}
 	backlog := name == "Backlog" && category == "backlog"
 	todo := name == "Todo" && category == "todo"
@@ -201,7 +202,7 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 			description = updated
 		}
 		if description == original || !readySpec(description) {
-			return fmt.Errorf("%w: save the clarified acceptance criteria first", ErrForbidden)
+			return "", fmt.Errorf("%w: save the clarified acceptance criteria first", ErrForbidden)
 		}
 	}
 	switch {
@@ -215,20 +216,20 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 			err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(payload,'$.text'),'') FROM room_events
         WHERE task_id=? AND type='message' AND json_extract(payload,'$.by')='user' ORDER BY seq DESC LIMIT 1`, id).Scan(&latest)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if strings.TrimSpace(firstLineOf(latest)) != "/start" {
-				return fmt.Errorf("%w: a person must authorize the start", ErrForbidden)
+				return "", fmt.Errorf("%w: a person must authorize the start", ErrForbidden)
 			}
 		}
 		handling = "started"
 	case actor == "user" && category == "canceled":
 		handling = "canceled"
 	default:
-		return ErrForbidden
+		return "", ErrForbidden
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE channel_parts SET handling=? WHERE task_id=? AND handling != 'forwarded'", handling, id)
-	return err
+	return project, err
 }
 
 func readySpec(description string) bool {

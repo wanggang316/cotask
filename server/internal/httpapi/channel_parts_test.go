@@ -1,7 +1,9 @@
 package httpapi_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/gump/cotask/server/internal/config"
 )
@@ -63,5 +65,39 @@ func TestChannelPendingBeyondPage(t *testing.T) {
 	parts = channelPartsFor(t, f, seq)
 	if len(parts) != 1 || parts[0].Handling != "forwarded" || parts[0].Identifier != "ENG-1" || len(parts[0].Candidates) != 0 {
 		t.Fatalf("lost result: %+v", parts)
+	}
+}
+
+func TestChannelDraftChangeWhileBotIdle(t *testing.T) {
+	f := draftProject(t)
+	task, job := handoff(t, f, "Fix export.")
+	if f.bot().Working {
+		t.Fatal("expected idle bot")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := streamEvents(t, ctx, f.c.base+"/projects/"+f.projectID+"/channel/stream?token="+f.c.token+"&team="+f.c.team, "changed")
+	owner := f.asAgent(job)
+	if code := owner.status("PATCH", "/tasks/"+task.ID, map[string]string{"description": exportSpec}); code != 200 {
+		t.Fatal(code)
+	}
+	if code, body := f.move(owner, task.ID, "Backlog"); code != 200 {
+		t.Fatal(body)
+	}
+	select {
+	case data := <-changes:
+		if len(data) == 0 {
+			t.Fatal("stream closed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing channel update after the owner moved the Draft")
+	}
+	source := int64(f.lastOf("action").Payload["sourceSeq"].(float64))
+	parts := channelPartsFor(t, f, source)
+	if len(parts) != 1 || parts[0].Handling != "backlog" || parts[0].Identifier != task.Identifier {
+		t.Fatalf("stale channel: %+v", parts)
+	}
+	if f.bot().Working {
+		t.Fatal("refresh woke the bot")
 	}
 }

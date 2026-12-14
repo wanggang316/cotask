@@ -294,7 +294,10 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, err := a.store.UpdateTask(r.Context(), id, by.By, fields, labelIDs)
+	t, channel, err := a.store.UpdateTask(r.Context(), id, by.By, fields, labelIDs)
+	if channel != "" {
+		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})
+	}
 	if err != nil {
 		writeTaskErr(w, err)
 		return
