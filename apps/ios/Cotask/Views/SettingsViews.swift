@@ -763,12 +763,8 @@ private struct NewLarkBindingSheet: View {
                     .autocorrectionDisabled()
             }
             GroupSection {
-                Picker("Agent", selection: $agentId) {
-                    Text("No agent (route manually)").tag("")
-                    ForEach(agents) { agent in
-                        Text(agent.name).tag(agent.id)
-                    }
-                }
+                AgentPicker(title: "Agent", agents: agents, selection: $agentId,
+                            emptyTitle: "No agent (route manually)")
             }
         }
     }

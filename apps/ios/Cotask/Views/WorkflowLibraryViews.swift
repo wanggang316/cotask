@@ -287,21 +287,14 @@ struct WorkflowLibraryDetail: View {
     private var rolesSection: some View {
         GroupSection {
             ForEach(workflow.roles, id: \.self) { role in
-                Picker(selection: Binding(
+                AgentPicker(title: role, agents: bindable(roleAgents[role]), selection: Binding(
                     get: { roleAgents[role] ?? "" },
                     set: { value in
                         var next = roleAgents
                         next[role] = value
                         save(roleAgents: next, inputs: inputValues)
                     }
-                )) {
-                    Text("No agent").tag("")
-                    ForEach(bindable(roleAgents[role])) { agent in
-                        Text(agent.label).tag(agent.id)
-                    }
-                } label: {
-                    Text(role).foregroundStyle(RoleColor.color(role))
-                }
+                ), emptyTitle: "No agent", titleColor: RoleColor.color(role))
                 .disabled(binding == nil || readOnly)
             }
         } header: {

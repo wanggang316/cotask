@@ -59,14 +59,23 @@ struct MachineGroup: Identifiable {
     var isMine: Bool { !runtimes.isEmpty }
     var isConnected: Bool { runtimes.contains { $0.connected } }
     var deviceName: String { runtimes.first { !$0.deviceName.isEmpty }?.deviceName ?? "" }
-    var displayName: String { name.isEmpty ? (deviceName.isEmpty ? id : deviceName) : name }
+    private var nameSuffix = ""
+    var displayName: String {
+        let base = name.isEmpty ? (deviceName.isEmpty ? id : deviceName) : name
+        return base + nameSuffix
+    }
 
     /// The latest time that a runtime of the machine checked in.
     var lastSeenAt: String? { runtimes.compactMap(\.lastSeenAt).max() }
 
-    /// Puts the runtimes and the agents together by machine: the machines of
-    /// the user first, in the order of their runtimes, then the machines of the
-    /// agents that others share with the team.
+    /// A mixed group shows status beside each agent instead.
+    var sharedStatus: String? {
+        guard let first = agents.first else { return isOnline ? "online" : "offline" }
+        let status = first.displayStatus
+        return agents.dropFirst().allSatisfy { $0.displayStatus == status } ? status : nil
+    }
+
+    /// Keep server order within each availability group.
     static func group(runtimes: [Runtime], agents: [Agent]) -> [MachineGroup] {
         var groups: [MachineGroup] = []
         var index: [String: Int] = [:]
@@ -94,7 +103,27 @@ struct MachineGroup: Identifiable {
                 groups[i].isOnline = groups[i].isOnline || agent.isOnline
             }
         }
-        return groups
+        // Keep the editable name intact. Extend the ID suffix only when short codes collide.
+        let byName = Dictionary(grouping: groups.indices) { groups[$0].displayName }
+        // Reserve custom names before assigning codes in a stable order.
+        var reserved = Set(byName.keys)
+        for (name, indices) in byName.sorted(by: { $0.key < $1.key }) where indices.count > 1 {
+            var length = 4
+            while Set(indices.map { groups[$0].id.suffix(length) }).count < indices.count {
+                length += 1
+            }
+            for i in indices.sorted(by: { groups[$0].id < groups[$1].id }) {
+                let code = " · \(groups[i].id.suffix(length))"
+                var suffix = code
+                var number = 2
+                while !reserved.insert(name + suffix).inserted {
+                    suffix = "\(code)-\(number)"
+                    number += 1
+                }
+                groups[i].nameSuffix = suffix
+            }
+        }
+        return groups.sorted { $0.isOnline && !$1.isOnline }
     }
 }
 
