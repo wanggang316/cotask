@@ -58,12 +58,14 @@ Server, state table and owner (`server/e2e/table_flows_test.go`):
 
 Server, project channel (`server/e2e/bot_input_test.go`):
 
-- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The bot then routes a follow-up to the same room through the CLI. The HTTP tests cover partial retries, ambiguous approvals, stale candidates and sender-only selection. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
+- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The bot then routes a follow-up to the same room through the CLI. The HTTP tests cover repeated excerpts, partial retries, ambiguous approvals, stale candidates, sender-only selection, choices beyond the latest 500 events and channel notifications for an idle bot. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
 
 iOS project channel (use the fixture in `apps/ios/ui-tests.yml`):
 
+- `testPartialHandoffRecovery` captures a failed part and its restored destination. `testFailedPartSurvivesUntilRetry` checks that the successful binding stays intact.
+
 - `testChannelDestinations` shows the split and an ambiguous approval, selects an issue and checks the final status. `testChannelNewDestination` selects a new Draft. The fixture checks the message number, part and target of the request.
-- `testChoiceReloadsBoundPartsAfterLostResponse` checks the channel after a timeout.
+- `testChoiceReloadsBoundPartsAfterLostResponse` checks the channel after a timeout with 500 newer events.
 
 Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 

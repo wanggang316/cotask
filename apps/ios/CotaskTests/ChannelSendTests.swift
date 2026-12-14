@@ -223,11 +223,12 @@ extension ChannelSendTests {
     }
 
     func testChoiceReloadsBoundPartsAfterLostResponse() async throws {
+        let recent = (100...599).map { #"{"seq":\#($0),"type":"notice"}"# }.joined(separator: ",")
         let pending = """
         [{"seq":7,"type":"message","payload":{"text":"Use CSV. Yes.","userId":"u"},"parts":[
           {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
           {"part":2,"sourceText":"Yes.","identifier":"","handling":"pending","candidates":[
-            {"id":"a","identifier":"ENG-2","title":"Export"}]}]}]
+            {"id":"a","identifier":"ENG-2","title":"Export"}]}]},\(recent)]
         """
         let resolved = pending.replacingOccurrences(of: #""identifier":"","handling":"pending""#,
                                                     with: #""identifier":"ENG-2","handling":"forwarded""#)
@@ -241,6 +242,8 @@ extension ChannelSendTests {
         let channel = store()
         await channel.load()
         let message = try XCTUnwrap(channel.events.first)
+        XCTAssertEqual(channel.events.count, 501)
+        XCTAssertEqual(message.seq, 7)
         XCTAssertEqual(message.parts.map(\.part), [1, 2])
         XCTAssertEqual(message.parts.last?.candidates.first?.id, "a")
         respond(resolved)
