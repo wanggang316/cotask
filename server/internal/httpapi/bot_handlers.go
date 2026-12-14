@@ -110,7 +110,7 @@ func (a *API) handleStopBot(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePostChannelMessage writes a message of a person in the channel and
-// wakes the bot. The bot itself answers with `cotask deliver`.
+// routes it to the quoted issue or the project bot.
 func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 	var req channelMessageRequest
 	if err := decode(r, &req); err != nil || (strings.TrimSpace(req.Text) == "" && len(req.FileIDs) == 0) {
@@ -138,7 +138,7 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if ref := req.ReplyTo; ref != nil {
 		if ref.ProjectID != projectID || ref.Seq <= 0 {
-			writeErr(w, 400, "invalid channel reference")
+			writeErr(w, http.StatusBadRequest, "invalid channel reference")
 			return
 		}
 		user := userIDFrom(r.Context())

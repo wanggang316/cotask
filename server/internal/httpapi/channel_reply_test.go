@@ -1,11 +1,14 @@
 package httpapi_test
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
 
@@ -124,7 +127,7 @@ func TestOwnerRelayRecovery(t *testing.T) {
 				}
 			}
 			exec(`CREATE TRIGGER fail_post BEFORE INSERT ON project_events WHEN json_extract(NEW.payload,'$.by')='owner'
- BEGIN SELECT RAISE(ABORT,'offline'); END`)
+        BEGIN SELECT RAISE(ABORT,'offline'); END`)
 			before := f.lastOf("message").Seq
 			if code, body := f.deliver(owner, "escalate", "Need access"); code != 200 {
 				t.Fatal(body)
@@ -167,5 +170,40 @@ func TestOwnerRelayRecovery(t *testing.T) {
 				t.Fatalf("posts %d, history %+v or unexpected work", posts, history)
 			}
 		})
+	}
+}
+
+func TestRemovedMemberCannotSendPendingReply(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	member := addUser(t, st, f.c.base, "guest@example.com")
+	id := userID(member)
+	if err := st.AddMember(t.Context(), f.c.team, id, models.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	member.team = f.c.team
+	f.say("Export")
+	source := f.lastOf("message").Seq
+	bot := f.mustClaim("turn")
+	guest := *f
+	guest.c = member
+	guest.reply("early", f.projectID, source, "Withdrawn input", 200)
+	if code := f.c.status("DELETE", "/teams/"+f.c.team+"/members/"+id, nil); code != 204 {
+		t.Fatal(code)
+	}
+	// A request may pass the team middleware just before removal.
+	_, err := st.ReplyChannel(t.Context(), f.projectID, id, source, engine.ChannelPost(engine.Person(id), "Late input", nil, "late"))
+	if !errors.Is(err, store.ErrForbidden) {
+		t.Fatalf("removed sender: %v", err)
+	}
+	f.asAgent(bot).mustCreate("/tasks", map[string]any{"projectId": f.projectID, "title": "Export", "sourceSeq": source})
+	if code, body := f.deliver(bot, "handled", "Created"); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(bot, "", "bot")
+	owner := f.mustClaim("turn")
+	if strings.Contains(owner.Prompt, "Withdrawn input") || strings.Contains(owner.Prompt, "Late input") {
+		t.Fatal(owner.Prompt)
 	}
 }
