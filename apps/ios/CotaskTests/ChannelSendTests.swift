@@ -80,6 +80,55 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.methods.filter { $0 == "POST" }.count, 1)
     }
 
+    func testFailedPartSurvivesUntilRetry() async throws {
+        let channel = store()
+        for (state, key, status) in [("failed", "", "Owner unavailable"), ("handed_off", "ENG-2", "Draft with owner")] {
+            let body = """
+            [{"seq":7,"type":"message","payload":{"text":"Use CSV. Fix search.","userId":"u"},"parts":[
+              {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
+              {"part":2,"sourceText":"Fix search.","identifier":"\(key)","handling":"\(state)","candidates":[]}]}]
+            """
+            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+                path: .init(200, body), "/api/projects/p/bot": .init(200, "{}")
+            ])
+            await channel.load()
+            let event = try XCTUnwrap(channel.events.first)
+            XCTAssertEqual(event.parts.map(\.identifier), ["ENG-1", key])
+            XCTAssertEqual(event.parts.last?.status, status)
+        }
+    }
+
+    func testChoiceReloadsBoundPartsAfterLostResponse() async throws {
+        let recent = (100...599).map { #"{"seq":\#($0),"type":"notice"}"# }.joined(separator: ",")
+        let pending = """
+        [{"seq":7,"type":"message","payload":{"text":"Use CSV. Yes.","userId":"u"},"parts":[
+          {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
+          {"part":2,"sourceText":"Yes.","identifier":"","handling":"pending","candidates":[
+            {"id":"a","identifier":"ENG-2","title":"Export"}]}]},\(recent)]
+        """
+        let resolved = pending.replacingOccurrences(of: #""identifier":"","handling":"pending""#,
+                                                    with: #""identifier":"ENG-2","handling":"forwarded""#)
+        func respond(_ channel: String) {
+            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+                path: .init(200, channel), path + "/routes": .init(0, error: .timedOut),
+                "/api/projects/p/bot": .init(200, "{}")
+            ])
+        }
+        respond(pending)
+        let channel = store()
+        await channel.load()
+        let message = try XCTUnwrap(channel.events.first)
+        XCTAssertEqual(channel.events.count, 501)
+        XCTAssertEqual(message.seq, 7)
+        XCTAssertEqual(message.parts.map(\.part), [1, 2])
+        XCTAssertEqual(message.parts.last?.candidates.first?.id, "a")
+        respond(resolved)
+        await channel.choose(seq: 7, part: 2, target: "a")
+        XCTAssertEqual(StubURLProtocol.requestedPaths.filter { $0 == path + "/routes" }.count, 1)
+        XCTAssertEqual(channel.events.first?.parts.map(\.identifier), ["ENG-1", "ENG-2"])
+        XCTAssertFalse(channel.isDeciding)
+    }
+
     func testOfflineEditAndRetryKeepTheAttachment() async throws {
         let first = store()
         StubURLProtocol.script(stream: [], projects: .init(200), replies: [
@@ -200,56 +249,5 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: damaged), bytes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString).path))
         XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
-    }
-}
-
-extension ChannelSendTests {
-    func testFailedPartSurvivesUntilRetry() async throws {
-        let channel = store()
-        for (state, key, status) in [("failed", "", "Owner unavailable"), ("handed_off", "ENG-2", "Draft with owner")] {
-            let body = """
-            [{"seq":7,"type":"message","payload":{"text":"Use CSV. Fix search.","userId":"u"},"parts":[
-              {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
-              {"part":2,"sourceText":"Fix search.","identifier":"\(key)","handling":"\(state)","candidates":[]}]}]
-            """
-            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
-                path: .init(200, body), "/api/projects/p/bot": .init(200, "{}")
-            ])
-            await channel.load()
-            let event = try XCTUnwrap(channel.events.first)
-            XCTAssertEqual(event.parts.map(\.identifier), ["ENG-1", key])
-            XCTAssertEqual(event.parts.last?.status, status)
-        }
-    }
-
-    func testChoiceReloadsBoundPartsAfterLostResponse() async throws {
-        let recent = (100...599).map { #"{"seq":\#($0),"type":"notice"}"# }.joined(separator: ",")
-        let pending = """
-        [{"seq":7,"type":"message","payload":{"text":"Use CSV. Yes.","userId":"u"},"parts":[
-          {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
-          {"part":2,"sourceText":"Yes.","identifier":"","handling":"pending","candidates":[
-            {"id":"a","identifier":"ENG-2","title":"Export"}]}]},\(recent)]
-        """
-        let resolved = pending.replacingOccurrences(of: #""identifier":"","handling":"pending""#,
-                                                    with: #""identifier":"ENG-2","handling":"forwarded""#)
-        func respond(_ channel: String) {
-            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
-                path: .init(200, channel), path + "/routes": .init(0, error: .timedOut),
-                "/api/projects/p/bot": .init(200, "{}")
-            ])
-        }
-        respond(pending)
-        let channel = store()
-        await channel.load()
-        let message = try XCTUnwrap(channel.events.first)
-        XCTAssertEqual(channel.events.count, 501)
-        XCTAssertEqual(message.seq, 7)
-        XCTAssertEqual(message.parts.map(\.part), [1, 2])
-        XCTAssertEqual(message.parts.last?.candidates.first?.id, "a")
-        respond(resolved)
-        await channel.choose(seq: 7, part: 2, target: "a")
-        XCTAssertEqual(StubURLProtocol.requestedPaths.filter { $0 == path + "/routes" }.count, 1)
-        XCTAssertEqual(channel.events.first?.parts.map(\.identifier), ["ENG-1", "ENG-2"])
-        XCTAssertFalse(channel.isDeciding)
     }
 }
