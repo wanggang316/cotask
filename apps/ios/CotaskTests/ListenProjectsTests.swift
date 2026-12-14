@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import Cotask
 
@@ -205,6 +206,62 @@ final class TaskStoreLoginTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.methods, ["GET", "POST"])
     }
 
+    func testInbox401BetweenUploadFailureAndRetryExpiresLogin() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let app = AppStore(api: api)
+        app.phase = .authenticated(User(
+            id: "u", email: "test@example.com", name: "Test", avatarUrl: nil, createdAt: "", updatedAt: ""
+        ))
+        let sessionID = api.sessionID
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/api/tasks/t/attachments"): return .init(413, #"{"error":"Too large"}"#)
+            case ("GET", "/api/notifications/count"): return .init(401)
+            default:
+                XCTFail("Unexpected request")
+                return .init(404)
+            }
+        }
+        let result = await app.data.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("Upload rejected")
+        }
+        XCTAssertEqual(result, .failed("private.txt failed to upload: Too large"))
+        let changed = expectation(description: "Auth gate notified")
+        let expired = withObservationTracking {
+            app.sessionExpired
+        } onChange: {
+            changed.fulfill()
+        }
+        XCTAssertFalse(expired)
+        await app.inbox.refreshCount()
+        await fulfillment(of: [changed], timeout: 3)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+        XCTAssertTrue(app.sessionExpired)
+        let retry = await app.data.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("Expired retry must not upload")
+        }
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertTrue(app.sessionExpired)
+        XCTAssertEqual(StubURLProtocol.methods, ["POST", "GET"])
+        await api.setToken("second")
+        XCTAssertFalse(app.sessionExpired)
+    }
+
+    func testRejectedLoginDoesNotReportSessionExpiry() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let app = AppStore(api: api)
+        app.phase = .login
+        StubURLProtocol.script(stream: [], projects: .init(200)) { _ in .init(401) }
+        await app.login(email: "test@example.com", password: "invalid")
+        XCTAssertEqual(app.phase, .login)
+        XCTAssertNotNil(app.authError)
+        XCTAssertFalse(api.loginExpired)
+        XCTAssertFalse(app.sessionExpired)
+    }
+
     func testEarlierStates401PreservesNewLoginBanner() async {
         await checkEarlierLogin401(path: "/api/projects/p/states") { store, _ in
             await store.loadStates(projectId: "p")
@@ -352,6 +409,7 @@ final class TaskStoreLoginTests: XCTestCase {
 
         XCTAssertEqual(store.errorMessage, "Second login error")
         XCTAssertFalse(store.sessionExpired)
+        XCTAssertFalse(api.loginExpired)
         let hasToken = await api.hasToken
         XCTAssertTrue(hasToken)
     }
