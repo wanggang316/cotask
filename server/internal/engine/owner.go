@@ -61,6 +61,9 @@ func (o *op) owner() error {
 	var os *OwnerState
 	if o.tc != nil {
 		os = o.tc.Owner
+		if os != nil {
+			os.TransferPending = false
+		}
 	}
 
 	retry := false

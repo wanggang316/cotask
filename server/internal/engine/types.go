@@ -184,12 +184,15 @@ type Context struct {
 // OwnerState is the owner's part of a task context. The owner is not a step
 // of a run: events of the room wake it for one turn.
 type OwnerState struct {
-	AgentID   string `json:"agentId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon
-	JobID     string `json:"jobId,omitempty"`   // the running turn
-	Token     string `json:"token,omitempty"`
-	Replied   bool   `json:"replied,omitempty"` // the running turn delivered its reply
+	// TransferPending keeps unfinished input visible to the sweep until
+	// the destination owner reconciles, even without a workflow.
+	TransferPending bool   `json:"transferPending,omitempty"`
+	AgentID         string `json:"agentId,omitempty"`
+	SessionID       string `json:"sessionId,omitempty"`
+	WorkDir         string `json:"workDir,omitempty"` // the owner's own directory on its daemon
+	JobID           string `json:"jobId,omitempty"`   // the running turn
+	Token           string `json:"token,omitempty"`
+	Replied         bool   `json:"replied,omitempty"` // the running turn delivered its reply
 	// ReadSeq is the last room event that an owner turn received. PrevSeq is
 	// the value before the running turn, to give the events again to a
 	// second attempt.

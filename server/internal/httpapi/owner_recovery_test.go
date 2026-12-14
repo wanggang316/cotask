@@ -15,7 +15,8 @@ import (
 	"github.com/gump/cotask/server/internal/store"
 )
 
-func TestDraftRestart(t *testing.T) {
+func restartableTable(t *testing.T) (*roomFixture, *store.Store, func() *store.Store) {
+	var st *store.Store
 	path := filepath.Join(t.TempDir(), "restart.db")
 	cfg := config.Config{UploadDir: t.TempDir()}
 	var closeServer func()
@@ -27,7 +28,8 @@ func TestDraftRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv := httptest.NewServer(httpapi.New(store.New(database), auth.NewIssuer("test-secret"), cfg).Router())
+		st = store.New(database)
+		srv := httptest.NewServer(httpapi.New(st, auth.NewIssuer("test-secret"), cfg).Router())
 		closeServer = func() {
 			srv.Close()
 			database.Close()
@@ -35,9 +37,57 @@ func TestDraftRestart(t *testing.T) {
 		return srv
 	}
 	f := newTableFixtureOn(t, open())
-	defer func() { closeServer() }()
-	restart := func() {
+	t.Cleanup(func() { closeServer() })
+	return f, st, func() *store.Store {
 		f.c.base = open().URL + "/api"
+		return st
+	}
+}
+
+func TestOwnerTransferRestartBeforeReconcile(t *testing.T) {
+	f, st, reopen := restartableTable(t)
+	dest := f.c.mustCreate("/projects", map[string]string{"name": "Owner only", "key": "DST"})
+	if code := f.c.status("PATCH", "/projects/"+dest, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Transfer", "projectId": f.projectID})
+	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Unfinished request"})
+	old := f.mustClaim("turn")
+	// Stop at the store commit, before the HTTP handler can emit events or reconcile.
+	if _, err := st.UpdateTask(t.Context(), id, "", map[string]any{"project_id": dest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st = reopen()
+	e := engine.New(st)
+	sweep := func() {
+		t.Helper()
+		for range 2 {
+			if err := e.Sweep(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sweep()
+	fresh := f.mustClaim("turn")
+	if fresh.ID == old.ID || fresh.PriorSessionID != "" || !strings.Contains(fresh.Prompt, "Unfinished request") {
+		t.Fatal("expected a fresh turn with the unfinished request")
+	}
+	if code, _ := f.deliver(old, "handled", "late"); code != 409 {
+		t.Fatal(code)
+	}
+	sweep()
+	finishOwnerJob(t, f, fresh, "handled")
+	sweep()
+	var count int
+	if err := st.DB().QueryRow("SELECT count(*) FROM agent_tasks WHERE role='owner' AND room_task_id=? AND id!=?", id, old.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("replacement turns", count, err)
+	}
+}
+
+func TestDraftRestart(t *testing.T) {
+	f, _, reopen := restartableTable(t)
+	restart := func() {
+		reopen()
 		f.restartDaemon()
 	}
 	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})

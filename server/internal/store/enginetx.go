@@ -401,14 +401,16 @@ func (e *engineTx) retireOwner(ctx context.Context, taskID string, transfer bool
 	}
 	os := tc.Owner
 	// A transfer gives the new project unfinished input but no old session.
+	pending := os.TransferPending
 	if transfer && os.JobID != "" && !os.Replied {
+		pending = true
 		os.ReadSeq = os.PrevSeq
 	}
 	if err := tc.StopOwner(ctx, e); err != nil {
 		return err
 	}
 	if transfer {
-		tc.Owner = &engine.OwnerState{ReadSeq: os.ReadSeq}
+		tc.Owner = &engine.OwnerState{ReadSeq: os.ReadSeq, TransferPending: pending}
 	}
 	return e.SaveContext(ctx, tc)
 }
@@ -641,12 +643,13 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 }
 
 // SweepTaskIDs lists the tasks that can have engine work: a task with a
-// live run or owner turn, or an open or tracked task in a workflow project.
+// live run, owner turn or pending transfer, or an open or tracked task in a workflow project.
 func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT task_id FROM runs WHERE status IN ('running', 'attention')
 		 UNION
 		 SELECT task_id FROM task_contexts WHERE json_extract(state, '$.owner.jobId') IS NOT NULL
+		    OR json_extract(state, '$.owner.transferPending') = 1
 		 UNION
 		 SELECT t.id FROM tasks t
 		  WHERE (t.project_id IN (SELECT project_id FROM project_workflows)

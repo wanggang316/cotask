@@ -342,7 +342,11 @@ func (o *op) stopJobs() error {
 // StopOwner cancels the job and removes its authority to deliver a reply.
 // The caller saves or deletes the context in the same transaction.
 func (c *Context) StopOwner(ctx context.Context, tx Tx) error {
-	if c == nil || c.Owner == nil || c.Owner.JobID == "" {
+	if c == nil || c.Owner == nil {
+		return nil
+	}
+	c.Owner.TransferPending = false
+	if c.Owner.JobID == "" {
 		return nil
 	}
 	os := c.Owner
