@@ -45,7 +45,7 @@ struct AgentsView: View {
                             NavigationLink {
                                 AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }.hidesTabBar()
                             } label: {
-                                AgentRow(agent: agent)
+                                AgentRow(agent: agent, showStatus: machine.sharedStatus == nil)
                             }
                         }
                         if machine.agents.isEmpty {
@@ -155,37 +155,20 @@ func message(_ error: Error) -> String {
     (error as? APIError)?.errorDescription ?? error.localizedDescription
 }
 
-private struct OnlineDot: View {
-    let online: Bool
-    var body: some View {
-        Circle()
-            .fill(online ? Theme.status(.done) : Theme.textSecondary.opacity(0.6))
-            .frame(width: 8, height: 8)
-            .accessibilityLabel(online ? "Online" : "Offline")
-    }
-}
-
-private struct AgentRow: View {
+struct AgentRow: View {
     let agent: Agent
+    let showStatus: Bool
 
     var body: some View {
         HStack(spacing: 10) {
             AgentIconTile(provider: agent.provider)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(agent.name)
-                        .font(.body)
-                        .foregroundStyle(Theme.textPrimary)
-                    if !agent.isArchived { OnlineDot(online: agent.isOnline) }
-                }
-                Text(agent.provider)
+            Text(agent.label).foregroundStyle(Theme.textPrimary)
+            if showStatus {
+                Spacer(minLength: 4)
+                Text(agent.displayStatus)
                     .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(agent.status == "working" ? Theme.accent : Theme.textSecondary)
             }
-            Spacer(minLength: 4)
-            Text(agent.statusText)
-                .font(.caption)
-                .foregroundStyle(agent.status == "working" ? Theme.accent : Theme.textSecondary)
         }
         .opacity(agent.isArchived ? 0.6 : 1)
     }
@@ -206,23 +189,21 @@ private struct MachineRow: View {
                 .frame(width: 28, height: 28)
                 .accessibilityLabel(machine.kindLabel)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(machine.displayName)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    OnlineDot(online: machine.isOnline)
-                }
+                Text(machine.displayName)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.textPrimary)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(2)
             }
             Spacer(minLength: 4)
-            if machine.isMine {
-                Text(machine.isOnline ? "online" : "last seen \(TimeFormatting.short(machine.lastSeenAt ?? ""))")
+            if let status = machine.sharedStatus {
+                Text(status)
                     .font(.caption)
                     .foregroundStyle(machine.isOnline ? Theme.status(.done) : Theme.textSecondary)
+            }
+            if machine.isMine {
                 Menu {
                     Button {
                         onRename()
@@ -261,9 +242,11 @@ private struct MachineRow: View {
     /// The agent CLIs of the machine with their versions.
     private var subtitle: String {
         guard machine.isMine else { return "Shared with the team" }
-        return machine.runtimes
+        let versions = machine.runtimes
             .map { $0.version.isEmpty ? $0.provider : "\($0.provider) v\($0.version)" }
             .joined(separator: " · ")
+        guard !machine.isOnline, let lastSeen = machine.lastSeenAt else { return versions }
+        return "last seen \(TimeFormatting.short(lastSeen)) · \(versions)"
     }
 }
 

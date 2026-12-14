@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Cotask
 
@@ -33,5 +34,24 @@ final class AgentPresentationTests: XCTestCase {
         XCTAssertNil(MachineGroup.group(runtimes: [], agents: [a, c]).first?.sharedStatus)
         XCTAssertNil(MachineGroup.group(runtimes: [], agents: [a, d]).first?.sharedStatus)
         XCTAssertEqual(MachineGroup.group(runtimes: [], agents: [a, b, c]).count, 1)
+    }
+
+    @MainActor
+    func testSelectionUsesIDsAndPreservesHandlerValues() throws {
+        let a = try agent("a", device: "mbp", online: false)
+        let b = try agent("b", device: "mini", online: true)
+        var id = a.id
+        let binding = Binding(get: { id }, set: { id = $0 })
+        let picker = AgentPicker(title: "Agent", agents: [a, b], selection: binding)
+        XCTAssertEqual(picker.selected, a)
+        binding.wrappedValue = picker.value(for: b)
+        XCTAssertEqual(picker.selected, b)
+
+        let handler = AgentPicker(title: "Handler", agents: [a, b], selection: binding, isHandler: true)
+        binding.wrappedValue = "owner"
+        XCTAssertNil(handler.selected)
+        binding.wrappedValue = handler.value(for: a)
+        XCTAssertEqual(id, "agent:a")
+        XCTAssertEqual(handler.selected, a)
     }
 }

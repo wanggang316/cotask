@@ -185,10 +185,7 @@ struct WorkflowView: View {
             Text("The owner makes the request clear with you in Backlog. Then an agent builds, an agent reviews, the owner accepts, and an agent merges.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
-            Picker("Agent", selection: $standardAgentId) {
-                Text("Choose an agent").tag("")
-                ForEach(bindable(nil)) { Text($0.label).tag($0.id) }
-            }
+            AgentPicker(title: "Agent", agents: bindable(nil), selection: $standardAgentId, emptyTitle: "Choose an agent")
             Button("Use the standard process") {
                 let agentId = standardAgentId
                 _Concurrency.Task {
@@ -203,7 +200,7 @@ struct WorkflowView: View {
     private var ownerSection: some View {
         if let project {
             GroupSection {
-                Picker("Owner", selection: Binding(
+                AgentPicker(title: "Owner", agents: bindable(project.ownerAgentId), selection: Binding(
                     get: { project.ownerAgentId ?? "" },
                     set: { id in
                         _Concurrency.Task {
@@ -212,13 +209,7 @@ struct WorkflowView: View {
                             }
                         }
                     }
-                )) {
-                    Text("No owner").tag("")
-                    if let id = project.ownerAgentId, !agents.contains(where: { $0.id == id }) {
-                        Text("An agent that is not available").tag(id)
-                    }
-                    ForEach(bindable(project.ownerAgentId)) { Text($0.name).tag($0.id) }
-                }
+                ), emptyTitle: "No owner")
                 Toggle("The owner can approve and move a task by itself", isOn: Binding(
                     get: { project.ownerMayMerge ?? false },
                     set: { value in
@@ -238,7 +229,7 @@ struct WorkflowView: View {
             .disabled(readOnly)
 
             GroupSection {
-                Picker("Bot", selection: Binding(
+                AgentPicker(title: "Bot", agents: bindable(project.botAgentId), selection: Binding(
                     get: { project.botAgentId ?? "" },
                     set: { id in
                         _Concurrency.Task {
@@ -247,13 +238,7 @@ struct WorkflowView: View {
                             }
                         }
                     }
-                )) {
-                    Text("No bot").tag("")
-                    if let id = project.botAgentId, !agents.contains(where: { $0.id == id }) {
-                        Text("An agent that is not available").tag(id)
-                    }
-                    ForEach(bindable(project.botAgentId)) { Text($0.name).tag($0.id) }
-                }
+                ), emptyTitle: "No bot")
             } header: {
                 Text("Bot")
             } footer: {
@@ -461,11 +446,8 @@ private struct StateLineEditor: View {
                 TextField("Name", text: $name)
             }
             GroupSection("Handler") {
-                Picker("Handler", selection: $handler) {
-                    Text("Nobody — a person decides").tag("")
-                    Text("Owner").tag("owner")
-                    ForEach(agents) { Text($0.name).tag("agent:\($0.id)") }
-                }
+                AgentPicker(title: "Handler", agents: agents, selection: $handler,
+                            emptyTitle: "Nobody — a person decides", isHandler: true)
                 Picker("Skill", selection: $skillId) {
                     Text(handler.isEmpty ? "—" : "Choose a skill").tag("")
                     ForEach(skills) { Text($0.name).tag($0.id) }

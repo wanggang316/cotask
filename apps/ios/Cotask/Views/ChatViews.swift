@@ -133,31 +133,13 @@ private struct NewChatView: View {
     }
 
     private var agentPicker: some View {
-        Menu {
-            ForEach(agents) { a in
-                Button { agentId = a.id } label: {
-                    if a.id == agentId { SwiftUI.Label(a.label, systemImage: "checkmark") } else { Text(a.label) }
-                }
-            }
-        } label: {
-            HStack(spacing: 8) {
-                AgentMark(role: "agent", provider: agent?.provider ?? "", size: 24)
-                Text(agent?.name ?? "Agent")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                Circle()
-                    .fill(agent?.isOnline == true ? Theme.success : Theme.textSecondary.opacity(0.5))
-                    .frame(width: 7, height: 7)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.textSecondary)
-            }
+        AgentPicker(title: "Agent", agents: agents, selection: $agentId)
+            .font(.subheadline.weight(.medium))
             .padding(.leading, 5)
             .padding(.trailing, 12)
             .padding(.vertical, 5)
             .background(Theme.chipFill, in: Capsule())
-        }
-        .padding(.top, 6)
+            .padding(.top, 6)
     }
 
     private var composer: some View {

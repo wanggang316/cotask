@@ -38,6 +38,7 @@
 		96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */; };
 		A3A287D386596BEFA8ED110E /* AgentPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07E52AC4BB36B524DF5D98B /* AgentPresentationTests.swift */; };
 		A58C44CA67483AEC6597EE4D /* WorkflowLibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E4CFD50B1289C0130C32059 /* WorkflowLibraryViews.swift */; };
+		A77E196ED36CD48C41EAA0C4 /* AgentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D54CAF0D65992839F3C4BF5 /* AgentPicker.swift */; };
 		AC8DEA9D79E7BF8C3FA01CF2 /* TurnDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E96DC7664843C6B7F99199 /* TurnDetailView.swift */; };
 		B056B7400BB2E9D889E2C0D9 /* ProjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5648832660E9FB613A1CFA8 /* ProjectDetailView.swift */; };
 		B1430807B7918A8CFBCA89D7 /* InboxModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BF6784887DDF8F0DD5D87A0 /* InboxModels.swift */; };
@@ -80,6 +81,7 @@
 		1320A1D29349861DC30D0FC9 /* Cotask.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Cotask.xcconfig; sourceTree = "<group>"; };
 		14DC0FCC8C03B952A7B5C538 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepoPickerTests.swift; sourceTree = "<group>"; };
+		1D54CAF0D65992839F3C4BF5 /* AgentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPicker.swift; sourceTree = "<group>"; };
 		279998A979C57345D61306E8 /* MeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeView.swift; sourceTree = "<group>"; };
 		30BDCA8373A5162DF165A7E2 /* RoomDecisionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomDecisionView.swift; sourceTree = "<group>"; };
 		33DE3D8D7A69D648AE620667 /* WorkflowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowViews.swift; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				1D54CAF0D65992839F3C4BF5 /* AgentPicker.swift */,
 				3A480ACEB58EEDBDDB311C60 /* AgentsViews.swift */,
 				AD104976A900AB861B1C288C /* AttachmentPicker.swift */,
 				4EB4AB3E466C7CA38FFD1959 /* AttachmentViewer.swift */,
@@ -398,6 +401,7 @@
 			files = (
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,
+				A77E196ED36CD48C41EAA0C4 /* AgentPicker.swift in Sources */,
 				DB50C63C48EB0FF39AED68DA /* AgentsViews.swift in Sources */,
 				08D126DA48B7ED2A9B860D40 /* AppStore.swift in Sources */,
 				FCD5D2B1A0CD86238741E3B5 /* AttachmentPicker.swift in Sources */,
