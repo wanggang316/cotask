@@ -376,7 +376,7 @@ struct ChannelView: View {
                         open(file, among: files)
                     } label: {
                         if file.isImage {
-                            AttachmentThumbnail(source: ImageSource(file), maxHeight: 180)
+                            AttachmentThumbnail(source: ImageSource(file), maxHeight: 180, fitsFrameToImage: true)
                         } else {
                             HStack(spacing: 8) {
                                 Image(systemName: fileIcon(file.contentType))

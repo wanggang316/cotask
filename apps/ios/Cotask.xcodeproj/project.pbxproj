@@ -14,6 +14,7 @@
 		170E1859525D7B4470F88854 /* SkillsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A524A64CC59A9A8F696343 /* SkillsViews.swift */; };
 		18171BA96F508B735065C2F3 /* RoomDecisionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30BDCA8373A5162DF165A7E2 /* RoomDecisionView.swift */; };
 		1E8E02BB6AAD2C0168A9407D /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 419F0BCA2DCDAD5961B914DD /* InboxView.swift */; };
+		293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */; };
 		2FD8EFBED5526E1F96A3F368 /* CotaskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755EF42D2432B40EFA794F9F /* CotaskApp.swift */; };
 		38C38E481566569BA7BFDE1B /* RoomStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B299AEE666B3BDE5A025D93 /* RoomStore.swift */; };
 		3A30700CBD823AF762BF4D78 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 773C0403106A5634B2A9F342 /* ChatStore.swift */; };
@@ -118,6 +119,7 @@
 		B3A11357105974BA7C01CEA0 /* ChannelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelStore.swift; sourceTree = "<group>"; };
 		B5648832660E9FB613A1CFA8 /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 		B67D96BF8C300CC0CC0525F8 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
+		BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelPreviewTests.swift; sourceTree = "<group>"; };
 		BD8641D42837D61BEE61BBDB /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
 		BEE8FC9DA18166BDE6F474A4 /* CotaskTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CotaskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CB933DB5DAFF5F89D7B66CE5 /* PreferencesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesViews.swift; sourceTree = "<group>"; };
@@ -248,6 +250,7 @@
 		D0A27EF12271E2A0ED235C24 /* CotaskTests */ = {
 			isa = PBXGroup;
 			children = (
+				BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */,
 				4045C4E2F65B0A773A02F162 /* ListenProjectsTests.swift */,
 				19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */,
 				967CF91800C184A6100C5D81 /* StubURLProtocol.swift */,
@@ -382,6 +385,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
 				605D9BAB277362E1DD43E2C4 /* ListenProjectsTests.swift in Sources */,
 				96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */,
 				50736D175D58197446AF0868 /* StubURLProtocol.swift in Sources */,

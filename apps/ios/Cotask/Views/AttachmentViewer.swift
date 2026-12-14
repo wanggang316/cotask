@@ -136,6 +136,7 @@ struct AttachmentThumbnail: View {
     let source: ImageSource
     var maxHeight: CGFloat = 220
     var square: CGFloat?
+    var fitsFrameToImage = false
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -155,6 +156,17 @@ struct AttachmentThumbnail: View {
             }
     }
 
+    func preview(_ image: UIImage) -> some View {
+        let size = image.size
+        let height = min(maxHeight, size.height)
+        // A flexible frame can take the full message width even when the height limits the image.
+        let width = fitsFrameToImage ? size.width * (height / size.height) : size.width
+        return Image(uiImage: image)
+            .resizable()
+            .aspectRatio(size, contentMode: .fit)
+            .frame(maxWidth: width, maxHeight: height)
+    }
+
     @ViewBuilder
     private var content: some View {
         if let image {
@@ -165,10 +177,7 @@ struct AttachmentThumbnail: View {
                     .frame(width: square, height: square)
                     .clipped()
             } else {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(image.size, contentMode: .fit)
-                    .frame(maxWidth: image.size.width, maxHeight: min(maxHeight, image.size.height))
+                preview(image)
             }
         } else {
             ZStack {
