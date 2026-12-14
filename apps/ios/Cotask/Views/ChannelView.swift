@@ -19,6 +19,7 @@ struct ChannelView: View {
 }
 
 private struct ChannelScreen: View {
+    @State private var replyingTo: ChannelEvent?
     @State private var editing: PendingMessage?
     @Environment(AppStore.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -229,7 +230,7 @@ private struct ChannelScreen: View {
             if p.str("by") == "bot" {
                 botMessage(event)
             } else {
-                personMessage(event)
+                threadMessage(event)
             }
         case "notice":
             ActivityLine(time: event.createdAt) {
@@ -370,6 +371,7 @@ private struct ChannelScreen: View {
     /// of a person after it that says one of the options.
     private func chosenOption(after event: ChannelEvent, among options: [String]) -> Int? {
         for later in store.events where later.seq > event.seq && later.type == "message" {
+            if later.payload["replyTo"] != nil { continue }
             if later.payload.str("by") == "bot" { return nil }
             let text = later.payload.str("text").trimmingCharacters(in: .whitespacesAndNewlines)
             if let i = options.firstIndex(of: text) { return i }
@@ -383,6 +385,49 @@ private struct ChannelScreen: View {
     private func isOpenAsk(_ event: ChannelEvent) -> Bool {
         guard store.bot?.ask != nil else { return false }
         return store.events.last { $0.type == "message" && $0.payload.str("by") == "bot" }?.seq == event.seq
+    }
+
+    private func threadMessage(_ event: ChannelEvent) -> some View {
+        let p = event.payload
+        let owner = p.str("by") == "owner"
+        let mine = !owner && meId == p.str("userId")
+        return VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+            if owner {
+                Text("Owner · \(p.str("identifier"))")
+                    .font(.footnote.weight(.semibold))
+            }
+            if !p.str("quote").isEmpty {
+                quote(p.str("quote"))
+            }
+            if owner {
+                MarkdownText(content: p.str("text"), style: ActivityStyle.text)
+            } else {
+                personMessage(event)
+            }
+            Button {
+                replyingTo = event
+                composerFocused = true
+            } label: {
+                SwiftUI.Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .font(.footnote.weight(.medium))
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.textSecondary)
+            .accessibilityIdentifier("reply-\(event.seq)")
+        }
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private func quote(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(2)
+            .padding(.leading, 8)
+            .overlay(alignment: .leading) {
+                Capsule().fill(Theme.border).frame(width: 3)
+            }
     }
 
     /// A message of a person: yours as a bubble on the right, another
@@ -508,6 +553,19 @@ private struct ChannelScreen: View {
                             .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
                     )
             } else {
+                if let event = replyingTo {
+                    HStack {
+                        let text = event.payload.str("text")
+                        quote(text.isEmpty ? event.files.first?.name ?? "Attachment" : text)
+                        Spacer()
+                        Button { replyingTo = nil } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Theme.textSecondary)
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel("Cancel reply")
+                    }
+                }
                 composer
             }
         }
@@ -543,7 +601,7 @@ private struct ChannelScreen: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 attachButton
-                ComposerBarField(placeholder: "Write to the bot…", text: $draft, focused: $composerFocused, lines: 1...8)
+                ComposerBarField(placeholder: replyingTo == nil ? "Write to the bot…" : "Reply…", text: $draft, focused: $composerFocused, lines: 1...8)
                 sendButton
             }
         }
@@ -565,7 +623,7 @@ private struct ChannelScreen: View {
 
     @ViewBuilder
     private var sendButton: some View {
-        if !hasInput, store.bot?.working == true, let jobId = store.bot?.jobId {
+        if !hasInput, replyingTo == nil, store.bot?.working == true, let jobId = store.bot?.jobId {
             Button {
                 _Concurrency.Task { await store.stop(jobId: jobId) }
             } label: {
@@ -576,7 +634,8 @@ private struct ChannelScreen: View {
             .accessibilityLabel("Stop turn")
         } else {
             Button {
-                if store.send(draft, files: files) != nil {
+                if store.send(draft, files: files, replyTo: replyingTo?.seq) != nil {
+                    replyingTo = nil
                     draft = ""
                     files = []
                 }

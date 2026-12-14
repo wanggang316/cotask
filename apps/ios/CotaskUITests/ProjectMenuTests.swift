@@ -195,6 +195,29 @@ extension ProjectMenuTests {
 
     private var composer: XCUIElement { app.textFields.firstMatch }
 
+    func testQuotedReply() {
+        continueAfterFailure = false
+        app.launchArguments = ["-draft", "-quote"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Owner · ALP-1"].waitForExistence(timeout: 5))
+        capture("Owner-Question")
+        app.buttons["reply-1"].tap()
+        let cancel = app.buttons["Cancel reply"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        capture("Reply-Source")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 3))
+        app.buttons["reply-2"].tap()
+        composer.tap()
+        composer.typeText("CSV")
+        capture("Reply-Question")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["reply-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(app.staticTexts["CSV"].exists)
+        capture("Reply-Sent")
+    }
+
     func testChannelLostReceipt() {
         continueAfterFailure = false
         app.launchEnvironment["CHANNEL_USER"] = UUID().uuidString

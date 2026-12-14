@@ -36,6 +36,11 @@ struct ProjectsApp: App {
         """
         let bot = #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#
         let receipt = #"{"seq":1,"type":"message","author":"Alex","payload":{"userId":"draft-user","clientId":"first","by":"user","text":"Export fails on an empty board."}}"#
+        var question = """
+        [\(receipt),
+         {"seq":2,"type":"message","payload":{"by":"owner","identifier":"ALP-1","status":"waiting","sourceSeq":1,
+          "replyTo":1,"quote":"Export fails on an empty board.","text":"Which format?"}}]
+        """
         let channel = """
         [\(receipt),
          {"seq":2,"type":"action","payload":{"action":"handoff","identifier":"ALP-1","sourceSeq":1,"part":1,"text":"Handed ALP-1 to the owner for clarification (Draft)"}}]
@@ -53,6 +58,17 @@ struct ProjectsApp: App {
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
+            if CommandLine.arguments.contains("-quote"), let url = request.url {
+                if url.path == "/api/projects/a/channel" { return .init(200, question) }
+                if url.path.hasPrefix("/api/projects/a/channel/messages/") {
+                    let event = """
+                    {"seq":3,"type":"message","payload":{"by":"user","userId":"draft-user","clientId":"\(url.lastPathComponent)",
+                     "text":"CSV","replyTo":2,"quote":"Which format?","sourceSeq":1,"identifier":"ALP-1"}}
+                    """
+                    question = String(question.dropLast()) + ",\(event)]"
+                    return .init(200, #"{"accepted":true,"event":\#(event)}"#)
+                }
+            }
             guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
             switch url.path {
             case "/api/projects/a/bot":
