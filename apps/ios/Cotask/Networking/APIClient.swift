@@ -23,7 +23,7 @@ enum APIError: Error, LocalizedError, Equatable {
     case invalidURL
     case network(String)
     case decoding(String)
-    case unauthorized           // 401 — caller should log out
+    case unauthorized           // The auth gate consumes expiry for the current login.
     case forbidden(String)      // 403
     case server(Int, String)    // any other non-2xx with server message
     case unknown
@@ -63,11 +63,12 @@ actor APIClient: Observable {
     private let tokenStore: TokenStore.Type?
     // Send captures this value synchronously before the first suspension.
     // Only the API actor changes it. Switching back must not revive an old attempt.
-    private nonisolated let generation = OSAllocatedUnfairLock(initialState: UUID())
-    nonisolated var sessionID: UUID { generation.withLock { $0 } }
+    private nonisolated let generation = OSAllocatedUnfairLock(initialState: (session: UUID(), login: UUID()))
+    nonisolated var sessionID: UUID { generation.withLock { $0.session } }
 
     // Only an explicit login or logout supersedes outstanding reads.
-    private var loginID = UUID()
+    nonisolated var loginID: UUID { generation.withLock { $0.login } }
+
     // The auth gate must see expiry even if a background read ignores its error.
     // Only this actor writes the flag. SwiftUI reads it synchronously.
     private nonisolated let observation = ObservationRegistrar()
@@ -84,12 +85,12 @@ actor APIClient: Observable {
     }
 
     private var token: String? {
-        didSet { generation.withLock { $0 = UUID() } }
+        didSet { generation.withLock { $0.session = UUID() } }
     }
     /// The id of the selected team. Team-scoped routes need it.
     private var teamID: String? {
         didSet {
-            if teamID != oldValue { generation.withLock { $0 = UUID() } }
+            if teamID != oldValue { generation.withLock { $0.session = UUID() } }
         }
     }
 
@@ -114,7 +115,7 @@ actor APIClient: Observable {
     // MARK: - Token management
 
     func setToken(_ token: String?) {
-        loginID = UUID()
+        generation.withLock { $0.login = UUID() }
         setLoginExpired(false)
         self.token = token
         if let token {
@@ -125,6 +126,22 @@ actor APIClient: Observable {
     }
 
     var hasToken: Bool { token != nil }
+
+    /// A delayed catch can run after the auth gate already signed out the user.
+    /// Claim the pending expiry and clear the team in one actor turn.
+    func consumeLoginExpiry() -> UUID? {
+        guard loginExpired else { return nil }
+        setToken(nil)
+        teamID = nil
+        return loginID
+    }
+
+    /// Stream responses bypass perform. Keep their existing expiry signal
+    /// separate from delayed REST errors delivered to the same stores.
+    func reportStreamExpiry(loginID: UUID) {
+        guard loginID == self.loginID else { return }
+        setLoginExpired(true)
+    }
 
     /// Sets the team that all requests send in the team header.
     func setTeam(_ id: String?) {

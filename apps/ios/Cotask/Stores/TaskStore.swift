@@ -107,13 +107,17 @@ final class TaskStore {
         var retrySeconds = 1
         while !_Concurrency.Task.isCancelled {
             do {
+                let streamLogin = api.loginID
                 let (bytes, response) = try await api.projectsStream()
                 guard !_Concurrency.Task.isCancelled else { return }
                 guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
                 if (400..<500).contains(http.statusCode) {
                     bytes.task.cancel()
                     await reloadProjects()
-                    if http.statusCode == 401 { sessionExpired = true }
+                    if http.statusCode == 401 {
+                        await api.reportStreamExpiry(loginID: streamLogin)
+                        sessionExpired = true
+                    }
                     return
                 }
                 guard http.statusCode == 200 else {
@@ -172,7 +176,7 @@ final class TaskStore {
             let states = try await api.projectStates(projectId: projectId)
             statesByProject[projectId] = states.sorted { $0.position < $1.position }
         } catch APIError.unauthorized {
-            sessionExpired = true
+            if api.loginExpired { sessionExpired = true }
         } catch {
             // Keep the cached states and banner on cancellation or a failed refresh.
             return
@@ -240,6 +244,7 @@ final class TaskStore {
                 guard api.sessionID == sessionID else { return .cancelled }
                 onUploaded(file)
             } catch APIError.unauthorized {
+                guard api.loginExpired else { return .cancelled }
                 sessionExpired = true
                 return .unauthorized
             } catch is CancellationError {
@@ -357,7 +362,7 @@ final class TaskStore {
         do {
             try await block()
         } catch APIError.unauthorized {
-            sessionExpired = true
+            if api.loginExpired { sessionExpired = true }
         } catch is CancellationError {
             return
         } catch {

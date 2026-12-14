@@ -112,9 +112,11 @@ final class ChannelStore {
     func listen() async {
         while !_Concurrency.Task.isCancelled {
             do {
+                let streamLogin = api.loginID
                 let request = try await api.channelStreamRequest(projectId: projectId)
                 let (bytes, response) = try await URLSession.shared.bytes(for: request)
                 if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+                    await api.reportStreamExpiry(loginID: streamLogin)
                     sessionExpired = true
                     return
                 }
