@@ -202,3 +202,33 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
     }
 }
+
+extension ChannelSendTests {
+    func testChoiceReloadsBoundPartsAfterLostResponse() async throws {
+        let pending = """
+        [{"seq":7,"type":"message","payload":{"text":"Use CSV. Yes.","userId":"u"},"parts":[
+          {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
+          {"part":2,"sourceText":"Yes.","identifier":"","handling":"pending","candidates":[
+            {"id":"a","identifier":"ENG-2","title":"Export"}]}]}]
+        """
+        let resolved = pending.replacingOccurrences(of: #""identifier":"","handling":"pending""#,
+                                                    with: #""identifier":"ENG-2","handling":"forwarded""#)
+        func respond(_ channel: String) {
+            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+                path: .init(200, channel), path + "/routes": .init(0, error: .timedOut),
+                "/api/projects/p/bot": .init(200, "{}")
+            ])
+        }
+        respond(pending)
+        let channel = store()
+        await channel.load()
+        let message = try XCTUnwrap(channel.events.first)
+        XCTAssertEqual(message.parts.map(\.part), [1, 2])
+        XCTAssertEqual(message.parts.last?.candidates.first?.id, "a")
+        respond(resolved)
+        await channel.choose(seq: 7, part: 2, target: "a")
+        XCTAssertEqual(StubURLProtocol.requestedPaths.filter { $0 == path + "/routes" }.count, 1)
+        XCTAssertEqual(channel.events.first?.parts.map(\.identifier), ["ENG-1", "ENG-2"])
+        XCTAssertFalse(channel.isDeciding)
+    }
+}

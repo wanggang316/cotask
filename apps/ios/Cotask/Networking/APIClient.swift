@@ -413,6 +413,16 @@ actor APIClient {
         try await uploadFile(path: "/projects/\(projectId)/channel/files", data: data, name: name, contentType: contentType, sessionID: sessionID)
     }
 
+    func chooseDestination(projectId: String, seq: Int, part: Int, target: String) async throws {
+        struct Choice: Encodable {
+            let sourceSeq: Int
+            let part: Int
+            let target: String
+        }
+        try await sendNoContent(.POST, "/projects/\(projectId)/channel/routes",
+                                body: Choice(sourceSeq: seq, part: part, target: target))
+    }
+
     /// Applies a proposal of the bot with the role of the caller, an owner or an admin.
     func applyProposal(projectId: String, seq: Int) async throws {
         try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/apply")

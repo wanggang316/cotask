@@ -271,6 +271,22 @@ final class ChannelStore {
         await load()
     }
 
+    func choose(seq: Int, part: Int, target: String) async {
+        guard !isDeciding else { return }
+        isDeciding = true
+        defer { isDeciding = false }
+        errorMessage = nil
+        await run {
+            try await api.chooseDestination(projectId: projectId, seq: seq, part: part, target: target)
+        }
+        // A timeout can occur after the server committed the choice.
+        await load()
+        if let result = events.first(where: { $0.seq == seq })?.parts.first(where: { $0.part == part }),
+           result.handling != "pending" {
+            errorMessage = nil
+        }
+    }
+
     /// Applies or dismisses a proposal of the bot. Returns whether it worked.
     func decide(seq: Int, apply: Bool) async -> Bool {
         guard !isDeciding else { return false }

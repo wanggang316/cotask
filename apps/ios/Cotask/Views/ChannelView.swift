@@ -153,8 +153,17 @@ private struct ChannelScreen: View {
     // message of a person or of the bot, a proposal). Every row shows the
     // time since, in one place.
 
+    // Keep the action as a fallback if its source is outside the channel page.
+    private var timelineEvents: [ChannelEvent] {
+        let sources = Set(store.events.filter { !$0.parts.isEmpty }.map(\.seq))
+        return store.events.filter {
+            $0.type != "action" || !sources.contains($0.payload.int("sourceSeq"))
+        }
+    }
+
     private var timeline: some View {
-        ScrollViewReader { proxy in
+        let events = timelineEvents
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.events.isEmpty && store.pending.isEmpty {
@@ -162,10 +171,10 @@ private struct ChannelScreen: View {
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    ForEach(Array(store.events.enumerated()), id: \.element.seq) { index, event in
+                    ForEach(Array(events.enumerated()), id: \.element.seq) { index, event in
                         VStack(alignment: .leading, spacing: 14) {
                             if event.type == "message",
-                               ConversationTime.shows(event.createdAt, after: index > 0 ? store.events[index - 1].createdAt : nil) {
+                               ConversationTime.shows(event.createdAt, after: index > 0 ? events[index - 1].createdAt : nil) {
                                 ConversationTime(time: event.createdAt)
                             }
                             row(event)
@@ -205,7 +214,7 @@ private struct ChannelScreen: View {
     private static let bubbleID = -1
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
-        let serverEnd = store.workingLines != nil ? Self.bubbleID : store.events.last?.seq
+        let serverEnd = store.workingLines != nil ? Self.bubbleID : timelineEvents.last?.seq
         guard let last = store.pending.last.map({ AnyHashable($0.id) }) ?? serverEnd.map(AnyHashable.init) else { return }
         if animated {
             withAnimation { proxy.scrollTo(last, anchor: .bottom) }
@@ -230,6 +239,9 @@ private struct ChannelScreen: View {
                 botMessage(event)
             } else {
                 personMessage(event)
+                ForEach(event.parts) { part in
+                    destination(part, for: event)
+                }
             }
         case "notice":
             ActivityLine(time: event.createdAt) {
@@ -400,6 +412,50 @@ private struct ChannelScreen: View {
                 messageFiles(event.files, trailing: false)
             }
         }
+    }
+
+    private func destination(_ part: ChannelPart, for event: ChannelEvent) -> some View {
+        let mine = meId != nil && event.payload.str("userId") == meId
+        let pending = part.handling == "pending"
+        return VStack(alignment: .leading, spacing: 6) {
+            if event.parts.count > 1 || part.sourceText != event.payload.str("text") {
+                Text("\(part.part). \(part.sourceText)")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: pending ? "questionmark.circle" : "arrow.turn.down.right")
+                if !pending {
+                    Text(part.identifier.isEmpty ? "Issue unavailable" : part.identifier)
+                        .fontWeight(.semibold)
+                }
+                Text(part.status)
+            }
+            .font(.footnote)
+            .foregroundStyle(pending ? Theme.warmAccent : Theme.textSecondary)
+            if pending && mine {
+                ForEach(part.candidates) { candidate in
+                    choice("\(candidate.identifier)  \(candidate.title)", target: candidate.id, seq: event.seq, part: part.part)
+                }
+                choice("New issue", target: "new", seq: event.seq, part: part.part)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private func choice(_ label: String, target: String, seq: Int, part: Int) -> some View {
+        Button {
+            _Concurrency.Task { await store.choose(seq: seq, part: part, target: target) }
+        } label: {
+            SwiftUI.Label(label, systemImage: target == "new" ? "plus" : "arrow.right")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12)
+                .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isDeciding)
     }
 
     private func outgoing(_ item: PendingMessage) -> some View {

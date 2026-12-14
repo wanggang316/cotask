@@ -40,6 +40,7 @@ struct ProjectsApp: App {
         [\(receipt),
          {"seq":2,"type":"action","payload":{"action":"handoff","identifier":"ALP-1","sourceSeq":1,"part":1,"text":"Handed ALP-1 to the owner for clarification (Draft)"}}]
         """
+        var destination: String?
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
             "/api/projects/a/bot": .init(200, drafts ? bot : "{}"),
             "/api/projects/a/channel": drafts ? .init(200, CommandLine.arguments.contains("-receipt") ? "[\(receipt)]" : channel) : empty,
@@ -53,6 +54,46 @@ struct ProjectsApp: App {
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
+            if CommandLine.arguments.contains("-routes") {
+                switch request.url?.path {
+                case "/api/projects/a/channel/routes":
+                    guard request.httpMethod == "POST" else { return .init(405) }
+                    var data = request.httpBody ?? Data()
+                    if let stream = request.httpBodyStream {
+                        stream.open()
+                        defer { stream.close() }
+                        var buffer = [UInt8](repeating: 0, count: 512)
+                        let count = stream.read(&buffer, maxLength: buffer.count)
+                        if count > 0 { data = Data(buffer.prefix(count)) }
+                    }
+                    guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          body["sourceSeq"] as? Int == 4, body["part"] as? Int == 1,
+                          let target = body["target"] as? String else { return .init(400) }
+                    destination = target
+                    return .init(200, "{}")
+                case "/api/projects/a/channel":
+                    let result: String
+                    switch destination {
+                    case "1": result = #""identifier":"ALP-1","handling":"forwarded","candidates":[]"#
+                    case "new": result = #""identifier":"ALP-3","handling":"handed_off","candidates":[]"#
+                    default:
+                        result = """
+                        "identifier":"","handling":"pending","candidates":[
+                        {"id":"1","identifier":"ALP-1","title":"Fix export"},
+                        {"id":"2","identifier":"ALP-2","title":"Improve search"}]
+                        """
+                    }
+                    return .init(200, """
+                    [{"seq":1,"type":"message","payload":{"by":"user","userId":"draft-user","text":"Fix export. Improve search."},
+                      "parts":[{"part":1,"sourceText":"Fix export.","identifier":"ALP-1","handling":"handed_off","candidates":[]},
+                               {"part":2,"sourceText":"Improve search.","identifier":"ALP-2","handling":"backlog","candidates":[]}]},
+                     {"seq":2,"type":"action","payload":{"sourceSeq":1,"part":1,"text":"Duplicate action"}},
+                     {"seq":4,"type":"message","payload":{"by":"user","userId":"draft-user","text":"Yes, go ahead."},
+                      "parts":[{"part":1,"sourceText":"Yes, go ahead.",\(result)}]}]
+                    """)
+                default: break
+                }
+            }
             guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
             switch url.path {
             case "/api/projects/a/bot":
