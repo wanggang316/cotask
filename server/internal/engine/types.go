@@ -206,6 +206,7 @@ type OwnerState struct {
 
 // OwnerAsk is what the owner needs from the person.
 type OwnerAsk struct {
+	Failed bool   `json:"failed,omitempty"`
 	Status string `json:"status"` // waiting | escalate
 	Text   string `json:"text"`
 	State  string `json:"state"` // the task state when the owner asked

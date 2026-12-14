@@ -67,6 +67,11 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 			out.AgentName, out.AgentProvider = ag.Name, ag.Provider
 		}
 	}
+	out.OwnerWork, err = a.store.OwnerWork(r.Context(), p.ID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
 	st, err := a.store.GetBotState(r.Context(), p.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

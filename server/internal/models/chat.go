@@ -41,8 +41,9 @@ type ChannelEvent struct {
 
 // ProjectBot is the state of the bot of a project, for the clients.
 type ProjectBot struct {
-	AgentID   *string `json:"agentId"`
-	AgentName string  `json:"agentName"`
+	OwnerWork map[int64]string `json:"ownerWork,omitempty"`
+	AgentID   *string          `json:"agentId"`
+	AgentName string           `json:"agentName"`
 	// AgentProvider is the provider of the agent, for its brand mark.
 	AgentProvider string `json:"agentProvider"`
 	// Status is idle, working, needs_input or error; see Project.BotStatus.

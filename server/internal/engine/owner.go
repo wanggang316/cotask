@@ -113,7 +113,7 @@ func (o *op) owner() error {
 	last := events[len(events)-1].Seq
 	if os.Turns >= ownerMaxTurns {
 		os.PrevSeq, os.ReadSeq = os.ReadSeq, last
-		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State,
+		os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State,
 			Text: fmt.Sprintf("the owner used its %d turns on this task; it needs you now", ownerMaxTurns)}
 		return nil
 	}
@@ -162,7 +162,7 @@ func (o *op) pollOwner(os *OwnerState) (running, again bool, err error) {
 		os.Attempts = attempts // startOwner continues the count
 		return false, true, nil
 	}
-	os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
+	os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
 	return false, false, o.event(EventAttention, map[string]any{"kind": "owner", "reason": os.Ask.Text})
 }
 
@@ -269,7 +269,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	agent, err := o.tx.Agent(o.ctx, set.OwnerAgentID)
 	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
 		os.PrevSeq, os.ReadSeq = os.ReadSeq, events[len(events)-1].Seq
-		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner agent of the project does not exist or is archived"}
+		os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State, Text: "the owner agent of the project does not exist or is archived"}
 		return nil
 	}
 	if err != nil {
@@ -318,7 +318,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 
 // ownerReply accepts the reply that ends a turn of the owner.
 func (o *op) ownerReply(ref *JobRef, status, body string) error {
-	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID {
+	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID || o.tc.Owner.Replied {
 		return ErrNotExpecting
 	}
 	os := o.tc.Owner
