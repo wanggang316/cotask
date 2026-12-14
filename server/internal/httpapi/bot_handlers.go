@@ -407,6 +407,9 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 
 		action := ""
 		switch {
+		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
+			next.ServeHTTP(w, r)
+			return
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -822,4 +825,38 @@ func sortedStrings(s []string) []string {
 		}
 	}
 	return s
+}
+
+func (a *API) handleChannelRoute(w http.ResponseWriter, r *http.Request) {
+	var req store.ChannelRoute
+	if err := decode(r, &req); err != nil || req.SourceSeq <= 0 {
+		writeErr(w, 400, "invalid route")
+		return
+	}
+	author := ""
+	switch a.actor(r).By {
+	case engine.BotRole:
+		if req.Target != "" {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	case "user":
+		author = userIDFrom(r.Context())
+		if author == "" || req.Target == "" || len(req.Candidates) > 0 {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	default:
+		writeStoreErr(w, store.ErrForbidden)
+		return
+	}
+	project := chi.URLParam(r, "id")
+	result, err := a.store.RouteChannel(r.Context(), teamIDFrom(r.Context()), project, author, req)
+	if err != nil {
+		writeTaskErr(w, err)
+		return
+	}
+	a.reconcile(r, result.TaskID)
+	a.hub.Publish(channelTopic(project), "changed", map[string]string{"projectId": project})
+	writeJSON(w, 200, result)
 }

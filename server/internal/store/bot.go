@@ -364,7 +364,10 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
 		ev.CreatedAt = parseTime(created)
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.attachChannelParts(ctx, projectID, out)
 }
 
 // AppendChannelEvent writes an event in the channel of a project without

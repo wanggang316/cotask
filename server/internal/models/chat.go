@@ -32,6 +32,7 @@ type ChatMessage struct {
 // person or of the bot, something the bot did, a notice that woke it, or a
 // proposal of the bot.
 type ChannelEvent struct {
+	Parts     json.RawMessage `json:"parts,omitempty"`
 	Seq       int64           `json:"seq"`
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload"`

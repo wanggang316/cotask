@@ -136,6 +136,11 @@ bot() {
   news="${news%%## Completion*}"
   if [[ "$news" == *"What is the project status?"* && "$prompt" == *"no open task"* ]]; then
     echo "No open tasks." | deliver handled
+  elif [[ "$news" == *"Use CSV for ENG-1."* ]]; then
+    local seq
+    seq="$(sed -n 's/^Message #//p' <<<"$news" | tail -n1)"
+    cotask task route --project "$COTASK_PROJECT" --source-seq "$seq" --candidate ENG-1 || exit 1
+    echo "Sent the answer to ENG-1." | deliver handled
   elif [[ "$news" == *"Export fails on empty boards."* && "$prompt" == *"--source-seq"* ]]; then
     local seq
     seq="$(sed -n 's/^Message #//p' <<<"$news" | tail -n1)"

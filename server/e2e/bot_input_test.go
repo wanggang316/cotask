@@ -81,4 +81,15 @@ func TestDraftFromChannel(t *testing.T) {
 	if w.movedBy(tasks[0].ID, "Backlog") != "owner" {
 		t.Fatal("expected an owner move")
 	}
+	send("csv", "Use CSV for ENG-1.")
+	w.eventually("the bot routes the original input through the CLI", 15*time.Second, func() bool {
+		var events []event
+		w.call("GET", "/tasks/"+tasks[0].ID+"/room/events", nil, &events)
+		for _, e := range events {
+			if e.Type == "message" && e.Payload["by"] == "user" && e.Payload["text"] == "Use CSV for ENG-1." {
+				return true
+			}
+		}
+		return false
+	})
 }

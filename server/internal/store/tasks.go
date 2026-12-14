@@ -13,6 +13,7 @@ import (
 // TaskInput carries fields for creating a task.
 type TaskInput struct {
 	ViaBot      bool
+	ChoiceBy    string
 	Part        int
 	SourceText  string
 	SourceSeq   int64

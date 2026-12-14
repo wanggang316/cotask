@@ -30,14 +30,40 @@ func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error
 	if in.SourceSeq == 0 {
 		return "", fmt.Errorf("%w: use --source-seq to hand new problems to the owner", ErrForbidden)
 	}
+	if in.ChoiceBy != "" {
+		if err := restoreChoice(ctx, tx, in); err != nil {
+			return "", err
+		}
+	}
 	if err := loadSource(ctx, tx, in); err != nil {
 		return "", err
 	}
-	var existing string
-	err = tx.QueryRowContext(ctx, `
-        SELECT task_id FROM channel_parts WHERE project_id=? AND source_seq=? AND part=?`, project, in.SourceSeq, in.Part).Scan(&existing)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return existing, err
+	var existing, handling string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(task_id,''),handling FROM channel_parts WHERE project_id=? AND source_seq=? AND part=?`, project, in.SourceSeq, in.Part).Scan(&existing, &handling)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if in.ChoiceBy != "" {
+		if in.CreatedBy != in.ChoiceBy {
+			return "", ErrForbidden
+		}
+		if handling == "forwarded" {
+			return "", ErrConflict
+		}
+		if handling == "pending" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM channel_parts WHERE project_id=? AND source_seq=? AND part=?", project, in.SourceSeq, in.Part); err != nil {
+				return "", err
+			}
+			in.Title = strings.SplitN(in.SourceText, "\n", 2)[0]
+			if strings.TrimSpace(in.Title) == "" {
+				in.Title = fmt.Sprintf("Channel message #%d", in.SourceSeq)
+			}
+		}
+	} else if handling == "pending" || handling == "forwarded" {
+		return "", ErrConflict
+	}
+	if existing != "" {
+		return existing, nil
 	}
 	in.StateID = &state
 	return "", nil
@@ -63,13 +89,30 @@ func loadSource(ctx context.Context, tx *sql.Tx, in *TaskInput) error {
 		in.SourceText = original
 	}
 	in.Description = in.SourceText
-	var overlap bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channel_parts WHERE project_id=? AND source_seq=? AND part!=?
- AND (instr(source_text,?)>0 OR instr(?,source_text)>0))`, *in.ProjectID, in.SourceSeq, in.Part, in.SourceText, in.SourceText).Scan(&overlap)
-	if overlap {
-		return ErrConflict
+	// A bot must not turn a quoted command into a person's approval.
+	if original != in.SourceText && strings.TrimSpace(firstLineOf(in.SourceText)) == "/start" {
+		return fmt.Errorf("%w: keep start authorization in a separate message", ErrInvalidState)
 	}
-	return err
+	rows, err := tx.QueryContext(ctx, "SELECT part,source_text FROM channel_parts WHERE project_id=? AND source_seq=?", *in.ProjectID, in.SourceSeq)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	start := strings.Index(original, in.SourceText)
+	for rows.Next() {
+		var part int
+		var excerpt string
+		if err := rows.Scan(&part, &excerpt); err != nil {
+			return err
+		}
+		offset := strings.Index(original, excerpt)
+		if (part == in.Part && excerpt != in.SourceText) ||
+			(part < in.Part && offset+len(excerpt) > start) ||
+			(part > in.Part && start+len(in.SourceText) > offset) {
+			return ErrConflict
+		}
+	}
+	return rows.Err()
 }
 
 func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) error {
@@ -80,18 +123,7 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET via_bot=1 WHERE id=?", id); err != nil {
 		return err
 	}
-	var raw string
-	if err := tx.QueryRowContext(ctx, "SELECT payload FROM project_events WHERE project_id=? AND seq=?", project, in.SourceSeq).Scan(&raw); err != nil {
-		return err
-	}
-	var message map[string]any
-	if err := json.Unmarshal([]byte(raw), &message); err != nil {
-		return err
-	}
-	message["sourceSeq"] = in.SourceSeq
-	message["text"] = in.SourceText
-	message["part"] = in.Part
-	if err := appendRoomEvent(ctx, tx, id, engine.Event{Type: engine.EventMessage, Payload: message}); err != nil {
+	if err := appendSource(ctx, tx, in, id); err != nil {
 		return err
 	}
 	queued, err := engine.QueueDraftOwner(ctx, &engineTx{tx: tx}, id)
@@ -189,4 +221,20 @@ func readySpec(description string) bool {
 		}
 	}
 	return ready
+}
+
+func appendSource(ctx context.Context, tx *sql.Tx, in TaskInput, id string) error {
+	project := *in.ProjectID
+	var raw string
+	if err := tx.QueryRowContext(ctx, "SELECT payload FROM project_events WHERE project_id=? AND seq=?", project, in.SourceSeq).Scan(&raw); err != nil {
+		return err
+	}
+	var message map[string]any
+	if err := json.Unmarshal([]byte(raw), &message); err != nil {
+		return err
+	}
+	message["sourceSeq"] = in.SourceSeq
+	message["text"] = in.SourceText
+	message["part"] = in.Part
+	return appendRoomEvent(ctx, tx, id, engine.Event{Type: engine.EventMessage, Payload: message})
 }

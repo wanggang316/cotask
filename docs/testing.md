@@ -58,7 +58,7 @@ Server, state table and owner (`server/e2e/table_flows_test.go`):
 
 Server, project channel (`server/e2e/bot_input_test.go`):
 
-- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
+- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The bot then routes a follow-up to the same room through the CLI. The HTTP tests cover partial retries, ambiguous approvals, stale candidates and sender-only selection. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
 
 Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 
