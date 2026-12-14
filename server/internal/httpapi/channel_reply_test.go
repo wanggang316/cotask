@@ -351,7 +351,6 @@ func TestRevokedOwnerTurn(t *testing.T) {
 					t.Fatal(b)
 				}
 			}
-			f.complete(owner, "", "old")
 			for range 2 {
 				if err := st.RelayOwners(t.Context(), "", func(string) {}); err != nil {
 					t.Fatal(err)
@@ -361,7 +360,11 @@ func TestRevokedOwnerTurn(t *testing.T) {
 				t.Fatal(got)
 			}
 			f.reply("fresh", f.projectID, 1, "CSV", 200)
+			f.complete(owner, "", "old")
 			next := f.mustClaim("turn")
+			if !strings.Contains(next.Prompt, "CSV") {
+				t.Fatal(next.Prompt)
+			}
 			if next.PriorSessionID != "" {
 				t.Fatal("reused revoked session")
 			}
@@ -517,5 +520,33 @@ func TestOwnerSeesQuotedQuestion(t *testing.T) {
 			t.Fatal(b)
 		}
 		f.complete(j, "", "session")
+	}
+}
+
+func TestMovedOwnerReplay(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	task, j := handoff(t, f, "Export")
+	if code, b := f.deliver(j, "waiting", "Question in A"); code != 200 {
+		t.Fatal(b)
+	}
+	before := f.lastOf("message").Seq
+	dest := *f
+	dest.projectID = f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+	if code := f.c.status("POST", "/projects/"+dest.projectID+"/table/install", map[string]string{"agentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
+	if _, err := st.DB().Exec("UPDATE channel_parts SET handling='started' WHERE task_id=?", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := f.c.status("PATCH", "/tasks/"+task.ID, map[string]string{"projectId": dest.projectID}); code != 200 {
+		t.Fatal(code)
+	}
+	if code, b := f.deliver(j, "waiting", "Question in A"); code != 409 {
+		t.Fatal(code, b)
+	}
+	if f.lastOf("message").Seq != before || len(dest.channel()) != 0 {
+		t.Fatal("stale replay published after move")
 	}
 }
