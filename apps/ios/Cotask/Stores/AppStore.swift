@@ -39,7 +39,7 @@ final class AppStore {
 
     var sessionExpired: Bool {
         guard case .authenticated = phase else { return false }
-        return api.loginExpired || data.sessionExpired
+        return api.loginExpired
     }
 
     init(api: APIClient = .shared) {
@@ -68,7 +68,7 @@ final class AppStore {
                 return
             } catch APIError.unauthorized {
                 // token invalid; fall through to status check
-                await api.setToken(nil)
+                _ = await api.consumeLoginExpiry()
             } catch {
                 // network error — still try to route via status below
             }
@@ -219,8 +219,9 @@ final class AppStore {
 
     /// Central handler for 401s bubbled up from data calls.
     func handleUnauthorized() async {
-        await api.setToken(nil)
-        await clearTeam()
+        guard let ended = await api.consumeLoginExpiry(), api.loginID == ended else { return }
+        teams = []
+        teamPhase = .loading
         data.reset()
         inbox.reset()
         phase = .login

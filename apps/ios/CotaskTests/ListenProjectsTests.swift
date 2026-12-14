@@ -206,6 +206,105 @@ final class TaskStoreLoginTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.methods, ["GET", "POST"])
     }
 
+    func testDelayedUnauthorizedHandlerCannotSignOutReplacementLogin() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let app = AppStore(api: api)
+        let user = User(id: "u", email: "test@example.com", name: "Test", avatarUrl: nil, createdAt: "", updatedAt: "")
+        await api.setToken("first")
+        app.phase = .authenticated(user)
+        let started = expectation(description: "Agents and runtimes requested")
+        started.expectedFulfillmentCount = 2
+        let agents = DispatchGroup()
+        let runtimes = DispatchGroup()
+        agents.enter()
+        runtimes.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            switch request.url?.path {
+            case "/api/agents": return .init(200, "[]", gate: agents)
+            case "/api/runtimes": return .init(401, gate: runtimes)
+            default:
+                XCTFail("Unexpected request")
+                return .init(404)
+            }
+        }
+
+        // Match AgentsView.load: the second error waits for the first result.
+        async let list = api.agents(includeArchived: true)
+        async let machines = api.runtimes()
+        await fulfillment(of: [started], timeout: 3)
+        runtimes.leave()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !app.sessionExpired, ContinuousClock.now < deadline { await _Concurrency.Task.yield() }
+        XCTAssertTrue(app.sessionExpired)
+        await app.handleUnauthorized()
+        XCTAssertEqual(app.phase, .login)
+        await api.setToken("second")
+        app.phase = .authenticated(user)
+        app.authError = nil
+        app.data.errorMessage = "Second login error"
+        agents.leave()
+        _ = try await list
+        do {
+            _ = try await machines
+            XCTFail("Expected the stored 401")
+        } catch APIError.unauthorized {
+            await app.handleUnauthorized()
+        }
+        XCTAssertEqual(app.phase, .authenticated(user))
+        XCTAssertNil(app.authError)
+        XCTAssertEqual(app.data.errorMessage, "Second login error")
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer second")
+            return .init(200, "[]")
+        }
+        _ = try await api.agents()
+    }
+
+    func testDelayedStoreExpiryCannotSignOutReplacementLogin() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let app = AppStore(api: api)
+        let user = User(id: "u", email: "test@example.com", name: "Test", avatarUrl: nil, createdAt: "", updatedAt: "")
+        await api.setToken("first")
+        app.phase = .authenticated(user)
+        let projects = DispatchGroup()
+        projects.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200, "[]", gate: projects), replies: [
+            "/api/tasks": .init(401)
+        ])
+        async let refresh: Void = app.data.refreshAll()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !app.sessionExpired, ContinuousClock.now < deadline { await _Concurrency.Task.yield() }
+        XCTAssertTrue(app.sessionExpired)
+        await app.handleUnauthorized()
+        await api.setToken("second")
+        app.phase = .authenticated(user)
+        projects.leave()
+        await refresh
+        XCTAssertFalse(app.sessionExpired)
+        XCTAssertFalse(app.data.sessionExpired)
+        let hasToken = await api.hasToken
+        XCTAssertTrue(hasToken)
+    }
+
+    func testProjectStreamExpiryStillReachesAuthGate() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let app = AppStore(api: api)
+        await api.setToken("first")
+        app.phase = .authenticated(User(
+            id: "u", email: "test@example.com", name: "Test", avatarUrl: nil, createdAt: "", updatedAt: ""
+        ))
+        StubURLProtocol.script(stream: [.init(401)], projects: .init(200, "[]"))
+        await app.data.listenProjects()
+        XCTAssertTrue(app.sessionExpired)
+        await api.setTeam("other")
+        await app.handleUnauthorized()
+        XCTAssertEqual(app.phase, .login)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+    }
+
     func testInbox401BetweenUploadFailureAndRetryExpiresLogin() async {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
         await api.setToken("first")
