@@ -113,6 +113,14 @@ final class TaskStoreLoginTests: XCTestCase {
     }
 
     func testStates401BeforeCreate401StillReportsExpiry() async {
+        await checkStates401BeforeCreation(status: 401)
+    }
+
+    func testStates401BeforeCreate201ReportsExpiryWithoutFurtherRequests() async {
+        await checkStates401BeforeCreation(status: 201)
+    }
+
+    private func checkStates401BeforeCreation(status: Int) async {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
         await api.setToken("first")
         let store = TaskStore(api: api)
@@ -128,7 +136,8 @@ final class TaskStoreLoginTests: XCTestCase {
             started.fulfill()
             switch (request.httpMethod, request.url?.path) {
             case ("GET", "/api/projects/p/states"): return .init(401, gate: states)
-            case ("POST", "/api/tasks"): return .init(401, gate: create)
+            case ("POST", "/api/tasks"):
+                return .init(status, #"{"id":"t","number":1,"identifier":"P-1","title":"Issue"}"#, gate: create)
             default:
                 XCTFail("Unexpected request")
                 return .init(404)
@@ -142,6 +151,9 @@ final class TaskStoreLoginTests: XCTestCase {
         await load
         let hasToken = await api.hasToken
         XCTAssertFalse(hasToken)
+        XCTAssertTrue(store.sessionExpired)
+        // Consume the first signal so it cannot mask a lost second 401.
+        if status == 401 { store.sessionExpired = false }
         create.leave()
         let created = await issue
         XCTAssertNil(created)
@@ -152,6 +164,51 @@ final class TaskStoreLoginTests: XCTestCase {
         }
         XCTAssertEqual(retry, .cancelled)
         XCTAssertEqual(StubURLProtocol.methods.count, 2)
+    }
+
+    func testStates401BetweenUploadFailureAndRetryExpiresLogin() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        let sessionID = api.sessionID
+        let started = expectation(description: "States requested before upload")
+        let states = DispatchGroup()
+        states.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/api/projects/p/states"):
+                started.fulfill()
+                return .init(401, gate: states)
+            case ("POST", "/api/tasks/t/attachments"):
+                return .init(413, #"{"error":"Too large"}"#)
+            default:
+                XCTFail("Unexpected request")
+                return .init(404)
+            }
+        }
+        async let load: Void = store.loadStates(projectId: "p")
+        await fulfillment(of: [started], timeout: 3)
+        let result = await store.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("Upload rejected")
+        }
+        XCTAssertEqual(result, .failed("private.txt failed to upload: Too large"))
+        XCTAssertFalse(store.sessionExpired)
+        states.leave()
+        await load
+        XCTAssertTrue(store.sessionExpired)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+        let retry = await store.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("Expired retry must not upload")
+        }
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertEqual(StubURLProtocol.methods, ["GET", "POST"])
+    }
+
+    func testEarlierStates401PreservesNewLoginBanner() async {
+        await checkEarlierLogin401(path: "/api/projects/p/states") { store, _ in
+            await store.loadStates(projectId: "p")
+        }
     }
 
     func testNewSessionIDAfterExpiryDoesNotAuthorizeWrites() async {
