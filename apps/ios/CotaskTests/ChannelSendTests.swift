@@ -7,9 +7,13 @@ final class ChannelSendTests: XCTestCase {
     private let file = PickedFile(data: Data([1, 2]), name: "spec.txt", contentType: "text/plain")
     private let path = "/api/projects/p/channel"
     private let id = UUID()
+    private let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+
+    override func setUp() async throws {
+        await api.setToken("first")
+    }
 
     private func store(_ user: String = "u", project: String = "p") -> ChannelStore {
-        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session())
         return ChannelStore(projectId: project, userId: user, api: api, root: root)
     }
 
@@ -160,6 +164,7 @@ final class ChannelSendTests: XCTestCase {
 
     func testSwitchingTeamsDuringUploadStopsRemainingRequests() async throws {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
         await api.setTeam("team")
         let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
         let started = expectation(description: "First upload")

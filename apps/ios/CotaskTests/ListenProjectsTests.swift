@@ -154,6 +154,25 @@ final class TaskStoreLoginTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.methods.count, 2)
     }
 
+    func testNewSessionIDAfterExpiryDoesNotAuthorizeWrites() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        StubURLProtocol.script(stream: [], projects: .init(200)) { _ in .init(401) }
+        await store.loadStates(projectId: "p")
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+
+        let created = await store.createTask(request, sessionID: api.sessionID)
+        let upload = await store.uploadFiles(taskId: "t", files: [file], sessionID: api.sessionID) { _ in
+            XCTFail("Expired credentials must not upload")
+        }
+        XCTAssertNil(created)
+        XCTAssertEqual(upload, .unauthorized)
+        XCTAssertTrue(store.sessionExpired)
+        XCTAssertEqual(StubURLProtocol.requestedPaths, ["/api/projects/p/states"])
+    }
+
     func testLoginSwitchDuringCreationRefreshStopsUpload() async throws {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
         await api.setToken("first")
@@ -314,6 +333,7 @@ final class TaskStoreLoginTests: XCTestCase {
 
     func testUploadFailureReturnsFileErrorForRetry() async {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
         let store = TaskStore(api: api)
         StubURLProtocol.script(stream: [], projects: .init(200)) { _ in .init(413, #"{"error":"Too large"}"#) }
 

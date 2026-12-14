@@ -149,7 +149,10 @@ actor APIClient {
     }
 
     private func checkSession(_ expected: UUID?) throws {
-        if let expected, expected != sessionID { throw CancellationError() }
+        guard let expected else { return }
+        guard expected == sessionID else { throw CancellationError() }
+        // A new attempt can capture the generation created when a 401 cleared the token.
+        guard token != nil else { throw APIError.unauthorized }
     }
 
     /// Performs the request, validates the status code and returns the body data.

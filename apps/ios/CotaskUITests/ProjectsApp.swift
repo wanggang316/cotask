@@ -76,7 +76,8 @@ struct ProjectsApp: App {
                             createdAt: "", updatedAt: "")
             MainTabView(user: user)
                 .environment(store)
-                .onAppear {
+                .task {
+                    await store.api.setToken("fixture")
                     let role: TeamRole = CommandLine.arguments.contains("-member") ? .member : .owner
                     let team = Team(id: "t", name: "Studio", slug: "studio", createdAt: "", updatedAt: "", role: role)
                     store.phase = .authenticated(user)
