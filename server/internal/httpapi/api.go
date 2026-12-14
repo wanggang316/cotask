@@ -189,6 +189,8 @@ func (a *API) buildRouter() http.Handler {
 							r.Post("/bot/stop", a.handleStopBot)
 							r.Get("/channel", a.handleGetChannel)
 							r.Post("/channel/messages", a.handlePostChannelMessage)
+							r.Post("/channel/messages/{clientId}", a.handlePostChannelMessage)
+							r.Get("/channel/messages/{clientId}", a.handleChannelReceipt)
 							r.With(admin).Post("/channel/proposals/{seq}/apply", a.handleApplyProposal)
 							r.With(admin).Post("/channel/proposals/{seq}/dismiss", a.handleDismissProposal)
 							// The settings of a project.
