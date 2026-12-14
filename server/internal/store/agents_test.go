@@ -74,7 +74,7 @@ func newMachineFixture(t *testing.T) *machineFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.CreateTask(ctx, f.team, TaskInput{Title: "t", ProjectID: &p.ID})
+	task, _, err := s.CreateTask(ctx, f.team, TaskInput{Title: "t", ProjectID: &p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

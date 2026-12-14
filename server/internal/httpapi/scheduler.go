@@ -259,7 +259,7 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 		ProjectID:   &sc.ProjectID,
 		CreatedBy:   *actor,
 	}
-	t, err := a.store.CreateTask(ctx, sc.TeamID, in)
+	t, _, err := a.store.CreateTask(ctx, sc.TeamID, in)
 	if err != nil {
 		return models.RunFailed, nil, "cannot create the task: " + err.Error()
 	}
