@@ -17,14 +17,16 @@ final class StubURLProtocol: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var streamReplies: [Reply] = []
     nonisolated(unsafe) private static var projectsReply = Reply(200, "[]")
+    nonisolated(unsafe) private static var replies: [String: Reply] = [:]
     nonisolated(unsafe) private static var paths: [String] = []
 
     /// Sets the script. The stream answers 401 when its replies are used up,
     /// so that a loop that retries ends.
-    static func script(stream: [Reply], projects: Reply) {
+    static func script(stream: [Reply], projects: Reply, replies: [String: Reply] = [:]) {
         lock.withLock {
             streamReplies = stream
             projectsReply = projects
+            self.replies = replies
             paths = []
         }
     }
@@ -51,7 +53,7 @@ final class StubURLProtocol: URLProtocol {
                 return Self.streamReplies.isEmpty ? Reply(401) : Self.streamReplies.removeFirst()
             }
             if path.hasSuffix("/projects") { return Self.projectsReply }
-            return Reply(404)
+            return Self.replies[path] ?? Reply(404)
         }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil

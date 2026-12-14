@@ -1,0 +1,29 @@
+# From apps/ios, run mkdir -p build && xcodegen generate -s ui-tests.yml -p build
+# then xcodebuild -project build/CotaskUI.xcodeproj -scheme Cotask -destination 'platform=iOS Simulator,name=iPhone 17' test
+include: [project.yml]
+name: CotaskUI
+targets:
+  Cotask:
+    sources:REPLACE:
+      - path: Cotask
+        excludes: [App/CotaskApp.swift, Info.plist]
+      - CotaskUITests/ProjectsApp.swift
+      - CotaskTests/StubURLProtocol.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gumpw.cotask.fixture
+        INFOPLIST_FILE: ../Cotask/Info.plist
+    scheme:
+      testTargets:REPLACE:
+        - CotaskUITests
+  CotaskUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CotaskUITests/ProjectMenuTests.swift]
+    dependencies:
+      - target: Cotask
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gumpw.cotask.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Cotask
