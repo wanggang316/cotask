@@ -13,6 +13,20 @@ struct ChannelEvent: Decodable, Hashable, Identifiable {
     let author: String
     let createdAt: String
 
+    struct ReplyTarget: Decodable, Hashable {
+        let part: Int
+        let sourceText: String
+        let identifier: String?
+
+        var label: String {
+            let key = identifier.flatMap { $0.isEmpty ? nil : $0 } ?? "Part \(part)"
+            return "\(key) · \(sourceText)"
+        }
+    }
+
+    private enum ReplyKeys: String, CodingKey { case parts }
+    let replyTargets: [ReplyTarget]
+
     var id: Int { seq }
 
     /// The files that a person added to a message.
@@ -35,6 +49,8 @@ struct ChannelEvent: Decodable, Hashable, Identifiable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         seq = try c.decode(Int.self, forKey: .seq)
+        let targets = try decoder.container(keyedBy: ReplyKeys.self)
+        replyTargets = try targets.decodeIfPresent([ReplyTarget].self, forKey: .parts) ?? []
         type = try c.decode(String.self, forKey: .type)
         payload = ((try? c.decodeIfPresent([String: JSONValue].self, forKey: .payload)) ?? nil) ?? [:]
         author = ((try? c.decodeIfPresent(String.self, forKey: .author)) ?? nil) ?? ""

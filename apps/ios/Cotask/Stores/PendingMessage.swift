@@ -9,6 +9,7 @@ struct PendingMessage: Identifiable, Codable {
     var files: [PickedFile]
     var status: Status
     var replyTo: Int?
+    var replyPart: Int?
     var uploaded: [UUID: String] = [:]
 
     func save(in directory: URL) async throws {

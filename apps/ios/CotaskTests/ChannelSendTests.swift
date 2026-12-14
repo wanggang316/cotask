@@ -29,11 +29,12 @@ final class ChannelSendTests: XCTestCase {
     func testReplySurvivesRelaunch() async throws {
         script(.init(0, error: .timedOut))
         let first = store()
-        let send = try XCTUnwrap(first.send("CSV", files: [], replyTo: 9, id: id))
+        let send = try XCTUnwrap(first.send("CSV", files: [], replyTo: 9, replyPart: 2, id: id))
         await send.value
         let reopened = store()
         let item = try XCTUnwrap(reopened.pending.first)
         XCTAssertEqual(item.replyTo, 9)
+        XCTAssertEqual(item.replyPart, 2)
         let receipt = #"{"accepted":true,"event":\#(event)}"#
         let messagePath = path + "/messages/" + id.uuidString
         StubURLProtocol.script(stream: [], projects: .init(200), replies: [
@@ -53,6 +54,7 @@ final class ChannelSendTests: XCTestCase {
             let quote = body?["replyTo"] as? [String: Any]
             XCTAssertEqual(quote?["projectId"] as? String, "p")
             XCTAssertEqual(quote?["seq"] as? Int, 9)
+            XCTAssertEqual(quote?["part"] as? Int, 2)
             return .init(200, receipt)
         }
         let retry = try XCTUnwrap(reopened.retry(item))

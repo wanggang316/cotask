@@ -20,6 +20,7 @@ struct ChannelView: View {
 
 private struct ChannelScreen: View {
     @State private var replyingTo: ChannelEvent?
+    @State private var replyPart: ChannelEvent.ReplyTarget?
     @State private var editing: PendingMessage?
     @Environment(AppStore.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -230,7 +231,7 @@ private struct ChannelScreen: View {
             if p.str("by") == "bot" {
                 botMessage(event)
             } else {
-                threadMessage(event)
+                personMessage(event)
             }
         case "notice":
             ActivityLine(time: event.createdAt) {
@@ -387,7 +388,7 @@ private struct ChannelScreen: View {
         return store.events.last { $0.type == "message" && $0.payload.str("by") == "bot" }?.seq == event.seq
     }
 
-    private func threadMessage(_ event: ChannelEvent) -> some View {
+    private func personMessage(_ event: ChannelEvent) -> some View {
         let p = event.payload
         let owner = p.str("by") == "owner"
         let mine = !owner && meId == p.str("userId")
@@ -402,21 +403,36 @@ private struct ChannelScreen: View {
             if owner {
                 MarkdownText(content: p.str("text"), style: ActivityStyle.text)
             } else {
-                personMessage(event)
+                personBubble(event)
             }
-            Button {
-                replyingTo = event
-                composerFocused = true
-            } label: {
-                SwiftUI.Label("Reply", systemImage: "arrowshape.turn.up.left")
-                    .font(.footnote.weight(.medium))
-                    .padding(.vertical, 4)
+            Group {
+                if event.replyTargets.count > 1 {
+                    Menu {
+                        ForEach(event.replyTargets, id: \.part) { target in
+                            Button(target.label) { selectReply(event, part: target) }
+                        }
+                    } label: { replyLabel }
+                } else {
+                    Button { selectReply(event, part: event.replyTargets.first) } label: { replyLabel }
+                }
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.textSecondary)
             .accessibilityIdentifier("reply-\(event.seq)")
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private var replyLabel: some View {
+        SwiftUI.Label("Reply", systemImage: "arrowshape.turn.up.left")
+            .font(.footnote.weight(.medium))
+            .padding(.vertical, 4)
+    }
+
+    private func selectReply(_ event: ChannelEvent, part: ChannelEvent.ReplyTarget?) {
+        replyingTo = event
+        replyPart = part
+        composerFocused = true
     }
 
     private func quote(_ text: String) -> some View {
@@ -433,7 +449,7 @@ private struct ChannelScreen: View {
     /// A message of a person: yours as a bubble on the right, another
     /// person's as a bubble on the left under their name.
     @ViewBuilder
-    private func personMessage(_ event: ChannelEvent) -> some View {
+    private func personBubble(_ event: ChannelEvent) -> some View {
         let p = event.payload
         let mine = meId != nil && p.str("userId") == meId
         if mine {
@@ -555,7 +571,7 @@ private struct ChannelScreen: View {
             } else {
                 if let event = replyingTo {
                     HStack {
-                        let text = event.payload.str("text")
+                        let text = replyPart?.sourceText ?? event.payload.str("text")
                         quote(text.isEmpty ? event.files.first?.name ?? "Attachment" : text)
                         Spacer()
                         Button { replyingTo = nil } label: {
@@ -634,7 +650,7 @@ private struct ChannelScreen: View {
             .accessibilityLabel("Stop turn")
         } else {
             Button {
-                if store.send(draft, files: files, replyTo: replyingTo?.seq) != nil {
+                if store.send(draft, files: files, replyTo: replyingTo?.seq, replyPart: replyPart?.part) != nil {
                     replyingTo = nil
                     draft = ""
                     files = []

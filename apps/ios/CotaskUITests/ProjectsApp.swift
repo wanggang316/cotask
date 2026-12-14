@@ -41,6 +41,13 @@ struct ProjectsApp: App {
          {"seq":2,"type":"message","payload":{"by":"owner","identifier":"ALP-1","status":"waiting","sourceSeq":1,
           "replyTo":1,"quote":"Export fails on an empty board.","text":"Which format?"}}]
         """
+        if CommandLine.arguments.contains("-splitReply") {
+            question = """
+            [{"seq":1,"type":"message","payload":{"by":"user","userId":"draft-user","text":"Fix index. Fix search."},
+              "parts":[{"part":1,"sourceText":"Fix index.","identifier":"ALP-1","handling":"handed_off","candidates":[]},
+                       {"part":2,"sourceText":"Fix search.","identifier":"ALP-2","handling":"handed_off","candidates":[]}]}]
+            """
+        }
         let channel = """
         [\(receipt),
          {"seq":2,"type":"action","payload":{"action":"handoff","identifier":"ALP-1","sourceSeq":1,"part":1,"text":"Handed ALP-1 to the owner for clarification (Draft)"}}]
@@ -58,7 +65,8 @@ struct ProjectsApp: App {
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
-            if CommandLine.arguments.contains("-quote"), let url = request.url {
+            guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
+            if CommandLine.arguments.contains("-quote") {
                 if url.path == "/api/projects/a/bot", CommandLine.arguments.contains("-noBot") {
                     return .init(200, "{}")
                 }
@@ -72,7 +80,6 @@ struct ProjectsApp: App {
                     return .init(200, #"{"accepted":true,"event":\#(event)}"#)
                 }
             }
-            guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
             switch url.path {
             case "/api/projects/a/bot":
                 return .init(200, bot)

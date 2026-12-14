@@ -201,8 +201,23 @@ extension ProjectMenuTests {
         app.staticTexts["This project has no bot. Choose one in the workflow of the project."]
     }
 
+    func testSplitReply() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
+        app.launchArguments = ["-draft", "-quote", "-splitReply"]
+        openChannel()
+        app.descendants(matching: .any)["reply-1"].tap()
+        let second = app.buttons["ALP-2 · Fix search."]
+        XCTAssertTrue(second.waitForExistence(timeout: 3))
+        capture("Reply-Parts")
+        second.tap()
+        XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: 3))
+        capture("Reply-Second")
+    }
+
     func testQuotedReplyWithoutBot() {
         continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
         app.launchArguments = ["-draft", "-quote", "-noBot"]
         openChannel(hasBot: false)
         let reply = app.buttons["reply-2"]
@@ -229,6 +244,7 @@ extension ProjectMenuTests {
 
     func testQuotedReply() {
         continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
         app.launchArguments = ["-draft", "-quote"]
         openChannel()
         XCTAssertTrue(app.staticTexts["Owner · ALP-1"].waitForExistence(timeout: 5))

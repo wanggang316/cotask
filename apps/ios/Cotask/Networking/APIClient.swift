@@ -48,6 +48,7 @@ private struct ChannelMessageBody: Encodable {
     struct Reference: Encodable {
         let projectId: String
         let seq: Int
+        let part: Int?
     }
 
     let replyTo: Reference?
@@ -404,11 +405,11 @@ actor APIClient {
         return receipt.event
     }
 
-    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], replyTo: Int?, sessionID: UUID) async throws -> ChannelEvent {
+    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], replyTo: Int?, replyPart: Int?, sessionID: UUID) async throws -> ChannelEvent {
         let receipt = try await send(
             .POST, "/projects/\(projectId)/channel/messages/\(id)",
             body: ChannelMessageBody(
-                replyTo: replyTo.map { .init(projectId: projectId, seq: $0) },
+                replyTo: replyTo.map { .init(projectId: projectId, seq: $0, part: replyPart) },
                 text: text, fileIds: fileIds.isEmpty ? nil : fileIds
             ),
             sessionID: sessionID, as: Receipt.self
