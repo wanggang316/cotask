@@ -31,7 +31,7 @@ type TaskInput struct {
 // TaskFilter expresses the list/board query. Empty slices/nil mean "no
 // constraint on this dimension".
 type TaskFilter struct {
-	TaskID     string // Restrict an owner search to its task.
+	Owner      OwnerScope // An owner searches its task and direct children.
 	Statuses   []models.TaskStatus
 	Priorities []models.Priority
 	ProjectID  *string // filter to a specific project
@@ -192,9 +192,9 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 	where := []string{"t.team_id = ?"}
 	args := []any{teamID}
 
-	if f.TaskID != "" {
-		where = append(where, "t.id = ?")
-		args = append(args, f.TaskID)
+	if f.Owner.TaskID != "" {
+		where = append(where, "(t.id = ? OR (t.parent_id = ? AND t.project_id = ?))")
+		args = append(args, f.Owner.TaskID, f.Owner.TaskID, f.Owner.ProjectID)
 	}
 	if len(f.Statuses) > 0 {
 		ph := make([]string, len(f.Statuses))
@@ -283,15 +283,30 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 // UpdateTask applies the provided column map. When status transitions into or
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
-func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
+func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string, owner OwnerScope) (*models.Task, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
+	childStart := owner.TaskID != "" && owner.TaskID != id
+	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
+		return nil, ErrForbidden
+	}
 	if err := applyStateRules(ctx, tx, id, fields); err != nil {
 		return nil, err
+	}
+	if childStart {
+		var eligible bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks
+            WHERE id=? AND parent_id=? AND project_id=? AND status='backlog')`, id, owner.TaskID, owner.ProjectID).Scan(&eligible)
+		if err != nil {
+			return nil, err
+		}
+		if !eligible || fields["status"] != string(models.StatusTodo) {
+			return nil, ErrForbidden
+		}
 	}
 	if err := checkDraftMove(ctx, tx, id, actor, fields); err != nil {
 		return nil, err

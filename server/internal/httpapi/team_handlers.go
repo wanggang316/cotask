@@ -118,9 +118,14 @@ func (a *API) teamTask(next http.Handler) http.Handler {
 			writeStoreErr(w, err)
 			return
 		}
-		if id := ownerScope(r).TaskID; id != "" && id != t.ID {
-			writeErr(w, http.StatusForbidden, "the owner can only access its own room")
-			return
+		if scope := ownerScope(r); scope.TaskID != "" && scope.TaskID != t.ID {
+			// A parent can inspect and start a direct child. Room routes stay private.
+			taskOnly := r.URL.Path == "/api/tasks/"+chi.URLParam(r, "id") && (r.Method == http.MethodGet || r.Method == http.MethodPatch)
+			if !taskOnly ||
+				t.ParentID == nil || *t.ParentID != scope.TaskID || t.ProjectID == nil || *t.ProjectID != scope.ProjectID {
+				writeErr(w, http.StatusForbidden, "the owner can only access its own room")
+				return
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), taskIDKey, t.ID)))
 	})

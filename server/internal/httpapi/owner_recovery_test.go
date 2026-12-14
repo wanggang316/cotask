@@ -197,3 +197,76 @@ func TestOwnerReadsOnlyRoomAndReceiptFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerStartsDirectChildAndCreatesFollowUp(t *testing.T) {
+	f := newTableFixture(t)
+	parent := f.c.mustCreate("/tasks", map[string]string{"title": "Parent", "projectId": f.projectID})
+	f.c.do("POST", "/tasks/"+parent+"/room/messages", map[string]string{"text": "Split the work"})
+	first := f.mustClaim("turn")
+	actor := f.asAgent(first)
+	a := actor.mustCreate("/tasks", map[string]string{"title": "First", "parentId": parent})
+	b := actor.mustCreate("/tasks", map[string]string{"title": "Second", "parentId": parent, "description": "## Blocked by\n" + f.task(a).Identifier})
+	finishOwnerJob(t, f, first, "handled")
+	if code, body := f.move(f.c, a, "Done"); code != 200 {
+		t.Fatal(body)
+	}
+	owner := f.asAgent(f.mustClaim("turn"))
+	resp, data := owner.do("GET", "/tasks?search="+f.task(b).Identifier, nil)
+	var visible []taskView
+	f.c.mustJSON(data, &visible)
+	if resp.StatusCode != 200 || len(visible) != 1 || visible[0].ID != b {
+		t.Errorf("child lookup: %s", data)
+	}
+	if code := owner.status("POST", "/tasks/"+b+"/room/messages", map[string]string{"text": "Wrong room"}); code != 403 {
+		t.Errorf("child comment: %d", code)
+	}
+	if code := owner.status("PATCH", "/tasks/"+b, map[string]string{"stateId": f.states["Todo"], "title": "Changed"}); code != 403 {
+		t.Errorf("child edit: %d", code)
+	}
+	if code, _ := f.move(owner, b, "Done"); code != 403 {
+		t.Errorf("child completion: %d", code)
+	}
+	if code, body := f.move(owner, b, "Todo"); code != 200 || f.task(b).State != "In Progress" {
+		t.Fatalf("start child: %d %s", code, body)
+	}
+	_, data = f.c.do("GET", "/tasks/"+b+"/room/events", nil)
+	var events []channelEvent
+	f.c.mustJSON(data, &events)
+	started := false
+	for _, ev := range events {
+		if ev.Type == "state_changed" && ev.Payload["to"] == "Todo" && ev.Payload["by"] == "owner" {
+			started = true
+		}
+	}
+	if !started {
+		t.Fatal("missing owner transition to Todo")
+	}
+	other := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+	_, data = owner.do("GET", "/projects", nil)
+	var projects []struct{ ID string }
+	f.c.mustJSON(data, &projects)
+	if len(projects) != 1 || projects[0].ID != f.projectID {
+		t.Fatal("owner project lookup outside scope")
+	}
+	for _, input := range []map[string]string{
+		{"title": "Outside", "projectId": other, "parentId": parent},
+		{"title": "Outside", "projectId": other},
+		{"title": "Skip backlog", "projectId": f.projectID, "stateId": f.states["Todo"]},
+	} {
+		if code := owner.status("POST", "/tasks", input); code != 403 {
+			t.Errorf("unexpected creation: %d", code)
+		}
+	}
+	resp, data = owner.do("POST", "/tasks", map[string]string{"title": "Follow-up", "projectId": f.projectID, "description": "Found during " + f.task(parent).Identifier})
+	if resp.StatusCode != 201 {
+		t.Fatal(string(data))
+	}
+	var follow struct {
+		ParentID         *string
+		State, ProjectID string
+	}
+	f.c.mustJSON(data, &follow)
+	if follow.ParentID != nil || follow.State != "Backlog" || follow.ProjectID != f.projectID {
+		t.Fatalf("wrong follow-up: %s", data)
+	}
+}

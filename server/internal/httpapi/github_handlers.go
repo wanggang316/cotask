@@ -499,7 +499,7 @@ func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
 	if err != nil {
 		return
 	}
-	updated, err := a.store.UpdateTask(ctx, task.ID, "github", map[string]any{"state_id": stateID}, nil)
+	updated, err := a.store.UpdateTask(ctx, task.ID, "github", map[string]any{"state_id": stateID}, nil, store.OwnerScope{})
 	if err != nil {
 		slog.Warn("finish the task of a merged pull request", "task", task.ID, "err", err)
 		return
