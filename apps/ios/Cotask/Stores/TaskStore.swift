@@ -209,10 +209,16 @@ final class TaskStore {
         return created
     }
 
-    /// Uploads files to a task one after another, as the web app does. It
-    /// stops at the first file that fails, sets `errorMessage`, and returns
-    /// false; `onUploaded` names each file that is uploaded.
-    func uploadFiles(taskId: String, files: [PickedFile], onUploaded: (PickedFile) -> Void) async -> Bool {
+    enum UploadResult: Equatable {
+        case uploaded
+        case failed(String)
+        case cancelled
+        case unauthorized
+    }
+
+    /// Stop at the first failure. Return its message directly because the
+    /// shared banner can belong to a different login after the upload.
+    func uploadFiles(taskId: String, files: [PickedFile], onUploaded: (PickedFile) -> Void) async -> UploadResult {
         errorMessage = nil
         for file in files {
             do {
@@ -222,14 +228,15 @@ final class TaskStore {
                 onUploaded(file)
             } catch APIError.unauthorized {
                 sessionExpired = true
-                return false
+                return .unauthorized
+            } catch is CancellationError {
+                return .cancelled
             } catch {
                 let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
-                errorMessage = "\(file.name) failed to upload: \(message)"
-                return false
+                return .failed("\(file.name) failed to upload: \(message)")
             }
         }
-        return true
+        return .uploaded
     }
 
     /// Applies a presence-map PATCH and replaces the task in place.
@@ -337,6 +344,8 @@ final class TaskStore {
             try await block()
         } catch APIError.unauthorized {
             sessionExpired = true
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
