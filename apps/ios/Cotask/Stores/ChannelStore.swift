@@ -54,6 +54,29 @@ final class ChannelStore {
 
     // MARK: - Reading
 
+    func ownerWork(for event: ChannelEvent) -> OwnerWork? {
+        guard event.type == "action", event.payload.str("action") == "handoff" else { return nil }
+        return bot?.ownerWork[String(event.payload.int("sourceSeq"))]
+    }
+
+    // Claims and room replies do not change the channel event stream.
+    func watchOwnerWork() async {
+        while !_Concurrency.Task.isCancelled {
+            do {
+                try await _Concurrency.Task.sleep(for: .seconds(4))
+                guard events.contains(where: { $0.payload.str("action") == "handoff" }) else { continue }
+                let previous = bot
+                let fresh = try await api.projectBot(projectId: projectId)
+                if bot == previous, fresh != previous { bot = fresh }
+            } catch APIError.unauthorized {
+                sessionExpired = true
+                return
+            } catch {
+                // Keep the last snapshot until the next successful read.
+            }
+        }
+    }
+
     func load() async {
         let api = self.api
         let id = projectId

@@ -34,9 +34,15 @@ struct ProjectsApp: App {
         let states = """
         [{"id":"d","name":"Draft","category":"backlog"},{"id":"b","name":"Backlog","category":"backlog","position":1}]
         """
-        let bot = #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#
+        let showWork = CommandLine.arguments.contains("-ownerWork")
+        let bot = showWork
+            ? #"{"agentId":"agent","agentName":"Ada","status":"idle","ownerWork":{"1":"active","2":"waiting","3":"failed","4":"queued"}}"#
+            : #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#
         let receipt = #"{"seq":1,"type":"message","author":"Alex","payload":{"userId":"draft-user","clientId":"first","by":"user","text":"Export fails on an empty board."}}"#
-        let channel = """
+        let actions = (1...4).map { index in
+            #"{"seq":\#(index+4),"type":"action","payload":{"action":"handoff","identifier":"ALP-\#(index)","sourceSeq":\#(index),"part":1,"text":"Handed ALP-\#(index) to the owner for clarification (Draft)"}}"#
+        }.joined(separator: ",")
+        let channel = showWork ? "[\(receipt),\(actions)]" : """
         [\(receipt),
          {"seq":2,"type":"action","payload":{"action":"handoff","identifier":"ALP-1","sourceSeq":1,"part":1,"text":"Handed ALP-1 to the owner for clarification (Draft)"}}]
         """

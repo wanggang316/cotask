@@ -61,6 +61,28 @@ struct ProjectBotAsk: Decodable, Hashable {
     }
 }
 
+enum OwnerWork: String, Hashable {
+    case queued, active, waiting, failed
+
+    var label: String {
+        switch self {
+        case .queued: "Owner queued"
+        case .active: "Owner active"
+        case .waiting: "Waiting for input"
+        case .failed: "Owner failed"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .queued: "clock"
+        case .active: "bolt.fill"
+        case .waiting: "bubble.left"
+        case .failed: "exclamationmark.triangle"
+        }
+    }
+}
+
 /// Who the bot of a project is, and whether it works, pauses or asks.
 struct ProjectBot: Decodable, Hashable {
     let agentId: String?
@@ -75,8 +97,9 @@ struct ProjectBot: Decodable, Hashable {
     let paused: String
     let limited: Bool
     let ask: ProjectBotAsk?
+    let ownerWork: [String: OwnerWork]
 
-    enum CodingKeys: String, CodingKey { case agentId, agentName, agentProvider, status, working, jobId, paused, limited, ask }
+    enum CodingKeys: String, CodingKey { case agentId, agentName, agentProvider, status, working, jobId, paused, limited, ask, ownerWork }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -88,6 +111,8 @@ struct ProjectBot: Decodable, Hashable {
         jobId = ((try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? nil) ?? ""
         paused = ((try? c.decodeIfPresent(String.self, forKey: .paused)) ?? nil) ?? ""
         limited = ((try? c.decodeIfPresent(Bool.self, forKey: .limited)) ?? nil) ?? false
+        let work = try? c.decode([String: String].self, forKey: .ownerWork)
+        ownerWork = work?.compactMapValues(OwnerWork.init(rawValue:)) ?? [:]
         ask = (try? c.decodeIfPresent(ProjectBotAsk.self, forKey: .ask)) ?? nil
     }
 

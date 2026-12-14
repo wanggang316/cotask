@@ -60,6 +60,15 @@ final class ProjectMenuTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
     }
 
+    func testOwnerWork() {
+        app.launchArguments = ["-draft", "-ownerWork"]
+        openChannel()
+        for label in ["Owner queued", "Owner active", "Waiting for input", "Owner failed"] {
+            XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
+        }
+        capture("Owner-Work")
+    }
+
     func testDraftReceipt() {
         app.launchArguments = ["-draft", "-receipt"]
         openChannel()
