@@ -11,10 +11,6 @@ import (
 	"github.com/gump/cotask/server/internal/engine"
 )
 
-// One problem per receipt for now. The server owns the part number so a
-// repeated bot turn cannot accidentally create a new part.
-const firstPart = 1
-
 func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error) {
 	project := *in.ProjectID
 	var state string
@@ -34,26 +30,51 @@ func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error
 	if in.SourceSeq == 0 {
 		return "", fmt.Errorf("%w: use --source-seq to hand new problems to the owner", ErrForbidden)
 	}
+	if err := loadSource(ctx, tx, in); err != nil {
+		return "", err
+	}
 	var existing string
 	err = tx.QueryRowContext(ctx, `
-        SELECT task_id FROM channel_parts WHERE project_id=? AND source_seq=? AND part=?`, project, in.SourceSeq, firstPart).Scan(&existing)
+        SELECT task_id FROM channel_parts WHERE project_id=? AND source_seq=? AND part=?`, project, in.SourceSeq, in.Part).Scan(&existing)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return existing, err
 	}
-	err = tx.QueryRowContext(ctx, `
-        SELECT json_extract(payload,'$.userId'), COALESCE(json_extract(payload,'$.text'),'')
-        FROM project_events WHERE project_id=? AND seq=? AND type='message'
-          AND json_extract(payload,'$.by')='user'`, project, in.SourceSeq).Scan(&in.CreatedBy, &in.Description)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%w: expected a channel message from a person", ErrInvalidState)
-	}
 	in.StateID = &state
-	return "", err
+	return "", nil
+}
+
+func loadSource(ctx context.Context, tx *sql.Tx, in *TaskInput) error {
+	if in.Part == 0 {
+		in.Part = 1
+	}
+	var original string
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(payload,'$.userId'), COALESCE(json_extract(payload,'$.text'),'')
+ FROM project_events WHERE project_id=? AND seq=? AND type='message' AND json_extract(payload,'$.by')='user'`, *in.ProjectID, in.SourceSeq).Scan(&in.CreatedBy, &original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: expected a channel message from a person", ErrInvalidState)
+	}
+	if err != nil {
+		return err
+	}
+	if in.Part < 1 || (in.Part > 1 && strings.TrimSpace(in.SourceText) == "") || !strings.Contains(original, in.SourceText) {
+		return fmt.Errorf("%w: use a positive part and an exact source excerpt", ErrInvalidState)
+	}
+	if in.SourceText == "" {
+		in.SourceText = original
+	}
+	in.Description = in.SourceText
+	var overlap bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channel_parts WHERE project_id=? AND source_seq=? AND part!=?
+ AND (instr(source_text,?)>0 OR instr(?,source_text)>0))`, *in.ProjectID, in.SourceSeq, in.Part, in.SourceText, in.SourceText).Scan(&overlap)
+	if overlap {
+		return ErrConflict
+	}
+	return err
 }
 
 func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) error {
 	project := *in.ProjectID
-	if _, err := tx.ExecContext(ctx, `INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling) VALUES(?,?,?,?,'handed_off')`, project, in.SourceSeq, firstPart, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling,source_text) VALUES(?,?,?,?,'handed_off',?)`, project, in.SourceSeq, in.Part, id, in.SourceText); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET via_bot=1 WHERE id=?", id); err != nil {
@@ -68,6 +89,8 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 		return err
 	}
 	message["sourceSeq"] = in.SourceSeq
+	message["text"] = in.SourceText
+	message["part"] = in.Part
 	if err := appendRoomEvent(ctx, tx, id, engine.Event{Type: engine.EventMessage, Payload: message}); err != nil {
 		return err
 	}
@@ -79,7 +102,7 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 		return fmt.Errorf("%w: the owner is unavailable. Restore or replace the owner and retry the same source message", ErrConflict)
 	}
 	_, err = appendChannelEvent(ctx, tx, project, engine.Event{Type: engine.ChannelAction, Payload: map[string]any{
-		"action": "handoff", "identifier": key, "sourceSeq": in.SourceSeq, "part": firstPart, "userId": in.CreatedBy,
+		"action": "handoff", "identifier": key, "sourceSeq": in.SourceSeq, "part": in.Part, "handling": "handed_off", "sourceText": in.SourceText, "userId": in.CreatedBy,
 		"text": fmt.Sprintf("Handed %s to the owner for clarification (Draft)", key),
 	}})
 	return err
@@ -92,10 +115,9 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 		return nil
 	}
 	var project, handling, current, description, original string
-	err := tx.QueryRowContext(ctx, `SELECT c.project_id, c.handling, COALESCE(t.state_id,''), t.description, COALESCE(json_extract(e.payload,'$.text'),'')
+	err := tx.QueryRowContext(ctx, `SELECT c.project_id, c.handling, COALESCE(t.state_id,''), t.description, c.source_text
         FROM channel_parts c JOIN tasks t ON t.id=c.task_id
-        JOIN project_events e ON e.project_id=c.project_id AND e.seq=c.source_seq
-        WHERE c.task_id=? AND c.handling != 'started'`, id).Scan(&project, &handling, &current, &description, &original)
+        WHERE c.task_id=? AND c.handling NOT IN ('started','forwarded')`, id).Scan(&project, &handling, &current, &description, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -149,7 +171,7 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 	default:
 		return ErrForbidden
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE channel_parts SET handling=? WHERE task_id=?", handling, id)
+	_, err = tx.ExecContext(ctx, "UPDATE channel_parts SET handling=? WHERE task_id=? AND handling != 'forwarded'", handling, id)
 	return err
 }
 

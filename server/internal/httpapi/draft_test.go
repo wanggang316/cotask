@@ -338,3 +338,41 @@ func TestDraftReplayPreservesDismissedAssignment(t *testing.T) {
 		t.Fatalf("replay restored dismissed assignment: %+v", rows)
 	}
 }
+
+func TestDraftSplitPartialRetry(t *testing.T) {
+	f := draftProject(t)
+	f.say("Fix export on iOS. Fix export on Android.")
+	seq := f.lastOf("message").Seq
+	j := f.mustClaim("turn")
+	bot := f.asAgent(j)
+	post := func(n int, text string, code int) taskView {
+		t.Helper()
+		resp, data := bot.do("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Fix export", "sourceSeq": seq, "part": n, "sourceText": text})
+		if resp.StatusCode != code {
+			t.Fatalf("part %d: %d %s", n, resp.StatusCode, data)
+		}
+		var task taskView
+		if code == 201 {
+			bot.mustJSON(data, &task)
+		}
+		return task
+	}
+	a := post(1, "Fix export on iOS.", 201)
+	post(2, "Invented request", 400)
+	b := post(2, "Fix export on Android.", 201)
+	if a.ID == b.ID || post(2, "Fix export on Android.", 201).ID != b.ID || post(1, "Fix export on iOS.", 201).ID != a.ID {
+		t.Fatal("lost part binding")
+	}
+	post(3, "Fix export on Android.", 409)
+	if !strings.Contains(j.Prompt, "independently verifiable") {
+		t.Fatal("missing split guidance")
+	}
+	for id, want := range map[string]string{a.ID: "Fix export on iOS.", b.ID: "Fix export on Android."} {
+		_, data := f.c.do("GET", "/tasks/"+id, nil)
+		var task struct{ Description string }
+		f.c.mustJSON(data, &task)
+		if task.Description != want {
+			t.Fatalf("description: %q", task.Description)
+		}
+	}
+}

@@ -146,17 +146,19 @@ func newTaskListCmd(st *appState) *cobra.Command {
 
 func newTaskCreateCmd(st *appState) *cobra.Command {
 	var (
-		project   string
-		status    string
-		priority  string
-		desc      string
-		descFile  string
-		parent    string
-		state     string
-		due       string
-		labels    []string
-		sourceSeq int64
-		estimate  int
+		project    string
+		status     string
+		priority   string
+		desc       string
+		descFile   string
+		parent     string
+		state      string
+		due        string
+		labels     []string
+		sourceSeq  int64
+		part       int
+		sourceText string
+		estimate   int
 	)
 	cmd := &cobra.Command{
 		Use:   "create <title>",
@@ -172,7 +174,7 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 				return fmt.Errorf("title is required")
 			}
 
-			in := TaskInput{SourceSeq: sourceSeq, Title: title, Description: desc, LabelIDs: labels}
+			in := TaskInput{Part: part, SourceText: sourceText, SourceSeq: sourceSeq, Title: title, Description: desc, LabelIDs: labels}
 
 			if status != "" {
 				if !models.TaskStatus(status).Valid() {
@@ -250,6 +252,8 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "initial status (default backlog)")
 	cmd.Flags().StringVar(&priority, "priority", "", "priority: none|low|medium|high|urgent or 0-4")
 	cmd.Flags().StringVar(&desc, "desc", "", "description")
+	cmd.Flags().IntVar(&part, "part", 0, "request number in the source message, starting at 1")
+	cmd.Flags().StringVar(&sourceText, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().Int64Var(&sourceSeq, "source-seq", 0, "hand a channel message to the owner as a Draft (project bot only)")
 	cmd.Flags().StringVar(&descFile, "description-file", "", "read the description from a file, or from stdin with -")
 	cmd.Flags().StringVar(&parent, "parent", "", "the task that this task is a sub-task of (identifier or id)")
