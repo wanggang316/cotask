@@ -7,6 +7,20 @@ import QuickLook
 /// proposes.
 struct ChannelView: View {
     @Environment(AppStore.self) private var app
+    let project: Project
+    var opensProject = false
+
+    var body: some View {
+        if case .authenticated(let user) = app.phase {
+            ChannelScreen(project: project, opensProject: opensProject, userId: user.id)
+                .id(user.id)
+        }
+    }
+}
+
+private struct ChannelScreen: View {
+    @State private var editing: PendingMessage?
+    @Environment(AppStore.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var store: ChannelStore
     let project: Project
@@ -25,10 +39,10 @@ struct ChannelView: View {
     /// The end of the channel is on screen.
     @State private var end = ScrollEndState()
 
-    init(project: Project, opensProject: Bool = false) {
+    init(project: Project, opensProject: Bool, userId: String) {
         self.project = project
         self.opensProject = opensProject
-        _store = State(initialValue: ChannelStore(projectId: project.id))
+        _store = State(initialValue: ChannelStore.open(projectId: project.id, userId: userId))
     }
 
     private var meId: String? {
@@ -95,6 +109,9 @@ struct ChannelView: View {
                 .accessibilityLabel(opensProject ? "Project \(project.name)" : "Issues of \(project.name)")
             }
         }
+        .sheet(item: $editing) { item in
+            MessageEditor(item: item, store: store)
+        }
         .quickLookPreview($previewURL)
         .fullScreenCover(item: $gallery) { gallery in
             ImageViewer(sources: gallery.sources, start: gallery.start)
@@ -140,7 +157,7 @@ struct ChannelView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if store.events.isEmpty {
+                    if store.events.isEmpty && store.pending.isEmpty {
                         Text("Nothing happened in this channel yet. Ask the bot to plan the work, create issues, or report on the project.")
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
@@ -158,6 +175,9 @@ struct ChannelView: View {
                     if let lines = store.workingLines {
                         WorkingSteps(name: botName, provider: botProvider, lines: lines).id(Self.bubbleID)
                     }
+                    ForEach(store.pending) { item in
+                        outgoing(item)
+                    }
                     ScrollEndMarker()
                 }
                 .padding(16)
@@ -166,7 +186,7 @@ struct ChannelView: View {
             .observesScrollEnd(end)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
-            .scrollToEndButton(end, enabled: !store.events.isEmpty, proxy: proxy)
+            .scrollToEndButton(end, enabled: !store.events.isEmpty || !store.pending.isEmpty, proxy: proxy)
             .onAppear { scrollToEnd(proxy, animated: false) }
             // The footer (the question of the bot, the message box) gets its
             // height after the first layout; scroll again once it has it.
@@ -176,6 +196,7 @@ struct ChannelView: View {
             }
             .onChange(of: store.bot?.ask) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.events.last?.seq) { _, _ in scrollToEnd(proxy, animated: true) }
+            .onChange(of: store.pending.last?.id) { _, _ in scrollToEnd(proxy, animated: true) }
             .onChange(of: store.workingLines) { _, _ in scrollToEnd(proxy, animated: true) }
         }
     }
@@ -184,7 +205,8 @@ struct ChannelView: View {
     private static let bubbleID = -1
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
-        guard let last = store.workingLines != nil ? Self.bubbleID : store.events.last?.seq else { return }
+        let serverEnd = store.workingLines != nil ? Self.bubbleID : store.events.last?.seq
+        guard let last = store.pending.last.map({ AnyHashable($0.id) }) ?? serverEnd.map(AnyHashable.init) else { return }
         if animated {
             withAnimation { proxy.scrollTo(last, anchor: .bottom) }
         } else {
@@ -380,6 +402,39 @@ struct ChannelView: View {
         }
     }
 
+    private func outgoing(_ item: PendingMessage) -> some View {
+        HStack(spacing: 4) {
+            if item.status == .sending {
+                ProgressView().controlSize(.small).frame(width: 44).accessibilityLabel("Sending")
+            } else {
+                Menu {
+                    Button("Resend") { store.retry(item) }.disabled(store.isPosting)
+                    Button("Edit") { editing = item }
+                    Button("Delete", role: .destructive) { store.delete(item) }
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Message actions")
+            }
+            MyBubble(text: item.text) {
+                ForEach(item.files) { file in
+                    SwiftUI.Label(file.name, systemImage: fileIcon(file.contentType))
+                        .font(.footnote)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(10)
+                        .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 8))
+                }
+                if item.status == .unknown {
+                    Text("Delivery unknown").font(.caption).foregroundStyle(Theme.textSecondary)
+                }
+            }.content
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
     // MARK: - Files
 
     /// The files of a message: the images as thumbnails, the other files as
@@ -463,7 +518,7 @@ struct ChannelView: View {
     }
 
     private func answer(_ option: String) {
-        _Concurrency.Task { _ = await store.post(option) }
+        store.send(option, files: [])
     }
 
     private var hasInput: Bool {
@@ -480,7 +535,7 @@ struct ChannelView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !files.isEmpty {
-                PendingFilesList(files: files, disabled: store.isPosting) { file in
+                PendingFilesList(files: files) { file in
                     files.removeAll { $0.id == file.id }
                 }
                 .padding(.horizontal, 4)
@@ -500,11 +555,10 @@ struct ChannelView: View {
 
     private var attachButton: some View {
         AttachmentMenu(
-            disabled: store.isPosting,
             onPick: { files.append(contentsOf: $0) },
             onError: { store.errorMessage = $0 }
         ) {
-            ComposerBarIcon(systemImage: "plus", enabled: !store.isPosting)
+            ComposerBarIcon(systemImage: "plus")
         }
         .accessibilityLabel("Attach files")
     }
@@ -520,17 +574,11 @@ struct ChannelView: View {
             .buttonStyle(.plain)
             .disabled(store.isStopping)
             .accessibilityLabel("Stop turn")
-        } else if store.isUploading {
-            ComposerBarIcon(systemImage: "arrow.up", busy: true)
         } else {
             Button {
-                let text = draft
-                let sending = files
-                _Concurrency.Task {
-                    if await store.post(text, files: sending) {
-                        draft = ""
-                        files.removeAll { file in sending.contains { $0.id == file.id } }
-                    }
+                if store.send(draft, files: files) != nil {
+                    draft = ""
+                    files = []
                 }
             } label: {
                 ComposerBarIcon(systemImage: "arrow.up", filled: canSend, enabled: canSend)
@@ -538,6 +586,44 @@ struct ChannelView: View {
             .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel("Send")
+        }
+    }
+}
+
+private struct MessageEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var item: PendingMessage
+    let store: ChannelStore
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                if let error { ErrorBanner(message: error) { self.error = nil } }
+                TextEditor(text: $item.text)
+                    .accessibilityLabel("Message")
+                PendingFilesList(files: item.files) { file in
+                    item.files.removeAll { $0.id == file.id }
+                }
+                AttachmentMenu(onPick: { item.files.append(contentsOf: $0) }, onError: { error = $0 }) {
+                    SwiftUI.Label("Attach files", systemImage: "paperclip")
+                }
+            }
+            .padding()
+            .navigationTitle("Edit message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        if store.retry(item) != nil { dismiss() }
+                    }
+                    .disabled(store.isPosting || (item.files.isEmpty && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }
+            }
+            .onChange(of: store.pending.map(\.id)) { _, ids in
+                if !ids.contains(item.id) { dismiss() }
+            }
         }
     }
 }

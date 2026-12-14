@@ -127,11 +127,30 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		files = append(files, engine.File{ID: att.ID, Name: att.Name, ContentType: att.ContentType, Size: att.Size})
 	}
-	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files); err != nil {
+	clientID := chi.URLParam(r, "clientId")
+	if len(clientID) > 64 {
+		writeErr(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
+	if clientID != "" {
+		a.handleChannelReceipt(w, r)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleChannelReceipt(w http.ResponseWriter, r *http.Request) {
+	event, err := a.store.ChannelReceipt(r.Context(), chi.URLParam(r, "id"), userIDFrom(r.Context()), chi.URLParam(r, "clientId"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": event != nil, "event": event})
 }
 
 // handleApplyProposal applies a proposal of the bot as the person who asks:

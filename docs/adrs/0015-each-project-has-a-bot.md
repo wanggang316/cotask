@@ -41,3 +41,13 @@ The rules of the bot ship with cotask in its prompt and change with each release
 - The bot as a new kind of agent. It is an agent of the team; the setting of the project gives it the role.
 
 We took the trigger model and the limits from the squad leader, the wakeups and the Chief of Staff agent of Multica, and the verdict `quiet`, the decision with options and the fence from the bots of Orca.
+
+## Delivery of messages from iOS
+
+The iOS channel saves each outgoing message and its files on the device, by user and project. It shows the message immediately. A failed message stays there until the person resends, edits and sends, or deletes it. Opening the channel never sends it. An error in a bot turn does not change delivery of the message.
+
+For a recoverable send, POST to `/projects/{id}/channel/messages/{clientId}` with the usual text and file IDs. The first message for that project, user and client ID wins. The bot transaction checks the ID before it writes an event or wakes the bot. GET at the same path checks delivery across all events. Both return `accepted` and the original `event` (null when absent). After an uncertain result, iOS checks this receipt before a manual retry and reuses the ID only if the server reports no message. Other clients can still POST without an ID for a 204 response.
+
+Each send or retry belongs to the login and team active when the person taps the button. A login or team change stops further requests for that attempt. The original user can recover the saved message manually, even if the app switched back to the same team.
+
+On launch, the channel reads each saved message independently. If it cannot read a record, it leaves the file in place, warns the user and shows the other messages.

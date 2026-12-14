@@ -486,3 +486,48 @@ func TestTheBotRunsSchedulesSetsWakeupsAndProposesSchedules(t *testing.T) {
 		t.Fatalf("the applied schedule: %+v", all)
 	}
 }
+
+func TestChannelMessageReceipt(t *testing.T) {
+	f := newTableFixture(t)
+	path := "/projects/" + f.projectID + "/channel/messages/first"
+	check := func(method, text string) *channelEvent {
+		t.Helper()
+		var body any
+		if method == http.MethodPost {
+			body = map[string]string{"text": text}
+		}
+		resp, data := f.c.do(method, path, body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %s", method, resp.StatusCode, data)
+		}
+		var receipt struct {
+			Accepted bool
+			Event    *channelEvent
+		}
+		f.c.mustJSON(data, &receipt)
+		if receipt.Accepted != (receipt.Event != nil) {
+			t.Fatal("inconsistent receipt")
+		}
+		return receipt.Event
+	}
+	if check(http.MethodGet, "") != nil {
+		t.Fatal("unexpected receipt")
+	}
+	first := check(http.MethodPost, "original")
+	if first == nil || first.Payload["clientId"] != "first" {
+		t.Fatalf("missing message: %+v", first)
+	}
+	j := f.mustClaim("turn")
+	if code, data := f.deliver(j, "handled", "Done."); code != http.StatusOK {
+		t.Fatalf("delivery: %d %s", code, data)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		got := check(method, "late edit")
+		if got == nil || got.Seq != first.Seq || got.Payload["text"] != "original" {
+			t.Fatalf("wrong receipt: %+v", got)
+		}
+	}
+	if j := f.claim(); j != nil {
+		t.Fatal("retry woke the bot again")
+	}
+}

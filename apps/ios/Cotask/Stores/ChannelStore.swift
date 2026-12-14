@@ -15,8 +15,8 @@ final class ChannelStore {
     /// The output of the running turn of the bot so far; the stream adds to it.
     var output: BotOutput?
 
-    var isLoading = true
-    var isPosting = false
+    private var hasLoaded = false
+    var isLoading: Bool { !hasLoaded && pending.isEmpty }
     var isDeciding = false
     var isStopping = false
     var errorMessage: String?
@@ -24,9 +24,32 @@ final class ChannelStore {
 
     private let api: APIClient
 
-    init(projectId: String, api: APIClient = .shared) {
+    private let userId: String
+    private let directory: URL
+
+    // Keep a send in progress when the person leaves and reopens the channel.
+    private static let openChannels = NSMapTable<NSString, ChannelStore>.strongToWeakObjects()
+
+    static func open(projectId: String, userId: String) -> ChannelStore {
+        let key = "\(userId)/\(projectId)" as NSString
+        if let store = openChannels.object(forKey: key) { return store }
+        let store = ChannelStore(projectId: projectId, userId: userId)
+        openChannels.setObject(store, forKey: key)
+        return store
+    }
+
+    init(projectId: String, userId: String, api: APIClient = .shared, root: URL = .applicationSupportDirectory) {
         self.projectId = projectId
+        self.userId = userId
         self.api = api
+        directory = PendingMessage.directory(root: root, userId: userId, projectId: projectId)
+        do {
+            let restored = try PendingMessage.restore(from: directory)
+            pending = restored.messages
+            if restored.hasUnreadableFiles { errorMessage = "Could not read some saved messages." }
+        } catch {
+            errorMessage = "Could not read saved messages."
+        }
     }
 
     // MARK: - Reading
@@ -40,6 +63,11 @@ final class ChannelStore {
             let loaded = try await bot
             self.bot = loaded
             let next = try await events
+            // A read started before the receipt can finish after it.
+            guard (next.last?.seq ?? 0) >= (self.events.last?.seq ?? 0) else { return }
+            for item in self.pending where next.contains(where: { self.matches($0, item) }) {
+                self.remove(item)
+            }
             if next != self.events { self.events = next }
             if loaded.working {
                 // The bubble is extra: a failed read keeps the channel and
@@ -52,7 +80,7 @@ final class ChannelStore {
                 self.output = nil
             }
         }
-        isLoading = false
+        hasLoaded = true
     }
 
     /// Whether the running turn wrote its final record: a reply or "nothing
@@ -116,54 +144,122 @@ final class ChannelStore {
 
     // MARK: - Acting
 
-    /// The server ids of the files of the next message that are uploaded
-    /// already, so that a retry after a failure sends only the rest.
-    private var uploaded: [UUID: String] = [:]
-    /// Set while the files of a message go up.
-    var isUploading = false
+    private(set) var pending: [PendingMessage] = []
+    var isPosting: Bool { pending.contains { $0.status == .sending } }
 
-    /// Writes a message in the channel, with files. The files go up one
-    /// after another first. Returns whether the message was sent.
-    func post(_ text: String, files: [PickedFile] = []) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !files.isEmpty, !isPosting else { return false }
-        isPosting = true
-        defer {
-            isPosting = false
-            isUploading = false
-        }
+    @discardableResult
+    func send(_ text: String, files: [PickedFile], id: UUID = UUID()) -> _Concurrency.Task<Void, Never>? {
+        let item = PendingMessage(id: id, createdAt: Date(), text: text, files: files, status: .sending)
+        return start(item, checkReceipt: false)
+    }
+
+    @discardableResult
+    func retry(_ item: PendingMessage) -> _Concurrency.Task<Void, Never>? {
+        guard let current = pending.first(where: { $0.id == item.id }), current.status != .sending else { return nil }
+        return start(item, checkReceipt: current.status == .unknown)
+    }
+
+    private func start(_ item: PendingMessage, checkReceipt: Bool) -> _Concurrency.Task<Void, Never>? {
+        var item = item
+        item.text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isPosting, !item.text.isEmpty || !item.files.isEmpty else { return nil }
+        item.status = .sending
         errorMessage = nil
-        var ok = false
-        let api = self.api
-        let id = projectId
-        await run {
+        if let index = pending.firstIndex(where: { $0.id == item.id }) {
+            pending[index] = item
+        } else {
+            pending.append(item)
+        }
+        let sessionID = api.sessionID
+        return _Concurrency.Task { await deliver(item, checkReceipt: checkReceipt, sessionID: sessionID) }
+    }
+
+    private func deliver(_ original: PendingMessage, checkReceipt: Bool, sessionID: UUID) async {
+        var item = original
+        var failure: PendingMessage.Status = checkReceipt ? .unknown : .failed
+        do {
+            try await item.save(in: directory)
+            guard stillPending(item) else { remove(item); return }
+            if checkReceipt {
+                if let event = try await api.channelReceipt(projectId: projectId, id: item.id, sessionID: sessionID) {
+                    try accept(event, for: item)
+                    return
+                }
+                guard stillPending(item) else { return }
+            }
+            failure = .failed
             var ids: [String] = []
-            for file in files {
-                if let done = self.uploaded[file.id] {
-                    ids.append(done)
+            for file in item.files {
+                if let id = item.uploaded[file.id] {
+                    ids.append(id)
                     continue
                 }
-                self.isUploading = true
-                do {
-                    let att = try await api.uploadChannelFile(
-                        projectId: id, data: file.data, name: file.name, contentType: file.contentType
-                    )
-                    self.uploaded[file.id] = att.id
-                    ids.append(att.id)
-                } catch APIError.unauthorized {
-                    throw APIError.unauthorized
-                } catch {
-                    let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
-                    throw ChannelUploadError(message: "\(file.name) failed to upload: \(message)")
-                }
+                let attachment = try await api.uploadChannelFile(
+                    projectId: projectId, data: file.data, name: file.name,
+                    contentType: file.contentType, sessionID: sessionID
+                )
+                item.uploaded[file.id] = attachment.id
+                ids.append(attachment.id)
             }
-            self.isUploading = false
-            try await api.postChannelMessage(projectId: id, text: trimmed, fileIds: ids)
-            self.uploaded = [:]
-            ok = true
+            guard stillPending(item) else { return }
+            failure = .unknown
+            let event: ChannelEvent
+            do {
+                event = try await api.postChannelMessage(
+                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, sessionID: sessionID
+                )
+            } catch let error as APIError {
+                switch error {
+                case .offline, .unauthorized, .forbidden, .server(400, _), .server(404, _), .server(413, _):
+                    failure = .failed
+                default: break
+                }
+                throw error
+            }
+            try accept(event, for: item)
+            await load()
+        } catch {
+            if error as? APIError == .unauthorized { sessionExpired = true }
+            guard stillPending(item) else { return }
+            item.status = failure
+            do { try await item.save(in: directory) }
+            catch { errorMessage = "Could not save this message on this device." }
+            guard let index = pending.firstIndex(where: { $0.id == item.id }) else { remove(item); return }
+            pending[index] = item
         }
-        await load()
-        return ok
+    }
+
+    private func stillPending(_ item: PendingMessage) -> Bool {
+        pending.contains { $0.id == item.id }
+    }
+
+    private func matches(_ event: ChannelEvent, _ item: PendingMessage) -> Bool {
+        event.type == "message" && event.payload.str("userId") == userId &&
+            event.payload.str("clientId") == item.id.uuidString
+    }
+
+    private func accept(_ event: ChannelEvent, for item: PendingMessage) throws {
+        guard matches(event, item) else { throw APIError.unknown }
+        if !events.contains(where: { $0.seq == event.seq }) {
+            events.append(event)
+            events.sort { $0.seq < $1.seq }
+        }
+        remove(item)
+    }
+
+    func delete(_ item: PendingMessage) {
+        guard pending.contains(where: { $0.id == item.id && $0.status != .sending }) else { return }
+        remove(item)
+    }
+
+    private func remove(_ item: PendingMessage) {
+        let url = directory.appending(path: item.id.uuidString)
+        do {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        } catch {
+            errorMessage = "Could not remove the saved copy of this message."
+        }
+        pending.removeAll { $0.id == item.id }
     }
 
     func stop(jobId: String) async {
@@ -200,14 +296,8 @@ final class ChannelStore {
             try await block()
         } catch APIError.unauthorized {
             sessionExpired = true
-        } catch let error as ChannelUploadError {
-            errorMessage = error.message
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
     }
-}
-
-private struct ChannelUploadError: Error {
-    let message: String
 }

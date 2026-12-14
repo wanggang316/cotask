@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The backend base URL of the build: `CotaskAPIBaseURL` in Info.plist, which
 /// `COTASK_API_BASE_URL` of Config/Cotask.xcconfig sets. A Debug build uses
@@ -17,6 +18,7 @@ let apiBaseURL: String = {
 
 /// Typed transport / API errors surfaced to the UI.
 enum APIError: Error, LocalizedError, Equatable {
+    case offline(String)
     case invalidURL
     case network(String)
     case decoding(String)
@@ -28,7 +30,7 @@ enum APIError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Invalid URL."
-        case .network(let m): return m
+        case .network(let m), .offline(let m): return m
         case .decoding(let m): return "Failed to read server response. \(m)"
         case .unauthorized: return "Your session expired. Please sign in again."
         case .forbidden(let m): return m
@@ -57,9 +59,21 @@ actor APIClient {
 
     private let baseURL: String
     private let session: URLSession
-    private var token: String?
+    private let tokenStore: TokenStore.Type?
+    // Send captures this value synchronously before the first suspension.
+    // Only the API actor changes it. Switching back must not revive an old attempt.
+    private nonisolated let generation = OSAllocatedUnfairLock(initialState: UUID())
+    nonisolated var sessionID: UUID { generation.withLock { $0 } }
+
+    private var token: String? {
+        didSet { generation.withLock { $0 = UUID() } }
+    }
     /// The id of the selected team. Team-scoped routes need it.
-    private var teamID: String?
+    private var teamID: String? {
+        didSet {
+            if teamID != oldValue { generation.withLock { $0 = UUID() } }
+        }
+    }
 
     private let decoder: JSONDecoder = {
         // All timestamps are decoded as String in the models, so no date
@@ -72,10 +86,11 @@ actor APIClient {
         return e
     }()
 
-    init(baseURL: String = apiBaseURL, session: URLSession = .shared) {
+    init(baseURL: String = apiBaseURL, session: URLSession = .shared, tokenStore: TokenStore.Type? = TokenStore.self) {
         self.baseURL = baseURL
         self.session = session
-        self.token = TokenStore.load()
+        self.tokenStore = tokenStore
+        self.token = tokenStore?.load()
     }
 
     // MARK: - Token management
@@ -83,9 +98,9 @@ actor APIClient {
     func setToken(_ token: String?) {
         self.token = token
         if let token {
-            TokenStore.save(token)
+            tokenStore?.save(token)
         } else {
-            TokenStore.clear()
+            tokenStore?.clear()
         }
     }
 
@@ -130,15 +145,24 @@ actor APIClient {
         return request
     }
 
+    private func checkSession(_ expected: UUID?) throws {
+        if let expected, expected != sessionID { throw CancellationError() }
+    }
+
     /// Performs the request, validates the status code and returns the body data.
-    private func perform(_ request: URLRequest) async throws -> Data {
+    private func perform(_ request: URLRequest, sessionID: UUID? = nil) async throws -> Data {
+        try checkSession(sessionID)
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .notConnectedToInternet {
+            throw APIError.offline(error.localizedDescription)
         } catch {
             throw APIError.network(error.localizedDescription)
         }
+        // A late 401 from a previous send must not sign out the new account.
+        try checkSession(sessionID)
         guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
 
         switch http.statusCode {
@@ -147,7 +171,7 @@ actor APIClient {
         case 401:
             // Clear token so the auth gate routes back to login.
             self.token = nil
-            TokenStore.clear()
+            tokenStore?.clear()
             throw APIError.unauthorized
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
@@ -173,9 +197,12 @@ actor APIClient {
         _ path: String,
         query: [URLQueryItem]? = nil,
         body: Encodable? = nil,
+        sessionID: UUID? = nil,
         as type: T.Type
     ) async throws -> T {
-        let data = try await perform(makeRequest(method, path, query: query, body: encode(body)))
+        try checkSession(sessionID)
+        let request = try makeRequest(method, path, query: query, body: encode(body))
+        let data = try await perform(request, sessionID: sessionID)
         return try decode(T.self, from: data)
     }
 
@@ -360,19 +387,30 @@ actor APIClient {
         try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
     }
 
-    /// Writes in the channel and wakes the bot.
-    /// Writes a message in the channel; `fileIds` are files uploaded for it
-    /// with `uploadChannelFile`.
-    func postChannelMessage(projectId: String, text: String, fileIds: [String] = []) async throws {
-        try await sendNoContent(
-            .POST, "/projects/\(projectId)/channel/messages",
-            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds)
+    private struct Receipt: Decodable {
+        let accepted: Bool
+        let event: ChannelEvent?
+    }
+
+    func channelReceipt(projectId: String, id: UUID, sessionID: UUID) async throws -> ChannelEvent? {
+        let receipt = try await send(.GET, "/projects/\(projectId)/channel/messages/\(id)", sessionID: sessionID, as: Receipt.self)
+        guard receipt.accepted == (receipt.event != nil) else { throw APIError.unknown }
+        return receipt.event
+    }
+
+    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], sessionID: UUID) async throws -> ChannelEvent {
+        let receipt = try await send(
+            .POST, "/projects/\(projectId)/channel/messages/\(id)",
+            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds),
+            sessionID: sessionID, as: Receipt.self
         )
+        guard receipt.accepted, let event = receipt.event else { throw APIError.unknown }
+        return event
     }
 
     /// Uploads a file for a message of the channel of a project.
-    func uploadChannelFile(projectId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
-        try await uploadFile(path: "/projects/\(projectId)/channel/files", data: data, name: name, contentType: contentType)
+    func uploadChannelFile(projectId: String, data: Data, name: String, contentType: String, sessionID: UUID) async throws -> Attachment {
+        try await uploadFile(path: "/projects/\(projectId)/channel/files", data: data, name: name, contentType: contentType, sessionID: sessionID)
     }
 
     /// Applies a proposal of the bot with the role of the caller, an owner or an admin.
@@ -430,7 +468,10 @@ actor APIClient {
     }
 
     /// Sends one file as multipart/form-data in the field "file".
-    private func uploadFile(path: String, data: Data, name: String, contentType: String) async throws -> Attachment {
+    private func uploadFile(
+        path: String, data: Data, name: String, contentType: String, sessionID: UUID? = nil
+    ) async throws -> Attachment {
+        try checkSession(sessionID)
         let boundary = "cotask-\(UUID().uuidString)"
         var request = try makeRequest(.POST, path)
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -443,7 +484,7 @@ actor APIClient {
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         request.httpBody = body
-        return try decode(Attachment.self, from: try await perform(request))
+        return try decode(Attachment.self, from: try await perform(request, sessionID: sessionID))
     }
 
     func deleteAttachment(id: String) async throws {

@@ -181,6 +181,7 @@ type BotJobSpec struct {
 // BotTx is the port of the bot. An implementation runs every call of one
 // operation in the same transaction.
 type BotTx interface {
+	HasChannelMessage(ctx context.Context, projectID, userID, clientID string) (bool, error)
 	BotProject(ctx context.Context, projectID string) (*BotProject, error)
 	// BotState returns the state of the bot of a project, or nil.
 	BotState(ctx context.Context, projectID string) (*BotState, error)
@@ -333,8 +334,11 @@ func (e *Engine) SweepBots(ctx context.Context) error {
 
 // PostChannel writes a message of a person in the channel of a project and
 // wakes the bot. files are the files that the person added to the message.
-func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string, files []File) error {
+func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string, files []File, clientID string) error {
 	payload := map[string]any{"text": text}
+	if clientID != "" {
+		payload["clientId"] = clientID
+	}
 	if len(files) > 0 {
 		list := make([]map[string]any, 0, len(files))
 		for _, f := range files {
@@ -355,6 +359,14 @@ func (e *Engine) AppendChannelEvent(ctx context.Context, projectID string, ev Ev
 	err = bs.BotTx(ctx, func(tx BotTx) error {
 		if _, err := tx.BotProject(ctx, projectID); err != nil {
 			return err
+		}
+		// Check and append in the same transaction. A replay must not wake the bot.
+		if clientID, _ := ev.Payload["clientId"].(string); ev.Type == ChannelMessage && clientID != "" {
+			userID, _ := ev.Payload["userId"].(string)
+			found, err := tx.HasChannelMessage(ctx, projectID, userID, clientID)
+			if err != nil || found {
+				return err
+			}
 		}
 		if err := tx.AppendChannel(ctx, projectID, ev); err != nil {
 			return err

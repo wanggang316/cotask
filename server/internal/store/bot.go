@@ -536,3 +536,30 @@ func (s *Store) StateProject(ctx context.Context, stateID string) (string, error
 	}
 	return p, err
 }
+
+// Find the original message even after it leaves the latest page of the channel.
+func channelReceipt(ctx context.Context, q dbtx, projectID, userID, clientID string) (*models.ChannelEvent, error) {
+	var ev models.ChannelEvent
+	var payload, created string
+	err := q.QueryRowContext(ctx, `SELECT seq, type, payload, created_at FROM project_events
+		WHERE project_id = ? AND type = 'message' AND json_extract(payload, '$.userId') = ?
+		AND json_extract(payload, '$.clientId') = ?`, projectID, userID, clientID).Scan(&ev.Seq, &ev.Type, &payload, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ev.Payload = json.RawMessage(payload)
+	ev.CreatedAt = parseTime(created)
+	return &ev, nil
+}
+
+func (s *Store) ChannelReceipt(ctx context.Context, projectID, userID, clientID string) (*models.ChannelEvent, error) {
+	return channelReceipt(ctx, s.db, projectID, userID, clientID)
+}
+
+func (e *engineTx) HasChannelMessage(ctx context.Context, projectID, userID, clientID string) (bool, error) {
+	ev, err := channelReceipt(ctx, e.tx, projectID, userID, clientID)
+	return ev != nil, err
+}
