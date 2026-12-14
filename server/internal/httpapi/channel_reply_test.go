@@ -1,8 +1,12 @@
 package httpapi_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/store"
 )
 
 func (f *roomFixture) reply(id, project string, seq int64, text string, want int) {
@@ -39,5 +43,129 @@ func TestPendingChannelReply(t *testing.T) {
 	owner := f.mustClaim("turn")
 	if owner.Env["COTASK_ROLE"] != "owner" || strings.Count(owner.Prompt, "CSV only") != 1 || f.claim() != nil {
 		t.Fatal(owner.Prompt)
+	}
+}
+
+func TestOwnerRelayDuringBotTurn(t *testing.T) {
+	f := draftProject(t)
+	_, owner := handoff(t, f, "Export fails")
+	f.say("Search fails")
+	bot := f.mustClaim("turn")
+	second := f.lastOf("message").Seq
+	for range 2 {
+		if code, body := f.deliver(owner, "waiting", "Which format?"); code != 200 {
+			t.Fatal(body)
+		}
+	}
+	question := f.lastOf("message")
+	if question.Payload["quote"] != "Export fails" || question.Payload["identifier"] != "ENG-1" || question.Payload["text"] != "Which format?" {
+		t.Fatalf("question: %+v", question)
+	}
+	f.complete(owner, "", "owner")
+	if resp, data := f.asAgent(bot).do("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Search", "sourceSeq": second}); resp.StatusCode != 201 {
+		t.Fatal(string(data))
+	}
+	other := f.mustClaim("turn")
+	if code, body := f.deliver(other, "escalate", "Need logs"); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(other, "", "other")
+	if f.lastOf("message").Payload["identifier"] != "ENG-2" {
+		t.Fatal("missing blocker")
+	}
+	for range 2 {
+		f.reply("format", f.projectID, question.Seq, "CSV", 200)
+	}
+	f.reply("more", f.projectID, int64(question.Payload["sourceSeq"].(float64)), "UTF-8", 200)
+	if len(f.inputs(bot)) != 0 {
+		t.Fatal("steered bot")
+	}
+	next := f.mustClaim("turn")
+	if !strings.Contains(next.Prompt, "ENG-1") || strings.Count(next.Prompt, "CSV") != 1 {
+		t.Fatal(next.Prompt)
+	}
+	if code, body := f.deliver(next, "handled", "Saved"); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(next, "", "owner")
+	if f.lastOf("message").Payload["text"] != "Saved" {
+		t.Fatal("missing result")
+	}
+	again := f.mustClaim("turn")
+	if !strings.Contains(again.Prompt, "ENG-1") || !strings.Contains(again.Prompt, "UTF-8") {
+		t.Fatal(again.Prompt)
+	}
+	if code, body := f.deliver(bot, "handled", "OK"); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(bot, "", "bot")
+	n := 0
+	for _, e := range f.channel() {
+		if e.Payload["by"] == "owner" {
+			n++
+		}
+	}
+	if n != 3 || f.claim() != nil {
+		t.Fatalf("posts %d or unexpected turn", n)
+	}
+}
+
+func TestOwnerRelayRecovery(t *testing.T) {
+	for _, mode := range []string{"reconnect", "revoked", "moved"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+			task, owner := handoff(t, f, "Export")
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := st.DB().Exec(sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`CREATE TRIGGER fail_post BEFORE INSERT ON project_events WHEN json_extract(NEW.payload,'$.by')='owner'
+ BEGIN SELECT RAISE(ABORT,'offline'); END`)
+			before := f.lastOf("message").Seq
+			if code, body := f.deliver(owner, "escalate", "Need access"); code != 200 {
+				t.Fatal(body)
+			}
+			f.complete(owner, "", "owner")
+			if f.lastOf("message").Seq != before {
+				t.Fatal("post should have failed")
+			}
+			exec("DROP TRIGGER fail_post")
+			switch mode {
+			case "revoked":
+				exec("UPDATE projects SET owner_agent_id=NULL WHERE id=?", f.projectID)
+			case "moved":
+				other := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+				exec("UPDATE tasks SET project_id=? WHERE id=?", other, task.ID)
+				f.reply("invalid", f.projectID, 1, "private", 403)
+			}
+			posts := 0
+			for range 2 {
+				if err := store.New(st.DB()).RelayOwners(t.Context(), "", func(project string) {
+					if project != f.projectID {
+						t.Fatal(project)
+					}
+					posts++
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := api.SweepBotsForTest(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := 0
+			if mode == "reconnect" {
+				want = 1
+			}
+			_, data := f.c.do("GET", "/projects/"+f.projectID+"/channel?after="+strconv.FormatInt(before, 10), nil)
+			var history []channelEvent
+			f.c.mustJSON(data, &history)
+			if posts != want || len(history) != want || f.claim() != nil {
+				t.Fatalf("posts %d, history %+v or unexpected work", posts, history)
+			}
+		})
 	}
 }

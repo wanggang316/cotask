@@ -171,7 +171,8 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 		   FROM room_events e JOIN tasks t ON t.id = e.task_id
 		  WHERE t.project_id = ? AND e.created_at >= ?
 		    AND ((e.type = 'message' AND json_extract(e.payload, '$.by') = 'owner'
-		          AND json_extract(e.payload, '$.status') = 'escalate')
+		          AND json_extract(e.payload, '$.status') = 'escalate'
+                  AND NOT EXISTS (SELECT 1 FROM channel_parts c WHERE c.task_id=t.id))
 		      OR (e.type = 'attention' AND json_extract(e.payload, '$.kind') = 'owner'))
 		  ORDER BY e.created_at`, projectID, from)
 	if err != nil {
