@@ -130,7 +130,7 @@ func TestDraftClarification(t *testing.T) {
 			if !strings.Contains(j.Prompt, "/start") || !strings.Contains(j.Prompt, "Backlog") {
 				t.Fatal("no clarification policy")
 			}
-			spec := "## What to build\nFix export.\n\n## Acceptance criteria\nAC1. Empty boards export headers."
+			spec := exportSpec
 			if resp, _ := owner.do("PATCH", path, map[string]string{"description": spec + "\n## Open questions\nWhich format?", "status": "todo"}); resp.StatusCode != 403 {
 				t.Fatal("started with open questions")
 			}
@@ -164,5 +164,86 @@ func TestDraftClarification(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const exportSpec = "## What to build\nFix export.\n\n## Acceptance criteria\nAC1. Empty boards export headers."
+
+func TestDraftBacklogRequiresClarification(t *testing.T) {
+	f := draftProject(t)
+	task, j := handoff(t, f, "Fix export.")
+	owner := f.asAgent(j)
+	if code, _ := f.move(owner, task.ID, "Backlog"); code != 403 {
+		t.Errorf("unchanged source: %d", code)
+	}
+	if code := owner.status("PATCH", "/tasks/"+task.ID, map[string]string{"description": exportSpec + "\n## Open questions\nWhich format?", "stateId": f.states["Backlog"]}); code != 403 {
+		t.Errorf("open questions: %d", code)
+	}
+	if got := f.task(task.ID); got.State != "Draft" {
+		t.Fatalf("unexpected move: %+v", got)
+	}
+}
+
+func TestDraftReopen(t *testing.T) {
+	for _, via := range []string{"direct", "Backlog"} {
+		t.Run(via, func(t *testing.T) {
+			f := draftProject(t)
+			task, j := handoff(t, f, "Fix export.")
+			if code, body := f.deliver(j, "waiting", "Which format?"); code != 200 {
+				t.Fatal(body)
+			}
+			f.complete(j, "", "owner-session")
+			if code, body := f.move(f.c, task.ID, "Canceled"); code != 200 {
+				t.Fatal(body)
+			}
+			f.say("Check the canceled issue.")
+			bot := f.asAgent(f.mustClaim("turn"))
+			if via == "Backlog" {
+				if code := f.c.status("PATCH", "/tasks/"+task.ID, map[string]string{"description": exportSpec, "stateId": f.states[via]}); code != 200 {
+					t.Fatalf("reopen: %d", code)
+				}
+			}
+			if code, _ := f.move(bot, task.ID, "Todo"); code != 403 {
+				t.Fatalf("bot started canceled work: %d", code)
+			}
+			if via == "direct" {
+				if code, _ := f.move(f.c, task.ID, "Todo"); code != 403 {
+					t.Fatalf("unready work: %d", code)
+				}
+				if code, body := f.move(f.c, task.ID, "Draft"); code != 200 {
+					t.Fatal(body)
+				}
+			}
+		})
+	}
+}
+
+func TestDraftFullEdit(t *testing.T) {
+	f := draftProject(t)
+	task, _ := handoff(t, f, "Fix export.")
+	path := "/tasks/" + task.ID
+	form := map[string]any{"title": "Updated title", "description": "Fix export.", "status": "backlog", "stateId": task.StateID, "priority": 1, "projectId": f.projectID, "assigneeId": nil, "estimate": nil, "dueDate": nil, "labelIds": []string{}}
+	save := func(state string) {
+		t.Helper()
+		form["stateId"] = f.states[state]
+		resp, data := f.c.do("PATCH", path, form)
+		if resp.StatusCode != 200 {
+			t.Fatalf("save %s: %d %s", state, resp.StatusCode, data)
+		}
+	}
+	save("Draft")
+	form["description"] = exportSpec
+	save("Backlog")
+	save("Backlog")
+	other := f.c.mustCreate("/projects", map[string]string{"key": "ALT", "name": "Other"})
+	for _, project := range []any{nil, other} {
+		if code := f.c.status("PATCH", path, map[string]any{"projectId": project}); code != 403 {
+			t.Fatalf("project change: %d", code)
+		}
+	}
+	form["status"] = "todo"
+	save("Todo")
+	if got := f.task(task.ID); got.State != "In Progress" {
+		t.Fatalf("authorized move: %+v", got)
 	}
 }
