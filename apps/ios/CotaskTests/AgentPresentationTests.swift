@@ -180,4 +180,12 @@ final class AgentPresentationTests: XCTestCase {
         XCTAssertEqual(Set(groups.map(\.displayName)).count, 4)
         XCTAssertEqual(groups.suffix(2).map(\.displayName), ["Mac · a", "Mac · a-2"])
     }
+
+    func testSpokenLabelIncludesTheProviderOnlyWhenNeeded() throws {
+        let custom = try agent("a", device: "Mac", online: true, name: "Helper")
+        let standard = try agent("b", device: "Mac", online: true)
+        XCTAssertEqual(custom.spokenLabel, "Helper, codex")
+        XCTAssertEqual(custom.label, "Helper")
+        XCTAssertEqual(standard.spokenLabel, "Codex")
+    }
 }

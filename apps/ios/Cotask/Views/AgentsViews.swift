@@ -163,7 +163,9 @@ struct AgentRow: View {
     var body: some View {
         HStack(spacing: 10) {
             AgentIconTile(provider: agent.provider)
-            Text(agent.label).foregroundStyle(Theme.textPrimary)
+            Text(agent.label)
+                .foregroundStyle(Theme.textPrimary)
+                .accessibilityLabel(Text(agent.spokenLabel))
             if showStatus {
                 Spacer(minLength: 4)
                 Text(agent.displayStatus)

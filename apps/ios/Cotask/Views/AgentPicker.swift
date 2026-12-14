@@ -40,7 +40,9 @@ struct AgentPicker: View {
                 if let selected {
                     AgentIconTile(provider: selected.provider, size: 24, circle: true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(selected.label).foregroundStyle(Theme.textPrimary)
+                        Text(selected.label)
+                            .foregroundStyle(Theme.textPrimary)
+                            .accessibilityLabel(Text(selected.spokenLabel))
                         if let device = selectedDevice(in: groups) {
                             Text(device)
                                 .font(.caption).foregroundStyle(Theme.textSecondary)

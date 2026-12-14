@@ -78,6 +78,12 @@ struct Agent: Decodable, Hashable, Identifiable {
 
     var label: String { name.isEmpty ? "Agent" : name }
 
+    var spokenLabel: String {
+        let brand = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !brand.isEmpty, label.caseInsensitiveCompare(brand) != .orderedSame else { return label }
+        return "\(label), \(brand)"
+    }
+
     var displayStatus: String {
         if isArchived || status == "archived" { return isOnline ? "archived" : "offline · archived" }
         if !isOnline || status == "offline" { return "offline" }
