@@ -270,3 +270,79 @@ func TestOwnerStartsDirectChildAndCreatesFollowUp(t *testing.T) {
 		t.Fatalf("wrong follow-up: %s", data)
 	}
 }
+
+func TestOwnerReplacementAfterHeartbeatExpiry(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	issues := queueDrafts(t, f, 4)
+	jobs := []*claimedJob{f.mustClaim("turn"), f.mustClaim("turn"), f.mustClaim("turn")}
+	if code := f.c.status("POST", "/tasks/"+issues[1].ID+"/room/messages", map[string]string{"text": "Extra B"}); code != 204 {
+		t.Fatal(code)
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.New(st).Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire()
+	for i, j := range jobs {
+		if f.jobStatus(j) != "failed" {
+			t.Errorf("claim %d still active", i)
+		}
+		if code, _ := f.deliver(j, "handled", "late"); code != 409 {
+			t.Errorf("late delivery: %d", code)
+		}
+		if code := f.asAgent(j).status("PATCH", "/tasks/"+issues[i].ID, map[string]string{"title": "late"}); code != 401 {
+			t.Errorf("late edit: %d", code)
+		}
+	}
+	_, data := f.c.do("POST", "/daemon/register", map[string]any{"daemonId": "replacement", "deviceName": "New", "cliVersion": "1.0", "runtimes": []map[string]string{{"provider": "claude", "name": "New", "version": "1.0"}}})
+	var reg struct{ Runtimes []struct{ ID string } }
+	f.c.mustJSON(data, &reg)
+	f.runtimeID = reg.Runtimes[0].ID
+	id := f.c.mustCreate("/agents", map[string]string{"name": "Replacement", "runtimeId": f.runtimeID})
+	if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
+		t.Fatal(code)
+	}
+	if err := engine.New(st).Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var active []*claimedJob
+	for range 4 {
+		if len(active) == 3 {
+			if f.claim() != nil {
+				t.Fatal("exceeded replacement capacity")
+			}
+			finishOwnerJob(t, f, active[0], "handled")
+			active = active[1:]
+		}
+		job := f.mustClaim("turn")
+		active = append(active, job)
+		key := job.Env["COTASK_TASK_IDENTIFIER"]
+		if seen[key] {
+			t.Fatalf("duplicate %s", key)
+		}
+		seen[key] = true
+		if key == issues[1].Identifier && !strings.Contains(job.Prompt, "Extra B") {
+			t.Fatal("lost follow-up")
+		}
+	}
+	for _, issue := range issues {
+		if !seen[issue.Identifier] {
+			t.Fatalf("lost %s", issue.Identifier)
+		}
+	}
+	expire()
+	for _, job := range active {
+		key := job.Env["COTASK_TASK_IDENTIFIER"]
+		if key != issues[3].Identifier && f.room(key).Owner.Ask == nil {
+			t.Fatal("retry limit reset")
+		}
+	}
+}

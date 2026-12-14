@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/workflow"
@@ -374,6 +375,19 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+// ExpireTurn ends a claimed turn only while its runtime is still offline.
+func (e *engineTx) ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error) {
+	res, err := e.tx.ExecContext(ctx, `UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = 'heartbeat_expired', completed_at = ?
+		WHERE id = ? AND role IN ('owner','bot') AND status IN ('running', 'dispatched') AND EXISTS
+		(SELECT 1 FROM runtimes WHERE id = agent_tasks.runtime_id AND (last_seen_at IS NULL OR julianday(last_seen_at) < julianday(?)))`,
+		engine.HeartbeatExpired, nowStr(), jobID, now.Add(-runtimeOnlineWindow).UTC().Format(rfc3339))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n != 0, err
 }
 
 func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {

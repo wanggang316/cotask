@@ -22,7 +22,7 @@ import (
 // BotRole is the role of a turn of the bot.
 const BotRole = "bot"
 
-const BotHeartbeatExpired = "the machine heartbeat expired"
+const HeartbeatExpired = "the machine heartbeat expired"
 
 // botSkill is the slug of the skill with the notes of the team for the bot.
 const botSkill = "bot"
@@ -207,7 +207,7 @@ type BotTx interface {
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
-	ExpireBotJob(ctx context.Context, jobID string, now time.Time) (bool, error)
+	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 	BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
 
@@ -660,12 +660,12 @@ func (b *botOp) poll() (running bool, err error) {
 	}
 	expired := false
 	if job != nil && (job.Status == JobRunning || job.Status == JobDispatched) {
-		expired, err = b.tx.ExpireBotJob(b.ctx, job.ID, b.e.Now())
+		expired, err = b.tx.ExpireTurn(b.ctx, job.ID, b.e.Now())
 		if err != nil {
 			return false, err
 		}
 		if expired {
-			job.Status, job.Error = JobFailed, BotHeartbeatExpired
+			job.Status, job.Error = JobFailed, HeartbeatExpired
 		}
 	}
 	if job != nil && job.Active() {

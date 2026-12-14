@@ -65,7 +65,7 @@ func (o *op) owner() error {
 
 	retry := false
 	if os != nil && os.JobID != "" {
-		running, again, err := o.pollOwner(os)
+		running, again, err := o.pollOwner(os, set.OwnerAgentID)
 		if err != nil || running {
 			return err
 		}
@@ -122,10 +122,30 @@ func (o *op) owner() error {
 
 // pollOwner checks the running turn of the owner. running is true while the
 // turn runs. again is true when the turn failed and must run a second time.
-func (o *op) pollOwner(os *OwnerState) (running, again bool, err error) {
+func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err error) {
 	job, err := o.tx.Job(o.ctx, os.JobID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return false, false, err
+	}
+	if job != nil && job.Status == JobQueued && os.AgentID != agentID {
+		// A queued job has not used an attempt. Rebuild its prompt for the
+		// replacement agent without sharing the old agent's session.
+		if err := o.tx.CancelJob(o.ctx, job.ID); err != nil {
+			return false, false, err
+		}
+		os.JobID, os.Token, os.ReadSeq = "", "", os.PrevSeq
+		os.Attempts--
+		os.Turns--
+		return false, true, nil
+	}
+	if job != nil && (job.Status == JobDispatched || job.Status == JobRunning) {
+		expired, err := o.tx.ExpireTurn(o.ctx, job.ID, o.e.Now())
+		if err != nil {
+			return false, false, err
+		}
+		if expired {
+			job.Status, job.Error = JobFailed, HeartbeatExpired
+		}
 	}
 	if job != nil && job.Active() {
 		return true, false, nil

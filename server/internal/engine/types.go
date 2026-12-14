@@ -492,6 +492,7 @@ type Tx interface {
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	Enqueue(ctx context.Context, spec JobSpec) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
+	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
 	// Repo returns the repository path of a project on the machine of a
