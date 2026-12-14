@@ -168,8 +168,14 @@ final class TaskStore {
     /// Reads the states of a project again.
     func loadStates(projectId: String?) async {
         guard let projectId else { return }
-        if let states = try? await api.projectStates(projectId: projectId) {
+        do {
+            let states = try await api.projectStates(projectId: projectId)
             statesByProject[projectId] = states.sorted { $0.position < $1.position }
+        } catch APIError.unauthorized {
+            sessionExpired = true
+        } catch {
+            // Keep the cached states and banner on cancellation or a failed refresh.
+            return
         }
     }
 
