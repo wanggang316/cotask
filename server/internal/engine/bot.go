@@ -682,6 +682,15 @@ func (b *botOp) poll() (running bool, err error) {
 	replied, attempts := st.Replied, st.Attempts
 	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
 	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
+	if expired && (replied || attempts < botMaxAttempts) {
+		rows, err := b.tx.Table(b.ctx, b.p.ID)
+		if err != nil {
+			return false, err
+		}
+		st.RetryIntake = slices.ContainsFunc(rows, func(row workflow.Row) bool { return draftIntake(b.p, row) })
+	}
+	// Keep the cursor and accepted inputs of a delivered turn. On return,
+	// only later unread messages can wake the bot.
 	if replied {
 		return false, nil
 	}
@@ -700,13 +709,6 @@ func (b *botOp) poll() (running bool, err error) {
 		if line := lastLine(job.Error); line != "" {
 			reason += ": " + line
 		}
-	}
-	if expired && attempts < botMaxAttempts {
-		rows, err := b.tx.Table(b.ctx, b.p.ID)
-		if err != nil {
-			return false, err
-		}
-		st.RetryIntake = slices.ContainsFunc(rows, func(row workflow.Row) bool { return draftIntake(b.p, row) })
 	}
 	if (!expired || st.RetryIntake) && attempts < botMaxAttempts {
 		// The events of the failed turn wake the bot again, with the

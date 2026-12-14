@@ -346,3 +346,41 @@ func TestOwnerReplacementAfterHeartbeatExpiry(t *testing.T) {
 		}
 	}
 }
+func TestDraftExpiryAfterReplyPreservesUnreadInput(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	f.say("First request")
+	bot := f.mustClaim("turn")
+	f.say("Already accepted")
+	if code, body := f.ackInputs(bot, f.inputs(bot)[0].ID); code != 204 {
+		t.Fatal(body)
+	}
+	if code, body := f.deliver(bot, "handled", "Answered both"); code != 200 {
+		t.Fatal(body)
+	}
+	f.say("Unread second request")
+	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	sweep := func() {
+		if err := engine.New(st).SweepBots(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	if f.claim() != nil {
+		t.Fatal("work queued offline")
+	}
+	f.restartDaemon()
+	sweep()
+	next := f.mustClaim("turn")
+	if !strings.Contains(next.Prompt, "Unread second request") || strings.Contains(next.Prompt, "First request") || strings.Contains(next.Prompt, "Already accepted") {
+		t.Fatal("wrong input after reply")
+	}
+	finishOwnerJob(t, f, next, "handled")
+	sweep()
+	if f.claim() != nil {
+		t.Fatal("duplicate work")
+	}
+}
