@@ -37,6 +37,11 @@ final class AppStore {
     /// The inbox of the user in the selected team.
     let inbox: InboxStore
 
+    var sessionExpired: Bool {
+        guard case .authenticated = phase else { return false }
+        return api.loginExpired || data.sessionExpired
+    }
+
     init(api: APIClient = .shared) {
         self.api = api
         self.data = TaskStore(api: api)

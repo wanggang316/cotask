@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os
 
 /// The backend base URL of the build: `CotaskAPIBaseURL` in Info.plist, which
@@ -54,7 +55,7 @@ private struct ChannelMessageBody: Encodable {
 /// The client is an `actor` so the auth token is mutated and read in a
 /// data-race-free way. On a 401 for the current login it surfaces
 /// `.unauthorized` and clears the stored token so the auth gate can react.
-actor APIClient {
+actor APIClient: Observable {
     static let shared = APIClient()
 
     private let baseURL: String
@@ -67,6 +68,21 @@ actor APIClient {
 
     // Only an explicit login or logout supersedes outstanding reads.
     private var loginID = UUID()
+    // The auth gate must see expiry even if a background read ignores its error.
+    // Only this actor writes the flag. SwiftUI reads it synchronously.
+    private nonisolated let observation = ObservationRegistrar()
+    private nonisolated let expired = OSAllocatedUnfairLock(initialState: false)
+    nonisolated var loginExpired: Bool {
+        observation.access(self, keyPath: \.loginExpired)
+        return expired.withLock { $0 }
+    }
+
+    private func setLoginExpired(_ value: Bool) {
+        observation.withMutation(of: self, keyPath: \.loginExpired) {
+            expired.withLock { $0 = value }
+        }
+    }
+
     private var token: String? {
         didSet { generation.withLock { $0 = UUID() } }
     }
@@ -99,6 +115,7 @@ actor APIClient {
 
     func setToken(_ token: String?) {
         loginID = UUID()
+        setLoginExpired(false)
         self.token = token
         if let token {
             tokenStore?.save(token)
@@ -173,8 +190,10 @@ actor APIClient {
         // A sibling 401 or a team change invalidates writes, but not the login's expiry signal.
         if http.statusCode == 401 {
             guard requestLoginID == loginID else { throw CancellationError() }
+            let hadToken = token != nil
             token = nil
             tokenStore?.clear()
+            if hadToken { setLoginExpired(true) }
             throw APIError.unauthorized
         }
 
