@@ -90,3 +90,83 @@ final class ProjectMenuTests: XCTestCase {
         }
     }
 }
+
+extension ProjectMenuTests {
+    private func openChannel() {
+        app.launch()
+        app.tabBars.buttons["Projects"].tap()
+        let alpha = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Alpha'")).firstMatch
+        XCTAssertTrue(alpha.waitForExistence(timeout: 5))
+        alpha.tap()
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+    }
+
+    private var composer: XCUIElement { app.textFields.firstMatch }
+
+    func testChannelLostReceipt() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = UUID().uuidString
+        openChannel()
+        composer.tap()
+        composer.typeText("Plan release")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Plan release"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        capture("Sending")
+        composer.typeText("Next draft")
+        XCTAssertTrue(app.staticTexts["Delivery unknown"].waitForExistence(timeout: 8))
+        capture("Unknown")
+        app.buttons["Message actions"].tap()
+        XCTAssertTrue(app.buttons["Resend"].waitForExistence(timeout: 3))
+        capture("Actions")
+        app.buttons["Resend"].tap()
+        XCTAssertTrue(app.staticTexts["Delivery unknown"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Plan release").count, 1)
+        XCTAssertEqual(composer.value as? String, "Next draft")
+        capture("Delivered")
+    }
+
+    func testChannelRecoveryWithDraft() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = UUID().uuidString
+        app.launchArguments = ["-uploadFailure"]
+        openChannel()
+        let actions = app.buttons["Message actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        capture("Upload-failed")
+        app.terminate()
+        app.launchArguments = []
+        openChannel()
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["notes.txt"].exists)
+        composer.tap()
+        composer.typeText("Next draft")
+        capture("Restored")
+        actions.tap()
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(app.buttons["Remove notes.txt"].waitForExistence(timeout: 3))
+        capture("Editor")
+        app.buttons["Remove notes.txt"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["notes.txt"].waitForExistence(timeout: 3))
+        XCTAssertEqual(composer.value as? String, "Next draft")
+        capture("Cancelled")
+        actions.tap()
+        app.buttons["Edit"].tap()
+        let editor = app.textViews["Message"]
+        XCTAssertEqual(editor.value as? String, "Read this")
+        editor.tap()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.03)).tap()
+        editor.typeText(" again")
+        XCTAssertEqual(editor.value as? String, "Read this again")
+        app.navigationBars.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Read this again"].waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Next draft")
+        capture("Edited")
+        actions.tap()
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(actions.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(composer.value as? String, "Next draft")
+        capture("Deleted")
+    }
+}

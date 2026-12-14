@@ -5,6 +5,8 @@ import SwiftUI
 struct ProjectsApp: App {
     @State private var store = AppStore()
 
+    private static var userId: String { ProcessInfo.processInfo.environment["CHANNEL_USER"] ?? "u" }
+
     init() {
         let projects = """
         [{"id":"a","key":"ALP","name":"Alpha","description":"","color":"","icon":"","status":"active",
@@ -14,6 +16,9 @@ struct ProjectsApp: App {
         """
         let empty = StubURLProtocol.Reply(200, "[]")
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
+            "/api/projects/a/bot": .init(200, #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#),
+            "/api/projects/a/channel": empty,
+            "/api/projects/a/channel/files": .init(503),
             "/api/notifications": empty,
             "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
             "/api/tasks": empty, "/api/labels": empty, "/api/schedules": empty,
@@ -21,13 +26,19 @@ struct ProjectsApp: App {
             "/api/projects/b/repos": empty, "/api/agents": empty, "/api/skills": empty,
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
-        ])
+        ]) { request in
+            guard let url = request.url, url.path.contains("/channel/messages/") else { return nil }
+            if request.httpMethod == "POST" { return .init(504, delay: 4) }
+            let id = url.lastPathComponent
+            let event = #"{"seq":1,"type":"message","payload":{"userId":"\#(Self.userId)","clientId":"\#(id)","text":"Plan release"}}"#
+            return .init(200, #"{"accepted":true,"event":\#(event)}"#)
+        }
         URLProtocol.registerClass(StubURLProtocol.self)
     }
 
     var body: some Scene {
         WindowGroup {
-            let user = User(id: "u", email: "alex@example.com", name: "Alex", avatarUrl: nil,
+            let user = User(id: Self.userId, email: "alex@example.com", name: "Alex", avatarUrl: nil,
                             createdAt: "", updatedAt: "")
             MainTabView(user: user)
                 .environment(store)
@@ -38,6 +49,11 @@ struct ProjectsApp: App {
                     store.teams = [team]
                     store.teamPhase = .selected(team)
                     store.data.query.projectId = "a"
+                    if CommandLine.arguments.contains("-uploadFailure") {
+                        let file = PickedFile(data: Data("Release notes".utf8), name: "notes.txt", contentType: "text/plain")
+                        let channel = ChannelStore.open(projectId: "a", userId: user.id)
+                        if channel.pending.isEmpty { channel.send("Read this", files: [file]) }
+                    }
                 }
         }
     }
