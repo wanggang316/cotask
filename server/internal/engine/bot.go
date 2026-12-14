@@ -97,7 +97,7 @@ type BotState struct {
 	// the value before the running turn, for a retry.
 	ReadSeq int64 `json:"readSeq"`
 	PrevSeq int64 `json:"prevSeq"`
-	// After a bulk cancel or heartbeat expiry, pending messages stay unread
+	// After a bulk cancel or non-Draft heartbeat expiry, messages stay unread
 	// for the next turn. Only a later event can start that turn.
 	WakeAfter int64 `json:"wakeAfter,omitempty"`
 	// Steered are the messages of people after ReadSeq that the running or
@@ -530,7 +530,10 @@ func (b *botOp) reconcile(projectID string) error {
 		}
 		b.st.RetryIntake = false
 		b.st.WakeAfter = 0
-		b.st.Failed = ""
+		b.interrupted = false
+		if b.st.Attempts > 0 {
+			b.st.Failed = ""
+		}
 	}
 	// Events of the tasks of the project become notices of the channel.
 	texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
@@ -682,7 +685,9 @@ func (b *botOp) poll() (running bool, err error) {
 	replied, attempts := st.Replied, st.Attempts
 	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
 	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
-	if expired && (replied || attempts < botMaxAttempts) {
+	// Draft intake waits for the runtime even after the final attempt.
+	// Only the retry branch below rewinds the cursor for the failed input.
+	if expired {
 		rows, err := b.tx.Table(b.ctx, b.p.ID)
 		if err != nil {
 			return false, err

@@ -615,3 +615,70 @@ func TestOwnerWriteRechecksTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestDraftExpiryAtRetryLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		handoff, pending bool
+	}{
+		{"handoff and unread input", true, true},
+		{"handoff only", true, false},
+		{"failed request only", false, false},
+		{"failed request and unread input", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st := newTestServerAndStore(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+			f.say("Request Alpha")
+			seq := f.lastOf("message").Seq
+			f.fail(f.mustClaim("turn"), "interrupted")
+			retry := f.mustClaim("turn")
+			want := 0
+			if tc.handoff {
+				f.asAgent(retry).mustCreate("/tasks", map[string]any{"title": "Export", "projectId": f.projectID, "sourceSeq": seq})
+				finishOwnerJob(t, f, f.mustClaim("turn"), "handled")
+				want = 1
+			}
+			if tc.pending {
+				f.say("Request Beta")
+			}
+			expireRuntimeHeartbeat(t, st, f.runtimeID)
+			sweep := func() {
+				t.Helper()
+				if err := engine.New(st).SweepBots(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sweep()
+			if f.claim() != nil {
+				t.Fatal("work queued offline")
+			}
+			f.restartDaemon()
+			sweep()
+			if tc.pending {
+				next := f.mustClaim("turn")
+				if !strings.Contains(next.Prompt, "Request Beta") || strings.Contains(next.Prompt, "Request Alpha") {
+					t.Fatal("expected only the unread request")
+				}
+				finishOwnerJob(t, f, next, "handled")
+			}
+			sweep()
+			if f.claim() != nil {
+				t.Fatal("unexpected extra turn")
+			}
+			handoffs := 0
+			for _, event := range f.channel() {
+				if event.Payload["action"] == "handoff" {
+					handoffs++
+				}
+			}
+			if !tc.pending && f.botStatus() != engine.StatusError {
+				t.Fatal("lost failure at the attempt limit")
+			}
+			if handoffs != want {
+				t.Fatalf("handoffs: %d", handoffs)
+			}
+		})
+	}
+}
