@@ -69,6 +69,7 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
         JOIN project_events e ON e.project_id=c.project_id AND e.seq=c.source_seq
         JOIN members sender ON sender.team_id=p.team_id AND sender.user_id=json_extract(e.payload,'$.userId')
         JOIN room_events r ON r.task_id=t.id AND r.seq=?
+        AND json_extract(r.payload,'$.ownerGeneration')=p.owner_generation
         JOIN room_events input ON input.task_id=t.id AND input.seq=(
             SELECT max(i.seq) FROM room_events i WHERE i.task_id=t.id
             AND i.seq<=json_extract(r.payload,'$.readSeq') AND i.type='message'

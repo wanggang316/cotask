@@ -307,6 +307,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 		}
 	}
 	os.ProjectID = o.task.ProjectID
+	os.Generation = set.OwnerGeneration
 	os.JobID, os.Token, os.Replied = jobID, token, false
 	os.Attempts++
 	os.Turns++
@@ -339,7 +340,7 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
 	}
 	os.Replied = true
-	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq}
+	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq, "ownerGeneration": os.Generation}
 	if os.ProjectID != "" {
 		payload["projectId"] = os.ProjectID
 	}

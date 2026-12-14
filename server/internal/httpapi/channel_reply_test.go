@@ -305,3 +305,54 @@ func TestOwnerQuestionKeepsSourcePart(t *testing.T) {
 		t.Fatal(j.Prompt)
 	}
 }
+
+func TestRevokedOwnerTurn(t *testing.T) {
+	for _, when := range []string{"during", "after"} {
+		t.Run(when, func(t *testing.T) {
+			srv, st := newTestServerAndStore(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+			_, owner := handoff(t, f, "Export")
+			before := f.lastOf("message").Seq
+			setOwner := func(id string) {
+				if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
+					t.Fatal(code)
+				}
+			}
+			setOwner("")
+			if when == "during" {
+				// Stop between the room commit and the first publication attempt.
+				if _, err := engine.New(st).Deliver(t.Context(), owner.Env["COTASK_TURN_TOKEN"], "waiting", "Revoked"); err != nil {
+					t.Fatal(err)
+				}
+				var pending int
+				if err := st.DB().QueryRow("SELECT count(*) FROM owner_relays").Scan(&pending); err != nil || pending != 0 {
+					t.Errorf("pending %d: %v", pending, err)
+				}
+			}
+			setOwner(f.agentID)
+			if when == "after" {
+				if code, b := f.deliver(owner, "waiting", "Revoked"); code != 200 {
+					t.Fatal(b)
+				}
+			}
+			f.complete(owner, "", "old")
+			for range 2 {
+				if err := st.RelayOwners(t.Context(), "", func(string) {}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := f.lastOf("message"); got.Seq != before {
+				t.Fatal(got)
+			}
+			f.reply("fresh", f.projectID, 1, "CSV", 200)
+			next := f.mustClaim("turn")
+			if code, b := f.deliver(next, "waiting", "Fresh"); code != 200 {
+				t.Fatal(b)
+			}
+			if got := f.lastOf("message"); got.Payload["text"] != "Fresh" {
+				t.Fatal(got)
+			}
+		})
+	}
+}

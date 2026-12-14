@@ -449,8 +449,8 @@ func (e *engineTx) Settings(ctx context.Context, projectID string) (*engine.Sett
 	var set engine.Settings
 	var owner, since sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT owner_agent_id, owner_may_merge, owner_since FROM projects WHERE id = ?`, projectID).
-		Scan(&owner, &set.OwnerMayMerge, &since)
+		`SELECT owner_agent_id, owner_may_merge, owner_since, owner_generation FROM projects WHERE id = ?`, projectID).
+		Scan(&owner, &set.OwnerMayMerge, &since, &set.OwnerGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &set, nil
 	}
@@ -545,8 +545,10 @@ func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Eve
 		_, err := e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,project_id,task_id,room_seq)
         SELECT DISTINCT ?, c.project_id, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
         FROM channel_parts c JOIN tasks t ON t.id = c.task_id AND t.project_id = c.project_id
-        WHERE c.task_id = ? AND c.project_id = COALESCE(?, c.project_id)`,
-			ev.Payload["jobId"], taskID, ev.Payload["projectId"])
+        JOIN projects p ON p.id=c.project_id
+        JOIN agent_tasks j ON j.id=? AND j.agent_id=p.owner_agent_id
+        WHERE c.task_id = ? AND c.project_id = COALESCE(?, c.project_id) AND p.owner_generation=?`,
+			ev.Payload["jobId"], ev.Payload["jobId"], taskID, ev.Payload["projectId"], ev.Payload["ownerGeneration"])
 		return err
 	}
 	return nil
