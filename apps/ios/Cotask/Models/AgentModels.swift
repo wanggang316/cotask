@@ -64,9 +64,14 @@ struct MachineGroup: Identifiable {
     /// The latest time that a runtime of the machine checked in.
     var lastSeenAt: String? { runtimes.compactMap(\.lastSeenAt).max() }
 
-    /// Puts the runtimes and the agents together by machine: the machines of
-    /// the user first, in the order of their runtimes, then the machines of the
-    /// agents that others share with the team.
+    /// A mixed group shows status beside each agent instead.
+    var sharedStatus: String? {
+        guard let first = agents.first else { return isOnline ? "online" : "offline" }
+        let status = first.displayStatus
+        return agents.dropFirst().allSatisfy { $0.displayStatus == status } ? status : nil
+    }
+
+    /// Keep server order within each availability group.
     static func group(runtimes: [Runtime], agents: [Agent]) -> [MachineGroup] {
         var groups: [MachineGroup] = []
         var index: [String: Int] = [:]
@@ -94,7 +99,7 @@ struct MachineGroup: Identifiable {
                 groups[i].isOnline = groups[i].isOnline || agent.isOnline
             }
         }
-        return groups
+        return groups.sorted { $0.isOnline && !$1.isOnline }
     }
 }
 

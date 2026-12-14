@@ -76,10 +76,12 @@ struct Agent: Decodable, Hashable, Identifiable {
     var isOnline: Bool { runtimeStatus == "online" }
     var isArchived: Bool { archivedAt != nil }
 
-    /// The text of the agent in a selection list.
-    var label: String {
-        let place = runtimeName.isEmpty ? "" : " on \(runtimeName)"
-        return "\(name) (\(provider)\(place)\(isOnline ? "" : ", offline"))"
+    var label: String { name.isEmpty ? "Agent" : name }
+
+    var displayStatus: String {
+        if isArchived || status == "archived" { return isOnline ? "archived" : "offline · archived" }
+        if !isOnline || status == "offline" { return "offline" }
+        return "online · \(statusText)"
     }
 }
 
