@@ -68,6 +68,41 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertTrue(store().pending.isEmpty)
     }
 
+    func testOwnerWorkAfterRelaunchDoesNotRetryReceivedMessage() async throws {
+        script(.init(0, error: .timedOut))
+        let original = store()
+        await original.send("Hello", files: [], id: id)?.value
+        XCTAssertEqual(original.pending.first?.status, .unknown)
+        let action = #"{"seq":2,"type":"action","payload":{"action":"handoff","sourceSeq":1,"identifier":"ALP-1"}}"#
+        for state in ["queued", "active", "waiting", "failed", "unknown"] {
+            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+                path: .init(200, "[\(event),\(action)]"),
+                "/api/projects/p/bot": .init(200, #"{"ownerWork":{"1":"\#(state)","2":"active"}}"#)
+            ])
+            let reopened = store()
+            await reopened.load()
+            XCTAssertTrue(reopened.pending.isEmpty)
+            XCTAssertNil(reopened.ownerWork(for: try XCTUnwrap(reopened.events.first)))
+            let handoff = try XCTUnwrap(reopened.events.last)
+            XCTAssertEqual(reopened.ownerWork(for: handoff)?.rawValue, state == "unknown" ? nil : state)
+            XCTAssertFalse(StubURLProtocol.methods.contains("POST"))
+        }
+    }
+
+    func testOwnerWorkSeparatesPartsOfOneReceipt() async throws {
+        let actions = """
+        [{"seq":2,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":1}},
+         {"seq":3,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":2}}]
+        """
+        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+            path: .init(200, actions),
+            "/api/projects/p/bot": .init(200, #"{"ownerWork":{"1":"waiting","1:2":"active"}}"#)
+        ])
+        let channel = store()
+        await channel.load()
+        XCTAssertEqual(channel.events.map { channel.ownerWork(for: $0) }, [.waiting, .active])
+    }
+
     func testSuccessAndRefreshKeepOneMessageEvenWhenBotFails() async throws {
         script(.init(200, #"{"accepted":true,"event":\#(event)}"#))
         let channel = store()
@@ -200,44 +235,5 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: damaged), bytes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString).path))
         XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
-    }
-}
-
-extension ChannelSendTests {
-    func testOwnerWorkAfterRelaunchDoesNotRetryReceivedMessage() async throws {
-        script(.init(0, error: .timedOut))
-        let original = store()
-        await original.send("Hello", files: [], id: id)?.value
-        XCTAssertEqual(original.pending.first?.status, .unknown)
-        let action = #"{"seq":2,"type":"action","payload":{"action":"handoff","sourceSeq":1,"identifier":"ALP-1"}}"#
-        for state in ["queued", "active", "waiting", "failed", "unknown"] {
-            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
-                path: .init(200, "[\(event),\(action)]"),
-                "/api/projects/p/bot": .init(200, #"{"ownerWork":{"1":"\#(state)","2":"active"}}"#)
-            ])
-            let reopened = store()
-            await reopened.load()
-            XCTAssertTrue(reopened.pending.isEmpty)
-            XCTAssertNil(reopened.ownerWork(for: try XCTUnwrap(reopened.events.first)))
-            let handoff = try XCTUnwrap(reopened.events.last)
-            XCTAssertEqual(reopened.ownerWork(for: handoff)?.rawValue, state == "unknown" ? nil : state)
-            XCTAssertFalse(StubURLProtocol.methods.contains("POST"))
-        }
-    }
-}
-
-extension ChannelSendTests {
-    func testOwnerWorkSeparatesPartsOfOneReceipt() async throws {
-        let actions = """
-        [{"seq":2,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":1}},
-         {"seq":3,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":2}}]
-        """
-        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
-            path: .init(200, actions),
-            "/api/projects/p/bot": .init(200, #"{"ownerWork":{"1":"waiting","1:2":"active"}}"#)
-        ])
-        let channel = store()
-        await channel.load()
-        XCTAssertEqual(channel.events.map { channel.ownerWork(for: $0) }, [.waiting, .active])
     }
 }
