@@ -19,39 +19,37 @@ struct ProjectsView: View {
     private var data: TaskStore { store.data }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                content
-            }
-            .navigationTitle("Projects")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showCreate = true } label: { Image(systemName: "plus") }
-                }
-            }
-            .sheet(isPresented: $showCreate) {
-                CreateProjectView()
-            }
-            .sheet(item: $editingProject) { project in
-                EditProjectView(project: project)
-            }
-            .sheet(item: $settingsProject) { project in
-                ProjectSettingsView(project: project)
-            }
-            .navigationDestination(item: $workflowProject) { project in
-                WorkflowView(projectId: project.id).hidesTabBar()
-            }
-            .navigationDestination(item: $detailProject) { project in
-                ProjectDetailView(project: project).hidesTabBar()
-            }
-            .navigationDestination(item: $channelProject) { project in
-                ChannelView(project: project, opensProject: true)
-                    .hidesTabBar()
-            }
-            .task { await data.listenProjects() }
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            content
         }
+        .navigationTitle("Projects")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showCreate = true } label: { Image(systemName: "plus") }
+            }
+        }
+        .sheet(isPresented: $showCreate) {
+            CreateProjectView()
+        }
+        .sheet(item: $editingProject) { project in
+            EditProjectView(project: project)
+        }
+        .sheet(item: $settingsProject) { project in
+            ProjectSettingsView(project: project)
+        }
+        .navigationDestination(item: $workflowProject) { project in
+            WorkflowView(projectId: project.id).hidesTabBar()
+        }
+        .navigationDestination(item: $detailProject) { project in
+            ProjectDetailView(project: project).hidesTabBar()
+        }
+        .navigationDestination(item: $channelProject) { project in
+            ChannelView(project: project, opensProject: true)
+                .hidesTabBar()
+        }
+        .task { await data.listenProjects() }
     }
 
     @ViewBuilder
