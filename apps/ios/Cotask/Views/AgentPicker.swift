@@ -60,10 +60,11 @@ struct AgentPicker: View {
                         }
                     }
                     ForEach(MachineGroup.group(runtimes: [], agents: agents)) { machine in
+                        let status = machine.sharedStatus
                         Section {
                             ForEach(machine.agents) { agent in
                                 option(value(for: agent)) {
-                                    AgentRow(agent: agent, showStatus: machine.sharedStatus == nil)
+                                    AgentRow(agent: agent, showStatus: status == nil)
                                 }
                             }
                         } header: {
@@ -71,7 +72,7 @@ struct AgentPicker: View {
                                 Image(systemName: machine.symbolName)
                                 Text(machine.displayName).fontWeight(.semibold)
                                 Spacer()
-                                if let status = machine.sharedStatus { Text(status) }
+                                if let status { Text(status) }
                             }
                             .textCase(nil)
                         }
@@ -95,7 +96,7 @@ struct AgentPicker: View {
         } label: {
             HStack {
                 content()
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 if value == selection {
                     Image(systemName: "checkmark").foregroundStyle(Theme.accent)
                 }

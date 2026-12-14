@@ -54,4 +54,43 @@ final class AgentPresentationTests: XCTestCase {
         XCTAssertEqual(id, "agent:a")
         XCTAssertEqual(handler.selected, a)
     }
+
+    @MainActor
+    func testProviderMarksAndFallback() {
+        XCTAssertEqual(AgentIconTile(provider: " Codex ").mark?.name, "AgentCodex")
+        XCTAssertEqual(AgentIconTile(provider: "claude-code").mark?.name, "AgentClaude")
+        XCTAssertNil(AgentIconTile(provider: "custom").mark)
+    }
+
+    @MainActor
+    func testChannelMarksAreCenteredAtLineAndMessageSize() throws {
+        for size in [18, 22] {
+            for provider in ["codex", "claude"] {
+                let tile = AgentIconTile(provider: provider, size: CGFloat(size), circle: true)
+                let renderer = ImageRenderer(content: tile.background(Color.white))
+                renderer.scale = 3
+                let image = try XCTUnwrap(renderer.cgImage)
+                let width = size * 3
+                XCTAssertEqual(image.width, width)
+                XCTAssertEqual(image.height, width)
+                let context = try XCTUnwrap(CGContext(
+                    data: nil, width: width, height: width, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: width))
+                let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                // Only count the colored mark, excluding the neutral avatar background.
+                let pixels = (0..<(width * width)).filter {
+                    abs(Int(bytes[$0 * 4]) - Int(bytes[$0 * 4 + 2])) > 45
+                }
+                for axis in [pixels.map { $0 % width }, pixels.map { $0 / width }] {
+                    let low = try XCTUnwrap(axis.min())
+                    let high = try XCTUnwrap(axis.max())
+                    XCTAssertGreaterThan(high - low + 1, width * 2 / 3, provider)
+                    XCTAssertGreaterThan(low, 0, provider)
+                    XCTAssertEqual(low, width - high - 1, accuracy: 2, provider)
+                }
+            }
+        }
+    }
 }

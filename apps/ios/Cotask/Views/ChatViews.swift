@@ -91,7 +91,7 @@ private struct NewChatView: View {
             Theme.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 14) {
-                    AgentMark(role: "agent", provider: agent?.provider ?? "", size: 52)
+                    AgentIconTile(provider: agent?.provider, size: 52, circle: true)
                     Text("Chat with your agent")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
@@ -107,7 +107,7 @@ private struct NewChatView: View {
                             .multilineTextAlignment(.center)
                         if !agents.isEmpty { agentPicker }
                         if let agent, !agent.isOnline {
-                            SwiftUI.Label("The machine of \(agent.name) is offline.", systemImage: "moon.zzz")
+                            SwiftUI.Label("The machine of \(agent.label) is offline.", systemImage: "moon.zzz")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.textSecondary)
                         }
@@ -144,7 +144,7 @@ private struct NewChatView: View {
 
     private var composer: some View {
         FloatingChatComposer(
-            placeholder: "Message \(agent?.name ?? "the agent")…",
+            placeholder: "Message \(agent?.label ?? "the agent")…",
             text: $draft,
             focused: $focused,
             canSend: canSend,
@@ -275,13 +275,13 @@ private struct HistoryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 30)
+            AgentIconTile(provider: agent?.provider, size: 30, circle: true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title.isEmpty ? "Untitled chat" : session.title)
                     .font(.subheadline.weight(session.hasUnread || current ? .semibold : .regular))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
-                Text([agent?.name, Self.when(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
+                Text([agent?.label, Self.when(session.updatedAt)].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
@@ -382,10 +382,8 @@ struct ChatSessionView: View {
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         HStack(spacing: 4) {
-                            Circle()
-                                .fill(agent.isOnline ? Theme.success : Theme.textSecondary.opacity(0.5))
-                                .frame(width: 6, height: 6)
-                            Text(store.pending.isRunning ? "\(agent.name) is working" : agent.isOnline ? agent.name : "\(agent.name) · offline")
+                            AgentIconTile(provider: agent.provider, size: 16, circle: true)
+                            Text(store.pending.isRunning ? "\(agent.label) is working" : agent.isOnline ? agent.label : "\(agent.label) · offline")
                         }
                         .font(.caption2)
                         .foregroundStyle(Theme.textSecondary)
@@ -415,8 +413,8 @@ struct ChatSessionView: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.messages.isEmpty && !store.pending.isRunning {
                         VStack(spacing: 10) {
-                            AgentMark(role: "agent", provider: agent?.provider ?? "", size: 44)
-                            Text(agent?.name ?? "Agent")
+                            AgentIconTile(provider: agent?.provider, size: 44, circle: true)
+                            Text(agent?.label ?? "Agent")
                                 .font(.headline)
                                 .foregroundStyle(Theme.textPrimary)
                             Text("Ask the agent anything. It works on the machine of its owner.")
@@ -477,7 +475,12 @@ struct ChatSessionView: View {
             if showTimeline {
                 LiveSteps(messages: store.live)
             }
-            WorkingLine(text: store.pending.status == "queued" ? "Waiting for the machine of \(agent?.name ?? "the agent")…" : "\(agent?.name ?? "The agent") is working…")
+            WorkingLine(
+                provider: agent?.provider,
+                text: store.pending.status == "queued"
+                    ? "Waiting for the machine of \(agent?.label ?? "the agent")…"
+                    : "\(agent?.label ?? "The agent") is working…"
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -485,7 +488,7 @@ struct ChatSessionView: View {
 
     private var composer: some View {
         FloatingChatComposer(
-            placeholder: "Message \(agent?.name ?? "the agent")…",
+            placeholder: "Message \(agent?.label ?? "the agent")…",
             text: $draft,
             focused: $composerFocused,
             canSend: canSend,
@@ -738,15 +741,17 @@ struct LiveSteps: View {
 
 /// That the agent works: a spinner and a short line.
 struct WorkingLine: View {
+    let provider: String?
     let text: String
 
     var body: some View {
         HStack(spacing: ActivityStyle.lineSpacing) {
-            ProgressView().controlSize(.small)
+            AgentIconTile(provider: provider, size: ActivityStyle.lineAvatar, circle: true)
                 .frame(width: ActivityStyle.iconColumn)
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
+            ProgressView().controlSize(.small)
         }
     }
 }

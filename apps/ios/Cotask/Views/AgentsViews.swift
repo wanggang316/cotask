@@ -35,6 +35,7 @@ struct AgentsView: View {
                     }
                 }
                 ForEach(machines) { machine in
+                    let showStatus = machine.sharedStatus == nil
                     GroupSection {
                         MachineRow(
                             machine: machine,
@@ -45,7 +46,7 @@ struct AgentsView: View {
                             NavigationLink {
                                 AgentDetailView(agentId: agent.id, runtimes: runtimes) { await load() }.hidesTabBar()
                             } label: {
-                                AgentRow(agent: agent, showStatus: machine.sharedStatus == nil)
+                                AgentRow(agent: agent, showStatus: showStatus)
                             }
                         }
                         if machine.agents.isEmpty {
@@ -381,10 +382,16 @@ struct AgentDetailView: View {
                 ProgressView().tint(Theme.textSecondary)
             }
         }
-        .navigationTitle(agent?.name ?? "Agent")
+        .navigationTitle(agent?.label ?? "Agent")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let agent {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        AgentIconTile(provider: agent.provider, size: 24)
+                        Text(agent.label).font(.headline)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button {

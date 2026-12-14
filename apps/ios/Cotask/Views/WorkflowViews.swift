@@ -382,6 +382,9 @@ private struct StateLineRow: View {
                     .font(.body)
                     .foregroundStyle(Theme.textPrimary)
                 Spacer(minLength: 4)
+                if state.handler == "agent" {
+                    AgentIconTile(provider: handlerAgent?.provider, size: 18)
+                }
                 Text(handlerText)
                     .font(.caption)
                     .foregroundStyle(state.handler.isEmpty ? Theme.textSecondary : Theme.accent)
@@ -402,10 +405,12 @@ private struct StateLineRow: View {
         }
     }
 
+    private var handlerAgent: Agent? { agents.first { $0.id == state.agentId } }
+
     private var handlerText: String {
         switch state.handler {
         case "owner": return "Owner"
-        case "agent": return agents.first { $0.id == state.agentId }?.name ?? "An agent"
+        case "agent": return handlerAgent?.label ?? "An agent"
         default: return state.category == .done || state.category == .canceled ? "End" : "A person"
         }
     }

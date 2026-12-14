@@ -77,7 +77,7 @@ struct RoomEventRow: View {
         case "turn_finished":
             if p.str("status") != "completed" {
                 ActivityLine(time: event.createdAt, danger: true) {
-                    AgentMark(role: p.str("role"), provider: provider(p.str("role")), size: ActivityStyle.lineAvatar)
+                    AgentIconTile(provider: provider(p.str("role")), size: ActivityStyle.lineAvatar, circle: true)
                 } text: {
                     strong(roleName(p.str("role"))) + plain("’s turn ended: \(p.str("status"))" + suffix(" — ", p.str("reason")))
                 }
@@ -136,7 +136,7 @@ struct RoomEventRow: View {
         if by == ownerRole || by == "agent" || by == "bot" {
             let role = by == "agent" ? nil : store.role(by)
             ActivityCard(time: event.createdAt) {
-                AgentMark(role: by, provider: by == "agent" ? "" : provider(by), size: ActivityStyle.avatar)
+                AgentIconTile(provider: by == "agent" ? "" : provider(by), size: ActivityStyle.avatar, circle: true)
             } name: {
                 agentTitle(role: role, key: by)
             } detail: {
@@ -162,12 +162,8 @@ struct RoomEventRow: View {
         }
     }
 
-    /// The name of an agent in a head: the role (Owner, Reviewer…), then its
-    /// agent in the secondary colour.
-    /// The name of an agent in a head: its role (Owner, Review…). Its mark
-    /// says which agent it is.
     private func agentTitle(role: RoomRole?, key: String) -> Text {
-        Text(role?.name.capitalizedFirst ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent"))
+        Text(role?.agentTitle ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent"))
     }
 
     private func provider(_ role: String) -> String {
@@ -298,7 +294,7 @@ struct RoomEventRow: View {
             onOpenTurn(jobId)
         } label: {
             ActivityLine(time: event.createdAt, chevron: !jobId.isEmpty) {
-                AgentMark(role: role, provider: provider(role), size: ActivityStyle.lineAvatar)
+                AgentIconTile(provider: provider(role), size: ActivityStyle.lineAvatar, circle: true)
             } text: {
                 strong(roleName(role))
                     + (live
@@ -473,7 +469,7 @@ struct RoomEventRow: View {
     }
 
     private func roleName(_ key: String) -> String {
-        (store.role(key)?.name ?? key).capitalizedFirst
+        store.role(key)?.agentTitle ?? key.capitalizedFirst
     }
 
     private func suffix(_ separator: String, _ value: String) -> String {
@@ -500,9 +496,9 @@ private struct DeliveryCard: View {
         let p = event.payload
         let verdict = p.str("verdict")
         let problems = p.strings("problems")
-        let name = (role?.name ?? p.str("role")).capitalizedFirst
+        let name = role?.agentTitle ?? p.str("role").capitalizedFirst
         ActivityCard(time: event.createdAt) {
-            AgentMark(role: p.str("role"), provider: role?.agentProvider ?? "", size: ActivityStyle.avatar)
+            AgentIconTile(provider: role?.agentProvider ?? "", size: ActivityStyle.avatar, circle: true)
         } name: {
             Text(name)
         } detail: {
@@ -698,35 +694,6 @@ func shortRepo(_ repo: String) -> String {
 
 // MARK: - Pieces
 
-/// An agent: the brand mark of its provider (Claude, Codex…) in a circle,
-/// or, for a provider without one, a sparkle in the colour of its role.
-struct AgentMark: View {
-    let role: String
-    var provider: String = ""
-    var size: CGFloat = 22
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if AgentIconTile.hasMark(provider) {
-            AgentIconTile(provider: provider, size: size, circle: true)
-        } else {
-            sparkle
-        }
-    }
-
-    private var sparkle: some View {
-        let color = RoleColor.color(role.isEmpty ? "agent" : role)
-        return ZStack {
-            Circle().fill(color.opacity(scheme == .dark ? 0.3 : 0.16))
-            Image(systemName: "sparkle")
-                .font(.system(size: size * 0.5, weight: .semibold))
-                .foregroundStyle(color)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
 /// An SF Symbol as the icon of a line.
 private struct LineSymbol: View {
     let name: String
@@ -855,4 +822,11 @@ private struct Quote: View {
 /// The time since a moment, as "14 hr. ago".
 func relative(_ time: String) -> String {
     DateFormatting.relative(from: time) ?? TimeFormatting.short(time)
+}
+
+private extension RoomRole {
+    var agentTitle: String {
+        let title = name.capitalizedFirst
+        return agentName.isEmpty || agentName == title ? title : "\(title) · \(agentName)"
+    }
 }

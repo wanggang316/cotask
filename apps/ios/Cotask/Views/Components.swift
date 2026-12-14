@@ -655,13 +655,8 @@ struct AgentIconTile: View {
     /// A circle, as an avatar in the activity of an issue, instead of a tile.
     var circle = false
 
-    /// Whether the provider has a brand mark.
-    static func hasMark(_ provider: String?) -> Bool {
-        AgentIconTile(provider: provider).mark != nil
-    }
-
     /// The asset of the brand mark, and whether it is a one-colour template.
-    private var mark: (name: String, template: Bool)? {
+    var mark: (name: String, template: Bool)? {
         switch (provider ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
         case "claude", "claude-code", "claudecode": return ("AgentClaude", false)
         case "codex": return ("AgentCodex", false)
@@ -678,14 +673,16 @@ struct AgentIconTile: View {
     var body: some View {
         Group {
             if let mark {
+                let side = size * (mark.template ? 0.68 : 0.78)
                 Image(mark.name)
                     .resizable()
                     .renderingMode(mark.template ? .template : .original)
                     .scaledToFit()
                     .foregroundStyle(Theme.textPrimary)
-                    .frame(width: size * 0.57, height: size * 0.57)
+                    .frame(width: side, height: side)
             } else {
                 Image(systemName: "cpu")
+                    .font(.system(size: size * 0.6))
                     .foregroundStyle(Theme.accent)
             }
         }

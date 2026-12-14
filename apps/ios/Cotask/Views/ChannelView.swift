@@ -55,9 +55,12 @@ struct ChannelView: View {
                     Text(project.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
-                    Text(statusText)
-                        .font(.caption2)
-                        .foregroundStyle(statusColor)
+                    HStack(spacing: 4) {
+                        if store.bot?.agentId != nil { botMark(16) }
+                        Text(statusText)
+                            .font(.caption2)
+                            .foregroundStyle(statusColor)
+                    }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -139,7 +142,7 @@ struct ChannelView: View {
                         .id(event.seq)
                     }
                     if let lines = store.workingLines {
-                        WorkingSteps(name: botName, lines: lines).id(Self.bubbleID)
+                        WorkingSteps(name: botName, provider: botProvider, lines: lines).id(Self.bubbleID)
                     }
                     ScrollEndMarker()
                 }
@@ -177,9 +180,9 @@ struct ChannelView: View {
 
     private var botProvider: String { store.bot?.agentProvider ?? "" }
 
-    /// The mark of the bot: the brand of its agent, or a sparkle.
+    /// The mark of the bot: the brand of its agent, or a generic icon.
     private func botMark(_ size: CGFloat) -> some View {
-        AgentMark(role: "bot", provider: botProvider, size: size)
+        AgentIconTile(provider: botProvider, size: size, circle: true)
     }
 
     @ViewBuilder
@@ -295,7 +298,7 @@ struct ChannelView: View {
             // it speaks after someone else.
             if speaksAfterSomeoneElse(event) {
                 HStack(spacing: 6) {
-                    botMark(18)
+                    botMark(ActivityStyle.lineAvatar)
                     Text(botName)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.textPrimary)
@@ -538,7 +541,7 @@ private struct ProposalCard: View {
         let p = event.payload
         let status = p.str("status")
         ActivityCard(time: event.createdAt) {
-            AgentMark(role: "bot", provider: provider, size: ActivityStyle.avatar)
+            AgentIconTile(provider: provider, size: ActivityStyle.avatar, circle: true)
         } name: {
             Text(botName)
         } detail: {
@@ -594,6 +597,7 @@ private struct ProposalCard: View {
 /// works. The final reply replaces it; the history does not keep it.
 private struct WorkingSteps: View {
     let name: String
+    let provider: String
     let lines: [BotOutputLine]
 
     var body: some View {
@@ -605,7 +609,7 @@ private struct WorkingSteps: View {
                     MarkdownText(content: line.text, style: ActivityStyle.text)
                 }
             }
-            WorkingLine(text: "\(name) is working…")
+            WorkingLine(provider: provider, text: "\(name) is working…")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
