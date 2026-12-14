@@ -459,6 +459,11 @@ func TestOwnerDeliveryReplay(t *testing.T) {
 		}
 		return state
 	}
+	replay := engine.New(st)
+	replay.OnChange = func(id string) { t.Errorf("retry notified task %q", id) }
+	if _, err := replay.Deliver(t.Context(), j.Env["COTASK_TURN_TOKEN"], "waiting", body); err != nil {
+		t.Fatal(err)
+	}
 	before := snapshot()
 	if !strings.Contains(before, "pull/11") {
 		t.Fatal(before)
@@ -482,5 +487,35 @@ func TestOwnerDeliveryReplay(t *testing.T) {
 		}
 		before = snapshot()
 		check("waiting", body, 409)
+	}
+}
+
+func TestOwnerSeesQuotedQuestion(t *testing.T) {
+	f := draftProject(t)
+	_, owner := handoff(t, f, "Export")
+	ask := func(j *claimedJob, text string) int64 {
+		if code, b := f.deliver(j, "waiting", text); code != 200 {
+			t.Fatal(b)
+		}
+		f.complete(j, "", "session")
+		return f.lastOf("message").Seq
+	}
+	first := ask(owner, "Include archived items?")
+	f.reply("more", f.projectID, first, "What else?", 200)
+	second := ask(f.mustClaim("turn"), "Enable compression?")
+	for _, tc := range []struct {
+		id    string
+		seq   int64
+		quote string
+	}{{"one", first, "Include archived items?"}, {"two", second, "Enable compression?"}} {
+		f.reply(tc.id, f.projectID, tc.seq, "Yes", 200)
+		j := f.mustClaim("turn")
+		if !strings.Contains(j.Prompt, "Quoted channel message:\n  "+tc.quote) || !strings.Contains(j.Prompt, "Yes") {
+			t.Error(j.Prompt)
+		}
+		if code, b := f.deliver(j, "handled", "Recorded"); code != 200 {
+			t.Fatal(b)
+		}
+		f.complete(j, "", "session")
 	}
 }

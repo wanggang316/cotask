@@ -76,7 +76,7 @@ func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (task
 		}
 		return o.finishOp()
 	})
-	if err == nil {
+	if err == nil && taskID != "" {
 		e.changed(taskID)
 	}
 	return taskID, err

@@ -481,6 +481,9 @@ func (o *op) digest(events []RoomEvent) string {
 			case BotRole:
 				who = "The bot of the project"
 			}
+			if ev.Payload["replyTo"] != nil && str(ev, "quote") != "" {
+				fmt.Fprintf(&b, "- Quoted channel message:\n%s\n\n", indent(clip(str(ev, "quote"))))
+			}
 			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
 			if ev.Payload["sourceSeq"] != nil {
 				b.WriteString(channelFiles(ChannelEvent{Payload: ev.Payload}))
