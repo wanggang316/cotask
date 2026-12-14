@@ -98,24 +98,29 @@ func loadSource(ctx context.Context, tx *sql.Tx, in *TaskInput) error {
 	if original != in.SourceText && strings.TrimSpace(firstLineOf(in.SourceText)) == "/start" {
 		return fmt.Errorf("%w: keep start authorization in a separate message", ErrInvalidState)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT part,source_text FROM channel_parts WHERE project_id=? AND source_seq=?", *in.ProjectID, in.SourceSeq)
+	// Match each excerpt after its predecessor. An earlier quote can contain
+	// the same words as a later request, even when the later part arrives first.
+	rows, err := tx.QueryContext(ctx, `SELECT part,source_text FROM channel_parts WHERE project_id=? AND source_seq=?
+ UNION SELECT ?,? ORDER BY part`, *in.ProjectID, in.SourceSeq, in.Part, in.SourceText)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	start := strings.Index(original, in.SourceText)
+	remaining := original
 	for rows.Next() {
 		var part int
 		var excerpt string
 		if err := rows.Scan(&part, &excerpt); err != nil {
 			return err
 		}
-		offset := strings.Index(original, excerpt)
-		if (part == in.Part && excerpt != in.SourceText) ||
-			(part < in.Part && offset+len(excerpt) > start) ||
-			(part > in.Part && start+len(in.SourceText) > offset) {
+		if part == in.Part && excerpt != in.SourceText {
 			return ErrConflict
 		}
+		offset := strings.Index(remaining, excerpt)
+		if offset < 0 {
+			return ErrConflict
+		}
+		remaining = remaining[offset+len(excerpt):]
 	}
 	return rows.Err()
 }
