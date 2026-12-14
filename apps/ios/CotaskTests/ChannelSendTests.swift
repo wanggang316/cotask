@@ -26,6 +26,18 @@ final class ChannelSendTests: XCTestCase {
         #"{"seq":1,"type":"message","payload":{"userId":"u","clientId":"\#(id.uuidString)","text":"Hello"}}"#
     }
 
+    func testPendingReplyKeepsFirstPart() async throws {
+        let raw = #"{"seq":9,"type":"message","payload":{"by":"user","text":"Index. Search."}}"#
+        let source = try JSONDecoder().decode(ChannelEvent.self, from: Data(raw.utf8))
+        script(.init(0, error: .timedOut))
+        let first = store()
+        let send = try XCTUnwrap(first.send("Index only", files: [], replyTo: source.seq, replyPart: source.pendingReplyPart))
+        await send.value
+        let restored = try XCTUnwrap(store().pending.first)
+        XCTAssertEqual(restored.replyTo, 9)
+        XCTAssertEqual(restored.replyPart, 1)
+    }
+
     func testReplySurvivesRelaunch() async throws {
         script(.init(0, error: .timedOut))
         let first = store()

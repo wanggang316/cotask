@@ -63,6 +63,7 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 		return "", err
 	}
 	defer rows.Close()
+	unselected := part == 0
 	found := false
 	for rows.Next() {
 		if found {
@@ -76,7 +77,11 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	if !found && part != 0 && source == target {
+	// Older clients omit the part. A lone later part can arrive first.
+	if unselected && part > 1 {
+		return "", ErrInvalid
+	}
+	if !found && part > 1 && source == target {
 		return "", ErrInvalid
 	}
 	if part == 0 {

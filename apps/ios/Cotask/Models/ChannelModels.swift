@@ -27,6 +27,12 @@ struct ChannelEvent: Decodable, Hashable, Identifiable {
     private enum ReplyKeys: String, CodingKey { case parts }
     let replyTargets: [ReplyTarget]
 
+    // Keep the pending destination even if another part binds before upload.
+    // Nested replies and owner questions inherit their server-side part.
+    var pendingReplyPart: Int? {
+        replyTargets.isEmpty && payload.str("by") == "user" && payload["replyTo"] == nil ? 1 : nil
+    }
+
     var id: Int { seq }
 
     /// The files that a person added to a message.

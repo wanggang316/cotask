@@ -650,7 +650,7 @@ private struct ChannelScreen: View {
             .accessibilityLabel("Stop turn")
         } else {
             Button {
-                if store.send(draft, files: files, replyTo: replyingTo?.seq, replyPart: replyPart?.part) != nil {
+                if store.send(draft, files: files, replyTo: replyingTo?.seq, replyPart: replyPart?.part ?? replyingTo?.pendingReplyPart) != nil {
                     replyingTo = nil
                     draft = ""
                     files = []

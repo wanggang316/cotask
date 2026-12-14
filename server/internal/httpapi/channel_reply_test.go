@@ -392,3 +392,30 @@ func TestFirstBindingDuringOwnerTurn(t *testing.T) {
 		t.Fatal(bot.Prompt)
 	}
 }
+
+func TestDelayedSplitReply(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	task, _ := handoff(t, f, "Index. Search.")
+	// Only part 2 exists when a pending reply reaches the server.
+	if _, err := st.DB().Exec("UPDATE channel_parts SET part=2 WHERE task_id=?", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		f.reply("unselected", f.projectID, 1, "Do not guess", 400)
+		resp, b := f.c.do("POST", "/projects/"+f.projectID+"/channel/messages/delayed", map[string]any{
+			"text": "Index only", "replyTo": map[string]any{"projectId": f.projectID, "seq": 1, "part": 1},
+		})
+		if resp.StatusCode != 200 {
+			t.Fatal(string(b))
+		}
+	}
+	var n int
+	if err := st.DB().QueryRow("SELECT count(*) FROM room_events WHERE task_id=? AND json_extract(payload,'$.replyTo')=1", task.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("misrouted replies %d: %v", n, err)
+	}
+	if got := f.lastOf("message"); got.Payload["part"] != float64(1) || got.Payload["text"] != "Index only" {
+		t.Fatal(got)
+	}
+}
