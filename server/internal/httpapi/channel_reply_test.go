@@ -178,10 +178,25 @@ func TestOwnerRelayRecovery(t *testing.T) {
 					t.Fatal(string(body))
 				}
 				f.reply("invalid", f.projectID, 1, "private", 403)
-				if code, body := f.deliver(late, "escalate", "Late A blocker"); code != 200 {
+				if code, body := f.deliver(late, "escalate", "Late A blocker"); code != 409 {
 					t.Fatal(body)
 				}
-				f.complete(late, "", "owner")
+				var status string
+				if err := st.DB().QueryRow("SELECT status FROM agent_tasks WHERE id=?", late.ID).Scan(&status); err != nil {
+					t.Fatal(err)
+				}
+				if status != "cancelled" {
+					f.complete(late, "", "owner")
+				}
+				// The unfinished request belongs to a fresh destination turn.
+				resumed := f.mustClaim("turn")
+				if resumed.ID == late.ID || resumed.PriorSessionID != "" || !strings.Contains(resumed.Prompt, "Still in A") {
+					t.Fatal(resumed.Prompt)
+				}
+				if code, b := f.deliver(resumed, "handled", "Resumed in B"); code != 200 {
+					t.Fatal(b)
+				}
+				f.complete(resumed, "", "destination")
 			}
 			posts := 0
 			for range 2 {
@@ -321,8 +336,8 @@ func TestRevokedOwnerTurn(t *testing.T) {
 			}
 			setOwner("")
 			if when == "during" {
-				// Stop between the room commit and the first publication attempt.
-				if _, err := engine.New(st).Deliver(t.Context(), owner.Env["COTASK_TURN_TOKEN"], "waiting", "Revoked"); err != nil {
+				// A revoked token cannot commit even before a sweep.
+				if _, err := engine.New(st).Deliver(t.Context(), owner.Env["COTASK_TURN_TOKEN"], "waiting", "Revoked"); !errors.Is(err, engine.ErrNotExpecting) {
 					t.Fatal(err)
 				}
 				var pending int
@@ -332,7 +347,7 @@ func TestRevokedOwnerTurn(t *testing.T) {
 			}
 			setOwner(f.agentID)
 			if when == "after" {
-				if code, b := f.deliver(owner, "waiting", "Revoked"); code != 200 {
+				if code, b := f.deliver(owner, "waiting", "Revoked"); code != 409 {
 					t.Fatal(b)
 				}
 			}
@@ -347,6 +362,9 @@ func TestRevokedOwnerTurn(t *testing.T) {
 			}
 			f.reply("fresh", f.projectID, 1, "CSV", 200)
 			next := f.mustClaim("turn")
+			if next.PriorSessionID != "" {
+				t.Fatal("reused revoked session")
+			}
 			if code, b := f.deliver(next, "waiting", "Fresh"); code != 200 {
 				t.Fatal(b)
 			}
@@ -417,5 +435,52 @@ func TestDelayedSplitReply(t *testing.T) {
 	}
 	if got := f.lastOf("message"); got.Payload["part"] != float64(1) || got.Payload["text"] != "Index only" {
 		t.Fatal(got)
+	}
+}
+
+func TestOwnerDeliveryReplay(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	task, j := handoff(t, f, "Export")
+	body := "See https://github.com/example/export/pull/11"
+	if code, b := f.deliver(j, "waiting", body); code != 200 {
+		t.Fatal(b)
+	}
+	snapshot := func() string {
+		var state string
+		err := st.DB().QueryRow(`SELECT json_array(t.updated_at,t.state_id,
+          (SELECT json_group_array(json_array(url,updated_at)) FROM pull_requests WHERE task_id=t.id),
+          (SELECT count(*) FROM room_events WHERE task_id=t.id),
+          (SELECT count(*) FROM project_events WHERE project_id=t.project_id),
+          (SELECT count(*) FROM agent_tasks)) FROM tasks t WHERE t.id=?`, task.ID).Scan(&state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := snapshot()
+	if !strings.Contains(before, "pull/11") {
+		t.Fatal(before)
+	}
+	check := func(verdict, text string, want int) {
+		t.Helper()
+		if code, b := f.deliver(j, verdict, text); code != want {
+			t.Errorf("got %d want %d: %s", code, want, b)
+		}
+		if got := snapshot(); got != before {
+			t.Fatalf("delivery changed state: %s -> %s", before, got)
+		}
+	}
+	check("waiting", "See https://github.com/example/export/pull/12", 409)
+	check("handled", body, 409)
+	check("invalid", body, 409)
+	check(" waiting ", " \n"+body+"  ", 200)
+	for _, id := range []string{"", f.agentID} {
+		if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
+			t.Fatal(code)
+		}
+		before = snapshot()
+		check("waiting", body, 409)
 	}
 }

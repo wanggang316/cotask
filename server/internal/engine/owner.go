@@ -275,8 +275,8 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	if err != nil {
 		return err
 	}
-	if os.AgentID != agent.ID {
-		// A session belongs to the agent that opened it.
+	if os.AgentID != agent.ID || os.ProjectID != o.task.ProjectID || os.Generation != set.OwnerGeneration {
+		// A session belongs to one project and owner grant.
 		os.AgentID, os.SessionID, os.WorkDir = agent.ID, "", ""
 	}
 	prompt, err := o.ownerPrompt(os, set, rows, events, wakes)
@@ -324,9 +324,6 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return ErrNotExpecting
 	}
 	os := o.tc.Owner
-	if os.Replied {
-		return nil
-	}
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return &IncompleteError{Problems: []string{"the body is empty"}}

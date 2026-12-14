@@ -238,8 +238,10 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeEngineErr(w, err)
 		return
 	}
-	a.relayOwners(r.Context(), taskID)
-	a.linkPullRequests(r, taskID, req.Body)
+	if taskID != "" {
+		a.relayOwners(r.Context(), taskID)
+		a.linkPullRequests(r, taskID, req.Body)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 }
 

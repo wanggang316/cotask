@@ -11,7 +11,8 @@ import (
 
 // Deliver accepts the result that a role submits during a turn. The token
 // identifies the turn. Only the delivery of the turn that a step waits for
-// counts; a late delivery of an older turn is rejected.
+// counts. A matching owner retry returns an empty task ID so that callers
+// acknowledge it without running post-commit actions again.
 func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (taskID string, err error) {
 	err = e.store.EngineTx(ctx, func(tx Tx) error {
 		ref, err := tx.JobByToken(ctx, token)
@@ -24,6 +25,15 @@ func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (task
 			return err
 		}
 		if ref.Role == OwnerRole {
+			verdict, body = strings.TrimSpace(verdict), strings.TrimSpace(body)
+			replay, err := o.checkOwnerDelivery(ref, verdict, body)
+			if err != nil {
+				return err
+			}
+			if replay {
+				taskID = ""
+				return nil
+			}
 			if err := o.ownerReply(ref, verdict, body); err != nil {
 				return err
 			}
@@ -284,4 +294,46 @@ func (e *Engine) Emit(ctx context.Context, taskID string, ev Event) error {
 		e.changed(taskID)
 	}
 	return err
+}
+
+// Check the grant before comparing receipts. Knowing a previously accepted
+// body must not let a retired turn acknowledge another request.
+func (o *op) checkOwnerDelivery(ref *JobRef, verdict, body string) (bool, error) {
+	if o.tc == nil || o.tc.Owner == nil {
+		return false, ErrNotExpecting
+	}
+	os := o.tc.Owner
+	if os.JobID != ref.JobID || os.ProjectID != o.task.ProjectID {
+		return false, ErrNotExpecting
+	}
+	set, err := o.tx.Settings(o.ctx, os.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	if set.OwnerAgentID != os.AgentID || set.OwnerGeneration != os.Generation {
+		return false, ErrNotExpecting
+	}
+	job, err := o.tx.Job(o.ctx, ref.JobID)
+	if err != nil {
+		return false, err
+	}
+	if !job.Active() {
+		return false, ErrNotExpecting
+	}
+	if !os.Replied {
+		return false, nil
+	}
+	events, err := o.tx.EventsAfter(o.ctx, o.task.ID, os.ReadSeq)
+	if err != nil {
+		return false, err
+	}
+	for _, ev := range events {
+		if ev.Type == EventMessage && ev.Payload["by"] == OwnerRole && ev.Payload["jobId"] == ref.JobID {
+			if ev.Payload["status"] == verdict && ev.Payload["text"] == body {
+				return true, nil
+			}
+			break
+		}
+	}
+	return false, ErrNotExpecting
 }
