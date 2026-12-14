@@ -165,18 +165,20 @@ actor APIClient {
         } catch {
             throw APIError.network(error.localizedDescription)
         }
-        try checkSession(sessionID)
         guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
 
-        switch http.statusCode {
-        case 200...299:
-            return data
-        case 401:
+        // A sibling 401 or a team change invalidates writes, but not the login's expiry signal.
+        if http.statusCode == 401 {
             guard requestLoginID == loginID else { throw CancellationError() }
-            // Invalidate sends but let concurrent reads report the same expiry.
             token = nil
             tokenStore?.clear()
             throw APIError.unauthorized
+        }
+
+        try checkSession(sessionID)
+        switch http.statusCode {
+        case 200...299:
+            return data
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
         default:
