@@ -26,7 +26,7 @@ func NewAttachmentID() string { return newID() }
 
 // CreateAttachment records a file whose content is already in the storage.
 func (s *Store) CreateAttachment(ctx context.Context, a models.Attachment) (*models.Attachment, error) {
-	if _, err := s.db.ExecContext(ctx,
+	if err := s.execTaskWrite(ctx,
 		`INSERT INTO attachments (id, task_id, project_id, name, content_type, size, storage_key, created_by, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, nullIfEmpty(a.TaskID), nullIfEmpty(a.ProjectID), a.Name, a.ContentType, a.Size, a.StorageKey, a.CreatedBy, nowStr()); err != nil {

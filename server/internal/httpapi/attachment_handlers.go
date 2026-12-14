@@ -164,10 +164,10 @@ func (a *API) receiveFile(w http.ResponseWriter, r *http.Request, prefix string,
 			return nil, false
 		}
 		rec.ID, rec.Name, rec.ContentType, rec.Size, rec.StorageKey = id, name, contentType, counter.n, key
-		att, err := a.store.CreateAttachment(r.Context(), rec)
+		att, err := a.store.CreateAttachment(ownerWriteContext(r), rec)
 		if err != nil {
 			_ = a.files.Delete(r.Context(), key)
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeStoreErr(w, err)
 			return nil, false
 		}
 		return att, true

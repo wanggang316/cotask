@@ -547,3 +547,71 @@ func TestOwnerSweepRetiresPreviouslyClosedTask(t *testing.T) {
 		t.Errorf("late reply: %d", code)
 	}
 }
+
+// The first read runs after the router has authorized the request.
+type delayedOwnerBody struct {
+	*strings.Reader
+	beforeRead func()
+}
+
+func (b *delayedOwnerBody) Read(p []byte) (int, error) {
+	if b.beforeRead != nil {
+		b.beforeRead()
+		b.beforeRead = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func TestOwnerWriteRechecksTurn(t *testing.T) {
+	for _, change := range []string{"transfer", "reply", "replacement", "create", "message", "link"} {
+		t.Run(change, func(t *testing.T) {
+			srv, _ := newTestServerAndStore(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			dest := f.c.mustCreate("/projects", map[string]string{"name": "Destination", "key": "DST"})
+			id := f.c.mustCreate("/tasks", map[string]string{"title": "Original", "projectId": f.projectID, "description": "Original text"})
+			path := "/tasks/" + id
+			f.c.do("POST", path+"/room/messages", map[string]string{"text": "Start"})
+			job := f.mustClaim("turn")
+			owner := f.asAgent(job)
+			method, target, body := "PATCH", path, `{"description":"Late edit"}`
+			switch change {
+			case "message":
+				method, target, body = "POST", path+"/room/messages", `{"text":"late"}`
+			case "link":
+				method, target, body = "POST", path+"/pull-requests", `{"url":"https://github.com/example/example/pull/1"}`
+			case "create":
+				method, target, body = "POST", "/tasks", `{"title":"Late follow-up","projectId":"`+f.projectID+`"}`
+			}
+			input := &delayedOwnerBody{Reader: strings.NewReader(body), beforeRead: func() {
+				switch change {
+				case "transfer":
+					if code := f.c.status("PATCH", path, map[string]string{"projectId": dest}); code != 200 {
+						t.Fatal(code)
+					}
+				case "reply", "create", "message", "link":
+					if code, _ := f.deliver(job, "handled", "Done"); code != 200 {
+						t.Fatal(code)
+					}
+				case "replacement":
+					f.fail(job, "interrupted")
+					f.mustClaim("turn")
+				}
+			}}
+			req := httptest.NewRequest(method, "/api"+target, input)
+			req.Header.Set("Authorization", "Bearer "+owner.token)
+			req.Header.Set("X-Cotask-Turn-Token", owner.turn)
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			srv.Config.Handler.ServeHTTP(resp, req)
+			if input.beforeRead != nil || resp.Code != 403 {
+				t.Errorf("expected stale write rejection, got %d", resp.Code)
+			}
+			_, data := f.c.do("GET", path, nil)
+			var got struct{ Description, ProjectID string }
+			f.c.mustJSON(data, &got)
+			if got.Description != "Original text" || (change == "transfer" && got.ProjectID != dest) {
+				t.Errorf("unexpected task: %+v", got)
+			}
+		})
+	}
+}

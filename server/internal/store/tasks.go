@@ -55,7 +55,7 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	if in.Status == "" {
 		in.Status = models.StatusBacklog
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -283,8 +283,9 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 // UpdateTask applies the provided column map. When status transitions into or
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
-func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string, owner OwnerScope) (*models.Task, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
+	owner, _ := ctx.Value(ownerWriteKey{}).(OwnerScope)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -355,14 +356,19 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+	tx, err := s.beginTaskWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- helpers ---

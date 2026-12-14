@@ -132,7 +132,7 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, created, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
+	t, created, err := a.store.CreateTask(ownerWriteContext(r), team, store.TaskInput{
 		ViaBot:      a.actor(r).By == engine.BotRole,
 		SourceSeq:   req.SourceSeq,
 		Title:       req.Title,
@@ -298,7 +298,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, err := a.store.UpdateTask(r.Context(), id, by.By, fields, labelIDs, ownerScope(r))
+	t, err := a.store.UpdateTask(ownerWriteContext(r), id, by.By, fields, labelIDs)
 	if err != nil {
 		writeTaskErr(w, err)
 		return
@@ -340,7 +340,7 @@ func (a *API) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeForbidden(w)
 		return
 	}
-	if err := a.store.DeleteTask(r.Context(), taskIDFrom(r)); err != nil {
+	if err := a.store.DeleteTask(ownerWriteContext(r), taskIDFrom(r)); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

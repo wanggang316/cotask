@@ -82,13 +82,13 @@ func (a *API) handleLinkPullRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	number, _ := strconv.Atoi(m[2])
-	pr, _, created, err := a.store.UpsertPullRequest(r.Context(), task.ID, store.PullRequestInput{Repo: m[1], Number: number, URL: m[0]})
+	pr, _, created, err := a.store.UpsertPullRequest(ownerWriteContext(r), task.ID, store.PullRequestInput{Repo: m[1], Number: number, URL: m[0]})
 	if errors.Is(err, store.ErrConflict) || (err == nil && !created && pr.TaskID != task.ID) {
 		writeErr(w, http.StatusConflict, "the pull request belongs to another task")
 		return
 	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	if created {
@@ -499,7 +499,7 @@ func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
 	if err != nil {
 		return
 	}
-	updated, err := a.store.UpdateTask(ctx, task.ID, "github", map[string]any{"state_id": stateID}, nil, store.OwnerScope{})
+	updated, err := a.store.UpdateTask(ctx, task.ID, "github", map[string]any{"state_id": stateID}, nil)
 	if err != nil {
 		slog.Warn("finish the task of a merged pull request", "task", task.ID, "err", err)
 		return

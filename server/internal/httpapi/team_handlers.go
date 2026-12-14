@@ -109,6 +109,10 @@ func ownerScope(r *http.Request) store.OwnerScope {
 	return scope
 }
 
+func ownerWriteContext(r *http.Request) context.Context {
+	return store.WithOwnerWrite(r.Context(), ownerScope(r))
+}
+
 // teamTask finds the task of a /tasks/{id} route, by id or identifier, in
 // the team of the request, and puts its id into the context.
 func (a *API) teamTask(next http.Handler) http.Handler {

@@ -58,9 +58,17 @@ func (s *Store) NoteParent(ctx context.Context, taskID string) (string, error) {
 }
 
 type OwnerScope struct {
+	JobID     string
 	TaskID    string
 	ProjectID string
 }
+
+const ownerTurnSelect = `SELECT j.id, COALESCE(j.room_task_id, ''), COALESCE(t.project_id, ''),
+               j.status IN ('running', 'dispatched') AND json_extract(c.state, '$.owner.jobId') IS j.id
+               AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
+          FROM agent_tasks j LEFT JOIN task_contexts c ON c.task_id = j.room_task_id
+         LEFT JOIN tasks t ON t.id = j.room_task_id
+         WHERE j.role = 'owner' AND `
 
 // OwnerTurn returns the room of an owner token and whether it can still act.
 // A daemon can remain dispatched after the owner has delivered its reply.
@@ -68,14 +76,13 @@ func (s *Store) OwnerTurn(ctx context.Context, token string) (*OwnerScope, error
 	if token == "" {
 		return nil, nil
 	}
+	return scanOwnerTurn(s.db.QueryRowContext(ctx, ownerTurnSelect+"j.token = ?", token))
+}
+
+func scanOwnerTurn(row *sql.Row) (*OwnerScope, error) {
 	var scope OwnerScope
 	var active bool
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(j.room_task_id, ''), COALESCE(t.project_id, ''),
-               j.status IN ('running', 'dispatched') AND json_extract(c.state, '$.owner.jobId') IS j.id
-               AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
-          FROM agent_tasks j LEFT JOIN task_contexts c ON c.task_id = j.room_task_id
-         LEFT JOIN tasks t ON t.id = j.room_task_id
-         WHERE j.token = ? AND j.role = 'owner'`, token).Scan(&scope.TaskID, &scope.ProjectID, &active)
+	err := row.Scan(&scope.JobID, &scope.TaskID, &scope.ProjectID, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -83,4 +90,52 @@ func (s *Store) OwnerTurn(ctx context.Context, token string) (*OwnerScope, error
 		return nil, ErrForbidden
 	}
 	return &scope, err
+}
+
+type ownerWriteKey struct{}
+
+// WithOwnerWrite binds an agent mutation to the turn authorized by the router.
+// Server reconciliation after the mutation uses the original context.
+func WithOwnerWrite(ctx context.Context, scope OwnerScope) context.Context {
+	if scope.TaskID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerWriteKey{}, scope)
+}
+
+// A turn can end while the HTTP handler reads the request body. Validate it
+// again under the same transaction as the write, including its original project.
+func (s *Store) beginTaskWrite(ctx context.Context) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if scope, ok := ctx.Value(ownerWriteKey{}).(OwnerScope); ok {
+		current, err := scanOwnerTurn(tx.QueryRowContext(ctx, ownerTurnSelect+"j.id = ?", scope.JobID))
+		if err != nil || current == nil || *current != scope {
+			tx.Rollback()
+			if err != nil {
+				return nil, err
+			}
+			return nil, ErrForbidden
+		}
+	}
+	return tx, nil
+}
+
+// execTaskWrite protects single-statement mutations of the room.
+func (s *Store) execTaskWrite(ctx context.Context, query string, args ...any) error {
+	if ctx.Value(ownerWriteKey{}) == nil {
+		_, err := s.db.ExecContext(ctx, query, args...)
+		return err
+	}
+	tx, err := s.beginTaskWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

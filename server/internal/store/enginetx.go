@@ -19,7 +19,7 @@ import (
 // a call on the store itself would wait for the connection that the
 // transaction holds.
 func (s *Store) EngineTx(ctx context.Context, fn func(engine.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return err
 	}
