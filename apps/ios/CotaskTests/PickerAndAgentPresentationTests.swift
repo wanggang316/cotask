@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import Cotask
 
-final class AgentPresentationTests: XCTestCase {
+final class PickerAndAgentPresentationTests: XCTestCase {
     private func agent(_ id: String, device: String, online: Bool, name: String = "Codex",
                        status: String = "idle", daemonID: String? = nil) throws -> Agent {
         let data = try JSONEncoder().encode([
