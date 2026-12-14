@@ -20,9 +20,6 @@ struct ProjectsApp: App {
         """
         let empty = StubURLProtocol.Reply(200, "[]")
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
-            "/api/projects/a/bot": .init(200, #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#),
-            "/api/projects/a/channel": empty,
-            "/api/projects/a/channel/files": .init(503),
             "/api/notifications": empty,
             "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
             "/api/tasks": empty, "/api/labels": empty, "/api/schedules": empty,
@@ -31,7 +28,15 @@ struct ProjectsApp: App {
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
-            guard let url = request.url, url.path.contains("/channel/messages/") else { return nil }
+            guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
+            switch url.path {
+            case "/api/projects/a/bot":
+                return .init(200, #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#)
+            case "/api/projects/a/channel": return empty
+            case "/api/projects/a/channel/files": return .init(503)
+            default: break
+            }
+            guard url.path.hasPrefix("/api/projects/a/channel/messages/") else { return nil }
             if request.httpMethod == "POST" { return .init(504, delay: 4) }
             let id = url.lastPathComponent
             let event = #"{"seq":1,"type":"message","payload":{"userId":"\#(Self.userId)","clientId":"\#(id)","text":"Plan release"}}"#

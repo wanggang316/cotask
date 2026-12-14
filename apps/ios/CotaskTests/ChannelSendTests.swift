@@ -32,6 +32,7 @@ final class ChannelSendTests: XCTestCase {
             let first = store()
             let send = try XCTUnwrap(first.send(text, files: [file]))
             XCTAssertEqual(first.pending.first?.status, .sending)
+            XCTAssertFalse(first.isLoading)
             await send.value
             XCTAssertEqual(first.pending.first?.status, .failed)
             XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
@@ -190,6 +191,7 @@ final class ChannelSendTests: XCTestCase {
         try bytes.write(to: damaged)
         let reopened = store()
         XCTAssertNotNil(reopened.errorMessage)
+        XCTAssertFalse(reopened.isLoading)
         XCTAssertEqual(reopened.pending.map(\.id), [id])
         let intact = try XCTUnwrap(reopened.pending.first)
         XCTAssertEqual(intact.files, [file])

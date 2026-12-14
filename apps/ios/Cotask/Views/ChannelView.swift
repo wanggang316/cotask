@@ -54,7 +54,7 @@ private struct ChannelScreen: View {
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
-            if store.isLoading && store.events.isEmpty && store.pending.isEmpty {
+            if store.isLoading && store.events.isEmpty {
                 ProgressView().tint(Theme.textSecondary)
             } else {
                 timeline

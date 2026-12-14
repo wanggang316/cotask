@@ -15,7 +15,8 @@ final class ChannelStore {
     /// The output of the running turn of the bot so far; the stream adds to it.
     var output: BotOutput?
 
-    var isLoading = true
+    private var hasLoaded = false
+    var isLoading: Bool { !hasLoaded && pending.isEmpty }
     var isDeciding = false
     var isStopping = false
     var errorMessage: String?
@@ -79,7 +80,7 @@ final class ChannelStore {
                 self.output = nil
             }
         }
-        isLoading = false
+        hasLoaded = true
     }
 
     /// Whether the running turn wrote its final record: a reply or "nothing
