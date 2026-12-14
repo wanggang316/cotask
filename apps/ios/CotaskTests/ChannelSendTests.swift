@@ -225,3 +225,19 @@ extension ChannelSendTests {
         }
     }
 }
+
+extension ChannelSendTests {
+    func testOwnerWorkSeparatesPartsOfOneReceipt() async throws {
+        let actions = """
+        [{"seq":2,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":1}},
+         {"seq":3,"type":"action","payload":{"action":"handoff","sourceSeq":1,"part":2}}]
+        """
+        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+            path: .init(200, actions),
+            "/api/projects/p/bot": .init(200, #"{"ownerWork":{"1":"waiting","1:2":"active"}}"#)
+        ])
+        let channel = store()
+        await channel.load()
+        XCTAssertEqual(channel.events.map { channel.ownerWork(for: $0) }, [.waiting, .active])
+    }
+}

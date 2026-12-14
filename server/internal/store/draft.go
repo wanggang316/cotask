@@ -169,11 +169,12 @@ func readySpec(description string) bool {
 	return ready
 }
 
-// OwnerWork returns unfinished handoffs by channel receipt. Read the current
+// OwnerWork returns unfinished handoffs by receipt and part. Read the current
 // job and question together so a restart needs no separate status cache.
-func (s *Store) OwnerWork(ctx context.Context, project string) (map[int64]string, error) {
+func (s *Store) OwnerWork(ctx context.Context, project string) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-        SELECT p.source_seq, CASE
+        SELECT CASE WHEN p.part = 1 THEN CAST(p.source_seq AS TEXT)
+                    ELSE printf('%d:%d',p.source_seq,p.part) END, CASE
           WHEN json_extract(c.state,'$.owner.ask.failed') THEN 'failed'
           WHEN json_extract(c.state,'$.owner.ask') IS NOT NULL THEN 'waiting'
           WHEN json_extract(c.state,'$.owner.replied') THEN ''
@@ -185,20 +186,19 @@ func (s *Store) OwnerWork(ctx context.Context, project string) (map[int64]string
         JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
         JOIN task_contexts c ON c.task_id=t.id
         LEFT JOIN agent_tasks j ON j.id=json_extract(c.state,'$.owner.jobId')
-        WHERE p.project_id=? AND p.handling!='canceled' AND t.status NOT IN ('done','canceled')`, project)
+        WHERE p.project_id=? AND p.handling NOT IN ('canceled','forwarded') AND t.status NOT IN ('done','canceled')`, project)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	work := map[int64]string{}
+	work := map[string]string{}
 	for rows.Next() {
-		var seq int64
-		var status string
-		if err := rows.Scan(&seq, &status); err != nil {
+		var key, status string
+		if err := rows.Scan(&key, &status); err != nil {
 			return nil, err
 		}
 		if status != "" {
-			work[seq] = status
+			work[key] = status
 		}
 	}
 	return work, rows.Err()

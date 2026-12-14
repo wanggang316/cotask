@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/internal/config"
 )
 
 func queueDrafts(t *testing.T, f *roomFixture, count int) []taskView {
@@ -148,4 +150,35 @@ func TestOwnerFailureAndProjectIsolation(t *testing.T) {
 	}
 	f.fail(retry, "unavailable")
 	checkWork(t, f, "failed", "active", "active", "")
+}
+
+func TestOwnerWorkPerSourcePart(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	issues := queueDrafts(t, f, 2)
+	// Model two independent issues from a single receipt without a routing dependency.
+	var seq int64
+	if err := st.DB().QueryRow("SELECT source_seq FROM channel_parts WHERE task_id=?", issues[0].ID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec("UPDATE channel_parts SET source_seq=?,part=2 WHERE task_id=?", seq, issues[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	first := f.mustClaim("turn")
+	check := func(a, b string) {
+		t.Helper()
+		_, data := f.c.do("GET", "/projects/"+f.projectID+"/bot", nil)
+		var bot struct{ OwnerWork map[string]string }
+		f.c.mustJSON(data, &bot)
+		if bot.OwnerWork[fmt.Sprint(seq)] != a || bot.OwnerWork[fmt.Sprintf("%d:2", seq)] != b {
+			t.Fatalf("part status: %v, want %q and %q", bot.OwnerWork, a, b)
+		}
+	}
+	check("active", "queued")
+	finishOwnerJob(t, f, first, "waiting")
+	second := f.mustClaim("turn")
+	check("waiting", "active")
+	finishOwnerJob(t, f, second, "handled")
+	check("waiting", "")
 }

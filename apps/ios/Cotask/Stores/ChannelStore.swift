@@ -56,7 +56,13 @@ final class ChannelStore {
 
     func ownerWork(for event: ChannelEvent) -> OwnerWork? {
         guard event.type == "action", event.payload.str("action") == "handoff" else { return nil }
-        return bot?.ownerWork[String(event.payload.int("sourceSeq"))]
+        return ownerWork(source: event.payload.int("sourceSeq"), part: event.payload.int("part"))
+    }
+
+    func ownerWork(source: Int, part: Int) -> OwnerWork? {
+        // Single-issue handoffs can omit the first part number.
+        let key = part > 1 ? "\(source):\(part)" : String(source)
+        return bot?.ownerWork[key]
     }
 
     // Claims and room replies do not change the channel event stream.
