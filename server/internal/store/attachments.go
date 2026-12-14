@@ -77,3 +77,15 @@ func (s *Store) DeleteAttachment(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM attachments WHERE id = ?`, id)
 	return err
 }
+
+// IsReceiptFile checks the original receipt, since channel files belong to
+// the project and have no task ID.
+func (s *Store) IsReceiptFile(ctx context.Context, taskID, fileID string) (bool, error) {
+	var allowed bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM channel_parts c
+        JOIN project_events e ON e.project_id=c.project_id AND e.seq=c.source_seq
+        JOIN json_each(e.payload,'$.files') f
+        WHERE c.task_id=? AND json_extract(f.value,'$.id')=?)`, taskID, fileID).Scan(&allowed)
+	return allowed, err
+}

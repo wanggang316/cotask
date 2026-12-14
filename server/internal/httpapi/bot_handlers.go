@@ -329,16 +329,27 @@ var (
 
 // The CLI searches by identifier before it edits a task. The list query
 // and teamTask restrict the results to the room of this turn.
-func ownerRequestAllowed(r *http.Request) bool {
+func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 	path := strings.TrimPrefix(r.URL.Path, "/api")
 	if path == "/tasks" {
 		return r.Method == http.MethodPost || r.Method == http.MethodGet && r.URL.Query().Get("search") != ""
 	}
 	if match := reTask.FindStringSubmatch(path); match != nil {
-		// These two routes address daemon jobs directly and bypass teamTask.
-		return match[2] != "/cancel" && match[2] != "/messages"
+		// Only task routes that pass through teamTask can check the room.
+		switch match[2] {
+		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups":
+			return true
+		}
+		return reWakeup.MatchString(match[2])
 	}
-	return r.Method == http.MethodGet
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch path {
+	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/projects/" + scope.ProjectID + "/states":
+		return true
+	}
+	return reFileContent.MatchString(path)
 }
 
 // botGuard keeps a turn of a bot to its project. It runs after the
@@ -358,7 +369,7 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			return
 		}
 		if bt == nil {
-			id, owner, err := a.store.OwnerTurn(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+			scope, err := a.store.OwnerTurn(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 			if errors.Is(err, store.ErrForbidden) {
 				writeErr(w, http.StatusUnauthorized, "the owner turn has ended")
 				return
@@ -367,12 +378,12 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				writeStoreErr(w, err)
 				return
 			}
-			if owner {
-				if !ownerRequestAllowed(r) {
+			if scope != nil {
+				if !ownerRequestAllowed(r, *scope) {
 					writeErr(w, http.StatusForbidden, "the owner can only act on its task")
 					return
 				}
-				r = r.WithContext(context.WithValue(r.Context(), ownerTaskKey, id))
+				r = r.WithContext(context.WithValue(r.Context(), ownerTaskKey, *scope))
 			}
 			next.ServeHTTP(w, r)
 			return

@@ -163,3 +163,37 @@ func TestDraftRestartAfterHeartbeatExpiry(t *testing.T) {
 		t.Fatal("replayed a delivered turn")
 	}
 }
+
+func TestOwnerReadsOnlyRoomAndReceiptFiles(t *testing.T) {
+	f := draftProject(t)
+	file := func(path string) string {
+		resp, body := uploadTo(t, f.c, path, "spec.txt", "text/plain", []byte("spec"))
+		if resp.StatusCode != 201 {
+			t.Fatal(string(body))
+		}
+		var att struct{ ID string }
+		f.c.mustJSON(body, &att)
+		return att.ID
+	}
+	channel := "/projects/" + f.projectID + "/channel"
+	source, otherSource := file(channel+"/files"), file(channel+"/files")
+	if code := f.c.status("POST", channel+"/messages", map[string]any{"text": "Read it", "fileIds": []string{source}}); code != 204 {
+		t.Fatal(code)
+	}
+	bot := f.mustClaim("turn")
+	task := f.asAgent(bot).mustCreate("/tasks", map[string]any{"projectId": f.projectID, "title": "Read it", "sourceSeq": f.lastOf("message").Seq})
+	finishOwnerJob(t, f, bot, "handled")
+	owner := f.asAgent(f.mustClaim("turn"))
+	other := f.c.mustCreate("/tasks", map[string]string{"title": "Other", "projectId": f.projectID})
+	ownFile, otherFile := file("/tasks/"+task+"/attachments"), file("/tasks/"+other+"/attachments")
+	for _, id := range []string{ownFile, source} {
+		if resp, data := owner.do("GET", "/attachments/"+id+"/content", nil); resp.StatusCode != 200 || string(data) != "spec" {
+			t.Fatalf("missing own file: %d", resp.StatusCode)
+		}
+	}
+	for _, path := range []string{"/agents/" + f.agentID + "/jobs", channel, "/attachments/" + otherFile + "/content", "/attachments/" + otherSource + "/content"} {
+		if code := owner.status("GET", path, nil); code != 403 {
+			t.Errorf("unexpected read %s: %d", path, code)
+		}
+	}
+}

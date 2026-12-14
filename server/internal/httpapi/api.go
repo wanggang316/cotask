@@ -95,10 +95,10 @@ func (a *API) buildRouter() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		// Long-lived SSE stream: no request timeout; auth via header or ?token=.
-		r.Get("/chat/sessions/{id}/stream", a.handleChatStream)
-		r.Get("/tasks/{id}/room/stream", a.handleRoomStream)
-		r.Get("/projects/{id}/channel/stream", a.handleChannelStream)
-		r.Get("/projects/stream", a.handleProjectsStream)
+		r.With(a.botGuard).Get("/chat/sessions/{id}/stream", a.handleChatStream)
+		r.With(a.botGuard).Get("/tasks/{id}/room/stream", a.handleRoomStream)
+		r.With(a.botGuard).Get("/projects/{id}/channel/stream", a.handleChannelStream)
+		r.With(a.botGuard).Get("/projects/stream", a.handleProjectsStream)
 		// Files: an upload can take longer than the request timeout, and a
 		// browser reads the content without an Authorization header.
 		r.With(a.authAny, a.botGuard, a.requireTeam, a.teamTask).Post("/tasks/{id}/attachments", a.handleUploadAttachment)

@@ -104,9 +104,9 @@ func (a *API) inTeam(kind string) func(http.Handler) http.Handler {
 	}
 }
 
-func ownerTask(r *http.Request) string {
-	id, _ := r.Context().Value(ownerTaskKey).(string)
-	return id
+func ownerScope(r *http.Request) store.OwnerScope {
+	scope, _ := r.Context().Value(ownerTaskKey).(store.OwnerScope)
+	return scope
 }
 
 // teamTask finds the task of a /tasks/{id} route, by id or identifier, in
@@ -118,7 +118,7 @@ func (a *API) teamTask(next http.Handler) http.Handler {
 			writeStoreErr(w, err)
 			return
 		}
-		if id := ownerTask(r); id != "" && id != t.ID {
+		if id := ownerScope(r).TaskID; id != "" && id != t.ID {
 			writeErr(w, http.StatusForbidden, "the owner can only access its own room")
 			return
 		}

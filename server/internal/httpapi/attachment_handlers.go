@@ -193,6 +193,17 @@ func (a *API) handleAttachmentContent(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
+	if id := ownerScope(r).TaskID; id != "" && att.TaskID != id {
+		allowed, err := a.store.IsReceiptFile(r.Context(), id, att.ID)
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "the file is outside this room")
+			return
+		}
+	}
 	link, err := a.files.URL(r.Context(), att.StorageKey, att.Name, att.ContentType, attachmentLinkTTL)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
