@@ -65,13 +65,10 @@ actor APIClient {
     private nonisolated let generation = OSAllocatedUnfairLock(initialState: UUID())
     nonisolated var sessionID: UUID { generation.withLock { $0 } }
 
-    // A team change invalidates sends, but the login still owns its 401 responses.
+    // Only an explicit login or logout supersedes outstanding reads.
     private var loginID = UUID()
     private var token: String? {
-        didSet {
-            loginID = UUID()
-            generation.withLock { [loginID] in $0 = loginID }
-        }
+        didSet { generation.withLock { $0 = UUID() } }
     }
     /// The id of the selected team. Team-scoped routes need it.
     private var teamID: String? {
@@ -101,6 +98,7 @@ actor APIClient {
     // MARK: - Token management
 
     func setToken(_ token: String?) {
+        loginID = UUID()
         self.token = token
         if let token {
             tokenStore?.save(token)
@@ -175,7 +173,9 @@ actor APIClient {
             return data
         case 401:
             guard requestLoginID == loginID else { throw CancellationError() }
-            setToken(nil)
+            // Invalidate sends but let concurrent reads report the same expiry.
+            token = nil
+            tokenStore?.clear()
             throw APIError.unauthorized
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")

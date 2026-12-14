@@ -10,8 +10,11 @@ final class StubURLProtocol: URLProtocol {
 
         let delay: TimeInterval
         let error: URLError.Code?
+        let gate: DispatchGroup?
 
-        init(_ status: Int, _ body: String = "", delay: TimeInterval = 0, error: URLError.Code? = nil) {
+        init(_ status: Int, _ body: String = "", delay: TimeInterval = 0,
+             error: URLError.Code? = nil, gate: DispatchGroup? = nil) {
+            self.gate = gate
             self.delay = delay
             self.error = error
             self.status = status
@@ -67,6 +70,17 @@ final class StubURLProtocol: URLProtocol {
             if path.hasSuffix("/projects") { return Self.projectsReply }
             return Self.handler?(request) ?? Self.replies[path] ?? Reply(404)
         }
+        if let gate = reply.gate {
+            // Leave the URL loading thread free to start other requests.
+            gate.notify(queue: .global()) {
+                self.deliver(reply)
+            }
+        } else {
+            deliver(reply)
+        }
+    }
+
+    private func deliver(_ reply: Reply) {
         if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
         if let error = reply.error {
             client?.urlProtocol(self, didFailWithError: URLError(error))
