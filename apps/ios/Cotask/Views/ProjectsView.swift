@@ -1,9 +1,6 @@
 import SwiftUI
 
-/// Projects list. Selecting a project opens the channel of its bot, whose
-/// header has a button to the page of the project (issues, schedules and
-/// settings). Also supports creating
-/// and deleting projects.
+/// Tap a project to open its channel. Long-press it for project actions.
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
     var onSelectProject: () -> Void
@@ -13,10 +10,11 @@ struct ProjectsView: View {
     @State private var workflowProject: Project?
     /// The project whose channel is open.
     @State private var channelProject: Project?
-    /// The project whose page (issues, schedules, settings) is open.
+    /// The project whose page (issues and schedules) is open.
     @State private var detailProject: Project?
     /// The project whose name, color and icon are being edited.
     @State private var editingProject: Project?
+    @State private var settingsProject: Project?
 
     private var data: TaskStore { store.data }
 
@@ -38,6 +36,9 @@ struct ProjectsView: View {
             }
             .sheet(item: $editingProject) { project in
                 EditProjectView(project: project)
+            }
+            .sheet(item: $settingsProject) { project in
+                ProjectSettingsView(project: project)
             }
             .navigationDestination(item: $workflowProject) { project in
                 WorkflowView(projectId: project.id).hidesTabBar()
@@ -144,6 +145,11 @@ struct ProjectsView: View {
                 workflowProject = project
             } label: {
                 SwiftUI.Label("Workflow", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            Button {
+                settingsProject = project
+            } label: {
+                SwiftUI.Label("Project Settings", systemImage: "gearshape")
             }
         }
         .swipeActions(edge: .leading) {

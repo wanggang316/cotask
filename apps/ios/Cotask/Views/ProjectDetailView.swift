@@ -1,11 +1,8 @@
 import SwiftUI
 
-/// The page of a project: its issues and its schedules in two tabs, and a
-/// settings button that opens the settings of the project in a sheet. It is
-/// opened from the header of the channel of the project.
+/// The issues and schedules of a project.
 struct ProjectDetailView: View {
     @Environment(AppStore.self) private var app
-    @Environment(\.dismiss) private var dismiss
     let projectId: String
     /// The project as the caller knew it, until the store has it.
     private let initial: Project
@@ -18,7 +15,6 @@ struct ProjectDetailView: View {
     @State private var schedules: [Schedule] = []
     @State private var schedulesLoaded = false
     @State private var errorMessage: String?
-    @State private var showSettings = false
     @State private var creatingTask = false
     @State private var createIn: NewIssueTarget?
     private let folded = FoldedIssueGroups()
@@ -74,23 +70,9 @@ struct ProjectDetailView: View {
                 .disabled(project.isArchived)
                 .accessibilityLabel(tab == .issues ? "New issue" : "New schedule")
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel("Project settings")
-            }
         }
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showSettings) {
-            ProjectSettingsView(project: project) {
-                // The project was deleted: leave its page.
-                dismiss()
-            }
-        }
         .sheet(isPresented: $creatingTask, onDismiss: { _Concurrency.Task { await loadTasks() } }) {
             CreateTaskView(projectId: projectId)
         }
@@ -268,8 +250,6 @@ struct ProjectSettingsView: View {
     @Environment(AppStore.self) private var app
     @Environment(\.dismiss) private var dismiss
     let project: Project
-    /// Called after the project was deleted.
-    var onDeleted: () -> Void = {}
 
     @State private var name = ""
     @State private var summary = ""
@@ -381,7 +361,6 @@ struct ProjectSettingsView: View {
                     _Concurrency.Task {
                         if await data.deleteProject(current) {
                             dismiss()
-                            onDeleted()
                         }
                     }
                 }
