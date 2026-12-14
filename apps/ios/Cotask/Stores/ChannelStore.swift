@@ -296,6 +296,8 @@ final class ChannelStore {
             try await block()
         } catch APIError.unauthorized {
             sessionExpired = true
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }

@@ -52,7 +52,7 @@ private struct ChannelMessageBody: Encodable {
 /// Centralized async networking against the cotask REST API.
 ///
 /// The client is an `actor` so the auth token is mutated and read in a
-/// data-race-free way. It throws `APIError`; on a 401 it surfaces
+/// data-race-free way. On a 401 for the current login it surfaces
 /// `.unauthorized` and clears the stored token so the auth gate can react.
 actor APIClient {
     static let shared = APIClient()
@@ -65,8 +65,13 @@ actor APIClient {
     private nonisolated let generation = OSAllocatedUnfairLock(initialState: UUID())
     nonisolated var sessionID: UUID { generation.withLock { $0 } }
 
+    // A team change invalidates sends, but the login still owns its 401 responses.
+    private var loginID = UUID()
     private var token: String? {
-        didSet { generation.withLock { $0 = UUID() } }
+        didSet {
+            loginID = UUID()
+            generation.withLock { [loginID] in $0 = loginID }
+        }
     }
     /// The id of the selected team. Team-scoped routes need it.
     private var teamID: String? {
@@ -152,6 +157,7 @@ actor APIClient {
     /// Performs the request, validates the status code and returns the body data.
     private func perform(_ request: URLRequest, sessionID: UUID? = nil) async throws -> Data {
         try checkSession(sessionID)
+        let requestLoginID = loginID
         let data: Data
         let response: URLResponse
         do {
@@ -161,7 +167,6 @@ actor APIClient {
         } catch {
             throw APIError.network(error.localizedDescription)
         }
-        // A late 401 from a previous send must not sign out the new account.
         try checkSession(sessionID)
         guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
 
@@ -169,9 +174,8 @@ actor APIClient {
         case 200...299:
             return data
         case 401:
-            // Clear token so the auth gate routes back to login.
-            self.token = nil
-            tokenStore?.clear()
+            guard requestLoginID == loginID else { throw CancellationError() }
+            setToken(nil)
             throw APIError.unauthorized
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
