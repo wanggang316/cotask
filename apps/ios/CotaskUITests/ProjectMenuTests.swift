@@ -135,10 +135,12 @@ extension ProjectMenuTests {
         XCTAssertTrue(actions.waitForExistence(timeout: 5))
         capture("Upload-failed")
         app.terminate()
-        app.launchArguments = []
+        app.launchArguments = ["-unreadableRecord"]
         openChannel()
         XCTAssertTrue(actions.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["notes.txt"].exists)
+        XCTAssertTrue(app.staticTexts["Could not read some saved messages."].exists)
+        capture("Partial-recovery")
         composer.tap()
         composer.typeText("Next draft")
         capture("Restored")

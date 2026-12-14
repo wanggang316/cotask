@@ -16,14 +16,27 @@ struct PendingMessage: Identifiable, Codable {
         try data.write(to: directory.appending(path: id.uuidString), options: [.atomic, .completeFileProtection])
     }
 
-    static func restore(from directory: URL) throws -> [Self] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+    static func directory(root: URL, userId: String, projectId: String) -> URL {
+        root.appending(path: "ChannelOutbox").appending(component: userId).appending(component: projectId)
+    }
+
+    static func restore(from directory: URL) throws -> (messages: [Self], hasUnreadableFiles: Bool) {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return ([], false) }
         let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        return try urls.filter { UUID(uuidString: $0.lastPathComponent) != nil }.map { url in
-            var item = try PropertyListDecoder().decode(Self.self, from: Data(contentsOf: url))
+        let decoder = PropertyListDecoder()
+        var messages: [Self] = []
+        var hasUnreadableFiles = false
+        for url in urls {
+            guard let id = UUID(uuidString: url.lastPathComponent) else { continue }
+            // A mismatched ID could cause Delete to remove another message.
+            guard var item = try? decoder.decode(Self.self, from: Data(contentsOf: url)), item.id == id else {
+                hasUnreadableFiles = true
+                continue
+            }
             // The app may have stopped between the server commit and the receipt.
             if item.status == .sending { item.status = .unknown }
-            return item
-        }.sorted { $0.createdAt < $1.createdAt }
+            messages.append(item)
+        }
+        return (messages.sorted { $0.createdAt < $1.createdAt }, hasUnreadableFiles)
     }
 }

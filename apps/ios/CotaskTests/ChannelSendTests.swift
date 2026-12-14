@@ -180,4 +180,23 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(store().pending.first?.files, [file, second])
         XCTAssertEqual(store().pending.first?.status, .failed)
     }
+
+    func testUnreadableRecordDoesNotHideOtherMessages() async throws {
+        script(.init(503))
+        await store().send("Keep this", files: [file], id: id)?.value
+        let directory = root.appending(path: "ChannelOutbox/u/p")
+        let damaged = directory.appending(path: UUID().uuidString)
+        let bytes = Data("Incomplete message".utf8)
+        try bytes.write(to: damaged)
+        let reopened = store()
+        XCTAssertNotNil(reopened.errorMessage)
+        XCTAssertEqual(reopened.pending.map(\.id), [id])
+        let intact = try XCTUnwrap(reopened.pending.first)
+        XCTAssertEqual(intact.files, [file])
+        XCTAssertEqual(intact.text, "Keep this")
+        reopened.delete(intact)
+        XCTAssertEqual(try Data(contentsOf: damaged), bytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString).path))
+        XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
+    }
 }

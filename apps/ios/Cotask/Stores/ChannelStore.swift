@@ -41,9 +41,14 @@ final class ChannelStore {
         self.projectId = projectId
         self.userId = userId
         self.api = api
-        directory = root.appending(path: "ChannelOutbox").appending(component: userId).appending(component: projectId)
-        do { pending = try PendingMessage.restore(from: directory) }
-        catch { errorMessage = "Could not read saved messages." }
+        directory = PendingMessage.directory(root: root, userId: userId, projectId: projectId)
+        do {
+            let restored = try PendingMessage.restore(from: directory)
+            pending = restored.messages
+            if restored.hasUnreadableFiles { errorMessage = "Could not read some saved messages." }
+        } catch {
+            errorMessage = "Could not read saved messages."
+        }
     }
 
     // MARK: - Reading

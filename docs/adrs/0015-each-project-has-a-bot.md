@@ -49,3 +49,5 @@ The iOS channel saves each outgoing message and its files on the device, by user
 For a recoverable send, POST to `/projects/{id}/channel/messages/{clientId}` with the usual text and file IDs. The first message for that project, user and client ID wins. The bot transaction checks the ID before it writes an event or wakes the bot. GET at the same path checks delivery across all events. Both return `accepted` and the original `event` (null when absent). After an uncertain result, iOS checks this receipt before a manual retry and reuses the ID only if the server reports no message. Other clients can still POST without an ID for a 204 response.
 
 Each send or retry belongs to the login and team active when the person taps the button. A login or team change stops further requests for that attempt. The original user can recover the saved message manually, even if the app switched back to the same team.
+
+On launch, the channel reads each saved message independently. If it cannot read a record, it leaves the file in place, warns the user and shows the other messages.

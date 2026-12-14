@@ -8,6 +8,10 @@ struct ProjectsApp: App {
     private static var userId: String { ProcessInfo.processInfo.environment["CHANNEL_USER"] ?? "u" }
 
     init() {
+        if CommandLine.arguments.contains("-unreadableRecord") {
+            let directory = PendingMessage.directory(root: .applicationSupportDirectory, userId: Self.userId, projectId: "a")
+            try? Data("Incomplete message".utf8).write(to: directory.appending(path: UUID().uuidString))
+        }
         let projects = """
         [{"id":"a","key":"ALP","name":"Alpha","description":"","color":"","icon":"","status":"active",
           "taskCounter":0,"position":0,"createdAt":"","updatedAt":""},
