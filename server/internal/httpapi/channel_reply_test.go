@@ -356,3 +356,39 @@ func TestRevokedOwnerTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestFirstBindingDuringOwnerTurn(t *testing.T) {
+	srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	task, owner := handoff(t, f, "Export")
+	// Model an ordinary room input at the turn's read cursor. The only
+	// channel input arrives after that cursor, while the owner is working.
+	if _, err := st.DB().Exec("UPDATE room_events SET payload=json_remove(payload,'$.sourceSeq','$.sourceProject','$.part') WHERE task_id=? AND seq=1", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.reply("later", f.projectID, 1, "Later channel input", 200)
+	if code, b := f.deliver(owner, "escalate", "Earlier blocker"); code != 200 {
+		t.Fatal(b)
+	}
+	for range 2 {
+		if err := api.SweepBotsForTest(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notices := 0
+	for _, e := range f.channel() {
+		if e.Payload["by"] == "owner" {
+			t.Fatal("quoted unread channel input")
+		}
+		if e.Type == "notice" && strings.Contains(e.Payload["text"].(string), "Earlier blocker") {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("got %d bot notices, want one", notices)
+	}
+	if bot := f.mustClaim("turn"); bot.Env["COTASK_ROLE"] != "bot" || !strings.Contains(bot.Prompt, "Earlier blocker") {
+		t.Fatal(bot.Prompt)
+	}
+}

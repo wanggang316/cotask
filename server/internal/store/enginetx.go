@@ -538,20 +538,10 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 }
 
 func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Event) error {
-	if err := appendRoomEvent(ctx, e.tx, taskID, ev); err != nil {
-		return err
-	}
 	if ev.Type == engine.EventMessage && ev.Payload["by"] == engine.OwnerRole && ev.Payload["status"] != nil {
-		_, err := e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,project_id,task_id,room_seq)
-        SELECT DISTINCT ?, c.project_id, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
-        FROM channel_parts c JOIN tasks t ON t.id = c.task_id AND t.project_id = c.project_id
-        JOIN projects p ON p.id=c.project_id
-        JOIN agent_tasks j ON j.id=? AND j.agent_id=p.owner_agent_id
-        WHERE c.task_id = ? AND c.project_id = COALESCE(?, c.project_id) AND p.owner_generation=?`,
-			ev.Payload["jobId"], ev.Payload["jobId"], taskID, ev.Payload["projectId"], ev.Payload["ownerGeneration"])
-		return err
+		return e.appendOwnerDelivery(ctx, taskID, ev)
 	}
-	return nil
+	return appendRoomEvent(ctx, e.tx, taskID, ev)
 }
 
 func appendRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event) error {

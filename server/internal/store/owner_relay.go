@@ -8,6 +8,43 @@ import (
 	"github.com/gump/cotask/server/internal/engine"
 )
 
+// Pin the channel destination to the input the turn read. Both the queue
+// and BotNotices use this decision, even if a binding changes before a sweep.
+func (e *engineTx) appendOwnerDelivery(ctx context.Context, task string, ev engine.Event) error {
+	p := ev.Payload
+	var project string
+	var source int64
+	var part int
+	err := e.tx.QueryRowContext(ctx, `SELECT c.project_id,c.source_seq,c.part
+        FROM room_events input
+        JOIN tasks t ON t.id=input.task_id
+        JOIN channel_parts c ON c.task_id=t.id AND c.project_id=t.project_id
+          AND c.source_seq=json_extract(input.payload,'$.sourceSeq')
+          AND c.part=COALESCE(json_extract(input.payload,'$.part'),1)
+        WHERE input.task_id=? AND input.seq=(
+            SELECT max(i.seq) FROM room_events i WHERE i.task_id=input.task_id
+            AND i.seq<=? AND i.type='message' AND json_extract(i.payload,'$.by')='user'
+            AND json_extract(i.payload,'$.sourceSeq') IS NOT NULL)
+          AND c.project_id=COALESCE(json_extract(input.payload,'$.sourceProject'),c.project_id)
+          AND c.project_id=COALESCE(?,c.project_id)`, task, p["readSeq"], p["projectId"]).Scan(&project, &source, &part)
+	if errors.Is(err, sql.ErrNoRows) {
+		return insertRoomEvent(ctx, e.tx, task, ev)
+	}
+	if err != nil {
+		return err
+	}
+	p["channelSourceSeq"], p["channelPart"] = source, part
+	if err := insertRoomEvent(ctx, e.tx, task, ev); err != nil {
+		return err
+	}
+	_, err = e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,project_id,task_id,room_seq)
+        SELECT j.id,p.id,j.room_task_id,(SELECT max(seq) FROM room_events WHERE task_id=j.room_task_id)
+        FROM projects p JOIN agent_tasks j ON j.agent_id=p.owner_agent_id
+        WHERE j.id=? AND j.room_task_id=? AND p.id=? AND p.owner_generation=?`,
+		p["jobId"], task, project, p["ownerGeneration"])
+	return err
+}
+
 // RelayOwners retries committed deliveries independently of both agent turns.
 // An empty task selects all pending work for the periodic sweep.
 func (s *Store) RelayOwners(ctx context.Context, task string, publish func(string)) error {
@@ -70,12 +107,8 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
         JOIN members sender ON sender.team_id=p.team_id AND sender.user_id=json_extract(e.payload,'$.userId')
         JOIN room_events r ON r.task_id=t.id AND r.seq=?
         AND json_extract(r.payload,'$.ownerGeneration')=p.owner_generation
-        JOIN room_events input ON input.task_id=t.id AND input.seq=(
-            SELECT max(i.seq) FROM room_events i WHERE i.task_id=t.id
-            AND i.seq<=json_extract(r.payload,'$.readSeq') AND i.type='message'
-            AND json_extract(i.payload,'$.by')='user' AND json_extract(i.payload,'$.sourceSeq') IS NOT NULL)
-        AND c.source_seq=json_extract(input.payload,'$.sourceSeq') AND c.part=COALESCE(json_extract(input.payload,'$.part'),1)
-        AND COALESCE(json_extract(input.payload,'$.sourceProject'),p.id)=p.id
+        AND c.source_seq=json_extract(r.payload,'$.channelSourceSeq')
+        AND c.part=json_extract(r.payload,'$.channelPart')
         LEFT JOIN room_events original ON original.task_id=t.id AND original.type='message'
         AND json_extract(original.payload,'$.sourceProject')=p.id
         AND json_extract(original.payload,'$.sourceSeq')=c.source_seq AND COALESCE(json_extract(original.payload,'$.part'),1)=c.part

@@ -175,10 +175,11 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 		    AND ((e.type = 'message' AND json_extract(e.payload, '$.by') = 'owner'
 		          AND json_extract(e.payload, '$.status') = 'escalate'
                   AND COALESCE(json_extract(e.payload, '$.projectId'), t.project_id) = t.project_id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM channel_parts c WHERE c.task_id = t.id
-                        AND (c.project_id = t.project_id OR json_extract(e.payload, '$.projectId') IS NULL)
-                  ))
+                  AND json_extract(e.payload,'$.channelSourceSeq') IS NULL
+                  AND (json_extract(e.payload,'$.ownerGeneration') IS NULL OR
+                       json_extract(e.payload,'$.ownerGeneration')=(SELECT owner_generation FROM projects WHERE id=t.project_id))
+                  AND (json_extract(e.payload,'$.projectId') IS NOT NULL OR
+                       NOT EXISTS (SELECT 1 FROM channel_parts c WHERE c.task_id=t.id)))
 		      OR (e.type = 'attention' AND json_extract(e.payload, '$.kind') = 'owner'))
 		  ORDER BY e.created_at`, projectID, from)
 	if err != nil {

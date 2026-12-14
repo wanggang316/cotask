@@ -60,6 +60,6 @@ For bound issues, the owner's explicit `waiting`, `escalate` and `handled` deliv
 
 The server records the project that started each owner turn. If a started issue moves to another project, neither a pending post nor a late reply from the original project goes to the new channel. The new project's owner escalations use its normal bot notices because the original receipt belongs to the old project.
 
-The owner update quotes the most recent channel source in the input that the owner read. A later message cannot redirect a delayed update.
+The owner update quotes the most recent channel source in the input that the owner read. A later message cannot redirect a delayed update. If a turn read no channel source, its escalation still uses the normal bot notice even if the first binding arrives during the turn.
 
 On iOS, Reply selects a user message or an owner update. For a split message, the person chooses the issue or excerpt. The outbox retains the selected part. The composer previews the quote until the user cancels or sends. If the project removes its bot, a person can still reply to a bound message. Canceling or sending returns to the no-bot notice. The outbox keeps the target sequence with the outgoing message in its project directory, including across a restart or edit. Web shows the owner, issue key, original quote and update.
