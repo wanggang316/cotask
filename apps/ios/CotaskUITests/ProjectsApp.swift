@@ -5,7 +5,10 @@ import SwiftUI
 struct ProjectsApp: App {
     @State private var store = AppStore()
 
-    private static var userId: String { ProcessInfo.processInfo.environment["CHANNEL_USER"] ?? "u" }
+    private static var userId: String {
+        if CommandLine.arguments.contains("-draft") { return "draft-user" }
+        return ProcessInfo.processInfo.environment["CHANNEL_USER"] ?? "u"
+    }
 
     init() {
         if CommandLine.arguments.contains("-unreadableRecord") {
@@ -22,14 +25,30 @@ struct ProjectsApp: App {
             #"{"seq":\#(index),"type":"message","author":"Alex","payload":{"text":"Message \#(index)"}}"#
         }.joined(separator: ",")
         let empty = StubURLProtocol.Reply(200, "[]")
+        let drafts = CommandLine.arguments.contains("-draft")
+        if drafts { UserDefaults.standard.removeObject(forKey: "issues.foldedGroups") }
+        let tasks = """
+        [{"id":"1","number":1,"identifier":"ALP-1","title":"Fix export","projectId":"a","stateId":"d","state":"Draft","status":"backlog"},
+         {"id":"2","number":2,"identifier":"ALP-2","title":"Improve search","projectId":"a","stateId":"b","state":"Backlog","status":"backlog"}]
+        """
+        let states = """
+        [{"id":"d","name":"Draft","category":"backlog"},{"id":"b","name":"Backlog","category":"backlog","position":1}]
+        """
+        let bot = #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#
+        let receipt = #"{"seq":1,"type":"message","author":"Alex","payload":{"userId":"draft-user","clientId":"first","by":"user","text":"Export fails on an empty board."}}"#
+        let channel = """
+        [\(receipt),
+         {"seq":2,"type":"action","payload":{"action":"handoff","identifier":"ALP-1","sourceSeq":1,"part":1,"text":"Handed ALP-1 to the owner for clarification (Draft)"}}]
+        """
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
-            "/api/projects/a/bot": .init(200, "{}"), "/api/projects/a/channel": empty,
+            "/api/projects/a/bot": .init(200, drafts ? bot : "{}"),
+            "/api/projects/a/channel": drafts ? .init(200, CommandLine.arguments.contains("-receipt") ? "[\(receipt)]" : channel) : empty,
             "/api/projects/b/bot": .init(200, "{}"),
             "/api/projects/b/channel": .init(200, "[\(messages)]"),
             "/api/notifications": empty,
             "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
-            "/api/tasks": empty, "/api/labels": empty, "/api/schedules": empty,
-            "/api/projects/a/states": empty, "/api/projects/b/states": empty,
+            "/api/tasks": drafts ? .init(200, tasks) : empty, "/api/labels": empty, "/api/schedules": empty,
+            "/api/projects/a/states": drafts ? .init(200, states) : empty, "/api/projects/b/states": empty,
             "/api/projects/b/repos": empty, "/api/agents": empty, "/api/skills": empty,
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
@@ -37,7 +56,7 @@ struct ProjectsApp: App {
             guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
             switch url.path {
             case "/api/projects/a/bot":
-                return .init(200, #"{"agentId":"agent","agentName":"Ada","status":"idle"}"#)
+                return .init(200, bot)
             case "/api/projects/a/channel": return empty
             case "/api/projects/a/channel/files": return .init(503)
             default: break

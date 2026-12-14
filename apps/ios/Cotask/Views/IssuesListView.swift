@@ -505,15 +505,21 @@ func issueGroups(_ tasks: [Task], states: [ProjectState] = []) -> [IssueGroup] {
         }
         return groups.filter { !$0.tasks.isEmpty }
     }
-    return TaskStatus.groupOrder.compactMap { status in
-        let items = tasks.filter { $0.status == status }
+    let drafts = tasks.filter { $0.status == .backlog && $0.state == "Draft" }
+    var groups = TaskStatus.groupOrder.compactMap { status -> IssueGroup? in
+        let items = tasks.filter { $0.status == status && !(status == .backlog && $0.state == "Draft") }
         return items.isEmpty ? nil : IssueGroup(id: status.rawValue, title: status.title,
                                                 category: status, stateId: nil, tasks: items)
     }
+    if !drafts.isEmpty {
+        let index = groups.firstIndex { $0.category.groupRank > TaskStatus.backlog.groupRank } ?? groups.endIndex
+        groups.insert(IssueGroup(id: "draft", title: "Draft", category: .backlog,
+                                 stateId: nil, tasks: drafts), at: index)
+    }
+    return groups
 }
 
-/// Which groups are folded, kept across launches. Closed work (Done and
-/// Canceled) starts folded. The state lives in @State, so a toggle inside
+/// Draft and closed groups start folded. The state lives in @State, so a toggle inside
 /// withAnimation animates the rows in and out; UserDefaults only keeps it.
 struct FoldedIssueGroups: DynamicProperty {
     private static let key = "issues.foldedGroups"
@@ -526,7 +532,8 @@ struct FoldedIssueGroups: DynamicProperty {
     }
 
     func isFolded(_ group: IssueGroup) -> Bool {
-        overrides[group.id] ?? (group.category == .done || group.category == .canceled)
+        let draft = group.category == .backlog && group.title == "Draft"
+        return overrides[group.id] ?? (draft || group.category == .done || group.category == .canceled)
     }
 
     func toggle(_ group: IssueGroup) {
