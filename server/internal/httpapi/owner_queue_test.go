@@ -182,3 +182,18 @@ func TestOwnerWorkPerSourcePart(t *testing.T) {
 	finishOwnerJob(t, f, second, "handled")
 	check("waiting", "")
 }
+
+func TestOwnerQueueFractionalSeconds(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	issues := queueDrafts(t, f, 2)
+	for i, stamp := range []string{"2026-01-01T00:00:00.1Z", "2026-01-01T00:00:00.101Z"} {
+		if _, err := st.DB().Exec("UPDATE agent_tasks SET created_at=? WHERE room_task_id=? AND role='owner'", stamp, issues[i].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(f.mustClaim("turn").Prompt, "Problem A") {
+		t.Fatal("a later fractional timestamp jumped the queue")
+	}
+}

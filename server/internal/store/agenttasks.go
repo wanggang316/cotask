@@ -45,7 +45,8 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		                 AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
 		                 AND r.status IN ('dispatched', 'running')
 		            ) < MAX(a.max_concurrent_tasks, 1))
-		      ORDER BY t.created_at, t.id LIMIT 1)
+		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
+		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
 		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role`,
 		now, runtimeID, userID, projectOwnerLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
 	if errors.Is(err, sql.ErrNoRows) {
