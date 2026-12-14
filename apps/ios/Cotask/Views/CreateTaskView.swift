@@ -405,14 +405,17 @@ struct CreateTaskView: View {
     /// Uploads the files to the new issue and closes the sheet. When a file
     /// fails it keeps the sheet open, so a retry uploads the files left.
     private func uploadAndClose(_ task: Task) async {
-        let ok = await data.uploadFiles(taskId: task.id, files: files) { file in
+        let result = await data.uploadFiles(taskId: task.id, files: files) { file in
             files.removeAll { $0.id == file.id }
         }
         submitting = false
-        if ok {
+        switch result {
+        case .uploaded:
             dismiss()
-        } else if let message = data.errorMessage {
+        case .failed(let message):
             data.errorMessage = "\(task.identifier) is created, but \(message). Tap the arrow to upload the remaining files again."
+        case .cancelled, .unauthorized:
+            return
         }
     }
 
