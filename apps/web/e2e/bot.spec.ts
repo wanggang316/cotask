@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { createProject, openWorkflow, showNav } from "./helpers";
+import { createProject, openBoard, openRoom, openWorkflow, room, showNav, type Task } from "./helpers";
 import { addMember, call, callAs, readWorld } from "./world";
 
 /** Opens the channel of a project: a project of the navigation opens it. */
@@ -271,4 +271,25 @@ test("the open channel tracks cancellation, heartbeat expiry and member removal"
   await expect(header.getByText("No bot")).toBeVisible();
   await header.screenshot({ path: testInfo.outputPath("channel-member-removed.png") });
   await call("DELETE", `/teams/${team.id}`, undefined, team.id);
+});
+
+test("Edit issue saves a clarified channel draft in its original project", async ({ page }, testInfo) => {
+  const project = await createProject("Draft intake", "DRFT");
+  await call("POST", `/projects/${project.id}/states`, { name: "Draft", category: "backlog" });
+  await openChannel(page, project.name);
+  await write(page, "Export fails on empty boards.");
+  const channel = page.getByRole("log", { name: "Channel" });
+  await expect(channel.getByText(/Handed off the export problem/)).toBeVisible();
+  const tasks = () => call<Task[]>("GET", `/tasks?projectId=${project.id}`);
+  await expect.poll(async () => (await tasks()).map((t) => t.state)).toEqual(["Backlog"]);
+  await openBoard(page, project.name);
+  await openRoom(page, "Fix export");
+  const panel = room(page);
+  await panel.getByRole("button", { name: "Edit issue", exact: true }).click();
+  const title = "Export headers for empty boards";
+  await page.getByPlaceholder("Issue title").fill(title);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText(title);
+  await expect.poll(async () => (await tasks()).map((t) => [t.title, t.state])).toEqual([[title, "Backlog"]]);
+  await page.screenshot({ path: testInfo.outputPath("Draft-Edited.png"), animations: "disabled" });
 });

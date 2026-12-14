@@ -58,11 +58,12 @@ Server, state table and owner (`server/e2e/table_flows_test.go`):
 
 Server, project channel (`server/e2e/bot_input_test.go`):
 
-- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The HTTP tests in `draft_test.go` also cover replay of the creation command, permission checks and authorized entry into Todo.
+- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
 
 Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 
 - A new project gets its state table, owner and repository in one step.
+- The Edit issue dialog saves a new title after the owner moves a channel Draft to Backlog.
 - The Workflow page changes a line of the state table, the owner settings and the states.
 - A skill is created, edited and deleted; a built-in skill is not deleted.
 - Agents are created, limited, given variables and archived; the value of a variable never shows outside its editor.
