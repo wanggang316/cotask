@@ -105,13 +105,22 @@ struct MachineGroup: Identifiable {
         }
         // Keep the editable name intact. Extend the ID suffix only when short codes collide.
         let byName = Dictionary(grouping: groups.indices) { groups[$0].displayName }
-        for indices in byName.values where indices.count > 1 {
+        // Reserve custom names before assigning codes in a stable order.
+        var reserved = Set(byName.keys)
+        for (name, indices) in byName.sorted(by: { $0.key < $1.key }) where indices.count > 1 {
             var length = 4
             while Set(indices.map { groups[$0].id.suffix(length) }).count < indices.count {
                 length += 1
             }
-            for i in indices {
-                groups[i].nameSuffix = " · \(groups[i].id.suffix(length))"
+            for i in indices.sorted(by: { groups[$0].id < groups[$1].id }) {
+                let code = " · \(groups[i].id.suffix(length))"
+                var suffix = code
+                var number = 2
+                while !reserved.insert(name + suffix).inserted {
+                    suffix = "\(code)-\(number)"
+                    number += 1
+                }
+                groups[i].nameSuffix = suffix
             }
         }
         return groups.sorted { $0.isOnline && !$1.isOnline }

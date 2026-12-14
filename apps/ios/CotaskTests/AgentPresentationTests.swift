@@ -149,4 +149,35 @@ final class AgentPresentationTests: XCTestCase {
         XCTAssertEqual(picker.selectedDevice(in: groups), "Mac · 2ffff")
         XCTAssertEqual(picker.selected?.id, "b")
     }
+
+    @MainActor
+    func testDeviceCodesRespectCustomNamesAndSelection() throws {
+        let a = try agent("a", device: "Mac", online: true, daemonID: "aaaaffff")
+        let b = try agent("b", device: "Mac", online: true, daemonID: "bbbbeeee")
+        let c = try agent("c", device: "Mac · ffff", online: true, daemonID: "ccccdddd")
+        let agents = [a, b, c]
+        let groups = MachineGroup.group(runtimes: [], agents: agents)
+        let names = groups.map(\.displayName)
+        XCTAssertEqual(Set(names).count, 3)
+        XCTAssertEqual(names.last, c.runtimeName)
+        XCTAssertEqual(MachineGroup.group(runtimes: [], agents: [c, b, a]).map(\.displayName), names.reversed())
+        var id = a.id
+        let binding = Binding(get: { id }, set: { id = $0 })
+        let picker = AgentPicker(title: "Agent", agents: agents, selection: binding)
+        for group in groups {
+            let row = try XCTUnwrap(group.agents.first)
+            binding.wrappedValue = picker.value(for: row)
+            XCTAssertEqual(picker.selected?.id, row.id)
+            XCTAssertEqual(picker.selectedDevice(in: groups), group.displayName)
+        }
+    }
+
+    func testDeviceCodesWhenTheFullIDIsReserved() throws {
+        let agents = try zip(["a", "b", "c", "d"], ["Mac", "Mac", "Mac · a", "Mac · a-2"]).map { id, name in
+            try agent(id, device: name, online: true, daemonID: id)
+        }
+        let groups = MachineGroup.group(runtimes: [], agents: agents)
+        XCTAssertEqual(Set(groups.map(\.displayName)).count, 4)
+        XCTAssertEqual(groups.suffix(2).map(\.displayName), ["Mac · a", "Mac · a-2"])
+    }
 }
