@@ -112,6 +112,48 @@ final class TaskStoreLoginTests: XCTestCase {
         }
     }
 
+    func testStates401BeforeCreate401StillReportsExpiry() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        let sessionID = api.sessionID
+        let started = expectation(description: "Both requests started")
+        started.expectedFulfillmentCount = 2
+        let states = DispatchGroup()
+        let create = DispatchGroup()
+        states.enter()
+        create.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/api/projects/p/states"): return .init(401, gate: states)
+            case ("POST", "/api/tasks"): return .init(401, gate: create)
+            default:
+                XCTFail("Unexpected request")
+                return .init(404)
+            }
+        }
+
+        async let load: Void = store.loadStates(projectId: "p")
+        async let issue = store.createTask(request, sessionID: sessionID)
+        await fulfillment(of: [started], timeout: 3)
+        states.leave()
+        await load
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+        create.leave()
+        let created = await issue
+        XCTAssertNil(created)
+        XCTAssertTrue(store.sessionExpired)
+
+        let retry = await store.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("Expired retry must not upload")
+        }
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertEqual(StubURLProtocol.methods.count, 2)
+    }
+
     func testLoginSwitchDuringCreationRefreshStopsUpload() async throws {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
         await api.setToken("first")
