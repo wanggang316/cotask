@@ -58,4 +58,6 @@ A channel POST can include `replyTo` with the channel `projectId` and event `seq
 
 For bound issues, the owner's explicit `waiting`, `escalate` and `handled` deliveries go directly to the channel. A delivery queues its room event in the same transaction. The request and the periodic sweep can publish it. Each attempt checks the project, owner binding, agent and team membership. Removing or replacing the owner discards pending posts in the same transaction. Restoring the same owner cannot restore those posts. The channel post and queue removal commit together. These posts replace the escalation notice for bound issues and do not wake or steer the bot.
 
+The server records the project that started each owner turn. If a started issue moves to another project, neither a pending post nor a late reply from the original project goes to the new channel. The new project's owner escalations use its normal bot notices because the original receipt belongs to the old project.
+
 On iOS, Reply selects a user message or an owner update. The composer previews the quote until the user cancels or sends. The outbox keeps the target sequence with the outgoing message in its project directory, including across a restart or edit. Web shows the owner, issue key, original quote and update.

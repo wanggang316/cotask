@@ -184,6 +184,7 @@ type Context struct {
 // OwnerState is the owner's part of a task context. The owner is not a step
 // of a run: events of the room wake it for one turn.
 type OwnerState struct {
+	ProjectID string `json:"projectId,omitempty"` // The project that started the turn, even if the task moves.
 	AgentID   string `json:"agentId,omitempty"`
 	SessionID string `json:"sessionId,omitempty"`
 	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon

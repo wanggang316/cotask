@@ -161,6 +161,8 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 	// RFC 3339 with nanoseconds does not sort as text; the second is a lower
 	// bound that does, and the exact time is checked below.
 	from := since.UTC().Format("2006-01-02T15:04:05")
+	// Older deliveries have no project stamp. If the issue has a receipt,
+	// never replay an unscoped escalation in a different project.
 	type notice struct {
 		at   time.Time
 		text string
@@ -172,7 +174,11 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 		  WHERE t.project_id = ? AND e.created_at >= ?
 		    AND ((e.type = 'message' AND json_extract(e.payload, '$.by') = 'owner'
 		          AND json_extract(e.payload, '$.status') = 'escalate'
-                  AND NOT EXISTS (SELECT 1 FROM channel_parts c WHERE c.task_id=t.id))
+                  AND COALESCE(json_extract(e.payload, '$.projectId'), t.project_id) = t.project_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM channel_parts c WHERE c.task_id = t.id
+                        AND (c.project_id = t.project_id OR json_extract(e.payload, '$.projectId') IS NULL)
+                  ))
 		      OR (e.type = 'attention' AND json_extract(e.payload, '$.kind') = 'owner'))
 		  ORDER BY e.created_at`, projectID, from)
 	if err != nil {

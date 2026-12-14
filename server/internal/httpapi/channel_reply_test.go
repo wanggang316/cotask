@@ -119,6 +119,14 @@ func TestOwnerRelayRecovery(t *testing.T) {
 			srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
 			f := newTableFixtureOn(t, srv)
 			f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+			var destination roomFixture
+			if mode == "moved" {
+				destination = *f
+				destination.projectID = f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+				if code := f.c.status("POST", "/projects/"+destination.projectID+"/table/install", map[string]string{"agentId": f.agentID}); code != 200 {
+					t.Fatal(code)
+				}
+			}
 			task, owner := handoff(t, f, "Export")
 			exec := func(sql string, args ...any) {
 				t.Helper()
@@ -149,9 +157,20 @@ func TestOwnerRelayRecovery(t *testing.T) {
 					setOwner(f.agentID)
 				}
 			case "moved":
-				other := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
-				exec("UPDATE tasks SET project_id=? WHERE id=?", other, task.ID)
+				// An old turn can finish after the move, before the next sweep.
+				if code := f.c.status("POST", "/tasks/"+task.ID+"/room/messages", map[string]string{"text": "Still in A"}); code != 204 {
+					t.Fatal(code)
+				}
+				late := f.mustClaim("turn")
+				exec("UPDATE channel_parts SET handling='started' WHERE task_id=?", task.ID)
+				if resp, body := f.c.do("PATCH", "/tasks/"+task.ID, map[string]string{"projectId": destination.projectID}); resp.StatusCode != 200 {
+					t.Fatal(string(body))
+				}
 				f.reply("invalid", f.projectID, 1, "private", 403)
+				if code, body := f.deliver(late, "escalate", "Late A blocker"); code != 200 {
+					t.Fatal(body)
+				}
+				f.complete(late, "", "owner")
 			}
 			posts := 0
 			for range 2 {
@@ -176,6 +195,33 @@ func TestOwnerRelayRecovery(t *testing.T) {
 			f.c.mustJSON(data, &history)
 			if posts != want || len(history) != want || f.claim() != nil {
 				t.Fatalf("posts %d, history %+v or unexpected work", posts, history)
+			}
+			if mode == "moved" {
+				if got := destination.channel(); len(got) != 0 {
+					t.Fatalf("old delivery in destination: %+v", got)
+				}
+				if code := f.c.status("POST", "/tasks/"+task.ID+"/room/messages", map[string]string{"text": "New request"}); code != 204 {
+					t.Fatal(code)
+				}
+				next := f.mustClaim("turn")
+				if code, body := f.deliver(next, "escalate", "New blocker"); code != 200 {
+					t.Fatal(body)
+				}
+				f.complete(next, "", "other-owner")
+				if err := api.SweepBotsForTest(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				notice := destination.lastOf("notice")
+				if notice == nil || !strings.Contains(notice.Payload["text"].(string), "New blocker") {
+					t.Fatalf("missing destination notice: %+v", destination.channel())
+				}
+				bot := f.mustClaim("turn")
+				if bot.Env["COTASK_ROLE"] != "bot" || !strings.Contains(bot.Prompt, "New blocker") || strings.Contains(bot.Prompt, "Need access") {
+					t.Fatal(bot.Prompt)
+				}
+				if f.lastOf("message").Seq != before || f.lastOf("notice") != nil {
+					t.Fatal("delivery in original channel")
+				}
 			}
 			if mode == "restored" {
 				f.reply("fresh", f.projectID, 1, "New request", 200)
