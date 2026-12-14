@@ -283,14 +283,18 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 	}
 	var ref engine.JobRef
 	var taskID, projectID, runID, stepID, role sql.NullString
+	var status string
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT id, room_task_id, project_id, run_id, step_id, role FROM agent_tasks WHERE token = ?`, token).
-		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role)
+		`SELECT id, room_task_id, project_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
+		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if role.String == engine.OwnerRole && status == engine.JobCancelled {
+		return nil, engine.ErrNotExpecting
 	}
 	ref.TaskID, ref.RunID, ref.StepID, ref.Role = taskID.String, runID.String, stepID.String, role.String
 	ref.ProjectID = projectID.String

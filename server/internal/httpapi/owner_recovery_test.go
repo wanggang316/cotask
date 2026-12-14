@@ -682,3 +682,27 @@ func TestDraftExpiryAtRetryLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnerRegrantDoesNotRestoreEdits(t *testing.T) {
+	f := newTableFixture(t)
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Original", "projectId": f.projectID})
+	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Clarify"})
+	job := f.mustClaim("turn")
+	for _, agent := range []string{"", f.agentID} {
+		if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": agent}); code != 200 {
+			t.Fatal(code)
+		}
+		if code := f.asAgent(job).status("PATCH", "/tasks/"+id, map[string]string{"title": "Old turn"}); code != 401 {
+			t.Errorf("old edit after binding %q: %d", agent, code)
+		}
+	}
+	if code, _ := f.deliver(job, "waiting", "Stale"); code != 409 {
+		t.Fatalf("old delivery: %d", code)
+	}
+	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Follow-up"})
+	fresh := f.mustClaim("turn")
+	if fresh.ID == job.ID || fresh.PriorSessionID != "" || !strings.Contains(fresh.Prompt, "Clarify") || !strings.Contains(fresh.Prompt, "Follow-up") {
+		t.Fatal("wrong replacement input")
+	}
+	finishOwnerJob(t, f, fresh, "handled")
+}

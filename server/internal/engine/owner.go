@@ -120,6 +120,9 @@ func (o *op) owner() error {
 	return o.startOwner(os, set, rows, events, wakes, retry)
 }
 
+// OwnerRevoked marks a canceled turn whose unfinished input needs a new owner.
+const OwnerRevoked = "owner_revoked"
+
 // pollOwner checks the running turn of the owner. running is true while the
 // turn runs. again is true when the turn failed and must run a second time.
 func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err error) {
@@ -128,12 +131,19 @@ func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err
 		return false, false, err
 	}
 	if job != nil && job.Status == JobQueued && os.AgentID != agentID {
-		// A queued job has not used an attempt. Rebuild its prompt for the
-		// replacement agent without sharing the old agent's session.
 		if err := o.tx.CancelJob(o.ctx, job.ID); err != nil {
 			return false, false, err
 		}
-		os.JobID, os.Token, os.ReadSeq = "", "", os.PrevSeq
+		job.Status, job.Error = JobCancelled, OwnerRevoked
+	}
+	if job != nil && job.Status == JobCancelled && job.Error == OwnerRevoked {
+		os.JobID, os.Token, os.SessionID, os.WorkDir = "", "", "", ""
+		if os.Replied {
+			os.Replied, os.Attempts = false, 0
+			return false, false, nil
+		}
+		// An administrative reassignment does not consume a retry.
+		os.ReadSeq = os.PrevSeq
 		os.Attempts--
 		os.Turns--
 		return false, true, nil

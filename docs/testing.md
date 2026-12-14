@@ -62,6 +62,7 @@ Server, project channel (`server/e2e/bot_input_test.go`):
 
 Server, channel owners (`server/internal/httpapi/owner_queue_test.go` and `owner_recovery_test.go`):
 
+- `TestOwnerRegrantDoesNotRestoreEdits` checks that revocation and regrant reject old edits and delivery while a fresh turn receives unfinished input.
 - `TestOwnerWorkPerSourcePart` and `testOwnerWorkSeparatesPartsOfOneReceipt` check independent work labels for two issues from the same receipt.
 - `TestProjectOwnerQueue` and `TestOwnerFailureAndProjectIsolation` check the three slots per project, the fourth queued turn, immediate release on a reply and a failed retry.
 - `TestParallelOwnerOrder` checks that B waits, C and A finish in order, and new B input reaches only B in room order.
