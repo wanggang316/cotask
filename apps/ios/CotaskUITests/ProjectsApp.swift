@@ -59,6 +59,9 @@ struct ProjectsApp: App {
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
             if CommandLine.arguments.contains("-quote"), let url = request.url {
+                if url.path == "/api/projects/a/bot", CommandLine.arguments.contains("-noBot") {
+                    return .init(200, "{}")
+                }
                 if url.path == "/api/projects/a/channel" { return .init(200, question) }
                 if url.path.hasPrefix("/api/projects/a/channel/messages/") {
                     let event = """

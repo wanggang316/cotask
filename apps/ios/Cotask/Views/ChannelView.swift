@@ -542,7 +542,7 @@ private struct ChannelScreen: View {
             }
             // A question with options is a card in the conversation; one
             // without options needs only the message box.
-            if let bot = store.bot, bot.agentId == nil {
+            if replyingTo == nil, let bot = store.bot, bot.agentId == nil {
                 Text("This project has no bot. Choose one in the workflow of the project.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
