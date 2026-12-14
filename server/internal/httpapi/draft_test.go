@@ -27,12 +27,15 @@ func handoff(t *testing.T, f *roomFixture, text string) (taskView, *claimedJob) 
 		t.Fatal("expected receipt only")
 	}
 	j := f.mustClaim("turn")
-	if !strings.Contains(j.Prompt, "--source-seq") || !strings.Contains(j.Prompt, text) {
+	if !strings.Contains(j.Prompt, "--source-seq") || !strings.Contains(j.Prompt, strings.ReplaceAll(text, "\n", "\n  ")) {
 		t.Fatal("missing intake instructions or input")
 	}
 	bot := f.asAgent(j)
 	if resp, _ := bot.do("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Skip intake", "status": "todo"}); resp.StatusCode != 403 {
 		t.Fatalf("bot bypassed Draft: %d", resp.StatusCode)
+	}
+	if resp, _ := bot.do("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Invalid", "sourceSeq": source.Seq + 100}); resp.StatusCode != 400 {
+		t.Fatalf("invalid source: %d", resp.StatusCode)
 	}
 	input := map[string]any{"projectId": f.projectID, "title": "Fix export", "sourceSeq": source.Seq}
 	if resp, _ := f.c.do("POST", "/tasks", input); resp.StatusCode != 403 {
@@ -48,6 +51,9 @@ func handoff(t *testing.T, f *roomFixture, text string) (taskView, *claimedJob) 
 		if task.Identifier != "ENG-1" || task.State != "Draft" {
 			t.Fatalf("draft: %+v", task)
 		}
+	}
+	if code, _ := f.move(bot, task.ID, "Backlog"); code != 403 {
+		t.Fatalf("bot moved the draft: %d", code)
 	}
 	if code, body := f.deliver(j, "handled", "See ENG-1."); code != 200 {
 		t.Fatal(body)
@@ -101,5 +107,62 @@ func TestDraftStatusQuery(t *testing.T) {
 	f.c.mustJSON(data, &tasks)
 	if len(tasks) != 0 || f.lastOf("message").Payload["text"] != "No open tasks." || f.claim() != nil {
 		t.Fatal("expected only a status reply")
+	}
+}
+
+func TestDraftClarification(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		name, text := "Backlog", "Fix export. Do not start yet."
+		if start {
+			name, text = "Todo", "/start\nFix export."
+		}
+		t.Run(name, func(t *testing.T) {
+			f := draftProject(t)
+			task, j := handoff(t, f, text)
+			owner := f.asAgent(j)
+			path := "/tasks/" + task.ID
+			if code, _ := f.move(owner, task.ID, "Todo"); code != 403 {
+				t.Fatalf("unready work: %d", code)
+			}
+			if resp, _ := owner.do("PATCH", path, map[string]string{"status": "in_progress"}); resp.StatusCode != 403 {
+				t.Fatal("skipped clarification")
+			}
+			if !strings.Contains(j.Prompt, "/start") || !strings.Contains(j.Prompt, "Backlog") {
+				t.Fatal("no clarification policy")
+			}
+			spec := "## What to build\nFix export.\n\n## Acceptance criteria\nAC1. Empty boards export headers."
+			if resp, _ := owner.do("PATCH", path, map[string]string{"description": spec + "\n## Open questions\nWhich format?", "status": "todo"}); resp.StatusCode != 403 {
+				t.Fatal("started with open questions")
+			}
+			if resp, data := owner.do("PATCH", path, map[string]string{"description": spec}); resp.StatusCode != 200 {
+				t.Fatal(string(data))
+			}
+			if !start {
+				if resp, _ := owner.do("PATCH", path, map[string]string{"status": "todo"}); resp.StatusCode != 403 {
+					t.Fatal("started without consent")
+				}
+			}
+			if code, data := f.move(owner, task.ID, name); code != 200 {
+				t.Fatalf("move %d %s", code, data)
+			}
+			got := f.task(task.ID)
+			if start && got.State != "In Progress" {
+				t.Fatalf("Todo did not start: %+v", got)
+			}
+			if !start && got.State != "Backlog" {
+				t.Fatalf("not in Backlog: %+v", got)
+			}
+			if !start {
+				if code, _ := f.move(owner, task.ID, "Todo"); code != 403 {
+					t.Fatal("Backlog bypassed consent")
+				}
+				if resp, _ := f.c.do("POST", path+"/room/messages", map[string]string{"text": "/start"}); resp.StatusCode != 204 {
+					t.Fatalf("approval: %d", resp.StatusCode)
+				}
+				if code, data := f.move(owner, task.ID, "Todo"); code != 200 {
+					t.Fatalf("room approval %d %s", code, data)
+				}
+			}
+		})
 	}
 }

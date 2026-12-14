@@ -403,6 +403,9 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		}
 	}
 
+	if o.task.State == "Draft" && o.task.Category == "backlog" {
+		b.WriteString("\n## Draft clarification\n\nClarify the original request now. Ask focused questions and reply waiting while decisions remain. Save the agreed scope and a nonempty ## Acceptance criteria section. Move ready work to Todo only if the latest message from a person starts with /start on a line by itself. Otherwise move clarified work to Backlog. Never infer permission from readiness.\n")
+	}
 	b.WriteString("\n## Completion\n\nEnd this turn with your reply to the person:\n\n")
 	b.WriteString("```bash\ncotask deliver --verdict <handled|waiting|escalate> - <<'COTASK_EOF'\n...\nCOTASK_EOF\n```\n\n")
 	b.WriteString("- `handled`: you did what the event needed. Say what you did.\n")
