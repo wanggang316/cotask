@@ -204,6 +204,24 @@ final class ChannelSendTests: XCTestCase {
 }
 
 extension ChannelSendTests {
+    func testFailedPartSurvivesUntilRetry() async throws {
+        let channel = store()
+        for (state, key, status) in [("failed", "", "Owner unavailable"), ("handed_off", "ENG-2", "Draft with owner")] {
+            let body = """
+            [{"seq":7,"type":"message","payload":{"text":"Use CSV. Fix search.","userId":"u"},"parts":[
+              {"part":1,"sourceText":"Use CSV.","identifier":"ENG-1","handling":"forwarded","candidates":[]},
+              {"part":2,"sourceText":"Fix search.","identifier":"\(key)","handling":"\(state)","candidates":[]}]}]
+            """
+            StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+                path: .init(200, body), "/api/projects/p/bot": .init(200, "{}")
+            ])
+            await channel.load()
+            let event = try XCTUnwrap(channel.events.first)
+            XCTAssertEqual(event.parts.map(\.identifier), ["ENG-1", key])
+            XCTAssertEqual(event.parts.last?.status, status)
+        }
+    }
+
     func testChoiceReloadsBoundPartsAfterLostResponse() async throws {
         let pending = """
         [{"seq":7,"type":"message","payload":{"text":"Use CSV. Yes.","userId":"u"},"parts":[

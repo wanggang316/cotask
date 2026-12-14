@@ -60,6 +60,24 @@ final class ProjectMenuTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
     }
 
+    func testPartialHandoffRecovery() {
+        continueAfterFailure = false
+        app.launchArguments = ["-draft", "-partial"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Owner unavailable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ALP-1"].exists)
+        XCTAssertFalse(app.staticTexts["ALP-2"].exists)
+        capture("Partial-failure")
+        app.terminate()
+        app.launchArguments.append("-restored")
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Draft with owner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ALP-1"].exists)
+        XCTAssertTrue(app.staticTexts["ALP-2"].exists)
+        XCTAssertFalse(app.staticTexts["Owner unavailable"].exists)
+        capture("Partial-recovered")
+    }
+
     func testChannelDestinations() {
         continueAfterFailure = false
         app.launchArguments = ["-draft", "-routes"]

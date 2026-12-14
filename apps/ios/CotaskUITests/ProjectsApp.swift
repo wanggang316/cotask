@@ -54,6 +54,15 @@ struct ProjectsApp: App {
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
+            if CommandLine.arguments.contains("-partial"), request.url?.path == "/api/projects/a/channel" {
+                let recovered = CommandLine.arguments.contains("-restored")
+                return .init(200, """
+                [{"seq":7,"type":"message","payload":{"by":"user","userId":"draft-user","text":"Use CSV. Fix search."},
+                  "parts":[{"part":1,"sourceText":"Use CSV.","identifier":"ALP-1","handling":"forwarded","candidates":[]},
+                           {"part":2,"sourceText":"Fix search.","identifier":"\(recovered ? "ALP-2" : "")",
+                            "handling":"\(recovered ? "handed_off" : "failed")","candidates":[]}]}]
+                """)
+            }
             if CommandLine.arguments.contains("-routes") {
                 switch request.url?.path {
                 case "/api/projects/a/channel/routes":

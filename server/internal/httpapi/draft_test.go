@@ -546,6 +546,16 @@ func TestChannelMixedPartialRetry(t *testing.T) {
 			if code := bot.status("POST", "/tasks", draft); code != 409 {
 				t.Fatalf("unavailable owner: %d", code)
 			}
+			parts := channelPartsFor(t, f, seq)
+			if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[1].SourceText != "Fix search." || parts[1].Handling != "failed" || parts[1].Identifier != "" {
+				t.Fatalf("partial failure: %+v", parts)
+			}
+			if f.lastOf("action").Payload["action"] != "route" || f.c.status("GET", "/tasks/ENG-2", nil) != 404 {
+				t.Fatal("failed handoff left a task or action")
+			}
+			if code := f.c.status("POST", project+"/channel/routes", map[string]any{"sourceSeq": seq, "part": 2, "target": "new"}); code != 403 {
+				t.Fatalf("failed part accepted a choice: %d", code)
+			}
 			if code := f.c.status("POST", "/agents/"+owner+"/restore", nil); code != 200 {
 				t.Fatal(code)
 			}
@@ -568,17 +578,31 @@ func TestChannelMixedPartialRetry(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d forwarded messages", n)
 	}
-	_, data = f.c.do("GET", project+"/channel", nil)
-	var channel []struct {
-		Seq   int64
-		Parts []struct{ Identifier, Handling string }
+	parts := channelPartsFor(t, f, seq)
+	if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[0].Handling != "forwarded" || parts[1].Identifier != "ENG-2" || parts[1].Handling != "handed_off" {
+		t.Fatalf("missing destinations: %+v", parts)
 	}
-	f.c.mustJSON(data, &channel)
-	for _, ev := range channel {
-		if ev.Seq == seq && len(ev.Parts) == 2 && ev.Parts[0].Identifier == "ENG-1" && ev.Parts[0].Handling == "forwarded" &&
-			ev.Parts[1].Identifier == "ENG-2" && ev.Parts[1].Handling == "handed_off" {
-			return
+}
+
+type channelPartView struct {
+	Part                             int
+	Identifier, Handling, SourceText string
+	Candidates                       []struct{ ID string }
+}
+
+func channelPartsFor(t *testing.T, f *roomFixture, seq int64) []channelPartView {
+	t.Helper()
+	_, data := f.c.do("GET", "/projects/"+f.projectID+"/channel", nil)
+	var events []struct {
+		Seq   int64
+		Parts []channelPartView
+	}
+	f.c.mustJSON(data, &events)
+	for _, event := range events {
+		if event.Seq == seq {
+			return event.Parts
 		}
 	}
-	t.Fatalf("missing destinations: %s", data)
+	t.Fatalf("missing channel source %d", seq)
+	return nil
 }

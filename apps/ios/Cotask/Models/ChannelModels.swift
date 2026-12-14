@@ -61,6 +61,7 @@ struct ChannelPart: Decodable, Hashable, Identifiable {
     var status: String {
         switch handling {
         case "pending": "Needs a destination"
+        case "failed": "Owner unavailable"
         case "handed_off": "Draft with owner"
         case "forwarded": "Sent to issue"
         case "backlog": "Backlog"

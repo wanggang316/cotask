@@ -142,6 +142,9 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:   userIDFrom(r.Context()),
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrDraftOwnerUnavailable) && req.ProjectID != nil {
+			a.hub.Publish(channelTopic(*req.ProjectID), "changed", map[string]string{"projectId": *req.ProjectID})
+		}
 		writeTaskErr(w, err)
 		return
 	}

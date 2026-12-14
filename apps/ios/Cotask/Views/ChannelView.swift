@@ -417,6 +417,7 @@ private struct ChannelScreen: View {
     private func destination(_ part: ChannelPart, for event: ChannelEvent) -> some View {
         let mine = meId != nil && event.payload.str("userId") == meId
         let pending = part.handling == "pending"
+        let failed = part.handling == "failed"
         return VStack(alignment: .leading, spacing: 6) {
             if event.parts.count > 1 || part.sourceText != event.payload.str("text") {
                 Text("\(part.part). \(part.sourceText)")
@@ -424,15 +425,24 @@ private struct ChannelScreen: View {
                     .foregroundStyle(Theme.textPrimary)
             }
             HStack(spacing: 6) {
-                Image(systemName: pending ? "questionmark.circle" : "arrow.turn.down.right")
-                if !pending {
+                if failed {
+                    Image(systemName: "exclamationmark.circle")
+                } else if pending {
+                    Image(systemName: "questionmark.circle")
+                } else {
+                    Image(systemName: "arrow.turn.down.right")
                     Text(part.identifier.isEmpty ? "Issue unavailable" : part.identifier)
                         .fontWeight(.semibold)
                 }
                 Text(part.status)
             }
             .font(.footnote)
-            .foregroundStyle(pending ? Theme.warmAccent : Theme.textSecondary)
+            .foregroundStyle(pending || failed ? Theme.warmAccent : Theme.textSecondary)
+            if failed {
+                Text("Ask the bot to retry message #\(event.seq), part \(part.part) when the owner is available.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             if pending && mine {
                 ForEach(part.candidates) { candidate in
                     choice("\(candidate.identifier)  \(candidate.title)", target: candidate.id, seq: event.seq, part: part.part)

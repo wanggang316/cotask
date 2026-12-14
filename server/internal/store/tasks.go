@@ -88,6 +88,11 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 				return task, false, err
 			}
 		}
+		if in.SourceSeq != 0 && in.ChoiceBy == "" {
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT draft_creation"); err != nil {
+				return nil, false, err
+			}
+		}
 		number, err = s.nextTaskNumber(ctx, tx, *in.ProjectID)
 		if err != nil {
 			return nil, false, err
@@ -146,6 +151,12 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	}
 	if in.SourceSeq != 0 {
 		if err := recordDraft(ctx, tx, in, id, identifier); err != nil {
+			// A failed sender selection must leave its pending choices intact.
+			if errors.Is(err, ErrDraftOwnerUnavailable) && in.ChoiceBy == "" {
+				if saveErr := saveFailedDraft(ctx, tx, in); saveErr != nil {
+					return nil, false, saveErr
+				}
+			}
 			return nil, false, err
 		}
 	}

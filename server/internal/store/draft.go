@@ -11,6 +11,8 @@ import (
 	"github.com/gump/cotask/server/internal/engine"
 )
 
+var ErrDraftOwnerUnavailable = fmt.Errorf("%w: the owner is unavailable. Restore or replace the owner and retry the same source message", ErrConflict)
+
 func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error) {
 	project := *in.ProjectID
 	var state string
@@ -45,6 +47,9 @@ func prepareDraft(ctx context.Context, tx *sql.Tx, in *TaskInput) (string, error
 	}
 	if in.ChoiceBy != "" {
 		if in.CreatedBy != in.ChoiceBy {
+			return "", ErrForbidden
+		}
+		if handling == "failed" {
 			return "", ErrForbidden
 		}
 		if handling == "forwarded" {
@@ -115,9 +120,23 @@ func loadSource(ctx context.Context, tx *sql.Tx, in *TaskInput) error {
 	return rows.Err()
 }
 
+// Keep only the validated excerpt when the owner cannot take the Draft.
+// The task number, room and owner job must roll back together.
+func saveFailedDraft(ctx context.Context, tx *sql.Tx, in TaskInput) error {
+	if _, err := tx.ExecContext(ctx, "ROLLBACK TO draft_creation"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO channel_parts(project_id,source_seq,part,handling,source_text)
+ VALUES(?,?,?,'failed',?) ON CONFLICT(project_id,source_seq,part) DO NOTHING`, *in.ProjectID, in.SourceSeq, in.Part, in.SourceText); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) error {
 	project := *in.ProjectID
-	if _, err := tx.ExecContext(ctx, `INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling,source_text) VALUES(?,?,?,?,'handed_off',?)`, project, in.SourceSeq, in.Part, id, in.SourceText); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling,source_text) VALUES(?,?,?,?,'handed_off',?)
+        ON CONFLICT(project_id,source_seq,part) DO UPDATE SET task_id=excluded.task_id, handling='handed_off' WHERE handling='failed'`, project, in.SourceSeq, in.Part, id, in.SourceText); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET via_bot=1 WHERE id=?", id); err != nil {
@@ -131,7 +150,7 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 		return err
 	}
 	if !queued {
-		return fmt.Errorf("%w: the owner is unavailable. Restore or replace the owner and retry the same source message", ErrConflict)
+		return ErrDraftOwnerUnavailable
 	}
 	_, err = appendChannelEvent(ctx, tx, project, engine.Event{Type: engine.ChannelAction, Payload: map[string]any{
 		"action": "handoff", "identifier": key, "sourceSeq": in.SourceSeq, "part": in.Part, "handling": "handed_off", "sourceText": in.SourceText, "userId": in.CreatedBy,
