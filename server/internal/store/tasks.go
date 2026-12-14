@@ -314,6 +314,9 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
 		if st.Terminal() {
+			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, false); err != nil {
+				return nil, err
+			}
 			fields["completed_at"] = nowStr()
 		} else {
 			fields["completed_at"] = nil
@@ -401,7 +404,7 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 			if owner.TaskID != "" {
 				return ErrForbidden
 			}
-			if err := (&engineTx{tx: tx}).retireOwner(ctx, id); err != nil {
+			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, true); err != nil {
 				return err
 			}
 		}

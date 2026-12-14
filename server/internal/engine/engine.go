@@ -339,12 +339,18 @@ func (o *op) stopJobs() error {
 	return nil
 }
 
-// stopOwner cancels the running turn of the owner.
-func (o *op) stopOwner() error {
-	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID == "" {
+// StopOwner cancels the job and removes its authority to deliver a reply.
+// The caller saves or deletes the context in the same transaction.
+func (c *Context) StopOwner(ctx context.Context, tx Tx) error {
+	if c == nil || c.Owner == nil || c.Owner.JobID == "" {
 		return nil
 	}
-	return o.tx.CancelJob(o.ctx, o.tc.Owner.JobID)
+	os := c.Owner
+	if err := tx.CancelJob(ctx, os.JobID); err != nil {
+		return err
+	}
+	os.JobID, os.Token, os.Replied, os.Attempts = "", "", false, 0
+	return nil
 }
 
 // finish ends the active run with a terminal status.

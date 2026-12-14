@@ -49,7 +49,7 @@ func QueueDraftOwner(ctx context.Context, tx Tx, taskID string) (bool, error) {
 // works beside the run, in its own directory.
 func (o *op) owner() error {
 	if o.task.ProjectID == "" || o.task.Category == "done" || o.task.Category == "canceled" {
-		return nil
+		return o.tc.StopOwner(o.ctx, o.tx)
 	}
 	set, err := o.tx.Settings(o.ctx, o.task.ProjectID)
 	if err != nil {

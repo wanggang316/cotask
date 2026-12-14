@@ -297,14 +297,7 @@ func TestOwnerReplacementAfterHeartbeatExpiry(t *testing.T) {
 			t.Errorf("late edit: %d", code)
 		}
 	}
-	_, data := f.c.do("POST", "/daemon/register", map[string]any{"daemonId": "replacement", "deviceName": "New", "cliVersion": "1.0", "runtimes": []map[string]string{{"provider": "claude", "name": "New", "version": "1.0"}}})
-	var reg struct{ Runtimes []struct{ ID string } }
-	f.c.mustJSON(data, &reg)
-	f.runtimeID = reg.Runtimes[0].ID
-	id := f.c.mustCreate("/agents", map[string]string{"name": "Replacement", "runtimeId": f.runtimeID})
-	if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
-		t.Fatal(code)
-	}
+	replaceOwnerRuntime(t, f, f.projectID)
 	if err := engine.New(st).Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -411,6 +404,9 @@ func expireRuntimeHeartbeat(t *testing.T, st *store.Store, id string) {
 func TestOwnerCannotAcquireDestinationProject(t *testing.T) {
 	f := newTableFixture(t)
 	dest := f.c.mustCreate("/projects", map[string]string{"name": "Destination", "key": "DST"})
+	if code := f.c.status("PATCH", "/projects/"+dest, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
 	task := f.c.mustCreate("/tasks", map[string]string{"title": "Original", "projectId": f.projectID})
 	path := "/tasks/" + task
 	f.c.do("POST", path+"/room/messages", map[string]string{"text": "Clarify"})
@@ -435,6 +431,117 @@ func TestOwnerCannotAcquireDestinationProject(t *testing.T) {
 	}
 	if code := owner.status("POST", "/tasks", create); code != 401 {
 		t.Errorf("old token after transfer: %d", code)
+	}
+	if code, _ := f.deliver(job, "handled", "late"); code != 409 {
+		t.Errorf("late reply: %d", code)
+	}
+	next := f.mustClaim("turn")
+	if next.ID == job.ID || next.PriorSessionID != "" || !strings.Contains(next.Prompt, "Clarify") {
+		t.Fatal("the destination needs a fresh turn with the unfinished request")
+	}
+}
+
+func replaceOwnerRuntime(t *testing.T, f *roomFixture, project string) {
+	t.Helper()
+	_, data := f.c.do("POST", "/daemon/register", map[string]any{"daemonId": "replacement", "deviceName": "New", "cliVersion": "1.0", "runtimes": []map[string]string{{"provider": "claude", "name": "New", "version": "1.0"}}})
+	var reg struct{ Runtimes []struct{ ID string } }
+	f.c.mustJSON(data, &reg)
+	f.runtimeID = reg.Runtimes[0].ID
+	id := f.c.mustCreate("/agents", map[string]string{"name": "Replacement", "runtimeId": f.runtimeID})
+	if code := f.c.status("PATCH", "/projects/"+project, map[string]string{"ownerAgentId": id}); code != 200 {
+		t.Fatal(code)
+	}
+}
+
+func TestOwnerTerminalTasksReleaseCapacityWithoutWorkflow(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	project := f.c.mustCreate("/projects", map[string]string{"name": "Owners only", "key": "OWN"})
+	if code := f.c.status("PATCH", "/projects/"+project, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
+	var ids []string
+	for _, title := range []string{"First", "Second", "Third", "Fourth", "Queued"} {
+		id := f.c.mustCreate("/tasks", map[string]string{"title": title, "projectId": project})
+		ids = append(ids, id)
+		if code := f.c.status("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": title}); code != 204 {
+			t.Fatal(code)
+		}
+	}
+	jobs := []*claimedJob{f.mustClaim("turn"), f.mustClaim("turn"), f.mustClaim("turn")}
+	if f.claim() != nil {
+		t.Fatal("over capacity")
+	}
+	expireRuntimeHeartbeat(t, st, f.runtimeID)
+	for i, status := range []string{"done", "canceled", "done", "", "canceled"} {
+		if status == "" {
+			continue
+		}
+		if code := f.c.status("PATCH", "/tasks/"+ids[i], map[string]string{"status": status}); code != 200 {
+			t.Fatal(code)
+		}
+		var got string
+		if err := st.DB().QueryRow("SELECT status FROM agent_tasks WHERE room_task_id=? AND role='owner'", ids[i]).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "cancelled" {
+			t.Errorf("job %d after close: %s", i, got)
+		}
+	}
+	replaceOwnerRuntime(t, f, project)
+	if err := engine.New(st).Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	next := f.mustClaim("turn")
+	if !strings.Contains(next.Prompt, "Fourth") || f.claim() != nil {
+		t.Fatal("only the fourth task should run")
+	}
+	for i, job := range jobs {
+		if code := f.asAgent(job).status("GET", "/tasks/"+ids[i], nil); code != 401 {
+			t.Errorf("old token: %d", code)
+		}
+		if code, _ := f.deliver(job, "handled", "late"); code != 409 {
+			t.Errorf("late reply: %d", code)
+		}
+	}
+}
+
+func TestOwnerRetiredOnTerminalCategoryChange(t *testing.T) {
+	f := newTableFixture(t)
+	state := f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Pending", "category": "backlog"})
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Pending task", "projectId": f.projectID, "stateId": state})
+	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Clarify"})
+	job := f.mustClaim("turn")
+	if code := f.c.status("PATCH", "/states/"+state, map[string]string{"category": "canceled"}); code != 200 {
+		t.Fatal(code)
+	}
+	if f.jobStatus(job) != "cancelled" {
+		t.Fatal("owner survived terminal category change")
+	}
+	if code, _ := f.deliver(job, "handled", "late"); code != 409 {
+		t.Errorf("late reply: %d", code)
+	}
+}
+
+func TestOwnerSweepRetiresPreviouslyClosedTask(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	project := f.c.mustCreate("/projects", map[string]string{"name": "Owners only", "key": "OWN"})
+	if code := f.c.status("PATCH", "/projects/"+project, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Closed", "projectId": project})
+	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Clarify"})
+	job := f.mustClaim("turn")
+	// Simulate a database that already had a stranded claim before the upgrade.
+	if _, err := st.DB().Exec("UPDATE tasks SET status='done', state_id=(SELECT id FROM project_states WHERE project_id=? AND category='done') WHERE id=?", project, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.New(st).Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.jobStatus(job) != "cancelled" {
+		t.Fatal("sweep left the old claim active")
 	}
 	if code, _ := f.deliver(job, "handled", "late"); code != 409 {
 		t.Errorf("late reply: %d", code)
