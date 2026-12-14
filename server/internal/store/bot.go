@@ -335,6 +335,7 @@ func (e *engineTx) BotProjectIDs(ctx context.Context) ([]string, error) {
 // ListChannelEvents returns the events of the channel of a project after
 // seq, oldest first.
 func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after int64, limit int) ([]models.ChannelEvent, error) {
+	wholeChannel := after == 0 && limit == 0
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
@@ -343,7 +344,20 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
 	        SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '') AS author
 	          FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 	         WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq DESC LIMIT ?) ORDER BY seq`
-	if after > 0 {
+	// Keep unresolved messages actionable. A recent action also needs its
+	// source so the sender can see the result immediately after selection.
+	if wholeChannel {
+		q = `WITH recent AS (
+ SELECT seq,type,payload FROM project_events WHERE project_id=?1 AND seq>?2 ORDER BY seq DESC LIMIT ?3
+ ), visible AS (
+ SELECT seq FROM recent
+ UNION SELECT source_seq FROM channel_parts WHERE project_id=?1 AND handling IN ('pending','failed')
+ UNION SELECT json_extract(payload,'$.sourceSeq') FROM recent WHERE type='action'
+ )
+ SELECT e.seq,e.type,e.payload,e.created_at,COALESCE(NULLIF(u.name,''),u.email,'')
+ FROM project_events e LEFT JOIN users u ON u.id=json_extract(e.payload,'$.userId')
+ WHERE e.project_id=?1 AND e.seq IN (SELECT seq FROM visible) ORDER BY e.seq`
+	} else if after > 0 {
 		q = `SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 	           FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 	          WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`

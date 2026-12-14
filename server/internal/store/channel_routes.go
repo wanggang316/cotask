@@ -151,8 +151,19 @@ func (s *Store) RouteChannel(ctx context.Context, team, project, author string, 
 
 // Resolve candidates at read time so a moved or deleted task leaves the list.
 func (s *Store) attachChannelParts(ctx context.Context, project string, events []models.ChannelEvent) error {
-	if len(events) == 0 {
+	// Pinned sources can be much older than the current page.
+	var sources []int64
+	for _, event := range events {
+		if event.Type == engine.ChannelMessage {
+			sources = append(sources, event.Seq)
+		}
+	}
+	if len(sources) == 0 {
 		return nil
+	}
+	seqs, err := json.Marshal(sources)
+	if err != nil {
+		return err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT c.source_seq,json_group_array(json_object(
  'part',c.part,'sourceText',c.source_text,'handling',c.handling,'identifier',COALESCE(t.identifier,''),
@@ -160,7 +171,7 @@ func (s *Store) attachChannelParts(ctx context.Context, project string, events [
  FROM json_each(c.candidates) j JOIN tasks x ON j.value=x.id AND x.project_id=c.project_id WHERE c.handling='pending')
  ) ORDER BY c.part)
  FROM channel_parts c LEFT JOIN tasks t ON t.id=c.task_id AND t.project_id=c.project_id
- WHERE c.project_id=? AND c.source_seq BETWEEN ? AND ? GROUP BY c.source_seq ORDER BY c.source_seq`, project, events[0].Seq, events[len(events)-1].Seq)
+ WHERE c.project_id=? AND c.source_seq IN (SELECT value FROM json_each(?)) GROUP BY c.source_seq ORDER BY c.source_seq`, project, string(seqs))
 	if err != nil {
 		return err
 	}
