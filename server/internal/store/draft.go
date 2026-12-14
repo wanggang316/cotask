@@ -71,7 +71,14 @@ func recordDraft(ctx context.Context, tx *sql.Tx, in TaskInput, id, key string) 
 	if err := appendRoomEvent(ctx, tx, id, engine.Event{Type: engine.EventMessage, Payload: message}); err != nil {
 		return err
 	}
-	_, err := appendChannelEvent(ctx, tx, project, engine.Event{Type: engine.ChannelAction, Payload: map[string]any{
+	queued, err := engine.QueueDraftOwner(ctx, &engineTx{tx: tx}, id)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return fmt.Errorf("%w: the owner is unavailable. Restore or replace the owner and retry the same source message", ErrConflict)
+	}
+	_, err = appendChannelEvent(ctx, tx, project, engine.Event{Type: engine.ChannelAction, Payload: map[string]any{
 		"action": "handoff", "identifier": key, "sourceSeq": in.SourceSeq, "part": firstPart, "userId": in.CreatedBy,
 		"text": fmt.Sprintf("Handed %s to the owner for clarification (Draft)", key),
 	}})

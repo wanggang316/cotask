@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -24,6 +25,23 @@ const digestBody = 6000
 type wake struct {
 	text string
 	key  string // the problem, for the takeover limit; empty for other wakes
+}
+
+// QueueDraftOwner uses the creation transaction of a new Draft. The caller
+// must roll back if the first room message did not queue an owner turn.
+func QueueDraftOwner(ctx context.Context, tx Tx, taskID string) (bool, error) {
+	task, err := tx.Task(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	o := op{ctx: ctx, tx: tx, task: task}
+	if err := o.owner(); err != nil {
+		return false, err
+	}
+	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID == "" {
+		return false, nil
+	}
+	return true, o.save()
 }
 
 // owner gives the owner of the task its turn when an event of the room asks
