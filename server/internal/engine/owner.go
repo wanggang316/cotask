@@ -275,7 +275,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	if err != nil {
 		return err
 	}
-	if os.AgentID != agent.ID || os.ProjectID != o.task.ProjectID || os.Generation != set.OwnerGeneration {
+	if os.AgentID != agent.ID || !os.sameProject(o.task) || os.Generation != set.OwnerGeneration {
 		// A session belongs to one project and owner grant.
 		os.AgentID, os.SessionID, os.WorkDir = agent.ID, "", ""
 	}
@@ -307,6 +307,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 		}
 	}
 	os.ProjectID = o.task.ProjectID
+	os.TransferGeneration = o.task.TransferGeneration
 	os.Generation = set.OwnerGeneration
 	os.JobID, os.Token, os.Replied = jobID, token, false
 	os.Attempts++
@@ -337,7 +338,7 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
 	}
 	os.Replied = true
-	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq, "ownerGeneration": os.Generation}
+	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq, "ownerGeneration": os.Generation, "transferGeneration": os.TransferGeneration}
 	if os.ProjectID != "" {
 		payload["projectId"] = os.ProjectID
 	}
@@ -573,4 +574,9 @@ func firstLine(s string) string {
 		s = string(r[:max]) + "…"
 	}
 	return s
+}
+
+// The task can return to its original project before the turn ends.
+func (os *OwnerState) sameProject(task *Task) bool {
+	return os.ProjectID == task.ProjectID && os.TransferGeneration == task.TransferGeneration
 }

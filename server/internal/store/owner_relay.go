@@ -107,6 +107,7 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
         JOIN members sender ON sender.team_id=p.team_id AND sender.user_id=json_extract(e.payload,'$.userId')
         JOIN room_events r ON r.task_id=t.id AND r.seq=?
         AND json_extract(r.payload,'$.ownerGeneration')=p.owner_generation
+        AND json_extract(r.payload,'$.transferGeneration')=t.transfer_generation
         AND c.source_seq=json_extract(r.payload,'$.channelSourceSeq')
         AND c.part=json_extract(r.payload,'$.channelPart')
         LEFT JOIN room_events original ON original.task_id=t.id AND original.type='message'

@@ -184,6 +184,8 @@ type Context struct {
 // OwnerState is the owner's part of a task context. The owner is not a step
 // of a run: events of the room wake it for one turn.
 type OwnerState struct {
+	TransferGeneration int64 `json:"transferGeneration,omitempty"`
+
 	Generation int64  `json:"generation,omitempty"`
 	ProjectID  string `json:"projectId,omitempty"` // The project that started the turn, even if the task moves.
 	AgentID    string `json:"agentId,omitempty"`
@@ -253,6 +255,8 @@ type Delivery struct {
 
 // Task is the engine's view of a task.
 type Task struct {
+	TransferGeneration int64
+
 	ID          string
 	Identifier  string
 	Title       string

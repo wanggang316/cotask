@@ -303,7 +303,7 @@ func (o *op) checkOwnerDelivery(ref *JobRef, verdict, body string) (bool, error)
 		return false, ErrNotExpecting
 	}
 	os := o.tc.Owner
-	if os.JobID != ref.JobID || os.ProjectID != o.task.ProjectID {
+	if os.JobID != ref.JobID || !os.sameProject(o.task) {
 		return false, ErrNotExpecting
 	}
 	set, err := o.tx.Settings(o.ctx, os.ProjectID)

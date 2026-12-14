@@ -450,18 +450,7 @@ func TestOwnerDeliveryReplay(t *testing.T) {
 	if code, b := f.deliver(j, "waiting", body); code != 200 {
 		t.Fatal(b)
 	}
-	snapshot := func() string {
-		var state string
-		err := st.DB().QueryRow(`SELECT json_array(t.updated_at,t.state_id,
-          (SELECT json_group_array(json_array(url,updated_at)) FROM pull_requests WHERE task_id=t.id),
-          (SELECT count(*) FROM room_events WHERE task_id=t.id),
-          (SELECT count(*) FROM project_events WHERE project_id=t.project_id),
-          (SELECT count(*) FROM agent_tasks)) FROM tasks t WHERE t.id=?`, task.ID).Scan(&state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return state
-	}
+	snapshot := func() string { return deliverySnapshot(t, st, task.ID) }
 	replay := engine.New(st)
 	replay.OnChange = func(id string) { t.Errorf("retry notified task %q", id) }
 	if _, err := replay.Deliver(t.Context(), j.Env["COTASK_TURN_TOKEN"], "waiting", body); err != nil {
@@ -548,5 +537,116 @@ func TestMovedOwnerReplay(t *testing.T) {
 	}
 	if f.lastOf("message").Seq != before || len(dest.channel()) != 0 {
 		t.Fatal("stale replay published after move")
+	}
+}
+
+func deliverySnapshot(t *testing.T, st *store.Store, taskID string) string {
+	var state string
+	err := st.DB().QueryRow(`SELECT json_array(t.updated_at,t.state_id,t.project_id,
+          (SELECT json_group_array(json_array(url,updated_at)) FROM pull_requests WHERE task_id=t.id),
+          (SELECT count(*) FROM room_events WHERE task_id=t.id),
+          (SELECT count(*) FROM project_events),
+          (SELECT count(*) FROM agent_tasks)) FROM tasks t WHERE t.id=?`, taskID).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestOwnerTransferHistory(t *testing.T) {
+	for _, mode := range []string{"late", "replay", "queued"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, st := newTestServerAndStore(t, config.Config{})
+			f := newTableFixtureOn(t, srv)
+			f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+			task, j := handoff(t, f, "Export")
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := st.DB().Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dest := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
+			if code := f.c.status("POST", "/projects/"+dest+"/table/install", map[string]string{"agentId": f.agentID}); code != 200 {
+				t.Fatal(code)
+			}
+			exec("UPDATE channel_parts SET handling='started' WHERE task_id=?", task.ID)
+			move := func(project string) {
+				t.Helper()
+				if code := f.c.status("PATCH", "/tasks/"+task.ID, map[string]string{"projectId": project}); code != 200 {
+					t.Fatal(code)
+				}
+			}
+			if mode == "queued" {
+				exec(`CREATE TRIGGER fail_transfer BEFORE INSERT ON project_events WHEN json_extract(NEW.payload,'$.by')='owner'
+ BEGIN SELECT RAISE(ABORT,'offline'); END`)
+			}
+			const body = "See https://github.com/example/export/pull/42"
+			if mode != "late" {
+				if code, b := f.deliver(j, "waiting", body); code != 200 {
+					t.Fatal(code, b)
+				}
+				move(f.projectID) // A no-op must preserve the current turn.
+				before := deliverySnapshot(t, st, task.ID)
+				if code, b := f.deliver(j, "waiting", body); code != 200 || deliverySnapshot(t, st, task.ID) != before {
+					t.Fatal(code, b)
+				}
+			}
+			if mode == "queued" {
+				var n int
+				if err := st.DB().QueryRow("SELECT count(*) FROM owner_relays WHERE task_id=?", task.ID).Scan(&n); err != nil || n != 1 {
+					t.Fatal(n, err)
+				}
+				exec("DROP TRIGGER fail_transfer")
+			}
+			reject := func() {
+				t.Helper()
+				before := deliverySnapshot(t, st, task.ID)
+				if code, b := f.deliver(j, "waiting", body); code != 409 {
+					t.Error(code, b)
+				}
+				if deliverySnapshot(t, st, task.ID) != before {
+					t.Error("stale delivery changed state")
+				}
+			}
+			for _, project := range []string{dest, f.projectID} {
+				move(project)
+				reject()
+				srv, st = restartTestServer(t, srv, st, f.c)
+				reject()
+				// Do not sweep in B. A pending post must not revive on return.
+				var n int
+				if err := st.DB().QueryRow("SELECT count(*) FROM owner_relays WHERE task_id=?", task.ID).Scan(&n); err != nil || n != 0 {
+					t.Error("pending after transfer", n, err)
+				}
+			}
+			for range 2 {
+				if err := st.RelayOwners(t.Context(), "", func(string) { t.Error("published old post") }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An unfinished request resumes in a new turn. A completed
+			// request needs new input before the owner runs again.
+			want := "Export"
+			if mode != "late" {
+				want = "CSV"
+				f.reply("fresh", f.projectID, 1, want, 200)
+			}
+			f.complete(j, "", "old")
+			fresh := f.mustClaim("turn")
+			if fresh.PriorSessionID != "" || !strings.Contains(fresh.Prompt, want) {
+				t.Fatal("expected new session with fresh input")
+			}
+			if code, b := f.deliver(fresh, "waiting", "Fresh"); code != 200 {
+				t.Fatal(code, b)
+			}
+			before := deliverySnapshot(t, st, task.ID)
+			if code, b := f.deliver(fresh, "waiting", "Fresh"); code != 200 || deliverySnapshot(t, st, task.ID) != before {
+				t.Fatal(code, b)
+			}
+			if f.lastOf("message").Payload["text"] != "Fresh" {
+				t.Fatal("missing fresh post")
+			}
+		})
 	}
 }

@@ -8,3 +8,14 @@ BEGIN
     UPDATE projects SET owner_generation = owner_generation + 1 WHERE id = OLD.id;
     DELETE FROM owner_relays WHERE project_id = OLD.id;
 END;
+
+ALTER TABLE tasks ADD COLUMN transfer_generation INTEGER NOT NULL DEFAULT 0;
+
+-- A return to the same project must not restore an earlier turn or post.
+CREATE TRIGGER revoke_transferred_relays
+AFTER UPDATE OF project_id ON tasks
+WHEN NEW.project_id IS NOT OLD.project_id
+BEGIN
+    UPDATE tasks SET transfer_generation = transfer_generation + 1 WHERE id = OLD.id;
+    DELETE FROM owner_relays WHERE task_id = OLD.id;
+END;
