@@ -114,7 +114,7 @@ func TestOwnerRelayDuringBotTurn(t *testing.T) {
 }
 
 func TestOwnerRelayRecovery(t *testing.T) {
-	for _, mode := range []string{"reconnect", "revoked", "moved"} {
+	for _, mode := range []string{"reconnect", "revoked", "restored", "moved"} {
 		t.Run(mode, func(t *testing.T) {
 			srv, st, api := newTestServerStoreAndAPI(t, config.Config{})
 			f := newTableFixtureOn(t, srv)
@@ -138,8 +138,16 @@ func TestOwnerRelayRecovery(t *testing.T) {
 			}
 			exec("DROP TRIGGER fail_post")
 			switch mode {
-			case "revoked":
-				exec("UPDATE projects SET owner_agent_id=NULL WHERE id=?", f.projectID)
+			case "revoked", "restored":
+				setOwner := func(id string) {
+					if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": id}); code != 200 {
+						t.Fatal(code)
+					}
+				}
+				setOwner("")
+				if mode == "restored" {
+					setOwner(f.agentID)
+				}
 			case "moved":
 				other := f.c.mustCreate("/projects", map[string]string{"name": "Other", "key": "OTH"})
 				exec("UPDATE tasks SET project_id=? WHERE id=?", other, task.ID)
@@ -168,6 +176,16 @@ func TestOwnerRelayRecovery(t *testing.T) {
 			f.c.mustJSON(data, &history)
 			if posts != want || len(history) != want || f.claim() != nil {
 				t.Fatalf("posts %d, history %+v or unexpected work", posts, history)
+			}
+			if mode == "restored" {
+				f.reply("fresh", f.projectID, 1, "New request", 200)
+				next := f.mustClaim("turn")
+				if code, body := f.deliver(next, "waiting", "Fresh question"); code != 200 {
+					t.Fatal(body)
+				}
+				if got := f.lastOf("message").Payload["text"]; got != "Fresh question" {
+					t.Fatal(got)
+				}
 			}
 		})
 	}
