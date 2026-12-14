@@ -15,6 +15,7 @@ struct ChannelView: View {
     /// goes back to them.
     var opensProject: Bool
 
+    @State private var showProject = false
     @State private var draft = ""
     /// Files of the next message.
     @State private var files: [PickedFile] = []
@@ -37,16 +38,40 @@ struct ChannelView: View {
 
     private var botName: String { store.bot?.name ?? "Bot" }
 
-    var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            if store.isLoading && store.events.isEmpty {
-                ProgressView().tint(Theme.textSecondary)
-            } else {
-                timeline
-            }
+    private func openProject() {
+        if opensProject {
+            showProject = true
+        } else {
+            dismiss()
         }
-        .safeAreaInset(edge: .bottom) { footer }
+    }
+
+    private func projectSwipe(width: CGFloat) -> some Gesture {
+        DragGesture().onEnded { drag in
+            let distance = -drag.translation.width
+            guard drag.startLocation.x >= width - 24,
+                  distance >= 60,
+                  distance > 2 * abs(drag.translation.height) else { return }
+            openProject()
+        }
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                if store.isLoading && store.events.isEmpty {
+                    ProgressView().tint(Theme.textSecondary)
+                } else {
+                    timeline
+                }
+            }
+            .safeAreaInset(edge: .bottom) { footer }
+            .simultaneousGesture(projectSwipe(width: bounds.size.width))
+        }
+        .navigationDestination(isPresented: $showProject) {
+            ProjectDetailView(project: project).hidesTabBar()
+        }
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -64,21 +89,10 @@ struct ChannelView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if opensProject {
-                    NavigationLink {
-                        ProjectDetailView(project: project).hidesTabBar()
-                    } label: {
-                        Image(systemName: "square.stack")
-                    }
-                    .accessibilityLabel("Project \(project.name)")
-                } else {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "checklist")
-                    }
-                    .accessibilityLabel("Issues of \(project.name)")
+                Button(action: openProject) {
+                    Image(systemName: opensProject ? "square.stack" : "checklist")
                 }
+                .accessibilityLabel(opensProject ? "Project \(project.name)" : "Issues of \(project.name)")
             }
         }
         .quickLookPreview($previewURL)

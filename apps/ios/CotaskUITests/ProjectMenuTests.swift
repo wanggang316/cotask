@@ -27,6 +27,71 @@ final class ProjectMenuTests: XCTestCase {
         add(shot)
     }
 
+    private func drag(from x: CGFloat, to endX: CGFloat, endY: CGFloat = 0.5) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: endX, dy: endY))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    private func openBetaChannel() {
+        app.launch()
+        app.tabBars.buttons["Projects"].tap()
+        let beta = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Beta'")).firstMatch
+        XCTAssertTrue(beta.waitForExistence(timeout: 5))
+        beta.tap()
+        let button = app.buttons["Project Beta"]
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+    }
+
+    func testChannelScrollAndIncompleteSwipes() {
+        openBetaChannel()
+        let button = app.buttons["Project Beta"]
+        drag(from: 0.7, to: 0.1)
+        XCTAssertTrue(button.isHittable)
+        drag(from: 0.99, to: 0.93)
+        XCTAssertTrue(button.isHittable)
+        let scrollToEnd = app.buttons["Scroll to the end"]
+        XCTAssertFalse(scrollToEnd.exists)
+        drag(from: 0.99, to: 0.84, endY: 0.85)
+        XCTAssertTrue(scrollToEnd.waitForExistence(timeout: 3))
+        XCTAssertTrue(button.isHittable)
+        capture("Channel-Scrolled")
+        drag(from: 0.01, to: 0.85)
+        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
+    }
+
+    func testChannelFromIssuesReturnsToIssues() {
+        app.launch()
+        app.tabBars.buttons["Issues"].tap()
+        let bot = app.buttons["Bot"]
+        for useSwipe in [false, true] {
+            XCTAssertTrue(bot.waitForExistence(timeout: 3))
+            bot.tap()
+            let issues = app.buttons["Issues of Alpha"]
+            XCTAssertTrue(issues.waitForExistence(timeout: 3))
+            if useSwipe { drag(from: 0.99, to: 0.25) } else { issues.tap() }
+            XCTAssertTrue(bot.waitForExistence(timeout: 3))
+            XCTAssertTrue(app.navigationBars["Alpha"].exists)
+        }
+    }
+
+    func testChannelProjectNavigation() {
+        openBetaChannel()
+        let button = app.buttons["Project Beta"]
+        capture("Channel")
+
+        for entry in ["Button", "Swipe"] {
+            if entry == "Button" { button.tap() } else { drag(from: 0.99, to: 0.25) }
+            guard app.segmentedControls.buttons["Schedules"].waitForExistence(timeout: 3) else {
+                return XCTFail("Missing project details after \(entry)")
+            }
+            XCTAssertTrue(app.navigationBars["Beta"].exists)
+            capture("Details-\(entry)")
+            drag(from: 0.01, to: 0.85)
+            XCTAssertTrue(button.waitForExistence(timeout: 3))
+        }
+    }
+
     func testSettingsFollowThePressedProject() {
         app.launch()
         openProjectsFromMe()

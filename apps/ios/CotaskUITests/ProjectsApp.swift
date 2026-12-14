@@ -12,8 +12,14 @@ struct ProjectsApp: App {
          {"id":"b","key":"BET","name":"Beta","description":"","color":"","icon":"","status":"active",
           "taskCounter":0,"position":1,"createdAt":"","updatedAt":""}]
         """
+        let messages = (1...30).map { index in
+            #"{"seq":\#(index),"type":"message","author":"Alex","payload":{"text":"Message \#(index)"}}"#
+        }.joined(separator: ",")
         let empty = StubURLProtocol.Reply(200, "[]")
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
+            "/api/projects/a/bot": .init(200, "{}"), "/api/projects/a/channel": empty,
+            "/api/projects/b/bot": .init(200, "{}"),
+            "/api/projects/b/channel": .init(200, "[\(messages)]"),
             "/api/notifications": empty,
             "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
             "/api/tasks": empty, "/api/labels": empty, "/api/schedules": empty,
