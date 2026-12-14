@@ -84,18 +84,18 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 	if _, projectChange := fields["project_id"]; !projectChange && fields["state_id"] == nil && fields["status"] == nil {
 		return nil
 	}
-	var handling, current, description, original string
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(t.state_id,''), t.description, COALESCE(json_extract(e.payload,'$.text'),'')
+	var project, handling, current, description, original string
+	err := tx.QueryRowContext(ctx, `SELECT c.project_id, c.handling, COALESCE(t.state_id,''), t.description, COALESCE(json_extract(e.payload,'$.text'),'')
         FROM channel_parts c JOIN tasks t ON t.id=c.task_id
         JOIN project_events e ON e.project_id=c.project_id AND e.seq=c.source_seq
-        WHERE c.task_id=? AND c.handling IN ('handed_off','backlog')`, id).Scan(&current, &description, &original)
+        WHERE c.task_id=? AND c.handling != 'started'`, id).Scan(&project, &handling, &current, &description, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, ok := fields["project_id"]; ok {
+	if next, ok := fields["project_id"]; ok && next != project {
 		return ErrForbidden
 	}
 	target, _ := fields["state_id"].(string)
@@ -109,16 +109,22 @@ func checkDraftMove(ctx context.Context, tx *sql.Tx, id, actor string, fields ma
 	if actor != "user" && actor != engine.OwnerRole {
 		return ErrForbidden
 	}
-	switch {
-	case name == "Backlog" && category == "backlog":
-		handling = "backlog"
-	case name == "Todo" && category == "todo":
+	backlog := name == "Backlog" && category == "backlog"
+	todo := name == "Todo" && category == "todo"
+	if backlog || todo {
 		if updated, ok := fields["description"].(string); ok {
 			description = updated
 		}
 		if description == original || !readySpec(description) {
 			return fmt.Errorf("%w: save the clarified acceptance criteria first", ErrForbidden)
 		}
+	}
+	switch {
+	case actor == "user" && handling == "canceled" && name == "Draft" && category == "backlog":
+		handling = "handed_off"
+	case backlog:
+		handling = "backlog"
+	case todo:
 		if actor != "user" {
 			var latest string
 			err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(payload,'$.text'),'') FROM room_events
