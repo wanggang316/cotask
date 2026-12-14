@@ -43,6 +43,9 @@ struct RoomEventRow: View {
     let onOpenFile: (String) -> Void
 
     private var p: [String: JSONValue] { event.payload }
+    private var agent: (title: String, provider: String?) {
+        event.agentDisplay(in: store.room?.roles ?? [])
+    }
 
     var body: some View {
         switch event.type {
@@ -77,13 +80,13 @@ struct RoomEventRow: View {
         case "turn_finished":
             if p.str("status") != "completed" {
                 ActivityLine(time: event.createdAt, danger: true) {
-                    AgentIconTile(provider: provider(p.str("role")), size: ActivityStyle.lineAvatar, circle: true)
+                    AgentIconTile(provider: agent.provider, size: ActivityStyle.lineAvatar, circle: true)
                 } text: {
-                    strong(roleName(p.str("role"))) + plain("’s turn ended: \(p.str("status"))" + suffix(" — ", p.str("reason")))
+                    strong(agent.title) + plain("’s turn ended: \(p.str("status"))" + suffix(" — ", p.str("reason")))
                 }
             }
         case "delivery":
-            DeliveryCard(event: event, role: store.role(p.str("role")))
+            DeliveryCard(event: event, agent: agent)
         case "attachment":
             attachment
         case "pull_request":
@@ -134,11 +137,10 @@ struct RoomEventRow: View {
     private var message: some View {
         let by = p.str("by")
         if by == ownerRole || by == "agent" || by == "bot" {
-            let role = by == "agent" ? nil : store.role(by)
             ActivityCard(time: event.createdAt) {
-                AgentIconTile(provider: by == "agent" ? "" : provider(by), size: ActivityStyle.avatar, circle: true)
+                AgentIconTile(provider: agent.provider, size: ActivityStyle.avatar, circle: true)
             } name: {
-                agentTitle(role: role, key: by)
+                Text(agent.title)
             } detail: {
                 switch p.str("status") {
                 case "waiting": Text("asks you").foregroundStyle(Theme.warmAccent).fontWeight(.medium)
@@ -160,14 +162,6 @@ struct RoomEventRow: View {
                 MarkdownText(content: p.str("text"), style: ActivityStyle.text)
             }
         }
-    }
-
-    private func agentTitle(role: RoomRole?, key: String) -> Text {
-        Text(role?.agentTitle ?? (key == "bot" ? "Bot" : key == ownerRole ? "Owner" : "Agent"))
-    }
-
-    private func provider(_ role: String) -> String {
-        store.role(role)?.agentProvider ?? ""
     }
 
     // MARK: - Changes
@@ -286,7 +280,6 @@ struct RoomEventRow: View {
     /// A turn of a role: its agent mark, its name and agent, and whether it
     /// works now. A tap opens what the turn did.
     private var turnLine: some View {
-        let role = p.str("role")
         let attempt = p.int("attempt")
         let jobId = p.str("jobId")
         let live = store.isLive(jobId: jobId)
@@ -294,9 +287,9 @@ struct RoomEventRow: View {
             onOpenTurn(jobId)
         } label: {
             ActivityLine(time: event.createdAt, chevron: !jobId.isEmpty) {
-                AgentIconTile(provider: provider(role), size: ActivityStyle.lineAvatar, circle: true)
+                AgentIconTile(provider: agent.provider, size: ActivityStyle.lineAvatar, circle: true)
             } text: {
-                strong(roleName(role))
+                strong(agent.title)
                     + (live
                         ? plain(" is working").foregroundColor(Theme.accent)
                         : plain(attempt > 1 ? " took turn \(attempt)" : " took a turn"))
@@ -468,10 +461,6 @@ struct RoomEventRow: View {
             ?? .inProgress
     }
 
-    private func roleName(_ key: String) -> String {
-        store.role(key)?.agentTitle ?? key.capitalizedFirst
-    }
-
     private func suffix(_ separator: String, _ value: String) -> String {
         value.isEmpty ? "" : separator + value
     }
@@ -490,17 +479,16 @@ extension String {
 /// What a role handed over: the body of its delivery, with its verdict.
 private struct DeliveryCard: View {
     let event: RoomEvent
-    let role: RoomRole?
+    let agent: (title: String, provider: String?)
 
     var body: some View {
         let p = event.payload
         let verdict = p.str("verdict")
         let problems = p.strings("problems")
-        let name = role?.agentTitle ?? p.str("role").capitalizedFirst
         ActivityCard(time: event.createdAt) {
-            AgentIconTile(provider: role?.agentProvider ?? "", size: ActivityStyle.avatar, circle: true)
+            AgentIconTile(provider: agent.provider, size: ActivityStyle.avatar, circle: true)
         } name: {
-            Text(name)
+            Text(agent.title)
         } detail: {
             if !verdict.isEmpty {
                 VerdictPill(verdict: verdict)
@@ -824,9 +812,18 @@ func relative(_ time: String) -> String {
     DateFormatting.relative(from: time) ?? TimeFormatting.short(time)
 }
 
-private extension RoomRole {
-    var agentTitle: String {
-        let title = name.capitalizedFirst
-        return agentName.isEmpty || agentName == title ? title : "\(title) · \(agentName)"
+extension RoomEvent {
+    /// Role bindings can change after the event. Only state table roles encode an agent ID.
+    func agentDisplay(in roles: [RoomRole]) -> (title: String, provider: String?) {
+        let key = payload.str(type == "message" ? "by" : "role")
+        let role = roles.first { $0.role == key }
+        let title = (role?.name ?? key).capitalizedFirst
+        let id = payload.str("agentId")
+        let agent = id.isEmpty
+            ? role.flatMap { !$0.agentId.isEmpty && key == "agent_\($0.agentId)" ? $0 : nil }
+            : roles.first { $0.agentId == id }
+        guard let agent else { return (title, nil) }
+        let name = agent.agentName
+        return (name.isEmpty || name == title ? title : "\(title) · \(name)", agent.agentProvider)
     }
 }

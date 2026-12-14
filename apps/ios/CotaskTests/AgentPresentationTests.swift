@@ -93,4 +93,41 @@ final class AgentPresentationTests: XCTestCase {
             }
         }
     }
+
+    func testHistoricalEventsDoNotInheritTheNewOwner() throws {
+        let role = try JSONDecoder().decode(RoomRole.self, from: Data(
+            #"{"role":"owner","agentId":"new","agentName":"Release helper","agentProvider":"codex"}"#.utf8
+        ))
+        func event(_ type: String, _ payload: [String: String]) throws -> RoomEvent {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "taskId": "task", "seq": 1, "type": type, "payload": payload
+            ])
+            return try JSONDecoder().decode(RoomEvent.self, from: data)
+        }
+        for old in [
+            try event("turn_started", ["role": "owner", "agentId": "old"]),
+            try event("turn_finished", ["role": "owner", "status": "failed"]),
+            try event("message", ["by": "owner", "text": "Ready"]),
+            try event("delivery", ["role": "owner"])
+        ] {
+            let display = old.agentDisplay(in: [role])
+            XCTAssertEqual(display.title, "Owner")
+            XCTAssertNil(display.provider)
+        }
+        let current = try event("turn_started", ["role": "owner", "agentId": "new"])
+        XCTAssertEqual(current.agentDisplay(in: [role]).title, "Owner · Release helper")
+        XCTAssertEqual(current.agentDisplay(in: [role]).provider, "codex")
+    }
+
+    func testStateTableDeliveryUsesTheAgentInTheRoleKey() throws {
+        let role = try JSONDecoder().decode(RoomRole.self, from: Data(
+            #"{"role":"agent_a","label":"Review","agentId":"a","agentName":"Helper","agentProvider":"claude"}"#.utf8
+        ))
+        let delivery = try JSONDecoder().decode(RoomEvent.self, from: Data(
+            #"{"taskId":"t","seq":1,"type":"delivery","payload":{"role":"agent_a"}}"#.utf8
+        ))
+        let display = delivery.agentDisplay(in: [role])
+        XCTAssertEqual(display.title, "Review · Helper")
+        XCTAssertEqual(display.provider, "claude")
+    }
 }
