@@ -11,7 +11,7 @@ import (
 
 // ReplyChannel resolves a quote inside the receipt transaction. A reply to
 // another reply inherits the original receipt, even before handoff.
-func (s *Store) ReplyChannel(ctx context.Context, project, user string, target int64, message engine.Event) (string, error) {
+func (s *Store) ReplyChannel(ctx context.Context, project, user string, target int64, requested int, message engine.Event) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -35,24 +35,59 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 	}
 	var source int64
 	var quote string
+	var part int
 	var bound, task, key sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(e.payload,'$.sourceSeq'),e.seq),
-        COALESCE(NULLIF(json_extract(e.payload,'$.text'),''),json_extract(e.payload,'$.files[0].name'),''),c.task_id,t.id,t.identifier
-        FROM project_events e
-        LEFT JOIN channel_parts c ON c.project_id=e.project_id AND c.source_seq=COALESCE(json_extract(e.payload,'$.sourceSeq'),e.seq) AND c.part=?
-        LEFT JOIN tasks t ON t.id=c.task_id AND t.project_id=c.project_id
-        WHERE e.project_id=? AND e.seq=? AND e.type='message' AND json_extract(e.payload,'$.by') IN ('user','owner')`, firstPart, project, target).Scan(&source, &quote, &bound, &task, &key)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(payload,'$.sourceSeq'),seq),
+        COALESCE(NULLIF(json_extract(payload,'$.text'),''),json_extract(payload,'$.files[0].name'),''),
+        COALESCE(json_extract(payload,'$.part'),0)
+        FROM project_events WHERE project_id=? AND seq=? AND type='message'
+        AND json_extract(payload,'$.by') IN ('user','owner')`, project, target).Scan(&source, &quote, &part)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrInvalid
 	}
 	if err != nil {
 		return "", err
 	}
+	// An owner question or nested reply pins its part. A split source
+	// requires an explicit choice. Never guess from the order of bindings.
+	if requested < 0 || (part != 0 && requested != 0 && requested != part) {
+		return "", ErrInvalid
+	}
+	if part == 0 {
+		part = requested
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.part,c.task_id,t.id,t.identifier
+        FROM channel_parts c LEFT JOIN tasks t ON t.id=c.task_id AND t.project_id=c.project_id
+        WHERE c.project_id=? AND c.source_seq=? AND (?=0 OR c.part=?)`, project, source, part, part)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		if found {
+			return "", ErrInvalid
+		}
+		if err := rows.Scan(&part, &bound, &task, &key); err != nil {
+			return "", err
+		}
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if !found && part != 0 && source == target {
+		return "", ErrInvalid
+	}
+	if part == 0 {
+		part = 1
+	}
 	if bound.Valid && !task.Valid {
 		return "", ErrForbidden
 	}
 	p := message.Payload
-	p["replyTo"], p["sourceSeq"], p["quote"] = target, source, quote
+	p["sourceProject"] = project
+	p["replyTo"], p["sourceSeq"], p["quote"], p["part"] = target, source, quote, part
 	if task.Valid {
 		p["identifier"] = key.String
 	}
@@ -60,7 +95,7 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 		return "", err
 	}
 	if task.Valid {
-		if err = appendRoomEvent(ctx, tx, task.String, message); err != nil {
+		if err = insertRoomEvent(ctx, tx, task.String, message); err != nil {
 			return "", err
 		}
 	}
@@ -69,12 +104,28 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 
 // The first binding and its pending replies commit together. Replaying a
 // handoff returns the existing task and cannot copy these replies again.
-func appendPendingReplies(ctx context.Context, tx *sql.Tx, project string, source int64, task string) error {
+func appendChannelSource(ctx context.Context, tx dbtx, task string, source int64, ev engine.Event) error {
+	var project string
+	err := tx.QueryRowContext(ctx, `SELECT t.project_id FROM tasks t JOIN members m ON m.team_id=t.team_id
+        JOIN project_events e ON e.project_id=t.project_id AND e.seq=?
+        WHERE t.id=? AND m.user_id=json_extract(e.payload,'$.userId')
+        AND json_extract(e.payload,'$.replyTo') IS NULL`, source, task).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidState
+	}
+	if err != nil {
+		return err
+	}
+	ev.Payload["sourceProject"] = project
+	if err := insertRoomEvent(ctx, tx, task, ev); err != nil {
+		return err
+	}
+	part, _ := ev.Payload["part"].(int)
 	rows, err := tx.QueryContext(ctx, `SELECT e.payload FROM project_events e
         JOIN projects p ON p.id=e.project_id
         JOIN members m ON m.team_id=p.team_id AND m.user_id=json_extract(e.payload,'$.userId')
         WHERE e.project_id=? AND e.seq>? AND e.type='message' AND json_extract(e.payload,'$.by')='user'
-        AND json_extract(e.payload,'$.sourceSeq')=? ORDER BY e.seq`, project, source, source)
+        AND json_extract(e.payload,'$.sourceSeq')=? AND COALESCE(json_extract(e.payload,'$.part'),1)=? ORDER BY e.seq`, project, source, source, max(part, 1))
 	if err != nil {
 		return err
 	}
@@ -88,7 +139,7 @@ func appendPendingReplies(ctx context.Context, tx *sql.Tx, project string, sourc
 		if err := json.Unmarshal([]byte(raw), &p); err != nil {
 			return err
 		}
-		if err := appendRoomEvent(ctx, tx, task, engine.Event{Type: engine.EventMessage, Payload: p}); err != nil {
+		if err := insertRoomEvent(ctx, tx, task, engine.Event{Type: engine.EventMessage, Payload: p}); err != nil {
 			return err
 		}
 	}

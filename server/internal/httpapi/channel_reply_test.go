@@ -257,7 +257,7 @@ func TestRemovedMemberCannotSendPendingReply(t *testing.T) {
 		t.Fatal(code)
 	}
 	// A request may pass the team middleware just before removal.
-	_, err := st.ReplyChannel(t.Context(), f.projectID, id, source, engine.ChannelPost(engine.Person(id), "Late input", nil, "late"))
+	_, err := st.ReplyChannel(t.Context(), f.projectID, id, source, 0, engine.ChannelPost(engine.Person(id), "Late input", nil, "late"))
 	if !errors.Is(err, store.ErrForbidden) {
 		t.Fatalf("removed sender: %v", err)
 	}
@@ -269,5 +269,28 @@ func TestRemovedMemberCannotSendPendingReply(t *testing.T) {
 	owner := f.mustClaim("turn")
 	if strings.Contains(owner.Prompt, "Withdrawn input") || strings.Contains(owner.Prompt, "Late input") {
 		t.Fatal(owner.Prompt)
+	}
+}
+
+func TestOwnerQuestionKeepsSourcePart(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.states["Draft"] = f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	task, owner := handoff(t, f, "Export")
+	// Model a non-first part without depending on the split intake API.
+	if _, err := st.DB().Exec("UPDATE channel_parts SET part=2 WHERE task_id=?; UPDATE room_events SET payload=json_set(payload,'$.part',2) WHERE seq=1", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, b := f.deliver(owner, "waiting", "Format?"); code != 200 {
+		t.Fatal(b)
+	}
+	f.complete(owner, "", "owner")
+	q := f.lastOf("message")
+	if q.Payload["part"] != float64(2) {
+		t.Fatal(q)
+	}
+	f.reply("format", f.projectID, q.Seq, "CSV", 200)
+	if j := f.mustClaim("turn"); !strings.Contains(j.Prompt, "CSV") {
+		t.Fatal(j.Prompt)
 	}
 }

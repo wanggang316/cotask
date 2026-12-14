@@ -543,7 +543,7 @@ func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Eve
 	}
 	if ev.Type == engine.EventMessage && ev.Payload["by"] == engine.OwnerRole && ev.Payload["status"] != nil {
 		_, err := e.tx.ExecContext(ctx, `INSERT INTO owner_relays(job_id,task_id,room_seq)
-        SELECT ?, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
+        SELECT DISTINCT ?, c.task_id, (SELECT MAX(seq) FROM room_events WHERE task_id = c.task_id)
         FROM channel_parts c JOIN tasks t ON t.id = c.task_id AND t.project_id = c.project_id
         WHERE c.task_id = ? AND c.project_id = COALESCE(?, c.project_id)`,
 			ev.Payload["jobId"], taskID, ev.Payload["projectId"])
@@ -553,6 +553,15 @@ func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Eve
 }
 
 func appendRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event) error {
+	// Draft creation and forwarding both copy a channel source into the room.
+	// Bind pending replies in that transaction before the owner can start.
+	if source, ok := ev.Payload["sourceSeq"].(int64); ok && ev.Type == engine.EventMessage {
+		return appendChannelSource(ctx, q, taskID, source, ev)
+	}
+	return insertRoomEvent(ctx, q, taskID, ev)
+}
+
+func insertRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event) error {
 	payload := ev.Payload
 	if payload == nil {
 		payload = map[string]any{}

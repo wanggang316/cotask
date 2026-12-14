@@ -339,7 +339,7 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
 	}
 	os.Replied = true
-	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID}
+	payload := map[string]any{"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq}
 	if os.ProjectID != "" {
 		payload["projectId"] = os.ProjectID
 	}

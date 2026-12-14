@@ -60,18 +60,29 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
 	// Discard revoked work so a later grant cannot publish old private text.
 	var project, key, quote, status, text string
 	var source int64
-	err = tx.QueryRowContext(ctx, `SELECT p.id,t.identifier,c.source_seq,
-        COALESCE(NULLIF(json_extract(e.payload,'$.text'),''),json_extract(e.payload,'$.files[0].name'),''),
- json_extract(r.payload,'$.status'),json_extract(r.payload,'$.text')
+	var part int
+	err = tx.QueryRowContext(ctx, `SELECT p.id,t.identifier,c.source_seq,c.part,
+        COALESCE(NULLIF(json_extract(original.payload,'$.text'),''),NULLIF(json_extract(e.payload,'$.text'),''),json_extract(e.payload,'$.files[0].name'),''),
+        json_extract(r.payload,'$.status'),json_extract(r.payload,'$.text')
         FROM channel_parts c JOIN tasks t ON t.id=c.task_id AND t.project_id=c.project_id
         JOIN projects p ON p.id=c.project_id AND p.team_id=t.team_id
         JOIN project_events e ON e.project_id=c.project_id AND e.seq=c.source_seq
         JOIN members sender ON sender.team_id=p.team_id AND sender.user_id=json_extract(e.payload,'$.userId')
         JOIN room_events r ON r.task_id=t.id AND r.seq=?
+        JOIN room_events input ON input.task_id=t.id AND input.seq=(
+            SELECT max(i.seq) FROM room_events i WHERE i.task_id=t.id
+            AND i.seq<=json_extract(r.payload,'$.readSeq') AND i.type='message'
+            AND json_extract(i.payload,'$.by')='user' AND json_extract(i.payload,'$.sourceSeq') IS NOT NULL)
+        AND c.source_seq=json_extract(input.payload,'$.sourceSeq') AND c.part=COALESCE(json_extract(input.payload,'$.part'),1)
+        AND COALESCE(json_extract(input.payload,'$.sourceProject'),p.id)=p.id
+        LEFT JOIN room_events original ON original.task_id=t.id AND original.type='message'
+        AND json_extract(original.payload,'$.sourceProject')=p.id
+        AND json_extract(original.payload,'$.sourceSeq')=c.source_seq AND COALESCE(json_extract(original.payload,'$.part'),1)=c.part
+        AND json_extract(original.payload,'$.replyTo') IS NULL
         JOIN agent_tasks j ON j.id=? AND j.room_task_id=t.id AND j.role='owner' AND j.agent_id=p.owner_agent_id
         JOIN agents a ON a.id=j.agent_id AND a.team_id=p.team_id AND a.archived_at IS NULL
         JOIN members m ON m.team_id=p.team_id AND m.user_id=j.user_id
-        WHERE c.task_id=? AND j.status!='cancelled'`, seq, job, task).Scan(&project, &key, &source, &quote, &status, &text)
+        WHERE c.task_id=? AND j.status!='cancelled' AND COALESCE(json_extract(r.payload,'$.projectId'),p.id)=p.id`, seq, job, task).Scan(&project, &key, &source, &part, &quote, &status, &text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", tx.Commit()
 	}
@@ -79,7 +90,7 @@ func (s *Store) relayOwner(ctx context.Context, job string) (string, error) {
 		return "", err
 	}
 	_, err = appendChannelEvent(ctx, tx, project, engine.Event{Type: engine.ChannelMessage, Payload: map[string]any{
-		"by": engine.OwnerRole, "status": status, "text": text, "identifier": key, "sourceSeq": source, "replyTo": source, "quote": quote,
+		"by": engine.OwnerRole, "status": status, "text": text, "identifier": key, "sourceSeq": source, "part": part, "replyTo": source, "quote": quote,
 	}})
 	if err != nil {
 		return "", err

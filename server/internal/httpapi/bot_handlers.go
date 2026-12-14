@@ -87,6 +87,7 @@ type channelMessageRequest struct {
 	ReplyTo *struct {
 		ProjectID string `json:"projectId"`
 		Seq       int64  `json:"seq"`
+		Part      int    `json:"part,omitempty"`
 	} `json:"replyTo"`
 	Text string `json:"text"`
 	// FileIDs are files of the channel that the person uploaded for this
@@ -142,7 +143,7 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user := userIDFrom(r.Context())
-		task, err := a.store.ReplyChannel(r.Context(), projectID, user, ref.Seq, engine.ChannelPost(engine.Person(user), strings.TrimSpace(req.Text), files, clientID))
+		task, err := a.store.ReplyChannel(r.Context(), projectID, user, ref.Seq, ref.Part, engine.ChannelPost(engine.Person(user), strings.TrimSpace(req.Text), files, clientID))
 		if err != nil {
 			writeStoreErr(w, err)
 			return
