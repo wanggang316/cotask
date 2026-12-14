@@ -247,3 +247,68 @@ func TestDraftFullEdit(t *testing.T) {
 		t.Fatalf("authorized move: %+v", got)
 	}
 }
+
+func TestDraftArchivedOwnerRetry(t *testing.T) {
+	f := draftProject(t)
+	ownerID := f.c.mustCreate("/agents", map[string]string{"name": "Clarifier", "runtimeId": f.runtimeID})
+	if code := f.c.status("PATCH", "/projects/"+f.projectID, map[string]string{"ownerAgentId": ownerID}); code != 200 {
+		t.Fatalf("set owner: %d", code)
+	}
+	change := func(action string) {
+		t.Helper()
+		if code := f.c.status("POST", "/agents/"+ownerID+"/"+action, nil); code != 200 {
+			t.Fatalf("%s owner: %d", action, code)
+		}
+	}
+	change("archive")
+	path := "/projects/" + f.projectID + "/channel/messages/export"
+	send := func() {
+		t.Helper()
+		if code := f.c.status("POST", path, map[string]string{"text": "Export fails."}); code != 200 {
+			t.Fatalf("receipt: %d", code)
+		}
+	}
+	send()
+	source := f.lastOf("message")
+	botJob := f.mustClaim("turn")
+	bot := f.asAgent(botJob)
+	input := map[string]any{"title": "Export", "projectId": f.projectID, "sourceSeq": source.Seq}
+	if resp, body := bot.do("POST", "/tasks", input); resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "owner") {
+		t.Errorf("archived owner: %d %s", resp.StatusCode, body)
+	}
+	if ev := f.lastOf("action"); ev != nil {
+		t.Fatalf("false handoff: %+v", ev)
+	}
+	if f.claim() != nil {
+		t.Fatal("unexpected owner job")
+	}
+	change("restore")
+	send()
+	for range 2 {
+		if id := bot.mustCreate("/tasks", input); f.task(id).Identifier != "ENG-1" {
+			t.Fatal("retry created an extra issue")
+		}
+	}
+	if code, body := f.deliver(botJob, "handled", "See ENG-1."); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(botJob, "", "bot")
+	owner := f.mustClaim("turn")
+	if owner.Env["COTASK_ROLE"] != "owner" || !strings.Contains(owner.Prompt, "Export fails.") {
+		t.Fatalf("wrong owner prompt: %s", owner.Prompt)
+	}
+	if code, body := f.deliver(owner, "waiting", "Which format?"); code != 200 {
+		t.Fatal(body)
+	}
+	f.complete(owner, "", "owner")
+	send()
+	actions := 0
+	for _, ev := range f.channel() {
+		if ev.Payload["action"] == "handoff" {
+			actions++
+		}
+	}
+	if actions != 1 || f.claim() != nil {
+		t.Fatalf("expected one handoff, got %d", actions)
+	}
+}
