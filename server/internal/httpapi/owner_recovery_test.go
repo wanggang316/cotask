@@ -407,3 +407,36 @@ func expireRuntimeHeartbeat(t *testing.T, st *store.Store, id string) {
 		t.Fatal(err)
 	}
 }
+
+func TestOwnerCannotAcquireDestinationProject(t *testing.T) {
+	f := newTableFixture(t)
+	dest := f.c.mustCreate("/projects", map[string]string{"name": "Destination", "key": "DST"})
+	task := f.c.mustCreate("/tasks", map[string]string{"title": "Original", "projectId": f.projectID})
+	path := "/tasks/" + task
+	f.c.do("POST", path+"/room/messages", map[string]string{"text": "Clarify"})
+	job := f.mustClaim("turn")
+	owner := f.asAgent(job)
+	move := map[string]string{"projectId": dest}
+	create := map[string]string{"projectId": dest, "title": "Follow-up"}
+	if code := owner.status("PATCH", path, move); code != 403 {
+		t.Errorf("owner transfer: %d", code)
+	}
+	if code := owner.status("POST", "/tasks", create); code != 403 {
+		t.Errorf("owner created destination task: %d", code)
+	}
+	if code := owner.status("PATCH", path, map[string]any{"projectId": nil}); code != 403 {
+		t.Errorf("owner detached task: %d", code)
+	}
+	if code := f.c.status("PATCH", path, move); code != 200 {
+		t.Fatalf("human transfer: %d", code)
+	}
+	if f.jobStatus(job) != "cancelled" {
+		t.Error("old job still active")
+	}
+	if code := owner.status("POST", "/tasks", create); code != 401 {
+		t.Errorf("old token after transfer: %d", code)
+	}
+	if code, _ := f.deliver(job, "handled", "late"); code != 409 {
+		t.Errorf("late reply: %d", code)
+	}
+}

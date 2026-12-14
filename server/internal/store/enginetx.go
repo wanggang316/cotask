@@ -390,6 +390,26 @@ func (e *engineTx) ExpireTurn(ctx context.Context, jobID string, now time.Time) 
 	return n != 0, err
 }
 
+// Retire the job and its delivery token in the same transaction as the move.
+// Keep the room cursor so the next owner does not replay completed work.
+func (e *engineTx) retireOwner(ctx context.Context, taskID string) error {
+	tc, err := e.Context(ctx, taskID)
+	if err != nil || tc == nil || tc.Owner == nil {
+		return err
+	}
+	os := tc.Owner
+	if os.JobID != "" {
+		if err := e.CancelJob(ctx, os.JobID); err != nil {
+			return err
+		}
+		if !os.Replied {
+			os.ReadSeq = os.PrevSeq
+		}
+	}
+	tc.Owner = &engine.OwnerState{ReadSeq: os.ReadSeq}
+	return e.SaveContext(ctx, tc)
+}
+
 func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 	_, err := e.tx.ExecContext(ctx,
 		`UPDATE agent_tasks SET status = 'cancelled', completed_at = ?

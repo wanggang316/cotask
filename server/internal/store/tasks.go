@@ -294,7 +294,7 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
 		return nil, ErrForbidden
 	}
-	if err := applyStateRules(ctx, tx, id, fields); err != nil {
+	if err := applyStateRules(ctx, tx, id, fields, owner); err != nil {
 		return nil, err
 	}
 	if childStart {
@@ -378,7 +378,7 @@ const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.d
 //     new project, else to the first state of its category.
 //   - status set, by a client that does not know states: the task moves to
 //     the first state of that category, unless its state already has it.
-func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any) error {
+func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any, owner OwnerScope) error {
 	var curProject, curState sql.NullString
 	var team, curStatus, curStateName string
 	err := tx.QueryRowContext(ctx,
@@ -397,6 +397,14 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 	if v, ok := fields["project_id"]; ok {
 		next, _ := v.(string)
 		projectChanged = next != project
+		if projectChanged {
+			if owner.TaskID != "" {
+				return ErrForbidden
+			}
+			if err := (&engineTx{tx: tx}).retireOwner(ctx, id); err != nil {
+				return err
+			}
+		}
 		project = next
 		if projectChanged && project != "" {
 			// A task moves only to a project of its own team.
