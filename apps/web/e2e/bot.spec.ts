@@ -280,6 +280,10 @@ test("Edit issue saves a clarified channel draft in its original project", async
   await write(page, "Export fails on empty boards.");
   const channel = page.getByRole("log", { name: "Channel" });
   await expect(channel.getByText(/Handed off the export problem/)).toBeVisible();
+  const owner = channel.getByRole("article", { name: "Owner · DRFT-1" });
+  await expect(owner).toContainText("Ready for approval.");
+  await expect(owner).toContainText("DRFT-1");
+  await channel.screenshot({ path: testInfo.outputPath("Owner-Result.png"), animations: "disabled" });
   const tasks = () => call<Task[]>("GET", `/tasks?projectId=${project.id}`);
   await expect.poll(async () => (await tasks()).map((t) => t.state)).toEqual(["Backlog"]);
   await openBoard(page, project.name);
