@@ -301,16 +301,16 @@ actor APIClient {
 
     // MARK: - Tasks
 
-    func tasks(filter: TaskQuery) async throws -> [Task] {
-        try await send(.GET, "/tasks", query: filter.queryItems, as: [Task].self)
+    func tasks(filter: TaskQuery, sessionID: UUID? = nil) async throws -> [Task] {
+        try await send(.GET, "/tasks", query: filter.queryItems, sessionID: sessionID, as: [Task].self)
     }
 
     func task(id: String) async throws -> Task {
         try await send(.GET, "/tasks/\(id)", as: Task.self)
     }
 
-    func createTask(_ req: TaskCreateRequest) async throws -> Task {
-        try await send(.POST, "/tasks", body: req, as: Task.self)
+    func createTask(_ req: TaskCreateRequest, sessionID: UUID) async throws -> Task {
+        try await send(.POST, "/tasks", body: req, sessionID: sessionID, as: Task.self)
     }
 
     /// PATCH a task with a presence map. Only included keys are updated.
@@ -467,8 +467,12 @@ actor APIClient {
         try await send(.GET, "/tasks/\(taskId)/attachments", as: [Attachment].self)
     }
 
-    func uploadAttachment(taskId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
-        try await uploadFile(path: "/tasks/\(taskId)/attachments", data: data, name: name, contentType: contentType)
+    func uploadAttachment(
+        taskId: String, data: Data, name: String, contentType: String, sessionID: UUID? = nil
+    ) async throws -> Attachment {
+        try await uploadFile(
+            path: "/tasks/\(taskId)/attachments", data: data, name: name, contentType: contentType, sessionID: sessionID
+        )
     }
 
     /// Sends one file as multipart/form-data in the field "file".

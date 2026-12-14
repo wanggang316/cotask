@@ -196,17 +196,20 @@ final class TaskStore {
 
     // MARK: - Mutations
 
-    /// Creates a task. Returns it, or nil when it failed.
-    func createTask(_ req: TaskCreateRequest) async -> Task? {
+    /// A failed refresh does not undo creation. Only the initiating session can continue to upload.
+    func createTask(_ req: TaskCreateRequest, sessionID: UUID) async -> Task? {
+        guard api.sessionID == sessionID else { return nil }
         var created: Task?
         await withTaskErrorHandling {
-            let task = try await self.api.createTask(req)
+            let task = try await self.api.createTask(req, sessionID: sessionID)
+            guard self.api.sessionID == sessionID else { return }
             self.tasks.insert(task, at: 0)
             created = task
-            // Resync against server-side ordering/filtering.
-            await self.refreshTasks()
+            let refreshed = try await self.api.tasks(filter: self.query, sessionID: sessionID)
+            guard self.api.sessionID == sessionID else { return }
+            self.tasks = refreshed
         }
-        return created
+        return api.sessionID == sessionID ? created : nil
     }
 
     enum UploadResult: Equatable {
@@ -218,13 +221,17 @@ final class TaskStore {
 
     /// Stop at the first failure. Return its message directly because the
     /// shared banner can belong to a different login after the upload.
-    func uploadFiles(taskId: String, files: [PickedFile], onUploaded: (PickedFile) -> Void) async -> UploadResult {
+    func uploadFiles(
+        taskId: String, files: [PickedFile], sessionID: UUID, onUploaded: (PickedFile) -> Void
+    ) async -> UploadResult {
+        guard api.sessionID == sessionID else { return .cancelled }
         errorMessage = nil
         for file in files {
             do {
                 _ = try await api.uploadAttachment(
-                    taskId: taskId, data: file.data, name: file.name, contentType: file.contentType
+                    taskId: taskId, data: file.data, name: file.name, contentType: file.contentType, sessionID: sessionID
                 )
+                guard api.sessionID == sessionID else { return .cancelled }
                 onUploaded(file)
             } catch APIError.unauthorized {
                 sessionExpired = true
@@ -232,6 +239,7 @@ final class TaskStore {
             } catch is CancellationError {
                 return .cancelled
             } catch {
+                guard api.sessionID == sessionID else { return .cancelled }
                 let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
                 return .failed("\(file.name) failed to upload: \(message)")
             }

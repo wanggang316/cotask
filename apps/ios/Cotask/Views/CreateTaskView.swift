@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Sheet to create a new task, laid out like a note: a large title and a
 /// description, the fields of the task as chips above the keyboard, and a
-/// toolbar that attaches files and formats the description. POSTs, then
-/// uploads the attached files, then the store refreshes the list.
+/// toolbar that attaches files and formats the description. The store
+/// refreshes the list after creation, before the files are uploaded.
 struct CreateTaskView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -24,7 +24,7 @@ struct CreateTaskView: View {
     /// The files of a new issue wait until the issue exists.
     @State private var files: [PickedFile] = []
     /// Set when the issue exists but a file failed; a retry uploads only the rest.
-    @State private var created: Task?
+    @State private var created: (task: Task, sessionID: UUID)?
     @State private var attachSource: AttachmentSource?
     @FocusState private var focus: Field?
 
@@ -376,7 +376,7 @@ struct CreateTaskView: View {
         guard canSubmit else { return }
         submitting = true
         if let created {
-            _Concurrency.Task { await uploadAndClose(created) }
+            _Concurrency.Task { await uploadAndClose(created.task, sessionID: created.sessionID) }
             return
         }
         let req = TaskCreateRequest(
@@ -392,23 +392,25 @@ struct CreateTaskView: View {
             dueDate: hasDueDate ? Self.dueDateFormatter.string(from: dueDate) : nil,
             labelIds: Array(selectedLabelIds)
         )
+        let sessionID = store.api.sessionID
         _Concurrency.Task {
-            guard let task = await data.createTask(req) else {
+            guard let task = await data.createTask(req, sessionID: sessionID) else {
                 submitting = false
                 return
             }
-            created = task
-            await uploadAndClose(task)
+            created = (task, sessionID)
+            await uploadAndClose(task, sessionID: sessionID)
         }
     }
 
     /// Uploads the files to the new issue and closes the sheet. When a file
     /// fails it keeps the sheet open, so a retry uploads the files left.
-    private func uploadAndClose(_ task: Task) async {
-        let result = await data.uploadFiles(taskId: task.id, files: files) { file in
+    private func uploadAndClose(_ task: Task, sessionID: UUID) async {
+        let result = await data.uploadFiles(taskId: task.id, files: files, sessionID: sessionID) { file in
             files.removeAll { $0.id == file.id }
         }
         submitting = false
+        guard store.api.sessionID == sessionID else { return }
         switch result {
         case .uploaded:
             dismiss()
