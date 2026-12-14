@@ -71,17 +71,7 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 			}
 			return nil, err
 		}
-		if in.ViaBot && in.SourceSeq == 0 && in.ParentID == nil {
-			var enabled bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_states s JOIN projects p ON p.id=s.project_id
- WHERE p.id=? AND p.owner_agent_id IS NOT NULL AND s.name='Draft' AND s.category='backlog' AND s.handler IN ('','owner'))`, *in.ProjectID).Scan(&enabled); err != nil {
-				return nil, err
-			}
-			if enabled {
-				return nil, fmt.Errorf("%w: use --source-seq to hand new problems to the owner", ErrForbidden)
-			}
-		}
-		if in.SourceSeq != 0 {
+		if in.ViaBot && in.ParentID == nil {
 			existing, err := prepareDraft(ctx, tx, &in)
 			if err != nil {
 				return nil, err
@@ -287,7 +277,7 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 // UpdateTask applies the provided column map. When status transitions into or
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
-func (s *Store) UpdateTask(ctx context.Context, id string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
+func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -295,6 +285,9 @@ func (s *Store) UpdateTask(ctx context.Context, id string, fields map[string]any
 	defer tx.Rollback()
 
 	if err := applyStateRules(ctx, tx, id, fields); err != nil {
+		return nil, err
+	}
+	if err := checkDraftMove(ctx, tx, id, actor, fields); err != nil {
 		return nil, err
 	}
 	if newStatus, ok := fields["status"]; ok {

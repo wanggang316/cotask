@@ -82,6 +82,12 @@ land() {
 
 # own: one turn of the owner of the task. It acts on why it was woken.
 own() {
+  if [[ "$prompt" == *"State: Draft."* && "$prompt" == *"Export fails on empty boards."* ]]; then
+    printf '## Acceptance criteria\nAC1. Empty boards export a header.\n' | cotask task update "$id" --description-file - || exit 1
+    cotask task move "$id" Backlog || exit 1
+    echo "Ready for approval." | deliver handled
+    return
+  fi
   local why="${prompt#*## Why you are woken}"
   why="${why%%## *}"
   if [[ "$why" == *'entered the state "Reviewed"'* ]]; then
@@ -128,7 +134,14 @@ own() {
 bot() {
   local news="${prompt#*## New in the channel since your last turn}"
   news="${news%%## Completion*}"
-  if [[ "$news" == *"Create an issue: "* ]]; then
+  if [[ "$news" == *"What is the project status?"* && "$prompt" == *"no open task"* ]]; then
+    echo "No open tasks." | deliver handled
+  elif [[ "$news" == *"Export fails on empty boards."* && "$prompt" == *"--source-seq"* ]]; then
+    local seq
+    seq="$(sed -n 's/^Message #//p' <<<"$news" | tail -n1)"
+    cotask task create "Fix export" --project "$COTASK_PROJECT" --source-seq "$seq" || exit 1
+    echo "Handed off the export problem." | deliver handled
+  elif [[ "$news" == *"Create an issue: "* ]]; then
     local t="${news##*Create an issue: }"
     t="${t%%$'\n'*}"
     cotask task create "$t" --project "$COTASK_PROJECT" >/dev/null || exit 1

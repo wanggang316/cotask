@@ -43,3 +43,42 @@ func TestRunningBotReadsChannelInputOnStdin(t *testing.T) {
 		return turns == 1 && answered
 	})
 }
+
+func TestDraftFromChannel(t *testing.T) {
+	w := newTableWorld(t)
+	path := "/projects/" + w.projectID
+	if code := w.call("POST", path+"/states", map[string]string{"name": "Draft", "category": "backlog"}, nil); code != 201 {
+		t.Fatalf("add Draft: %d", code)
+	}
+	send := func(id, text string) {
+		t.Helper()
+		if code := w.call("POST", path+"/channel/messages/"+id, map[string]string{"text": text}, nil); code != 200 {
+			t.Fatalf("receipt: %d", code)
+		}
+	}
+	send("status", "What is the project status?")
+	w.eventually("the bot answers without an issue", 12*time.Second, func() bool {
+		var events []event
+		w.call("GET", path+"/channel", nil, &events)
+		for _, e := range events {
+			if e.Type == "message" && e.Payload["by"] == "bot" && e.Payload["text"] == "No open tasks." {
+				return true
+			}
+		}
+		return false
+	})
+	var tasks []task
+	w.call("GET", "/tasks", nil, &tasks)
+	if len(tasks) != 0 {
+		t.Fatalf("status created tasks: %+v", tasks)
+	}
+	send("export", "Export fails on empty boards.")
+	send("export", "Export fails on empty boards.")
+	w.eventually("the owner saves the clarified Draft in Backlog", 15*time.Second, func() bool {
+		w.call("GET", "/tasks", nil, &tasks)
+		return len(tasks) == 1 && tasks[0].State == "Backlog" && w.ownerSaid(tasks[0].ID, "Ready for approval.")
+	})
+	if w.movedBy(tasks[0].ID, "Backlog") != "owner" {
+		t.Fatal("expected an owner move")
+	}
+}

@@ -283,7 +283,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, err := a.store.UpdateTask(r.Context(), id, fields, labelIDs)
+	t, err := a.store.UpdateTask(r.Context(), id, by.By, fields, labelIDs)
 	if err != nil {
 		writeTaskErr(w, err)
 		return
