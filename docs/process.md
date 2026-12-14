@@ -98,6 +98,14 @@ The bot acts with the same commands as a person: `cotask task create`, `cotask t
 
 ### From a requirement to merged work
 
+### Draft intake in a test project
+
+Use a test project with a bot, an owner and the standard table. Add a state named **Draft** in the backlog category with no agent handler. This opts the project into immediate intake. The standard table stays unchanged.
+
+The channel receipt confirms storage only. For a clear new problem the bot runs `cotask task create "<title>" --project <key> --source-seq <message number>`. It answers status questions directly. The server uses the original message, including file references, as the first room message. This wakes the owner. A separate channel action names the issue and source message. The project, message sequence and part (1 for this single-problem path) identify the handoff across retries. The source survives edits to the issue description.
+
+### Projects without Draft intake
+
 The rules of the bot follow `grill-tickets` and `grill-spec-tickets` of harness-stack. When a person brings a requirement, the bot:
 
 1. Interviews in rounds: numbered questions, each with a recommended answer. A question that needs the code stays open for the owner of the task.

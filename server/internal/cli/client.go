@@ -305,6 +305,7 @@ func (c *Client) ListTasks(ctx context.Context, q TaskQuery) ([]models.Task, err
 
 // TaskInput is the create payload for a task.
 type TaskInput struct {
+	SourceSeq   int64    `json:"sourceSeq,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
 	Status      string   `json:"status,omitempty"`

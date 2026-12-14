@@ -674,6 +674,11 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 	text, quote, identifier := "", "", t.Identifier
 	switch action {
 	case "create":
+		var seq int64
+		if json.Unmarshal(fields["sourceSeq"], &seq) == nil && seq != 0 {
+			a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+			return
+		}
 		if t.ID != "" {
 			if err := a.store.MarkTaskViaBot(ctx, t.ID); err != nil {
 				slog.Warn("bot task", "task", t.ID, "err", err)
