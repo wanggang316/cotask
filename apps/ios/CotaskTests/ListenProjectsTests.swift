@@ -89,7 +89,127 @@ final class ListenProjectsTests: XCTestCase {
 final class TaskStoreLoginTests: XCTestCase {
     private let file = PickedFile(data: Data([1]), name: "private.txt", contentType: "text/plain")
 
-    private func checkEarlierLogin401(path: String, operation: @escaping @MainActor (TaskStore) async -> Void) async {
+    private let request = TaskCreateRequest(
+        title: "Issue", description: "", status: "backlog", priority: 0, projectId: "p", labelIds: []
+    )
+
+    private func scriptCreation(refresh: StubURLProtocol.Reply, started: XCTestExpectation? = nil) {
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/api/tasks"):
+                return .init(201, #"{"id":"t","number":1,"identifier":"P-1","title":"Issue"}"#)
+            case ("GET", "/api/tasks"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+                started?.fulfill()
+                return refresh
+            case ("POST", "/api/tasks/t/attachments"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+                return .init(201, #"{"id":"attachment"}"#)
+            default:
+                XCTFail("Unexpected request")
+                return .init(404)
+            }
+        }
+    }
+
+    func testLoginSwitchDuringCreationRefreshStopsUpload() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        await api.setTeam("team")
+        let store = TaskStore(api: api)
+        let started = expectation(description: "Created issue is being refreshed")
+        let gate = DispatchGroup()
+        gate.enter()
+        scriptCreation(refresh: .init(401, gate: gate), started: started)
+
+        let sessionID = api.sessionID
+        let pending = _Concurrency.Task { [request, file] in
+            guard let task = await store.createTask(request, sessionID: sessionID) else { return }
+            XCTFail("The old issue must not be returned for upload")
+            _ = await store.uploadFiles(taskId: task.id, files: [file], sessionID: sessionID) { _ in
+                XCTFail("Unexpected upload")
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        await api.setToken("second")
+        store.reset()
+        store.errorMessage = "Second login error"
+        gate.leave()
+        await pending.value
+
+        XCTAssertEqual(StubURLProtocol.methods, ["POST", "GET"])
+        XCTAssertEqual(store.errorMessage, "Second login error")
+        XCTAssertFalse(store.sessionExpired)
+        XCTAssertTrue(store.tasks.isEmpty)
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer second")
+            return .init(200, "[]")
+        }
+        _ = try await api.tasks(filter: TaskQuery())
+    }
+
+    func testCreationRefreshServerErrorStillAllowsUpload() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        scriptCreation(refresh: .init(503))
+        let sessionID = api.sessionID
+        let created = await store.createTask(request, sessionID: sessionID)
+        let task = try XCTUnwrap(created)
+        let result = await store.uploadFiles(taskId: task.id, files: [file], sessionID: sessionID) { _ in }
+        XCTAssertEqual(result, .uploaded)
+        XCTAssertEqual(StubURLProtocol.methods, ["POST", "GET", "POST"])
+    }
+
+    func testCurrentCreationRefresh401ExpiresLoginAndStopsUpload() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        scriptCreation(refresh: .init(401))
+        let created = await store.createTask(request, sessionID: api.sessionID)
+        XCTAssertNil(created)
+        XCTAssertTrue(store.sessionExpired)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+    }
+
+    func testLoginSwitchDuringUploadStopsRemainingFilesAndRetry() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let store = TaskStore(api: api)
+        let started = expectation(description: "First file requested")
+        let gate = DispatchGroup()
+        gate.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            return .init(201, #"{"id":"attachment"}"#, gate: gate)
+        }
+        let sessionID = api.sessionID
+        let pending = _Concurrency.Task { [file] in
+            await store.uploadFiles(taskId: "t", files: [file, file], sessionID: sessionID) { _ in
+                XCTFail("A stale upload must not update the draft")
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        await api.setToken("second")
+        store.reset()
+        store.errorMessage = "Second login error"
+        gate.leave()
+        let result = await pending.value
+        XCTAssertEqual(result, .cancelled)
+        let retry = await store.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
+            XCTFail("A stale retry must not upload")
+        }
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertEqual(StubURLProtocol.methods, ["POST"])
+        XCTAssertEqual(store.errorMessage, "Second login error")
+        XCTAssertFalse(store.sessionExpired)
+    }
+
+    private func checkEarlierLogin401(
+        path: String, operation: @escaping @MainActor (TaskStore, UUID) async -> Void
+    ) async {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
         await api.setToken("first")
         let store = TaskStore(api: api)
@@ -103,7 +223,7 @@ final class TaskStoreLoginTests: XCTestCase {
             return .init(401, gate: gate)
         }
 
-        let pending = _Concurrency.Task { await operation(store) }
+        let pending = _Concurrency.Task { await operation(store, api.sessionID) }
         await fulfillment(of: [started], timeout: 3)
         await api.setToken(nil)
         store.reset()
@@ -119,8 +239,8 @@ final class TaskStoreLoginTests: XCTestCase {
     }
 
     func testEarlierUpload401PreservesNewLoginBanner() async {
-        await checkEarlierLogin401(path: "/api/tasks/t/attachments") { [file] store in
-            let result = await store.uploadFiles(taskId: "t", files: [file]) { _ in
+        await checkEarlierLogin401(path: "/api/tasks/t/attachments") { [file] store, sessionID in
+            let result = await store.uploadFiles(taskId: "t", files: [file], sessionID: sessionID) { _ in
                 XCTFail("A rejected file must not count as uploaded")
             }
             XCTAssertEqual(result, .cancelled)
@@ -128,7 +248,7 @@ final class TaskStoreLoginTests: XCTestCase {
     }
 
     func testEarlierRead401PreservesNewLoginBanner() async {
-        await checkEarlierLogin401(path: "/api/tasks") { store in
+        await checkEarlierLogin401(path: "/api/tasks") { store, _ in
             await store.refreshTasks()
         }
     }
@@ -139,7 +259,9 @@ final class TaskStoreLoginTests: XCTestCase {
         let store = TaskStore(api: api)
         StubURLProtocol.script(stream: [], projects: .init(200)) { _ in .init(401) }
 
-        let result = await store.uploadFiles(taskId: "t", files: [file]) { _ in XCTFail("Upload rejected") }
+        let result = await store.uploadFiles(taskId: "t", files: [file], sessionID: api.sessionID) { _ in
+            XCTFail("Upload rejected")
+        }
 
         XCTAssertEqual(result, .unauthorized)
         XCTAssertTrue(store.sessionExpired)
@@ -153,7 +275,9 @@ final class TaskStoreLoginTests: XCTestCase {
         let store = TaskStore(api: api)
         StubURLProtocol.script(stream: [], projects: .init(200)) { _ in .init(413, #"{"error":"Too large"}"#) }
 
-        let result = await store.uploadFiles(taskId: "t", files: [file]) { _ in XCTFail("Upload rejected") }
+        let result = await store.uploadFiles(taskId: "t", files: [file], sessionID: api.sessionID) { _ in
+            XCTFail("Upload rejected")
+        }
 
         XCTAssertEqual(result, .failed("private.txt failed to upload: Too large"))
         XCTAssertFalse(store.sessionExpired)
