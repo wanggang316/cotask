@@ -16,6 +16,13 @@ struct AgentPicker: View {
 
     var selected: Agent? { agents.first { value(for: $0) == selection } }
 
+    func selectedDevice(in groups: [MachineGroup]) -> String? {
+        guard let selected, agents.contains(where: { $0.id != selected.id && $0.label == selected.label }) else {
+            return nil
+        }
+        return groups.first { group in group.agents.contains { $0.id == selected.id } }?.displayName
+    }
+
     private var otherTitle: String {
         if selection.isEmpty { return emptyTitle ?? "Agent" }
         if isHandler && selection == "owner" { return "Owner" }
@@ -23,6 +30,7 @@ struct AgentPicker: View {
     }
 
     var body: some View {
+        let groups = MachineGroup.group(runtimes: [], agents: agents)
         Button { presented = true } label: {
             HStack(spacing: 8) {
                 if emptyTitle != nil {
@@ -33,8 +41,8 @@ struct AgentPicker: View {
                     AgentIconTile(provider: selected.provider, size: 24, circle: true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(selected.label).foregroundStyle(Theme.textPrimary)
-                        if agents.contains(where: { $0.id != selected.id && $0.label == selected.label }) {
-                            Text(selected.runtimeName.isEmpty ? selected.daemonId : selected.runtimeName)
+                        if let device = selectedDevice(in: groups) {
+                            Text(device)
                                 .font(.caption).foregroundStyle(Theme.textSecondary)
                         }
                     }
@@ -59,7 +67,7 @@ struct AgentPicker: View {
                             }
                         }
                     }
-                    ForEach(MachineGroup.group(runtimes: [], agents: agents)) { machine in
+                    ForEach(groups) { machine in
                         let status = machine.sharedStatus
                         Section {
                             ForEach(machine.agents) { agent in

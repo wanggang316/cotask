@@ -4,9 +4,9 @@ import XCTest
 
 final class AgentPresentationTests: XCTestCase {
     private func agent(_ id: String, device: String, online: Bool, name: String = "Codex",
-                       status: String = "idle") throws -> Agent {
+                       status: String = "idle", daemonID: String? = nil) throws -> Agent {
         let data = try JSONEncoder().encode([
-            "id": id, "daemonId": device, "runtimeName": device, "runtimeId": id,
+            "id": id, "daemonId": daemonID ?? device, "runtimeName": device, "runtimeId": id,
             "name": name, "provider": "codex", "runtimeStatus": online ? "online" : "offline",
             "status": online ? status : "offline"
         ])
@@ -129,5 +129,24 @@ final class AgentPresentationTests: XCTestCase {
         let display = delivery.agentDisplay(in: [role])
         XCTAssertEqual(display.title, "Review · Helper")
         XCTAssertEqual(display.provider, "claude")
+    }
+
+    @MainActor
+    func testDuplicateDeviceNamesStayDistinctAfterSelectionAndReordering() throws {
+        let a = try agent("a", device: "Mac", online: true, daemonID: "abc1ffff")
+        let b = try agent("b", device: "Mac", online: true, daemonID: "abc2ffff")
+        let groups = MachineGroup.group(runtimes: [], agents: [a, b])
+        let names = groups.map(\.displayName)
+        XCTAssertEqual(names, ["Mac · 1ffff", "Mac · 2ffff"])
+        XCTAssertEqual(groups.map(\.name), ["Mac", "Mac"])
+        XCTAssertEqual(MachineGroup.group(runtimes: [], agents: [b, a]).map(\.displayName), names.reversed())
+        XCTAssertEqual(MachineGroup.group(runtimes: [], agents: [a]).first?.displayName, "Mac")
+        var id = a.id
+        let binding = Binding(get: { id }, set: { id = $0 })
+        let picker = AgentPicker(title: "Agent", agents: [a, b], selection: binding)
+        XCTAssertEqual(picker.selectedDevice(in: groups), "Mac · 1ffff")
+        binding.wrappedValue = picker.value(for: b)
+        XCTAssertEqual(picker.selectedDevice(in: groups), "Mac · 2ffff")
+        XCTAssertEqual(picker.selected?.id, "b")
     }
 }

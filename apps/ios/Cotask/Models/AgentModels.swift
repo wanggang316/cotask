@@ -59,7 +59,11 @@ struct MachineGroup: Identifiable {
     var isMine: Bool { !runtimes.isEmpty }
     var isConnected: Bool { runtimes.contains { $0.connected } }
     var deviceName: String { runtimes.first { !$0.deviceName.isEmpty }?.deviceName ?? "" }
-    var displayName: String { name.isEmpty ? (deviceName.isEmpty ? id : deviceName) : name }
+    private var nameSuffix = ""
+    var displayName: String {
+        let base = name.isEmpty ? (deviceName.isEmpty ? id : deviceName) : name
+        return base + nameSuffix
+    }
 
     /// The latest time that a runtime of the machine checked in.
     var lastSeenAt: String? { runtimes.compactMap(\.lastSeenAt).max() }
@@ -97,6 +101,17 @@ struct MachineGroup: Identifiable {
             if groups[i].os.isEmpty { groups[i].os = agent.machineOs }
             if !groups[i].isMine {
                 groups[i].isOnline = groups[i].isOnline || agent.isOnline
+            }
+        }
+        // Keep the editable name intact. Extend the ID suffix only when short codes collide.
+        let byName = Dictionary(grouping: groups.indices) { groups[$0].displayName }
+        for indices in byName.values where indices.count > 1 {
+            var length = 4
+            while Set(indices.map { groups[$0].id.suffix(length) }).count < indices.count {
+                length += 1
+            }
+            for i in indices {
+                groups[i].nameSuffix = " · \(groups[i].id.suffix(length))"
             }
         }
         return groups.sorted { $0.isOnline && !$1.isOnline }
