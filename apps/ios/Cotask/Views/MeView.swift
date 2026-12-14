@@ -8,6 +8,7 @@ import SwiftUI
 struct MeView: View {
     @Environment(AppStore.self) private var store
     let user: User
+    let onSelectProject: () -> Void
     @State private var confirmingReset = false
     @State private var resetError: String?
 
@@ -58,6 +59,11 @@ struct MeView: View {
                         TeamSettingsView().hidesTabBar()
                     } label: {
                         MenuRowLabel(title: "Members", icon: "person.2", tint: Color(hex: "#0A84FF"))
+                    }
+                    NavigationLink {
+                        ProjectsView(onSelectProject: onSelectProject).hidesTabBar()
+                    } label: {
+                        MenuRowLabel(title: "Projects", icon: "square.stack", tint: Theme.accent)
                     }
                     NavigationLink {
                         AgentsView().hidesTabBar()

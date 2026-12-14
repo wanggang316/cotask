@@ -56,6 +56,16 @@ struct MainTabView: View {
         }
     }
 
+    private func showIssues() {
+        selection = .issues
+    }
+
+    private var projectsTab: some View {
+        NavigationStack {
+            ProjectsView(onSelectProject: showIssues)
+        }
+    }
+
     /// The tab bar from iOS 18: Chat takes the search role, which puts it
     /// apart on the right of the bar (a round button of its own from iOS 26).
     @available(iOS 18.0, *)
@@ -75,13 +85,13 @@ struct MainTabView: View {
             }
 
             Tab(value: TabID.projects) {
-                ProjectsView(onSelectProject: { selection = .issues })
+                projectsTab
             } label: {
                 tabLabel("Projects", icon: "square.stack", tab: .projects)
             }
 
             Tab(value: TabID.me) {
-                MeView(user: user)
+                MeView(user: user, onSelectProject: showIssues)
             } label: {
                 tabLabel("Me", icon: "person.circle", tab: .me)
             }
@@ -106,11 +116,11 @@ struct MainTabView: View {
                 .tabItem { tabLabel("Issues", icon: "checklist.rtl", filled: false, tab: .issues) }
                 .tag(TabID.issues)
 
-            ProjectsView(onSelectProject: { selection = .issues })
+            projectsTab
                 .tabItem { tabLabel("Projects", icon: "square.stack", tab: .projects) }
                 .tag(TabID.projects)
 
-            MeView(user: user)
+            MeView(user: user, onSelectProject: showIssues)
                 .tabItem { tabLabel("Me", icon: "person.circle", tab: .me) }
                 .tag(TabID.me)
 

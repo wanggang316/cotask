@@ -14,6 +14,8 @@ struct ProjectsApp: App {
         """
         let empty = StubURLProtocol.Reply(200, "[]")
         StubURLProtocol.script(stream: [.init(404)], projects: .init(200, projects), replies: [
+            "/api/notifications": empty,
+            "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
             "/api/tasks": empty, "/api/labels": empty, "/api/schedules": empty,
             "/api/projects/a/states": empty, "/api/projects/b/states": empty,
             "/api/projects/b/repos": empty, "/api/agents": empty, "/api/skills": empty,
@@ -25,12 +27,16 @@ struct ProjectsApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ProjectsView(onSelectProject: {})
+            let user = User(id: "u", email: "alex@example.com", name: "Alex", avatarUrl: nil,
+                            createdAt: "", updatedAt: "")
+            MainTabView(user: user)
                 .environment(store)
                 .onAppear {
                     let role: TeamRole = CommandLine.arguments.contains("-member") ? .member : .owner
-                    store.teamPhase = .selected(Team(id: "t", name: "Team", slug: "team",
-                                                    createdAt: "", updatedAt: "", role: role))
+                    let team = Team(id: "t", name: "Studio", slug: "studio", createdAt: "", updatedAt: "", role: role)
+                    store.phase = .authenticated(user)
+                    store.teams = [team]
+                    store.teamPhase = .selected(team)
                     store.data.query.projectId = "a"
                 }
         }

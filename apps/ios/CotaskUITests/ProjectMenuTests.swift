@@ -4,6 +4,15 @@ import XCTest
 final class ProjectMenuTests: XCTestCase {
     private let app = XCUIApplication()
 
+    private func openProjectsFromMe() {
+        app.tabBars.buttons["Me"].tap()
+        let projects = app.collectionViews.buttons["Projects"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 3))
+        capture("Me")
+        projects.tap()
+        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
+    }
+
     private func menu(_ name: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -20,6 +29,8 @@ final class ProjectMenuTests: XCTestCase {
 
     func testSettingsFollowThePressedProject() {
         app.launch()
+        openProjectsFromMe()
+        capture("Me-Projects")
         for name in ["Alpha", "Beta"] {
             menu(name)
             for action in ["Edit", "Issues", "Workflow", "Project Settings"] {
@@ -37,6 +48,7 @@ final class ProjectMenuTests: XCTestCase {
     func testMemberCanReadButCannotEditWorkflow() {
         app.launchArguments = ["-member"]
         app.launch()
+        openProjectsFromMe()
         menu("Beta")
         app.buttons["Project Settings"].tap()
         app.buttons["Workflow"].tap()
@@ -46,8 +58,19 @@ final class ProjectMenuTests: XCTestCase {
         capture("Member")
     }
 
+    func testIssuesFromMeSelectsThePressedProject() {
+        app.launch()
+        openProjectsFromMe()
+        menu("Beta")
+        app.buttons["Issues"].tap()
+        XCTAssertTrue(app.navigationBars["Beta"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.tabBars.buttons["Issues"].isSelected)
+        capture("Beta-Issues")
+    }
+
     func testAddOnBothTabs() {
         app.launch()
+        app.tabBars.buttons["Projects"].tap()
         menu("Alpha")
         app.buttons["Open project"].tap()
         for (tab, action, field) in [("Issues", "New issue", "Issue title"),
