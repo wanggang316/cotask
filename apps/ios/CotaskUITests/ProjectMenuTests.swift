@@ -60,6 +60,33 @@ final class ProjectMenuTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
     }
 
+    func testDraftReceipt() {
+        app.launchArguments = ["-draft", "-receipt"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Export fails on an empty board."].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["ALP-1"].exists)
+        capture("Draft-Receipt")
+    }
+
+    func testDraftHandoff() {
+        app.launchArguments = ["-draft"]
+        app.launch()
+        app.tabBars.buttons["Issues"].tap()
+        let draft = app.buttons["Draft, 1 issues"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Backlog, 1 issues"].exists)
+        let task = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Fix export'")).firstMatch
+        XCTAssertFalse(task.exists)
+        capture("Draft-Collapsed")
+        draft.tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 3))
+        capture("Draft-Expanded")
+        app.buttons["Bot"].tap()
+        let action = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'owner for clarification'")).firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        capture("Draft-Handoff")
+    }
+
     func testChannelFromIssuesReturnsToIssues() {
         app.launch()
         app.tabBars.buttons["Issues"].tap()

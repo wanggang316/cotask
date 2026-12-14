@@ -189,3 +189,17 @@ final class PickerAndAgentPresentationTests: XCTestCase {
         XCTAssertEqual(standard.spokenLabel, "Codex")
     }
 }
+
+final class IssueGroupTests: XCTestCase {
+    func testDraftStaysSeparateBeforeProjectStatesLoad() throws {
+        let input = """
+        [{"id":"1","number":1,"identifier":"A-1","title":"First","status":"backlog","state":"Draft"},
+         {"id":"2","number":2,"identifier":"A-2","title":"Second","status":"backlog","state":"Backlog"},
+         {"id":"3","number":3,"identifier":"B-3","title":"Third","status":"backlog","state":"Draft"}]
+        """
+        let tasks = try JSONDecoder().decode([Task].self, from: Data(input.utf8))
+        let groups = issueGroups(tasks)
+        XCTAssertEqual(groups.map(\.title), ["Backlog", "Draft"])
+        XCTAssertEqual(groups.map { $0.tasks.map(\.identifier) }, [["A-2"], ["A-1", "B-3"]])
+    }
+}
