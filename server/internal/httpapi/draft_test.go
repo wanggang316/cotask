@@ -521,3 +521,64 @@ func TestChannelChoiceAuthorization(t *testing.T) {
 		t.Fatalf("stale route: %d", code)
 	}
 }
+
+func TestChannelMixedPartialRetry(t *testing.T) {
+	f := draftProject(t)
+	project := "/projects/" + f.projectID
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Export", "projectId": f.projectID, "stateId": f.states["Backlog"]})
+	owner := f.c.mustCreate("/agents", map[string]string{"name": "Clarifier", "runtimeId": f.runtimeID})
+	if code := f.c.status("PATCH", project, map[string]string{"ownerAgentId": owner}); code != 200 {
+		t.Fatal(code)
+	}
+	if code := f.c.status("POST", "/agents/"+owner+"/archive", nil); code != 200 {
+		t.Fatal(code)
+	}
+	f.say("Use CSV for ENG-1. Fix search.")
+	seq := f.lastOf("message").Seq
+	bot := f.asAgent(f.mustClaim("turn"))
+	follow := map[string]any{"sourceSeq": seq, "part": 1, "sourceText": "Use CSV for ENG-1.", "candidates": []string{"ENG-1"}}
+	draft := map[string]any{"sourceSeq": seq, "part": 2, "sourceText": "Fix search.", "projectId": f.projectID, "title": "Search"}
+	for attempt := range 2 {
+		if code := bot.status("POST", project+"/channel/routes", follow); code != 200 {
+			t.Fatalf("follow-up: %d", code)
+		}
+		if attempt == 0 {
+			if code := bot.status("POST", "/tasks", draft); code != 409 {
+				t.Fatalf("unavailable owner: %d", code)
+			}
+			if code := f.c.status("POST", "/agents/"+owner+"/restore", nil); code != 200 {
+				t.Fatal(code)
+			}
+		} else if got := f.task(bot.mustCreate("/tasks", draft)); got.Identifier != "ENG-2" {
+			t.Fatalf("retry: %+v", got)
+		}
+	}
+	_, data := f.c.do("GET", "/tasks/"+id+"/room/events", nil)
+	var events []eventView
+	f.c.mustJSON(data, &events)
+	n := 0
+	for _, ev := range events {
+		if ev.Type == "message" && ev.Payload["sourceSeq"] == float64(seq) {
+			n++
+			if ev.Payload["text"] != "Use CSV for ENG-1." {
+				t.Fatal("unrelated text reached the room")
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d forwarded messages", n)
+	}
+	_, data = f.c.do("GET", project+"/channel", nil)
+	var channel []struct {
+		Seq   int64
+		Parts []struct{ Identifier, Handling string }
+	}
+	f.c.mustJSON(data, &channel)
+	for _, ev := range channel {
+		if ev.Seq == seq && len(ev.Parts) == 2 && ev.Parts[0].Identifier == "ENG-1" && ev.Parts[0].Handling == "forwarded" &&
+			ev.Parts[1].Identifier == "ENG-2" && ev.Parts[1].Handling == "handed_off" {
+			return
+		}
+	}
+	t.Fatalf("missing destinations: %s", data)
+}
