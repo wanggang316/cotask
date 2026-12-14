@@ -129,4 +129,55 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertTrue(channel.pending.isEmpty)
         XCTAssertEqual(channel.events.map(\.seq), [1])
     }
+
+    func testSessionChangeDuringReceiptStopsRetry() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        await api.setTeam("team")
+        let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
+        script(.init(504))
+        await channel.send("Hello", files: [], id: id)?.value
+        let item = try XCTUnwrap(channel.pending.first)
+        let started = expectation(description: "Receipt requested")
+        let resume = DispatchSemaphore(value: 0)
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            guard request.httpMethod == "GET" else { return .init(500) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            return .init(200, #"{"accepted":false}"#)
+        }
+        let retry = try XCTUnwrap(channel.retry(item))
+        await fulfillment(of: [started], timeout: 3)
+        await api.setToken("second")
+        resume.signal()
+        await retry.value
+        XCTAssertEqual(StubURLProtocol.methods, ["GET"])
+        XCTAssertEqual(store().pending.first?.status, .unknown)
+        XCTAssertEqual(store().pending.first?.text, "Hello")
+    }
+
+    func testSwitchingTeamsDuringUploadStopsRemainingRequests() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setTeam("team")
+        let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
+        let started = expectation(description: "First upload")
+        let resume = DispatchSemaphore(value: 0)
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Cotask-Team"), "team")
+            started.fulfill()
+            XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            return .init(200, #"{"id":"file"}"#)
+        }
+        let second = PickedFile(data: Data([3]), name: "second.txt", contentType: "text/plain")
+        let send = try XCTUnwrap(channel.send("Hello", files: [file, second]))
+        await fulfillment(of: [started], timeout: 3)
+        await api.setTeam("other")
+        await api.setTeam("team")
+        resume.signal()
+        await send.value
+        XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
+        XCTAssertEqual(store().pending.first?.files, [file, second])
+        XCTAssertEqual(store().pending.first?.status, .failed)
+    }
 }

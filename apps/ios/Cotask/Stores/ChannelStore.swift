@@ -164,17 +164,18 @@ final class ChannelStore {
         } else {
             pending.append(item)
         }
-        return _Concurrency.Task { await deliver(item, checkReceipt: checkReceipt) }
+        let sessionID = api.sessionID
+        return _Concurrency.Task { await deliver(item, checkReceipt: checkReceipt, sessionID: sessionID) }
     }
 
-    private func deliver(_ original: PendingMessage, checkReceipt: Bool) async {
+    private func deliver(_ original: PendingMessage, checkReceipt: Bool, sessionID: UUID) async {
         var item = original
         var failure: PendingMessage.Status = checkReceipt ? .unknown : .failed
         do {
             try await item.save(in: directory)
             guard stillPending(item) else { remove(item); return }
             if checkReceipt {
-                if let event = try await api.channelReceipt(projectId: projectId, id: item.id) {
+                if let event = try await api.channelReceipt(projectId: projectId, id: item.id, sessionID: sessionID) {
                     try accept(event, for: item)
                     return
                 }
@@ -188,7 +189,8 @@ final class ChannelStore {
                     continue
                 }
                 let attachment = try await api.uploadChannelFile(
-                    projectId: projectId, data: file.data, name: file.name, contentType: file.contentType
+                    projectId: projectId, data: file.data, name: file.name,
+                    contentType: file.contentType, sessionID: sessionID
                 )
                 item.uploaded[file.id] = attachment.id
                 ids.append(attachment.id)
@@ -197,7 +199,9 @@ final class ChannelStore {
             failure = .unknown
             let event: ChannelEvent
             do {
-                event = try await api.postChannelMessage(projectId: projectId, id: item.id, text: item.text, fileIds: ids)
+                event = try await api.postChannelMessage(
+                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, sessionID: sessionID
+                )
             } catch let error as APIError {
                 switch error {
                 case .offline, .unauthorized, .forbidden, .server(400, _), .server(404, _), .server(413, _):
