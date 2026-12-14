@@ -137,9 +137,7 @@ func TestDraftRestartAfterHeartbeatExpiry(t *testing.T) {
 	if code, body := f.ackInputs(bot, f.inputs(bot)[0].ID); code != 204 {
 		t.Fatal(body)
 	}
-	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
-		t.Fatal(err)
-	}
+	expireRuntimeHeartbeat(t, st, f.runtimeID)
 	sweep := func() {
 		if err := engine.New(st).SweepBots(context.Background()); err != nil {
 			t.Fatal(err)
@@ -282,9 +280,7 @@ func TestOwnerReplacementAfterHeartbeatExpiry(t *testing.T) {
 	}
 	expire := func() {
 		t.Helper()
-		if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
-			t.Fatal(err)
-		}
+		expireRuntimeHeartbeat(t, st, f.runtimeID)
 		if err := engine.New(st).Sweep(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -346,6 +342,7 @@ func TestOwnerReplacementAfterHeartbeatExpiry(t *testing.T) {
 		}
 	}
 }
+
 func TestDraftExpiryAfterReplyPreservesUnreadInput(t *testing.T) {
 	srv, st := newTestServerAndStore(t, config.Config{})
 	f := newTableFixtureOn(t, srv)
@@ -360,9 +357,7 @@ func TestDraftExpiryAfterReplyPreservesUnreadInput(t *testing.T) {
 		t.Fatal(body)
 	}
 	f.say("Unread second request")
-	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", f.runtimeID); err != nil {
-		t.Fatal(err)
-	}
+	expireRuntimeHeartbeat(t, st, f.runtimeID)
 	sweep := func() {
 		if err := engine.New(st).SweepBots(context.Background()); err != nil {
 			t.Fatal(err)
@@ -382,5 +377,33 @@ func TestDraftExpiryAfterReplyPreservesUnreadInput(t *testing.T) {
 	sweep()
 	if f.claim() != nil {
 		t.Fatal("duplicate work")
+	}
+}
+
+func TestOwnerExpiryWithoutWorkflow(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	id := f.c.mustCreate("/projects", map[string]string{"name": "Owners only", "key": "OWN"})
+	if code := f.c.status("PATCH", "/projects/"+id, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+		t.Fatal(code)
+	}
+	task := f.c.mustCreate("/tasks", map[string]string{"title": "Clarify", "projectId": id})
+	if code := f.c.status("POST", "/tasks/"+task+"/room/messages", map[string]string{"text": "Original input"}); code != 204 {
+		t.Fatal(code)
+	}
+	job := f.mustClaim("turn")
+	expireRuntimeHeartbeat(t, st, f.runtimeID)
+	if err := engine.New(st).Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.jobStatus(job) != "failed" {
+		t.Fatal("owner claim survived expiry without workflows")
+	}
+}
+
+func expireRuntimeHeartbeat(t *testing.T, st *store.Store, id string) {
+	t.Helper()
+	if _, err := st.DB().Exec("UPDATE runtimes SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", id); err != nil {
+		t.Fatal(err)
 	}
 }

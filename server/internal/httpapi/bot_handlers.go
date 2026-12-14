@@ -379,6 +379,10 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				return
 			}
 			if scope != nil {
+				if project := reProject.FindStringSubmatch(strings.TrimPrefix(r.URL.Path, "/api")); project != nil && project[1] != scope.ProjectID {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
 				if !ownerRequestAllowed(r, *scope) {
 					writeErr(w, http.StatusForbidden, "the owner can only act on its task")
 					return

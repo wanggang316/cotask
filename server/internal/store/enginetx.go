@@ -617,12 +617,13 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 	return out, rows.Err()
 }
 
-// SweepTaskIDs lists the tasks that can have engine work: a task with an
-// active run, and an open or tracked task of a project that enables a
-// workflow.
+// SweepTaskIDs lists the tasks that can have engine work: a task with a
+// live run or owner turn, or an open or tracked task in a workflow project.
 func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT task_id FROM runs WHERE status IN ('running', 'attention')
+		 UNION
+		 SELECT task_id FROM task_contexts WHERE json_extract(state, '$.owner.jobId') IS NOT NULL
 		 UNION
 		 SELECT t.id FROM tasks t
 		  WHERE (t.project_id IN (SELECT project_id FROM project_workflows)

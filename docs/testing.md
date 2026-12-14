@@ -65,6 +65,8 @@ Server, channel owners (`server/internal/httpapi/owner_queue_test.go` and `owner
 - `TestProjectOwnerQueue` and `TestOwnerFailureAndProjectIsolation` check the three slots per project, the fourth queued turn, immediate release on a reply and a failed retry.
 - `TestParallelOwnerOrder` checks that B waits, C and A finish in order, and new B input reaches only B in room order.
 - `TestDraftRestart` reopens the SQLite database after receipt, atomic creation and handoff, interruption and delivery. `TestDraftRestartAfterHeartbeatExpiry` covers a longer outage. `TestOwnerTurnIsolation` checks room and job permissions, identifier search and expired turns.
+- `TestOwnerReplacementAfterHeartbeatExpiry` and `TestOwnerExpiryWithoutWorkflow` check claim expiry and replacement. `TestDraftExpiryAfterReplyPreservesUnreadInput` checks that only unread input wakes the bot after a reply and a disconnect.
+- `TestOwnerReadsOnlyRoomAndReceiptFiles` checks attachment access and job history. `TestOwnerStartsDirectChildAndCreatesFollowUp` covers dependent children and independent follow-ups.
 
 On iOS, `ChannelSendTests.testOwnerWorkAfterRelaunchDoesNotRetryReceivedMessage` restores a lost receipt and checks all four work states without another send. `ProjectMenuTests.testOwnerWork` captures the four labels in the simulator.
 
