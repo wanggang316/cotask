@@ -17,6 +17,7 @@ let apiBaseURL: String = {
 
 /// Typed transport / API errors surfaced to the UI.
 enum APIError: Error, LocalizedError, Equatable {
+    case offline(String)
     case invalidURL
     case network(String)
     case decoding(String)
@@ -28,7 +29,7 @@ enum APIError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Invalid URL."
-        case .network(let m): return m
+        case .network(let m), .offline(let m): return m
         case .decoding(let m): return "Failed to read server response. \(m)"
         case .unauthorized: return "Your session expired. Please sign in again."
         case .forbidden(let m): return m
@@ -136,6 +137,8 @@ actor APIClient {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .notConnectedToInternet {
+            throw APIError.offline(error.localizedDescription)
         } catch {
             throw APIError.network(error.localizedDescription)
         }
@@ -360,14 +363,24 @@ actor APIClient {
         try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
     }
 
-    /// Writes in the channel and wakes the bot.
-    /// Writes a message in the channel; `fileIds` are files uploaded for it
-    /// with `uploadChannelFile`.
-    func postChannelMessage(projectId: String, text: String, fileIds: [String] = []) async throws {
-        try await sendNoContent(
-            .POST, "/projects/\(projectId)/channel/messages",
-            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds)
+    private struct Receipt: Decodable {
+        let accepted: Bool
+        let event: ChannelEvent?
+    }
+
+    func channelReceipt(projectId: String, id: UUID) async throws -> ChannelEvent? {
+        let receipt = try await send(.GET, "/projects/\(projectId)/channel/messages/\(id)", as: Receipt.self)
+        guard receipt.accepted == (receipt.event != nil) else { throw APIError.unknown }
+        return receipt.event
+    }
+
+    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String]) async throws -> ChannelEvent {
+        let receipt = try await send(
+            .POST, "/projects/\(projectId)/channel/messages/\(id)",
+            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds), as: Receipt.self
         )
+        guard receipt.accepted, let event = receipt.event else { throw APIError.unknown }
+        return event
     }
 
     /// Uploads a file for a message of the channel of a project.

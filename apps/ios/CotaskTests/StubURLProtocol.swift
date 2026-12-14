@@ -8,26 +8,37 @@ final class StubURLProtocol: URLProtocol {
         let status: Int
         let body: String
 
-        init(_ status: Int, _ body: String = "") {
+        let delay: TimeInterval
+        let error: URLError.Code?
+
+        init(_ status: Int, _ body: String = "", delay: TimeInterval = 0, error: URLError.Code? = nil) {
+            self.delay = delay
+            self.error = error
             self.status = status
             self.body = body
         }
     }
 
+    nonisolated(unsafe) private static var handler: ((URLRequest) -> Reply?)?
     private static let lock = NSLock()
     nonisolated(unsafe) private static var streamReplies: [Reply] = []
     nonisolated(unsafe) private static var projectsReply = Reply(200, "[]")
     nonisolated(unsafe) private static var replies: [String: Reply] = [:]
     nonisolated(unsafe) private static var paths: [String] = []
+    nonisolated(unsafe) private static var verbs: [String] = []
+    static var methods: [String] { lock.withLock { verbs } }
 
     /// Sets the script. The stream answers 401 when its replies are used up,
     /// so that a loop that retries ends.
-    static func script(stream: [Reply], projects: Reply, replies: [String: Reply] = [:]) {
+    static func script(stream: [Reply], projects: Reply, replies: [String: Reply] = [:],
+                       handler: ((URLRequest) -> Reply?)? = nil) {
         lock.withLock {
             streamReplies = stream
             projectsReply = projects
             self.replies = replies
+            self.handler = handler
             paths = []
+            verbs = []
         }
     }
 
@@ -49,11 +60,17 @@ final class StubURLProtocol: URLProtocol {
         let path = request.url?.path ?? ""
         let reply: Reply = Self.lock.withLock {
             Self.paths.append(path)
+            Self.verbs.append(request.httpMethod ?? "")
             if path.hasSuffix("/projects/stream") {
                 return Self.streamReplies.isEmpty ? Reply(401) : Self.streamReplies.removeFirst()
             }
             if path.hasSuffix("/projects") { return Self.projectsReply }
-            return Self.replies[path] ?? Reply(404)
+            return Self.handler?(request) ?? Self.replies[path] ?? Reply(404)
+        }
+        if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
+        if let error = reply.error {
+            client?.urlProtocol(self, didFailWithError: URLError(error))
+            return
         }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil

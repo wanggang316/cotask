@@ -1,0 +1,132 @@
+import XCTest
+@testable import Cotask
+
+@MainActor
+final class ChannelSendTests: XCTestCase {
+    private let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    private let file = PickedFile(data: Data([1, 2]), name: "spec.txt", contentType: "text/plain")
+    private let path = "/api/projects/p/channel"
+    private let id = UUID()
+
+    private func store(_ user: String = "u", project: String = "p") -> ChannelStore {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session())
+        return ChannelStore(projectId: project, userId: user, api: api, root: root)
+    }
+
+    private func script(_ response: StubURLProtocol.Reply) {
+        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+            path + "/messages/" + id.uuidString: response,
+            path + "/files": .init(503),
+            path: .init(200, "[\(event)]"),
+            "/api/projects/p/bot": .init(200, #"{"agentId":"a","status":"error"}"#)
+        ])
+    }
+
+    private var event: String {
+        #"{"seq":1,"type":"message","payload":{"userId":"u","clientId":"\#(id.uuidString)","text":"Hello"}}"#
+    }
+
+    func testUploadFailureSurvivesRelaunchAndDeleteIsLocal() async throws {
+        for text in ["", "Hello"] {
+            script(.init(500))
+            let first = store()
+            let send = try XCTUnwrap(first.send(text, files: [file]))
+            XCTAssertEqual(first.pending.first?.status, .sending)
+            await send.value
+            XCTAssertEqual(first.pending.first?.status, .failed)
+            XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
+            XCTAssertTrue(store("other").pending.isEmpty)
+            XCTAssertTrue(store(project: "other").pending.isEmpty)
+            let reopened = store()
+            let item = try XCTUnwrap(reopened.pending.first)
+            XCTAssertEqual(item.text, text)
+            XCTAssertEqual(item.files, [file])
+            reopened.delete(item)
+            XCTAssertTrue(store().pending.isEmpty)
+            XCTAssertEqual(StubURLProtocol.requestedPaths.count, 1)
+        }
+    }
+
+    func testLostAcknowledgmentRequiresReceiptBeforeRetry() async throws {
+        script(.init(0, error: .timedOut))
+        let first = store()
+        let send = try XCTUnwrap(first.send("Hello", files: [], id: id))
+        await send.value
+        let reopened = store()
+        let item = try XCTUnwrap(reopened.pending.first)
+        XCTAssertEqual(item.status, .unknown)
+        script(.init(503))
+        await reopened.retry(item)?.value
+        XCTAssertEqual(StubURLProtocol.methods, ["GET"])
+        XCTAssertEqual(reopened.pending.first?.status, .unknown)
+        script(.init(200, #"{"accepted":true,"event":\#(event)}"#))
+        await reopened.retry(item)?.value
+        XCTAssertFalse(StubURLProtocol.methods.contains("POST"))
+        XCTAssertTrue(reopened.pending.isEmpty)
+        XCTAssertEqual(reopened.events.map(\.seq), [1])
+        XCTAssertTrue(store().pending.isEmpty)
+    }
+
+    func testSuccessAndRefreshKeepOneMessageEvenWhenBotFails() async throws {
+        script(.init(200, #"{"accepted":true,"event":\#(event)}"#))
+        let channel = store()
+        let send = try XCTUnwrap(channel.send("Hello", files: [], id: id))
+        XCTAssertEqual(channel.pending.first?.text, "Hello")
+        await send.value
+        await channel.load()
+        XCTAssertEqual(channel.events.map(\.seq), [1])
+        XCTAssertTrue(channel.pending.isEmpty)
+        XCTAssertEqual(StubURLProtocol.methods.filter { $0 == "POST" }.count, 1)
+    }
+
+    func testOfflineEditAndRetryKeepTheAttachment() async throws {
+        let first = store()
+        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+            path + "/files": .init(200, #"{"id":"file"}"#),
+            path + "/messages/" + id.uuidString: .init(0, error: .notConnectedToInternet)
+        ])
+        await first.send("", files: [file], id: id)?.value
+        XCTAssertEqual(first.pending.first?.status, .failed)
+        let reopened = store()
+        var edited = try XCTUnwrap(reopened.pending.first)
+        edited.text = "Hello"
+        XCTAssertEqual(reopened.pending.first?.text, "")
+        script(.init(200, #"{"accepted":true,"event":\#(event)}"#))
+        await reopened.retry(edited)?.value
+        XCTAssertEqual(StubURLProtocol.requestedPaths.first, path + "/messages/" + id.uuidString)
+        XCTAssertFalse(StubURLProtocol.requestedPaths.contains(path + "/files"))
+        XCTAssertTrue(reopened.pending.isEmpty)
+    }
+
+    func testLateChannelEventOnlyReconcilesTheMatchingMessage() async throws {
+        script(.init(504))
+        let channel = store()
+        await channel.send("Hello", files: [], id: id)?.value
+        let other = UUID()
+        await channel.send("Hello", files: [], id: other)?.value
+        XCTAssertEqual(channel.pending.count, 2)
+        await channel.load()
+        XCTAssertEqual(channel.events.map(\.seq), [1])
+        XCTAssertEqual(channel.pending.map(\.id), [other])
+        XCTAssertEqual(store().pending.map(\.id), [other])
+        XCTAssertEqual(StubURLProtocol.methods.filter { $0 == "POST" }.count, 2)
+    }
+
+    func testNegativeReceiptPermitsOnePostWithTheOriginalId() async throws {
+        script(.init(504))
+        let channel = store()
+        await channel.send("Hello", files: [], id: id)?.value
+        let item = try XCTUnwrap(channel.pending.first)
+        let receipt = #"{"accepted":true,"event":\#(event)}"#
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            request.httpMethod == "GET" ? .init(200, #"{"accepted":false}"#) : .init(200, receipt)
+        }
+        let attempt = try XCTUnwrap(channel.retry(item))
+        XCTAssertNil(channel.retry(item))
+        await attempt.value
+        XCTAssertEqual(Array(StubURLProtocol.methods.prefix(2)), ["GET", "POST"])
+        XCTAssertEqual(Array(StubURLProtocol.requestedPaths.prefix(2)), Array(repeating: path + "/messages/" + id.uuidString, count: 2))
+        XCTAssertTrue(channel.pending.isEmpty)
+        XCTAssertEqual(channel.events.map(\.seq), [1])
+    }
+}

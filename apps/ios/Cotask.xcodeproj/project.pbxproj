@@ -34,6 +34,8 @@
 		7817E3494E0A5085A198B1F8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67BCEF57199B8E9998BF30DD /* Theme.swift */; };
 		8098D44E2B317F742298B5B0 /* ChannelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3A11357105974BA7C01CEA0 /* ChannelStore.swift */; };
 		832268767EEE8DB7EF0F52A1 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8641D42837D61BEE61BBDB /* AuthView.swift */; };
+		847182933FD0254B634523C8 /* PendingMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9DDA6FA6CA32E95FCEF44E /* PendingMessage.swift */; };
+		883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */; };
 		8A5F7F7F5F8D0285D37F2681 /* RoomTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = B253D47AEAB4339DC4A851BF /* RoomTimeline.swift */; };
 		92FE61BAEE00F46B61201E26 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14DC0FCC8C03B952A7B5C538 /* MarkdownView.swift */; };
 		96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */; };
@@ -77,6 +79,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelSendTests.swift; sourceTree = "<group>"; };
 		0E4CFD50B1289C0130C32059 /* WorkflowLibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowLibraryViews.swift; sourceTree = "<group>"; };
 		10CC73FD71327485F8E7600E /* TaskStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskStore.swift; sourceTree = "<group>"; };
 		1320A1D29349861DC30D0FC9 /* Cotask.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Cotask.xcconfig; sourceTree = "<group>"; };
@@ -95,6 +98,7 @@
 		44A4CBE2127729003EE12AC7 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
 		46B57D05357901D391F7DC81 /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		498923A61991F46BDB3AEE09 /* ChannelModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelModels.swift; sourceTree = "<group>"; };
+		4B9DDA6FA6CA32E95FCEF44E /* PendingMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingMessage.swift; sourceTree = "<group>"; };
 		4EB4AB3E466C7CA38FFD1959 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
 		50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IssuesListView.swift; sourceTree = "<group>"; };
 		5E19F59A4C27459D2B30FA8F /* GoogleAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleAuth.swift; sourceTree = "<group>"; };
@@ -206,6 +210,7 @@
 				B3A11357105974BA7C01CEA0 /* ChannelStore.swift */,
 				773C0403106A5634B2A9F342 /* ChatStore.swift */,
 				719E5D979298FD21E4E8A693 /* InboxStore.swift */,
+				4B9DDA6FA6CA32E95FCEF44E /* PendingMessage.swift */,
 				3B299AEE666B3BDE5A025D93 /* RoomStore.swift */,
 				10CC73FD71327485F8E7600E /* TaskStore.swift */,
 			);
@@ -256,6 +261,7 @@
 			isa = PBXGroup;
 			children = (
 				BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */,
+				0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */,
 				4045C4E2F65B0A773A02F162 /* ListenProjectsTests.swift */,
 				8F362C5A4EAFAB0A88AFB283 /* PickerAndAgentPresentationTests.swift */,
 				19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */,
@@ -392,6 +398,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
+				883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */,
 				605D9BAB277362E1DD43E2C4 /* ListenProjectsTests.swift in Sources */,
 				C3B3350A44962081649B7260 /* PickerAndAgentPresentationTests.swift in Sources */,
 				96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */,
@@ -430,6 +437,7 @@
 				92FE61BAEE00F46B61201E26 /* MarkdownView.swift in Sources */,
 				E9E59A9D8DF96BD25E0E90F5 /* MeView.swift in Sources */,
 				E5714FBA10CFA8D7BF196E22 /* Models.swift in Sources */,
+				847182933FD0254B634523C8 /* PendingMessage.swift in Sources */,
 				C85E6882A722490CB2CC175D /* PreferencesViews.swift in Sources */,
 				B056B7400BB2E9D889E2C0D9 /* ProjectDetailView.swift in Sources */,
 				B5BC36D8A0EC6048014A805D /* ProjectsView.swift in Sources */,

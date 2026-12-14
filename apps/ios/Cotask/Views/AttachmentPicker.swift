@@ -4,8 +4,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// A file the person chose to attach to an issue, read into memory.
-struct PickedFile: Identifiable, Equatable {
-    let id = UUID()
+struct PickedFile: Identifiable, Equatable, Codable {
+    private(set) var id = UUID()
     let data: Data
     let name: String
     let contentType: String

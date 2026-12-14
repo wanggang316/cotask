@@ -639,6 +639,12 @@ struct MyBubble<Extra: View>: View {
     @ViewBuilder var extra: Extra
 
     var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 48)
+    }
+
+    var content: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !text.isEmpty {
                 Text(text)
@@ -651,8 +657,6 @@ struct MyBubble<Extra: View>: View {
             }
             extra
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
     }
 }
 
