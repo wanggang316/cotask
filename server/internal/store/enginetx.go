@@ -400,10 +400,10 @@ func (e *engineTx) retireOwner(ctx context.Context, taskID string, transfer bool
 		return err
 	}
 	os := tc.Owner
-	// A transfer gives the new project unfinished input but no old session.
-	pending := os.TransferPending
+	// A reply can precede new input while the daemon job is still active.
+	// Sweep both cases, but rewind only an unanswered turn.
+	pending := os.TransferPending || os.JobID != ""
 	if transfer && os.JobID != "" && !os.Replied {
-		pending = true
 		os.ReadSeq = os.PrevSeq
 	}
 	if err := tc.StopOwner(ctx, e); err != nil {

@@ -45,42 +45,84 @@ func restartableTable(t *testing.T) (*roomFixture, *store.Store, func() *store.S
 }
 
 func TestOwnerTransferRestartBeforeReconcile(t *testing.T) {
-	f, st, reopen := restartableTable(t)
-	dest := f.c.mustCreate("/projects", map[string]string{"name": "Owner only", "key": "DST"})
-	if code := f.c.status("PATCH", "/projects/"+dest, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
-		t.Fatal(code)
-	}
-	id := f.c.mustCreate("/tasks", map[string]string{"title": "Transfer", "projectId": f.projectID})
-	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Unfinished request"})
-	old := f.mustClaim("turn")
-	// Stop at the store commit, before the HTTP handler can emit events or reconcile.
-	if _, err := st.UpdateTask(t.Context(), id, "", map[string]any{"project_id": dest}, nil); err != nil {
-		t.Fatal(err)
-	}
-	st = reopen()
-	e := engine.New(st)
-	sweep := func() {
-		t.Helper()
-		for range 2 {
-			if err := e.Sweep(t.Context()); err != nil {
+	const first = "Unfinished request"
+	const followUp = "Second request"
+	for _, tc := range []struct {
+		name    string
+		replied bool
+		input   string
+		want    string
+	}{
+		{"unanswered", false, "", first},
+		{"repliedWithFollowUp", true, followUp, followUp},
+		{"repliedWithoutFollowUp", true, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, st, reopen := restartableTable(t)
+			dest := f.c.mustCreate("/projects", map[string]string{"name": "Owner only", "key": "DST"})
+			if code := f.c.status("PATCH", "/projects/"+dest, map[string]string{"ownerAgentId": f.agentID}); code != 200 {
+				t.Fatal(code)
+			}
+			id := f.c.mustCreate("/tasks", map[string]string{"title": "Transfer", "projectId": f.projectID})
+			post := func(text string) {
+				t.Helper()
+				if code := f.c.status("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": text}); code != 204 {
+					t.Fatal(code)
+				}
+			}
+			post(first)
+			old := f.mustClaim("turn")
+			if tc.replied {
+				if code, body := f.deliver(old, "waiting", "Which format?"); code != 200 {
+					t.Fatal(code, body)
+				}
+				// The daemon has not yet completed the turn. Any new input must wait.
+				if tc.input != "" {
+					post(tc.input)
+				}
+				if f.claim() != nil {
+					t.Fatal("overlapping turns before transfer")
+				}
+			}
+			// Stop at the store commit, before the HTTP handler can emit events or reconcile.
+			if _, err := st.UpdateTask(t.Context(), id, "", map[string]any{"project_id": dest}, nil); err != nil {
 				t.Fatal(err)
 			}
-		}
-	}
-	sweep()
-	fresh := f.mustClaim("turn")
-	if fresh.ID == old.ID || fresh.PriorSessionID != "" || !strings.Contains(fresh.Prompt, "Unfinished request") {
-		t.Fatal("expected a fresh turn with the unfinished request")
-	}
-	if code, _ := f.deliver(old, "handled", "late"); code != 409 {
-		t.Fatal(code)
-	}
-	sweep()
-	finishOwnerJob(t, f, fresh, "handled")
-	sweep()
-	var count int
-	if err := st.DB().QueryRow("SELECT count(*) FROM agent_tasks WHERE role='owner' AND room_task_id=? AND id!=?", id, old.ID).Scan(&count); err != nil || count != 1 {
-		t.Fatal("replacement turns", count, err)
+			st = reopen()
+			e := engine.New(st)
+			sweep := func() {
+				t.Helper()
+				for range 2 {
+					if err := e.Sweep(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			sweep()
+			if code, _ := f.deliver(old, "handled", "late"); code != 409 {
+				t.Fatal(code)
+			}
+			wantTurns := 0
+			if tc.want != "" {
+				wantTurns = 1
+				fresh := f.mustClaim("turn")
+				if fresh.ID == old.ID || fresh.PriorSessionID != "" || !strings.Contains(fresh.Prompt, tc.want) {
+					t.Fatal("expected a fresh turn with the unfinished request")
+				}
+				if tc.replied && strings.Contains(fresh.Prompt, first) {
+					t.Fatal("replayed the answered request")
+				}
+				sweep()
+				finishOwnerJob(t, f, fresh, "handled")
+			} else if f.claim() != nil {
+				t.Fatal("completed input woke another turn")
+			}
+			sweep()
+			var count int
+			if err := st.DB().QueryRow("SELECT count(*) FROM agent_tasks WHERE role='owner' AND room_task_id=? AND id!=?", id, old.ID).Scan(&count); err != nil || count != wantTurns {
+				t.Fatal("replacement turns", count, err)
+			}
+		})
 	}
 }
 
