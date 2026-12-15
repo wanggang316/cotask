@@ -1,0 +1,59 @@
+# COT-65 first activation lab
+
+**Keep rollout on hold.** The goal is to test whether the first live transition from 0030 preserves service, write progress, scheduler authority and delivery on one SQLite file. A passing run reproduces the failures below as well as the protected cases.
+
+## Reproduce
+
+Use macOS, Bash, BSD sed, Python 3.11 or later, Go 1.24.3 and a clone with the following Git objects. Fetch the PR heads if the objects are absent. The script reads exact revisions and only edits private archives.
+
+| Input | Revision |
+| --- | --- |
+| main and scheduler | 2200a2663f0b6b55d9a8feb7fa05bb7f0b203d27 |
+| COT-56 staged 0031, PR #128 | 2913be455c064b3c3d31fc672c7e5f775cc927ed |
+| Relay sources and 0032/0033 from PR #130 | 9c0d2240784cdc03cb1896237ac1959a696c0809 |
+
+From the repository root, run the following commands.
+
+```bash
+set -o pipefail
+bash scripts/cutover/run.sh | tee /tmp/cot65-run.log
+grep -E 'PASS |summary |longest-combined|gate-us swap|relay-during-copy' /tmp/cot65-run.log
+```
+
+The first line names a new private directory. It contains servers.log, executable files and disposable databases. Keep fixture and databases private. They contain synthetic access tokens. The harness needs no installed service, production settings or backup. It reuses the COT-62 v2 handoff fixture, COT-63 generation checks and COT-64 split delivery and queue experiments. See COT-56 log 01M9WR41C3J1HAEDMD3SBTR8TZ for the earlier 100 Continue control. No migration ownership changes.
+
+## AC1. Admission and progress
+
+Three runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
+
+| Target and publication time | Reads | Project writes | Background writes | Reads during swap | Swap ms | Longest combined gap ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Candidate, drain | 600 | 394 | 414 | 74 | 371.055 | 372.482 |
+| Compatible, drain | 611 | 434 | 474 | 77 | 451.348 | 453.901 |
+| Compatible, copy | 544 | 357 | 387 | 82 | 420.659 | 426.580 |
+
+All three streams completed work in each of six intervals. The counts in each summary cover startup, failed readiness to migration, migration, activation, drain and post-drain. Zero load failures. Maximum read, foreground and background latencies were 6.189, 453.070 and 452.940 ms. Both writers were pending in each longest gap. **Writes stopped during swap.** No latency threshold was assumed.
+
+The timeline uses Unix microseconds. Each accepted entry is a load generator attempt. Admitted means the client acquired the writer gate. A SQLite trigger records the statement time and sequence in the same transaction. Visible records the first check from a separate connection after the API or worker returned. These two timestamps bound the commit. Complete ends the client measurement. The exact storage flush time is unknown. The independent Go worker calls HeartbeatRuntimes and RelayOwners. The combined gap covers project writes and heartbeats. Relay publication has its own timestamp. In the copy case it committed between batches at cursor 500 of 80,001.
+
+Block, drained and release delimit each step. Gate-us reports its start, end, duration and pending load at release. Longest-combined-gap-us gives duration, endpoints, peak pending and pending immediately before the next observation. The two closed-loop writers bound the load. The gate controls test callers only. It cannot intercept arbitrary open sockets, sweeps or scheduler writes. The HTTP instances start their normal loops with no due items during overlap.
+
+## AC2. Authority and atomicity
+
+A separate process test loads two real run_only triggers and two one-shot wakeups before transfer. It calls the Go due queries and tick handlers directly. Without protection each wakeup produces two events after a late batch. Exit 65 after advancement loses one schedule event and one wakeup. The oracle checks each ID, planned time, run completion, fire count and destination independently.
+
+The protected test transfers the epoch and installs SQLite guards in one transaction. Legacy batches resume both before and after the successor processes the work. All eight attempts hit the guards. A zero-row wakeup update can still lead to an insert, so the guard covers events too. A cooperating old process rejects all four items on epoch mismatch.
+
+The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and due-time check, and a transaction-local gate. Store transactions use savepoints. Two process exits after advancement roll back the incomplete items. Two more starts leave one event per item. This covers database effects for these handlers only. It does not fence an already committed advancement, all manual paths, external callbacks or task creation. The guards could also block manual schedule events. The driver and guards are lab code.
+
+## AC3. Delivery
+
+- An old owner request receives 100 Continue before installation. Its last byte arrives after the switch. First completion, byte-identical replay and replay after a candidate restart all return 200. Room counts grow from one to two to three. No scoped receipt, queue entry or channel post exists. The compatible instance rejects the old grant with 409.
+- With a scoped grant, the bridge finishes a partial request after queue replacement. A separate case carries a pending row through replacement. Each retains the original task, project, source 1, part 1, job and both generations. Active replays return 200. Two compatible starts leave one room receipt and one quoted post. Replay after completion returns 409.
+- After relay publication a new channel input on stock #128 also generates a notice for the same help text. The compatible target produces zero such notices. Count notices separately from posts.
+
+The lab installs scratch equivalents of 0032/0033 under stable SQL names before 0031. Promotion rebuilds the queue, copies pending rows and retains counters and revocation triggers. It writes markers only in the disposable file. This assumes compatible producers, a coordinated promotion and a known grant from the start. It cannot recover missing authorization history. The bridge and recovery builds combine selected relay files with the old and new APIs. Recovery sweeps every 100 ms. No stock PR supplies this whole path.
+
+## AC4. Forward recovery
+
+After a new channel receipt, the lab kills the target, promotes the scratch queue and seeds one due wakeup. Two sequential compatible starts on the same inode each run one scheduler. The original receipt sequence survives replay, the wakeup advances once with one event, and integrity and foreign keys pass. This tests forward recovery with a service gap. Target backup restoration, production admission, uninterrupted writes and safe handoff of an already running unmodified fleet remain open.
