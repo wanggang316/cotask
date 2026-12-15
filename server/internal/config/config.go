@@ -53,6 +53,17 @@ type Config struct {
 	// Google sign-in off.
 	GoogleClientIDs []string
 	GoogleJWKSURL   string // the keys of Google; empty is the URL of Google
+
+	// APNs: pushes to the iOS app. Without a key the server sends none.
+	APNsKeyID  string
+	APNsTeamID string
+	APNsKey    string // the .p8 key: PEM text, base64 PEM, or a path
+	APNsTopic  string // the bundle ID of the app
+}
+
+// PushEnabled tells if the server sends pushes to iOS.
+func (c Config) PushEnabled() bool {
+	return c.APNsKeyID != "" && c.APNsTeamID != "" && c.APNsKey != ""
 }
 
 // GoogleWebClientID is the client ID that the web app uses: the first one.
@@ -100,6 +111,11 @@ func Load() (Config, error) {
 
 		GoogleClientIDs: splitList(os.Getenv("COTASK_GOOGLE_CLIENT_IDS")),
 		GoogleJWKSURL:   os.Getenv("COTASK_GOOGLE_JWKS_URL"),
+
+		APNsKeyID:  strings.TrimSpace(os.Getenv("COTASK_APNS_KEY_ID")),
+		APNsTeamID: strings.TrimSpace(os.Getenv("COTASK_APNS_TEAM_ID")),
+		APNsKey:    os.Getenv("COTASK_APNS_KEY"),
+		APNsTopic:  getenv("COTASK_APNS_TOPIC", "com.gumpw.cotask"),
 	}
 	if c.UploadDir == "" {
 		c.UploadDir = filepath.Join(filepath.Dir(c.DBPath), "uploads")

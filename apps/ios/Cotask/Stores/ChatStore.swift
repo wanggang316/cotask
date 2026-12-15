@@ -175,34 +175,20 @@ final class ChatSessionStore {
         try? await api.markChatRead(sessionId: sessionId)
     }
 
-    /// Follows the stream of the session until the calling task is cancelled.
+    /// Follows the stream of the session until the calling task is cancelled
+    /// (ADR 0017). A reconnect reads the session again.
     func listen() async {
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let request = try await api.chatStreamRequest(sessionId: sessionId)
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-                    sessionExpired = true
-                    return
-                }
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        let data = Data(line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces).utf8)
-                        await handle(event: event, data: data)
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
+        let api = self.api
+        let id = sessionId
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.chatStreamRequest(sessionId: id) },
+            resync: { await self.load() },
+            onEvent: { event, data in
+                await self.handle(event: event, data: Data(data.utf8))
             }
-            try? await _Concurrency.Task.sleep(for: .seconds(3))
-            if _Concurrency.Task.isCancelled { return }
-            await load()
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     private struct StreamTask: Decodable {

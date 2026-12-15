@@ -140,6 +140,9 @@ func (a *API) buildRouter() http.Handler {
 
 				r.Get("/auth/me", a.handleMe)
 				r.Post("/join/{code}", a.handleJoin)
+				// The devices of the user that receive pushes.
+				r.Put("/devices", a.handleRegisterDevice)
+				r.Delete("/devices/{token}", a.handleRemoveDevice)
 
 				r.Route("/teams", func(r chi.Router) {
 					r.Get("/", a.handleListTeams)

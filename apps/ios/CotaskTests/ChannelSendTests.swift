@@ -7,9 +7,13 @@ final class ChannelSendTests: XCTestCase {
     private let file = PickedFile(data: Data([1, 2]), name: "spec.txt", contentType: "text/plain")
     private let path = "/api/projects/p/channel"
     private let id = UUID()
+    private let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+
+    override func setUp() async throws {
+        await api.setToken("first")
+    }
 
     private func store(_ user: String = "u", project: String = "p") -> ChannelStore {
-        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session())
         return ChannelStore(projectId: project, userId: user, api: api, root: root)
     }
 
@@ -209,6 +213,7 @@ final class ChannelSendTests: XCTestCase {
 
     func testSwitchingTeamsDuringUploadStopsRemainingRequests() async throws {
         let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
         await api.setTeam("team")
         let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
         let started = expectation(description: "First upload")
@@ -249,5 +254,95 @@ final class ChannelSendTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: damaged), bytes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: id.uuidString).path))
         XCTAssertEqual(StubURLProtocol.requestedPaths, [path + "/files"])
+    }
+}
+
+@MainActor
+final class ChannelRefreshTests: XCTestCase {
+    private func refreshReturning401(_ api: APIClient, whileSuspended: () async -> Void) async -> ChannelStore {
+        await api.setToken("first")
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
+        let started = expectation(description: "Channel events requested")
+        let resume = DispatchGroup()
+        resume.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200), replies: [
+            "/api/projects/p/bot": .init(200, #"{"agentId":"a","status":"error"}"#)
+        ]) { request in
+            guard request.url?.path == "/api/projects/p/channel" else { return nil }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            return .init(401, gate: resume)
+        }
+
+        let refresh = _Concurrency.Task { await channel.load() }
+        await fulfillment(of: [started], timeout: 3)
+        await whileSuspended()
+        resume.leave()
+        await refresh.value
+        return channel
+    }
+
+    func testEarlierLogin401KeepsNewLogin() async throws {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let channel = await refreshReturning401(api) { await api.setToken("second") }
+
+        XCTAssertFalse(channel.sessionExpired)
+        XCTAssertNil(channel.errorMessage)
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer second")
+            return .init(200, "[]")
+        }
+        _ = try await api.channelEvents(projectId: "p")
+    }
+
+    func testCurrentLogin401ExpiresSession() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let channel = await refreshReturning401(api) {}
+
+        XCTAssertTrue(channel.sessionExpired)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+    }
+
+    func testCurrentLoginExpiresWhenEventsReturn401BeforeBot() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        await api.setToken("first")
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let channel = ChannelStore(projectId: "p", userId: "u", api: api, root: root)
+        let started = expectation(description: "Both reads started")
+        started.expectedFulfillmentCount = 2
+        let events = DispatchGroup()
+        let bot = DispatchGroup()
+        events.enter()
+        bot.enter()
+        StubURLProtocol.script(stream: [], projects: .init(200)) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer first")
+            started.fulfill()
+            return .init(401, gate: request.url?.lastPathComponent == "channel" ? events : bot)
+        }
+
+        let refresh = _Concurrency.Task { await channel.load() }
+        await fulfillment(of: [started], timeout: 3)
+        events.leave()
+        // Wait for the API actor to process the first 401 before the second arrives.
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await api.hasToken, ContinuousClock.now < deadline {
+            await _Concurrency.Task.yield()
+        }
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
+        bot.leave()
+        await refresh.value
+        XCTAssertTrue(channel.sessionExpired)
+    }
+
+    func testTeamChangeKeeps401ForCurrentLogin() async {
+        let api = APIClient(baseURL: "https://cotask.test/api", session: StubURLProtocol.session(), tokenStore: nil)
+        let channel = await refreshReturning401(api) { await api.setTeam("other") }
+
+        XCTAssertTrue(channel.sessionExpired)
+        let hasToken = await api.hasToken
+        XCTAssertFalse(hasToken)
     }
 }

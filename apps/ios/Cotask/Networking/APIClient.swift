@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os
 
 /// The backend base URL of the build: `CotaskAPIBaseURL` in Info.plist, which
@@ -22,7 +23,7 @@ enum APIError: Error, LocalizedError, Equatable {
     case invalidURL
     case network(String)
     case decoding(String)
-    case unauthorized           // 401 — caller should log out
+    case unauthorized           // The auth gate consumes expiry for the current login.
     case forbidden(String)      // 403
     case server(Int, String)    // any other non-2xx with server message
     case unknown
@@ -52,9 +53,9 @@ private struct ChannelMessageBody: Encodable {
 /// Centralized async networking against the cotask REST API.
 ///
 /// The client is an `actor` so the auth token is mutated and read in a
-/// data-race-free way. It throws `APIError`; on a 401 it surfaces
+/// data-race-free way. On a 401 for the current login it surfaces
 /// `.unauthorized` and clears the stored token so the auth gate can react.
-actor APIClient {
+actor APIClient: Observable {
     static let shared = APIClient()
 
     private let baseURL: String
@@ -62,16 +63,34 @@ actor APIClient {
     private let tokenStore: TokenStore.Type?
     // Send captures this value synchronously before the first suspension.
     // Only the API actor changes it. Switching back must not revive an old attempt.
-    private nonisolated let generation = OSAllocatedUnfairLock(initialState: UUID())
-    nonisolated var sessionID: UUID { generation.withLock { $0 } }
+    private nonisolated let generation = OSAllocatedUnfairLock(initialState: (session: UUID(), login: UUID()))
+    nonisolated var sessionID: UUID { generation.withLock { $0.session } }
+
+    // Only an explicit login or logout supersedes outstanding reads.
+    nonisolated var loginID: UUID { generation.withLock { $0.login } }
+
+    // The auth gate must see expiry even if a background read ignores its error.
+    // Only this actor writes the flag. SwiftUI reads it synchronously.
+    private nonisolated let observation = ObservationRegistrar()
+    private nonisolated let expired = OSAllocatedUnfairLock(initialState: false)
+    nonisolated var loginExpired: Bool {
+        observation.access(self, keyPath: \.loginExpired)
+        return expired.withLock { $0 }
+    }
+
+    private func setLoginExpired(_ value: Bool) {
+        observation.withMutation(of: self, keyPath: \.loginExpired) {
+            expired.withLock { $0 = value }
+        }
+    }
 
     private var token: String? {
-        didSet { generation.withLock { $0 = UUID() } }
+        didSet { generation.withLock { $0.session = UUID() } }
     }
     /// The id of the selected team. Team-scoped routes need it.
     private var teamID: String? {
         didSet {
-            if teamID != oldValue { generation.withLock { $0 = UUID() } }
+            if teamID != oldValue { generation.withLock { $0.session = UUID() } }
         }
     }
 
@@ -96,6 +115,8 @@ actor APIClient {
     // MARK: - Token management
 
     func setToken(_ token: String?) {
+        generation.withLock { $0.login = UUID() }
+        setLoginExpired(false)
         self.token = token
         if let token {
             tokenStore?.save(token)
@@ -105,6 +126,22 @@ actor APIClient {
     }
 
     var hasToken: Bool { token != nil }
+
+    /// A delayed catch can run after the auth gate already signed out the user.
+    /// Claim the pending expiry and clear the team in one actor turn.
+    func consumeLoginExpiry() -> UUID? {
+        guard loginExpired else { return nil }
+        setToken(nil)
+        teamID = nil
+        return loginID
+    }
+
+    /// Stream responses bypass perform. Keep their existing expiry signal
+    /// separate from delayed REST errors delivered to the same stores.
+    func reportStreamExpiry(loginID: UUID) {
+        guard loginID == self.loginID else { return }
+        setLoginExpired(true)
+    }
 
     /// Sets the team that all requests send in the team header.
     func setTeam(_ id: String?) {
@@ -146,12 +183,16 @@ actor APIClient {
     }
 
     private func checkSession(_ expected: UUID?) throws {
-        if let expected, expected != sessionID { throw CancellationError() }
+        guard let expected else { return }
+        guard expected == sessionID else { throw CancellationError() }
+        // A new attempt can capture the generation created when a 401 cleared the token.
+        guard token != nil else { throw APIError.unauthorized }
     }
 
     /// Performs the request, validates the status code and returns the body data.
     private func perform(_ request: URLRequest, sessionID: UUID? = nil) async throws -> Data {
         try checkSession(sessionID)
+        let requestLoginID = loginID
         let data: Data
         let response: URLResponse
         do {
@@ -161,18 +202,22 @@ actor APIClient {
         } catch {
             throw APIError.network(error.localizedDescription)
         }
-        // A late 401 from a previous send must not sign out the new account.
-        try checkSession(sessionID)
         guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
 
+        // A sibling 401 or a team change invalidates writes, but not the login's expiry signal.
+        if http.statusCode == 401 {
+            guard requestLoginID == loginID else { throw CancellationError() }
+            let hadToken = token != nil
+            token = nil
+            tokenStore?.clear()
+            if hadToken { setLoginExpired(true) }
+            throw APIError.unauthorized
+        }
+
+        try checkSession(sessionID)
         switch http.statusCode {
         case 200...299:
             return data
-        case 401:
-            // Clear token so the auth gate routes back to login.
-            self.token = nil
-            tokenStore?.clear()
-            throw APIError.unauthorized
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
         default:
@@ -297,16 +342,16 @@ actor APIClient {
 
     // MARK: - Tasks
 
-    func tasks(filter: TaskQuery) async throws -> [Task] {
-        try await send(.GET, "/tasks", query: filter.queryItems, as: [Task].self)
+    func tasks(filter: TaskQuery, sessionID: UUID? = nil) async throws -> [Task] {
+        try await send(.GET, "/tasks", query: filter.queryItems, sessionID: sessionID, as: [Task].self)
     }
 
     func task(id: String) async throws -> Task {
         try await send(.GET, "/tasks/\(id)", as: Task.self)
     }
 
-    func createTask(_ req: TaskCreateRequest) async throws -> Task {
-        try await send(.POST, "/tasks", body: req, as: Task.self)
+    func createTask(_ req: TaskCreateRequest, sessionID: UUID) async throws -> Task {
+        try await send(.POST, "/tasks", body: req, sessionID: sessionID, as: Task.self)
     }
 
     /// PATCH a task with a presence map. Only included keys are updated.
@@ -432,13 +477,17 @@ actor APIClient {
         try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/dismiss")
     }
 
-    /// Opens the stream of changes to the projects of the team (server-sent
-    /// events): a `bot_status` event names a project and its new bot status.
-    func projectsStream() async throws -> (URLSession.AsyncBytes, URLResponse) {
+    /// Opens a stream on the session of the client, so a test can answer it.
+    func streamBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        try await session.bytes(for: request)
+    }
+
+    /// The request of the stream of changes to the projects of the team.
+    func projectsStreamRequest() throws -> URLRequest {
         var request = try makeRequest(.GET, "/projects/stream")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 3600
-        return try await session.bytes(for: request)
+        return request
     }
 
     /// The request of the change notifications of a channel (server-sent events).
@@ -473,8 +522,12 @@ actor APIClient {
         try await send(.GET, "/tasks/\(taskId)/attachments", as: [Attachment].self)
     }
 
-    func uploadAttachment(taskId: String, data: Data, name: String, contentType: String) async throws -> Attachment {
-        try await uploadFile(path: "/tasks/\(taskId)/attachments", data: data, name: name, contentType: contentType)
+    func uploadAttachment(
+        taskId: String, data: Data, name: String, contentType: String, sessionID: UUID? = nil
+    ) async throws -> Attachment {
+        try await uploadFile(
+            path: "/tasks/\(taskId)/attachments", data: data, name: name, contentType: contentType, sessionID: sessionID
+        )
     }
 
     /// Sends one file as multipart/form-data in the field "file".

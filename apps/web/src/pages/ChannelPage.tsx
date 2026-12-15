@@ -16,7 +16,8 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { BotOutputLine, ChannelEvent, Project, ProjectBot } from "@cotask/core";
+import type { BotOutputLine, ChannelEvent, ChannelOutbox, OutboxItem, Project, ProjectBot } from "@cotask/core";
+import { useChannelOutbox } from "@/hooks/useChannelOutbox";
 import { useAuth } from "@/auth/AuthContext";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
@@ -33,7 +34,6 @@ import {
   useChannelStream,
   useDecideProposal,
   usePostChannelMessage,
-  usePostChannelMessageWithFiles,
   useProjectBot,
 } from "@/hooks/botQueries";
 import { cn } from "@/lib/cn";
@@ -93,6 +93,7 @@ export function ChannelPage() {
   const bot = useProjectBot(projectId);
   const channel = useChannel(projectId);
   useChannelStream(projectId);
+  const outbox = useChannelOutbox(projectId, channel.data);
   const setScope = useFilterStore((s) => s.setScope);
   const view = useFilterStore((s) => s.view);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
@@ -167,10 +168,12 @@ export function ChannelPage() {
             events={channel.data ?? []}
             loading={channel.isLoading}
             bot={bot.data}
+            outbox={outbox.box}
+            pending={outbox.items}
           />
 
           <div className="shrink-0 px-4 pb-4">
-            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer projectId={projectId} jobId={bot.data?.working ? bot.data.jobId : undefined} />}
+            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer outbox={outbox.box} sending={outbox.items.some((i) => i.status === "sending")} jobId={bot.data?.working ? bot.data.jobId : undefined} projectId={projectId} />}
           </div>
         </div>
       </section>
@@ -350,11 +353,15 @@ function Timeline({
   events,
   loading,
   bot,
+  outbox,
+  pending,
 }: {
   projectId: string;
   events: ChannelEvent[];
   loading: boolean;
   bot: ProjectBot | undefined;
+  outbox: ChannelOutbox | null;
+  pending: readonly OutboxItem[];
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -366,7 +373,7 @@ function Timeline({
   const outputSize = lines.reduce((n, l) => n + l.text.length, 0);
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [count, working, outputSize]);
+  }, [count, working, outputSize, pending.length]);
   const me = useAuth().user?.id;
   const who: BotWho = { name: bot?.agentName || "Bot", provider: bot?.agentProvider };
   const lastBotMessage = [...events].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
@@ -376,7 +383,7 @@ function Timeline({
       <div className="mx-auto flex max-w-[760px] flex-col">
         {loading ? (
           <div className="text-[12.5px] text-[var(--color-faint)]">Loading the channel…</div>
-        ) : count === 0 ? (
+        ) : count === 0 && pending.length === 0 ? (
           <div className="text-[12.5px] leading-relaxed text-[var(--color-faint)]">
             Nothing happened in this channel yet. Ask the bot to plan the work, create issues, or report on
             the project.
@@ -396,6 +403,15 @@ function Timeline({
                   events={events}
                   open={!!bot?.ask && ev.seq === lastBotMessage}
                 />
+              </li>
+            ))}
+          </ol>
+        )}
+        {!loading && pending.length > 0 && (
+          <ol aria-label="Unsent messages" className={cn("flex flex-col gap-4", count > 0 && "mt-4")}>
+            {pending.map((item) => (
+              <li key={item.id}>
+                <PendingMessage item={item} outbox={outbox} />
               </li>
             ))}
           </ol>
@@ -818,15 +834,84 @@ function NoBot({ project }: { project: Project | undefined }) {
   );
 }
 
-type PendingFile = { file: File; id?: string };
+/**
+ * A message of the person that the server does not have yet (ADR 0017). It
+ * shows at once; a message that surely did not arrive offers Retry, and one
+ * that may have arrived checks first when retried.
+ */
+function PendingMessage({ item, outbox }: { item: OutboxItem; outbox: ChannelOutbox | null }) {
+  const label =
+    item.status === "sending"
+      ? item.files.some((f) => !f.uploadedId)
+        ? "Uploading files…"
+        : "Sending…"
+      : item.status === "failed"
+        ? "Not sent"
+        : "May not have been sent";
+  return (
+    <MyBubble text={item.text}>
+      {item.files.length > 0 && (
+        <ul className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+          {item.files.map((f) => (
+            <li
+              key={f.key}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-hairline)] px-2 py-0.5 text-[11.5px]"
+            >
+              <FileKindIcon contentType={f.type} />
+              <span className="max-w-[180px] truncate text-[var(--color-fg)]">{f.name}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p
+        role={item.status === "sending" ? "status" : "alert"}
+        className={cn(
+          "mt-1 flex items-center gap-2 text-[11.5px]",
+          item.status === "sending" ? "text-[var(--color-faint)]" : "text-[var(--color-danger-fg)]",
+        )}
+      >
+        {label}
+        {item.status !== "sending" && outbox && (
+          <>
+            <button
+              type="button"
+              onClick={() => void outbox.retry(item.id)}
+              disabled={outbox.isSending}
+              className="font-medium text-[var(--color-fg)] underline-offset-2 hover:underline focus-ring disabled:opacity-40"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void outbox.delete(item.id)}
+              className="text-[var(--color-muted)] underline-offset-2 hover:underline focus-ring"
+            >
+              Delete
+            </button>
+          </>
+        )}
+      </p>
+    </MyBubble>
+  );
+}
 
-function Composer({ projectId, jobId }: { projectId: string; jobId?: string | null }) {
+type PendingFile = { file: File };
+
+function Composer({
+  projectId,
+  outbox,
+  sending,
+  jobId,
+}: {
+  projectId: string;
+  outbox: ChannelOutbox | null;
+  sending: boolean;
+  jobId?: string | null;
+}) {
   const [draft, setDraft] = useState("");
-  // Files of the next message. A file that is up keeps its id, so that a
-  // retry after a failure sends only the rest.
+  // Files of the next message. The outbox keeps them until they are up.
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
-  const post = usePostChannelMessageWithFiles(projectId);
   const stop = useMutation({ mutationFn: (id: string) => api.channel.stop(projectId, id) });
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -845,23 +930,18 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
 
   const hasInput = draft.trim() !== "" || files.length > 0;
   const stopJobId = hasInput ? undefined : jobId;
-  const canSend = hasInput && !post.isPending;
+  const canSend = hasInput && !!outbox && !sending;
 
   function submit() {
-    if (!canSend) return;
-    post.mutate(
-      {
-        text: draft.trim(),
-        files,
-        onUploaded: (file, id) => setFiles((fs) => fs.map((f) => (f.file === file ? { ...f, id } : f))),
-      },
-      {
-        onSuccess: () => {
-          setDraft("");
-          setFiles([]);
-        },
-      },
+    if (!canSend || !outbox) return;
+    // The message shows at once in the channel; the outbox sends it.
+    const started = outbox.send(
+      draft,
+      files.map((f) => ({ blob: f.file, name: f.file.name, type: f.file.type })),
     );
+    if (!started) return;
+    setDraft("");
+    setFiles([]);
   }
 
   return (
@@ -903,7 +983,7 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
                 <button
                   type="button"
                   onClick={() => setFiles((fs) => fs.filter((x) => x !== f))}
-                  disabled={post.isPending}
+                  disabled={sending}
                   aria-label={`Remove ${f.file.name}`}
                   title="Remove"
                   className="rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:pointer-events-none disabled:opacity-40"
@@ -930,7 +1010,7 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
           <button
             type="button"
             onClick={() => fileInput.current?.click()}
-            disabled={post.isPending}
+            disabled={sending}
             title="Attach files, or paste or drop them here"
             aria-label="Attach files"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-elevated)] text-[var(--color-fg)] transition-colors hover:brightness-95 focus-ring disabled:pointer-events-none disabled:opacity-40"
@@ -967,11 +1047,8 @@ function Composer({ projectId, jobId }: { projectId: string; jobId?: string | nu
           </button>
         </div>
       </div>
-      {post.isPending && files.some((f) => !f.id) && (
-        <p className="mt-1.5 text-[12px] text-[var(--color-faint)]">Uploading files…</p>
-      )}
       {stop.error && <p role="alert">{stop.error.message}</p>}
-      {post.error && <p className="mt-1.5 text-[12px] text-[var(--color-danger-fg)]">{post.error.message}</p>}
+      {outbox?.error && <p className="mt-1.5 text-[12px] text-[var(--color-danger-fg)]">{outbox.error}</p>}
     </div>
   );
 }

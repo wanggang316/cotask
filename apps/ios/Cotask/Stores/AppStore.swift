@@ -37,6 +37,11 @@ final class AppStore {
     /// The inbox of the user in the selected team.
     let inbox: InboxStore
 
+    var sessionExpired: Bool {
+        guard case .authenticated = phase else { return false }
+        return api.loginExpired
+    }
+
     init(api: APIClient = .shared) {
         self.api = api
         self.data = TaskStore(api: api)
@@ -63,7 +68,7 @@ final class AppStore {
                 return
             } catch APIError.unauthorized {
                 // token invalid; fall through to status check
-                await api.setToken(nil)
+                _ = await api.consumeLoginExpiry()
             } catch {
                 // network error — still try to route via status below
             }
@@ -204,6 +209,12 @@ final class AppStore {
     }
 
     func logout() async {
+        // The device stops getting the pushes of this person: first, while
+        // the request is still signed in.
+        if let token = PushNotifications.shared.deviceToken {
+            try? await api.removeDevice(token: token)
+            PushNotifications.shared.forgetToken()
+        }
         await api.setToken(nil)
         await clearTeam()
         data.reset()
@@ -212,10 +223,38 @@ final class AppStore {
         await bootstrap()
     }
 
+    // MARK: - Push notifications
+
+    /// Sends the APNs token of the device to the server. It is sent at each
+    /// launch, because a token can change.
+    func registerDevice(token: String) async {
+        do {
+            try await api.registerDevice(token: token, environment: apsEnvironment,
+                                         bundleId: Bundle.main.bundleIdentifier ?? "")
+        } catch APIError.unauthorized {
+            await handleUnauthorized()
+        } catch {
+            // The next launch sends it again.
+        }
+    }
+
+    /// Opens the task of a push that the person tapped: selects the team of
+    /// the push, then asks the inbox to open the task. A push of a team that
+    /// the person left opens nothing.
+    func open(_ route: PushRoute) async {
+        if currentTeam?.id != route.teamId {
+            if !teams.contains(where: { $0.id == route.teamId }) { await refreshTeams() }
+            guard let team = teams.first(where: { $0.id == route.teamId }) else { return }
+            await selectTeam(team)
+        }
+        inbox.requestedTaskId = route.taskId
+    }
+
     /// Central handler for 401s bubbled up from data calls.
     func handleUnauthorized() async {
-        await api.setToken(nil)
-        await clearTeam()
+        guard let ended = await api.consumeLoginExpiry(), api.loginID == ended else { return }
+        teams = []
+        teamPhase = .loading
         data.reset()
         inbox.reset()
         phase = .login

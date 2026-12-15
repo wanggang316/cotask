@@ -28,11 +28,12 @@ final class TaskStore {
     private let api: APIClient
 
     private let sleep: (Duration) async throws -> Void
+    private let streamPolicy: StreamPolicy
 
-    init(api: APIClient = .shared, sleep: @escaping (Duration) async throws -> Void = {
-        try await _Concurrency.Task.sleep(for: $0)
-    }) {
+    init(api: APIClient = .shared, streamPolicy: StreamPolicy = StreamPolicy(),
+         sleep: @escaping (Duration) async throws -> Void = { try await _Concurrency.Task.sleep(for: $0) }) {
         self.sleep = sleep
+        self.streamPolicy = streamPolicy
         self.api = api
     }
 
@@ -101,47 +102,24 @@ final class TaskStore {
         }
     }
 
-    /// A client error ends the stream after one list read. A transient
-    /// failure backs off until a successful connection resets the delay.
+    /// Follows the stream of the projects of the team (ADR 0017). Every open
+    /// reads the list; a client error reads it once more and stops.
     func listenProjects() async {
-        var retrySeconds = 1
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let (bytes, response) = try await api.projectsStream()
-                guard !_Concurrency.Task.isCancelled else { return }
-                guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
-                if (400..<500).contains(http.statusCode) {
-                    bytes.task.cancel()
-                    await reloadProjects()
-                    if http.statusCode == 401 { sessionExpired = true }
-                    return
-                }
-                guard http.statusCode == 200 else {
-                    bytes.task.cancel()
-                    throw APIError.server(http.statusCode, "Projects stream unavailable")
-                }
-                retrySeconds = 1
-                await reloadProjects()
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        if event == "bot_status" {
-                            applyBotStatus(String(line.dropFirst("data:".count)))
-                        }
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
-                // Without a stream the list is still read.
-                if projects.isEmpty { await reloadProjects() }
+        let api = self.api
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.projectsStreamRequest() },
+            policy: streamPolicy,
+            resyncOnFirstOpen: true,
+            sleep: sleep,
+            resync: { await self.reloadProjects() },
+            // Without a stream the list is still read.
+            onLost: { if self.projects.isEmpty { await self.reloadProjects() } },
+            onEvent: { event, data in
+                if event == "bot_status" { self.applyBotStatus(data) }
             }
-            do { try await sleep(.seconds(retrySeconds)) } catch { return }
-            retrySeconds = min(retrySeconds * 2, 30)
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     private struct BotStatusEvent: Decodable {
@@ -168,8 +146,14 @@ final class TaskStore {
     /// Reads the states of a project again.
     func loadStates(projectId: String?) async {
         guard let projectId else { return }
-        if let states = try? await api.projectStates(projectId: projectId) {
+        do {
+            let states = try await api.projectStates(projectId: projectId)
             statesByProject[projectId] = states.sorted { $0.position < $1.position }
+        } catch APIError.unauthorized {
+            if api.loginExpired { sessionExpired = true }
+        } catch {
+            // Keep the cached states and banner on cancellation or a failed refresh.
+            return
         }
     }
 
@@ -196,40 +180,56 @@ final class TaskStore {
 
     // MARK: - Mutations
 
-    /// Creates a task. Returns it, or nil when it failed.
-    func createTask(_ req: TaskCreateRequest) async -> Task? {
+    /// A failed refresh does not undo creation. Only the initiating session can continue to upload.
+    func createTask(_ req: TaskCreateRequest, sessionID: UUID) async -> Task? {
+        guard api.sessionID == sessionID else { return nil }
         var created: Task?
         await withTaskErrorHandling {
-            let task = try await self.api.createTask(req)
+            let task = try await self.api.createTask(req, sessionID: sessionID)
+            guard self.api.sessionID == sessionID else { return }
             self.tasks.insert(task, at: 0)
             created = task
-            // Resync against server-side ordering/filtering.
-            await self.refreshTasks()
+            let refreshed = try await self.api.tasks(filter: self.query, sessionID: sessionID)
+            guard self.api.sessionID == sessionID else { return }
+            self.tasks = refreshed
         }
-        return created
+        return api.sessionID == sessionID ? created : nil
     }
 
-    /// Uploads files to a task one after another, as the web app does. It
-    /// stops at the first file that fails, sets `errorMessage`, and returns
-    /// false; `onUploaded` names each file that is uploaded.
-    func uploadFiles(taskId: String, files: [PickedFile], onUploaded: (PickedFile) -> Void) async -> Bool {
+    enum UploadResult: Equatable {
+        case uploaded
+        case failed(String)
+        case cancelled
+        case unauthorized
+    }
+
+    /// Stop at the first failure. Return its message directly because the
+    /// shared banner can belong to a different login after the upload.
+    func uploadFiles(
+        taskId: String, files: [PickedFile], sessionID: UUID, onUploaded: (PickedFile) -> Void
+    ) async -> UploadResult {
+        guard api.sessionID == sessionID else { return .cancelled }
         errorMessage = nil
         for file in files {
             do {
                 _ = try await api.uploadAttachment(
-                    taskId: taskId, data: file.data, name: file.name, contentType: file.contentType
+                    taskId: taskId, data: file.data, name: file.name, contentType: file.contentType, sessionID: sessionID
                 )
+                guard api.sessionID == sessionID else { return .cancelled }
                 onUploaded(file)
             } catch APIError.unauthorized {
+                guard api.loginExpired else { return .cancelled }
                 sessionExpired = true
-                return false
+                return .unauthorized
+            } catch is CancellationError {
+                return .cancelled
             } catch {
+                guard api.sessionID == sessionID else { return .cancelled }
                 let message = (error as? APIError)?.errorDescription ?? error.localizedDescription
-                errorMessage = "\(file.name) failed to upload: \(message)"
-                return false
+                return .failed("\(file.name) failed to upload: \(message)")
             }
         }
-        return true
+        return .uploaded
     }
 
     /// Applies a presence-map PATCH and replaces the task in place.
@@ -336,7 +336,9 @@ final class TaskStore {
         do {
             try await block()
         } catch APIError.unauthorized {
-            sessionExpired = true
+            if api.loginExpired { sessionExpired = true }
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
