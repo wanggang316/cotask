@@ -188,11 +188,32 @@ join with a join link (see the sign-up policy in step 4).
 
 ## Routine deploys
 
-Every push to `main` triggers the workflow. CI build → SCP → activate is
-~2-4 minutes; the VM portion (extract + swap + restart) is < 10 seconds.
-`shared/data/cotask.db` and `shared/.env` are never touched.
+Every push to `main` that touches the server, the web app or the deploy files
+starts the workflow. Documentation, `scripts/cutover/` and iOS-only changes do
+not. The workflow runs the full test suite and builds the release in parallel.
+The `deploy` job then waits for approval in the `production` environment.
+Approving it is the manual promote. Create the environment once in
+Settings → Environments → `production`, add the required reviewers and limit
+deployment branches to `main`. Until a reviewer is set, the job runs without
+waiting.
+
+The CLI release (`cli-release.yml`) waits for the same approval. Approve it
+after the server that the new CLI talks to is live.
+
+On the VM, `activate.sh` stops the service, copies the database to
+`shared/backups/pre-<release>.db` with `VACUUM INTO`, and checks the copy with
+`integrity_check` and `foreign_key_check`. If any step fails it starts the old
+release again and leaves `current` unchanged. It keeps the 10 newest backups.
+The new release then starts and runs any pending migrations.
+
+For a release with migrations, approve it only inside a maintenance window.
+Pause incoming work and drain owner jobs first; see the release notes of the
+pull request.
 
 ## Rollback
+
+A code-only release can be rolled back by pointing `current` at the previous
+release:
 
 ```bash
 ssh root@<VM_IP>
@@ -202,7 +223,16 @@ ln -sfn "/opt/cotask/releases/$PREV" /opt/cotask/current
 systemctl restart cotask-api
 ```
 
-Takes < 5 seconds. Up to 5 prior releases are retained.
+**Never do this after a release that ran migrations.** An older binary must not
+run against a migrated database. Instead:
+
+- Before traffic reopens: stop the service, copy the file named in
+  `releases/<release>/PRE_DEPLOY_BACKUP` over the database, delete the
+  `-wal` and `-shm` files, point `current` at the previous release and start
+  it. Check `SHA` and the last row of `schema_migrations`.
+- After the new release accepted writes: keep the database and WAL as they are
+  and fix forward with a compatible release. Restoring the snapshot would lose
+  those writes.
 
 ## Operations cheatsheet
 
