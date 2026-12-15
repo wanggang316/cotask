@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/internal/config"
 )
 
 func draftProject(t *testing.T) *roomFixture {
@@ -337,4 +339,273 @@ func TestDraftReplayPreservesDismissedAssignment(t *testing.T) {
 	if rows := inbox(f.c, ""); len(rows) != 0 {
 		t.Fatalf("replay restored dismissed assignment: %+v", rows)
 	}
+}
+
+func TestDraftSplitPartialRetry(t *testing.T) {
+	f := draftProject(t)
+	f.say("Fix export on iOS. Fix export on Android.")
+	seq := f.lastOf("message").Seq
+	j := f.mustClaim("turn")
+	bot := f.asAgent(j)
+	post := func(n int, text string, code int) taskView {
+		t.Helper()
+		resp, data := bot.do("POST", "/tasks", map[string]any{"projectId": f.projectID, "title": "Fix export", "sourceSeq": seq, "part": n, "sourceText": text})
+		if resp.StatusCode != code {
+			t.Fatalf("part %d: %d %s", n, resp.StatusCode, data)
+		}
+		var task taskView
+		if code == 201 {
+			bot.mustJSON(data, &task)
+		}
+		return task
+	}
+	a := post(1, "Fix export on iOS.", 201)
+	post(2, "Invented request", 400)
+	post(2, "iOS. Fix export", 409)
+	post(1, "Fix export", 409)
+	b := post(2, "Fix export on Android.", 201)
+	if a.ID == b.ID || post(2, "Fix export on Android.", 201).ID != b.ID || post(1, "Fix export on iOS.", 201).ID != a.ID {
+		t.Fatal("lost part binding")
+	}
+	post(3, "Fix export on Android.", 409)
+	if !strings.Contains(j.Prompt, "independently verifiable") {
+		t.Fatal("missing split guidance")
+	}
+	for id, want := range map[string]string{a.ID: "Fix export on iOS.", b.ID: "Fix export on Android."} {
+		_, data := f.c.do("GET", "/tasks/"+id, nil)
+		var task struct{ Description string }
+		f.c.mustJSON(data, &task)
+		if task.Description != want {
+			t.Fatalf("description: %q", task.Description)
+		}
+	}
+}
+
+func TestChannelFollowUp(t *testing.T) {
+	for _, mode := range []string{"unique", "ambiguous approval", "new issue"} {
+		t.Run(mode, func(t *testing.T) {
+			f := draftProject(t)
+			create := func(title string) string {
+				return f.c.mustCreate("/tasks", map[string]string{"title": title, "projectId": f.projectID, "stateId": f.states["Backlog"]})
+			}
+			a, b := create("Export iOS"), create("Export Android")
+			text := "Yes, go ahead."
+			if mode == "unique" {
+				text = "For ENG-1 use CSV."
+			}
+			f.say(text)
+			seq := f.lastOf("message").Seq
+			j := f.mustClaim("turn")
+			bot := f.asAgent(j)
+			path := "/projects/" + f.projectID + "/channel/routes"
+			post := func(c *client, body map[string]any, code int) {
+				t.Helper()
+				body["sourceSeq"] = seq
+				resp, data := c.do("POST", path, body)
+				if resp.StatusCode != code {
+					t.Fatalf("%d %s", resp.StatusCode, data)
+				}
+			}
+			count := func(id string) int {
+				_, data := f.c.do("GET", "/tasks/"+id+"/room/events", nil)
+				var events []eventView
+				f.c.mustJSON(data, &events)
+				n := 0
+				for _, ev := range events {
+					if ev.Type == "message" && ev.Payload["text"] == text && ev.Payload["by"] == "user" && ev.Payload["sourceSeq"] == float64(seq) {
+						if ev.Payload["sourceProject"] != f.projectID {
+							t.Fatalf("missing source project: %v", ev.Payload)
+						}
+						n++
+					}
+				}
+				return n
+			}
+			post(bot, map[string]any{"candidates": []string{"ENG-1", "OTHER-9"}}, 404)
+			keys := []string{"ENG-1"}
+			if mode != "unique" {
+				keys = append(keys, "ENG-2")
+			}
+			for range 2 {
+				post(bot, map[string]any{"candidates": keys}, 200)
+			}
+			if mode != "unique" {
+				_, data := f.c.do("GET", "/projects/"+f.projectID+"/channel", nil)
+				var events []struct {
+					Seq   int64
+					Parts []struct {
+						Handling, SourceText string
+						Candidates           []struct{ ID string }
+					}
+				}
+				f.c.mustJSON(data, &events)
+				found := false
+				for _, e := range events {
+					if e.Seq == seq && len(e.Parts) == 1 {
+						part := e.Parts[0]
+						found = part.SourceText == text && part.Handling == "pending" && len(part.Candidates) == 2 && part.Candidates[0].ID == a && part.Candidates[1].ID == b
+					}
+				}
+				if !found {
+					t.Fatalf("missing choices: %s", data)
+				}
+				if count(a)+count(b) != 0 {
+					t.Fatal("approval reached a room before selection")
+				}
+				post(bot, map[string]any{"candidates": []string{"ENG-1"}}, 200)
+				if count(a) != 0 {
+					t.Fatal("retry selected a destination")
+				}
+				post(f.c, map[string]any{"target": "unlisted"}, 403)
+				if code := bot.status("POST", "/tasks", map[string]any{"projectId": f.projectID, "sourceSeq": seq, "title": "Bypass"}); code != 409 {
+					t.Fatalf("pending bypass: %d", code)
+				}
+				target := a
+				if mode == "new issue" {
+					target = "new"
+				}
+				for range 2 {
+					post(f.c, map[string]any{"target": target}, 200)
+				}
+				post(f.c, map[string]any{"target": b}, 409)
+				if mode == "new issue" {
+					if count(a)+count(b) != 0 || count(f.task("ENG-3").ID) != 1 {
+						t.Fatal("new issue route")
+					}
+					return
+				}
+			}
+			if count(a) != 1 || count(b) != 0 {
+				t.Fatal("wrong room or duplicate delivery")
+			}
+			if !strings.Contains(j.Prompt, "Similar wording alone") || !strings.Contains(j.Prompt, "--candidate") {
+				t.Fatal("missing routing policy")
+			}
+		})
+	}
+}
+
+func TestChannelChoiceAuthorization(t *testing.T) {
+	srv, st := newTestServerAndStore(t, config.Config{})
+	f := newTableFixtureOn(t, srv)
+	f.c.mustCreate("/projects/"+f.projectID+"/states", map[string]string{"name": "Draft", "category": "backlog"})
+	other := addUser(t, st, f.c.base, "other@example.com")
+	other.team = f.c.team
+	if _, err := st.DB().Exec(`INSERT INTO members(team_id,user_id,role,created_at) SELECT ?,id,'member','2026-01-01T00:00:00Z' FROM users WHERE email='other@example.com'`, other.team); err != nil {
+		t.Fatal(err)
+	}
+	task := f.c.mustCreate("/tasks", map[string]string{"projectId": f.projectID, "title": "Export"})
+	f.say("Do not /start")
+	seq := f.lastOf("message").Seq
+	bot := f.asAgent(f.mustClaim("turn"))
+	path := "/projects/" + f.projectID + "/channel/routes"
+	input := map[string]any{"sourceSeq": seq, "ask": true, "candidates": []string{"ENG-1"}, "sourceText": "/start"}
+	if code := bot.status("POST", path, input); code != 400 {
+		t.Fatalf("manufactured approval: %d", code)
+	}
+	delete(input, "sourceText")
+	if code := bot.status("POST", path, input); code != 200 {
+		t.Fatalf("ask: %d", code)
+	}
+	choice := map[string]any{"sourceSeq": seq, "target": task}
+	for _, c := range []*client{other, bot} {
+		if code := c.status("POST", path, choice); code != 403 {
+			t.Fatalf("other actor chose a task: %d", code)
+		}
+	}
+	if code := f.c.status("DELETE", "/tasks/"+task, nil); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	_, data := f.c.do("GET", "/projects/"+f.projectID+"/channel", nil)
+	if !strings.Contains(string(data), `"candidates":[]`) {
+		t.Fatalf("stale candidate: %s", data)
+	}
+	if code := f.c.status("POST", path, choice); code != 404 {
+		t.Fatalf("stale route: %d", code)
+	}
+}
+
+func TestChannelMixedPartialRetry(t *testing.T) {
+	f := draftProject(t)
+	project := "/projects/" + f.projectID
+	id := f.c.mustCreate("/tasks", map[string]string{"title": "Export", "projectId": f.projectID, "stateId": f.states["Backlog"]})
+	owner := f.c.mustCreate("/agents", map[string]string{"name": "Clarifier", "runtimeId": f.runtimeID})
+	if code := f.c.status("PATCH", project, map[string]string{"ownerAgentId": owner}); code != 200 {
+		t.Fatal(code)
+	}
+	if code := f.c.status("POST", "/agents/"+owner+"/archive", nil); code != 200 {
+		t.Fatal(code)
+	}
+	f.say("Use CSV for ENG-1. Fix search.")
+	seq := f.lastOf("message").Seq
+	bot := f.asAgent(f.mustClaim("turn"))
+	follow := map[string]any{"sourceSeq": seq, "part": 1, "sourceText": "Use CSV for ENG-1.", "candidates": []string{"ENG-1"}}
+	draft := map[string]any{"sourceSeq": seq, "part": 2, "sourceText": "Fix search.", "projectId": f.projectID, "title": "Search"}
+	for attempt := range 2 {
+		if code := bot.status("POST", project+"/channel/routes", follow); code != 200 {
+			t.Fatalf("follow-up: %d", code)
+		}
+		if attempt == 0 {
+			if code := bot.status("POST", "/tasks", draft); code != 409 {
+				t.Fatalf("unavailable owner: %d", code)
+			}
+			parts := channelPartsFor(t, f, seq)
+			if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[1].SourceText != "Fix search." || parts[1].Handling != "failed" || parts[1].Identifier != "" {
+				t.Fatalf("partial failure: %+v", parts)
+			}
+			if f.lastOf("action").Payload["action"] != "route" || f.c.status("GET", "/tasks/ENG-2", nil) != 404 {
+				t.Fatal("failed handoff left a task or action")
+			}
+			if code := f.c.status("POST", project+"/channel/routes", map[string]any{"sourceSeq": seq, "part": 2, "target": "new"}); code != 403 {
+				t.Fatalf("failed part accepted a choice: %d", code)
+			}
+			if code := f.c.status("POST", "/agents/"+owner+"/restore", nil); code != 200 {
+				t.Fatal(code)
+			}
+		} else if got := f.task(bot.mustCreate("/tasks", draft)); got.Identifier != "ENG-2" {
+			t.Fatalf("retry: %+v", got)
+		}
+	}
+	_, data := f.c.do("GET", "/tasks/"+id+"/room/events", nil)
+	var events []eventView
+	f.c.mustJSON(data, &events)
+	n := 0
+	for _, ev := range events {
+		if ev.Type == "message" && ev.Payload["sourceSeq"] == float64(seq) {
+			n++
+			if ev.Payload["text"] != "Use CSV for ENG-1." {
+				t.Fatal("unrelated text reached the room")
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d forwarded messages", n)
+	}
+	parts := channelPartsFor(t, f, seq)
+	if len(parts) != 2 || parts[0].Identifier != "ENG-1" || parts[0].Handling != "forwarded" || parts[1].Identifier != "ENG-2" || parts[1].Handling != "handed_off" {
+		t.Fatalf("missing destinations: %+v", parts)
+	}
+}
+
+type channelPartView struct {
+	Part                             int
+	Identifier, Handling, SourceText string
+	Candidates                       []struct{ ID string }
+}
+
+func channelPartsFor(t *testing.T, f *roomFixture, seq int64) []channelPartView {
+	t.Helper()
+	_, data := f.c.do("GET", "/projects/"+f.projectID+"/channel", nil)
+	var events []struct {
+		Seq   int64
+		Parts []channelPartView
+	}
+	f.c.mustJSON(data, &events)
+	for _, event := range events {
+		if event.Seq == seq {
+			return event.Parts
+		}
+	}
+	t.Fatalf("missing channel source %d", seq)
+	return nil
 }

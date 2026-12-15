@@ -2,8 +2,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,6 +25,26 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "migrate-0035" {
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: cotask-server migrate-0035 DATABASE")
+			os.Exit(2)
+		}
+		input := bufio.NewScanner(os.Stdin)
+		err := db.MigrateChannelRoutes(os.Args[2], func(phase string) error {
+			fmt.Println(phase)
+			if !input.Scan() || input.Text() != "step" {
+				return errors.New("migration paused before " + phase)
+			}
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("done")
+		return
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 

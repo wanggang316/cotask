@@ -191,6 +191,7 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/bot/output", a.handleGetBotOutput)
 							r.Post("/bot/stop", a.handleStopBot)
 							r.Get("/channel", a.handleGetChannel)
+							r.Post("/channel/routes", a.handleChannelRoute)
 							r.Post("/channel/messages", a.handlePostChannelMessage)
 							r.Post("/channel/messages/{clientId}", a.handlePostChannelMessage)
 							r.Get("/channel/messages/{clientId}", a.handleChannelReceipt)

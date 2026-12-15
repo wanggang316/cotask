@@ -60,6 +60,51 @@ final class ProjectMenuTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 3))
     }
 
+    func testPartialHandoffRecovery() {
+        continueAfterFailure = false
+        app.launchArguments = ["-draft", "-partial"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Owner unavailable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ALP-1"].exists)
+        XCTAssertFalse(app.staticTexts["ALP-2"].exists)
+        capture("Partial-failure")
+        app.terminate()
+        app.launchArguments.append("-restored")
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Draft with owner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ALP-1"].exists)
+        XCTAssertTrue(app.staticTexts["ALP-2"].exists)
+        XCTAssertFalse(app.staticTexts["Owner unavailable"].exists)
+        capture("Partial-recovered")
+    }
+
+    func testChannelDestinations() {
+        continueAfterFailure = false
+        app.launchArguments = ["-draft", "-routes"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Needs a destination"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ALP-1"].exists)
+        XCTAssertTrue(app.staticTexts["ALP-2"].exists)
+        XCTAssertTrue(app.buttons["New issue"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate action"].exists)
+        capture("Split-and-choice")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Fix export'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Sent to issue"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["New issue"].exists)
+        capture("Forwarded")
+    }
+
+    func testChannelNewDestination() {
+        continueAfterFailure = false
+        app.launchArguments = ["-draft", "-routes"]
+        openChannel()
+        XCTAssertTrue(app.buttons["New issue"].waitForExistence(timeout: 5))
+        app.buttons["New issue"].tap()
+        XCTAssertTrue(app.staticTexts["ALP-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Needs a destination"].exists)
+        capture("New-Draft")
+    }
+
     func testDraftReceipt() {
         app.launchArguments = ["-draft", "-receipt"]
         openChannel()
