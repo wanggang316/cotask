@@ -1,0 +1,44 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/gump/cotask/server/internal/store"
+	_ "modernc.org/sqlite"
+)
+
+func main() {
+	db, err := sql.Open("sqlite", "file:"+os.Args[1]+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_txlock=immediate")
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	st := store.New(db)
+	ctx := context.Background()
+	var user string
+	if err := db.QueryRow("select user_id from runtimes where id=?", os.Args[2]).Scan(&user); err != nil {
+		panic(err)
+	}
+	input := bufio.NewScanner(os.Stdin)
+	for input.Scan() {
+		switch input.Text() {
+		case "heartbeat":
+			gone, err := st.HeartbeatRuntimes(ctx, user, []string{os.Args[2]})
+			if err != nil || len(gone) > 0 {
+				panic(fmt.Sprint(err, gone))
+			}
+		case "relay":
+			if err := st.RelayOwners(ctx, "", func(id string) { fmt.Println("published", id, time.Now().UnixMicro()) }); err != nil {
+				panic(err)
+			}
+		default:
+			panic("unknown command")
+		}
+		fmt.Println("commit", time.Now().UnixMicro())
+	}
+}
