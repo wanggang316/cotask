@@ -29,6 +29,7 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	if err := migrate(d, ""); err != nil {
+		d.Close()
 		return nil, err
 	}
 	return d, nil
@@ -58,9 +59,18 @@ func migrate(d *sql.DB, upTo string) error {
 	}
 	sort.Strings(names)
 
+	if err := checkLedger(d, names); err != nil {
+		return err
+	}
 	for _, name := range names {
 		if upTo != "" && name > upTo {
 			break
+		}
+		if name == routeFile {
+			if err := migrateRoutes(d, nil); err != nil {
+				return err
+			}
+			continue
 		}
 		var exists int
 		if err := d.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&exists); err != nil {
@@ -81,4 +91,25 @@ func migrate(d *sql.DB, upTo string) error {
 		}
 	}
 	return nil
+}
+
+// A missing marker in the middle of an applied sequence is not a new migration.
+func checkLedger(d *sql.DB, names []string) error {
+	rows, err := d.Query("SELECT name FROM schema_migrations ORDER BY name")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if i >= len(names) || names[i] != name {
+			return fmt.Errorf("migration version mismatch at %s", name)
+		}
+		i++
+	}
+	return rows.Err()
 }

@@ -137,3 +137,9 @@ The flows below were run by hand on 2026-11-20 with the workflow library (Claude
 | `COTASK_WORKSPACES` | Directory of the working directories of tasks (default `~/cotask_workspaces`) |
 | `COTASK_DAEMON_ADDR` | Address of the daemon's health and control server (default `127.0.0.1:19514`) |
 | `COTASK_DAEMON_POLL` | How often the daemon asks for jobs, as a Go duration (default `3s`) |
+
+### Channel migration 0031
+
+From `server`, run `go test -count=1 ./internal/db -run TestChannel`. The suite checks a fresh database, restart, bounded copying with legacy inserts, updates and deletes, interruption, and rejection of inconsistent schemas and bindings. A failed marker must leave the 0030 table and synchronized stage intact. Subsequent legacy writes must survive a retry on that same database.
+
+The server checks the migration ledger and channel DDL on startup. It copies up to 500 bindings per transaction. The original table remains authoritative until the swap and version record commit together. A compatibility trigger fills the source text on a five-field legacy insert. On a mismatch, preserve the database and WAL for reconciliation. Do not stamp the version, drop staging objects or restore an older snapshot over accepted writes. After a new-format write, recover with a compatible instance on the same database.

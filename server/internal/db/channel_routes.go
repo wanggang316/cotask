@@ -1,0 +1,227 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/gump/cotask/server/migrations"
+)
+
+const (
+	legacyFile = "0030_channel_parts.sql"
+	routeFile  = "0031_channel_routes.sql"
+	routeBatch = 500
+)
+
+// Ask the same SQLite engine to render the expected DDL. This includes
+// constraints, indexes and trigger bodies, even after ALTER TABLE RENAME.
+type routePlan struct {
+	setup, swap               string
+	legacy, staged, installed string
+}
+
+func routeSchema(tx *sql.Tx) (string, error) {
+	var schema string
+	err := tx.QueryRow(`SELECT json_group_array(sql ORDER BY name) FROM sqlite_schema WHERE sql IS NOT NULL AND
+ (tbl_name IN ('draft_parts','channel_parts','route_stage','route_copy')
+ OR name IN ('channel_draft','legacy_source','mirror_insert','mirror_update','mirror_delete'))`).Scan(&schema)
+	return schema, err
+}
+
+var channelPlan = sync.OnceValues(func() (routePlan, error) {
+	var plan routePlan
+	legacy, err := migrations.FS.ReadFile(legacyFile)
+	if err != nil {
+		return plan, err
+	}
+	raw, err := migrations.FS.ReadFile(routeFile)
+	if err != nil {
+		return plan, err
+	}
+	var ok bool
+	plan.setup, plan.swap, ok = strings.Cut(string(raw), "-- Cutover\n")
+	if !ok {
+		return plan, fmt.Errorf("missing cutover SQL")
+	}
+	ref, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return plan, err
+	}
+	defer ref.Close()
+	tx, err := ref.Begin()
+	if err != nil {
+		return plan, err
+	}
+	defer tx.Rollback()
+	for _, step := range []struct {
+		ddl  string
+		want *string
+	}{
+		{string(legacy), &plan.legacy}, {plan.setup, &plan.staged}, {plan.swap, &plan.installed},
+	} {
+		if _, err = tx.Exec(step.ddl); err != nil {
+			return plan, err
+		}
+		if *step.want, err = routeSchema(tx); err != nil {
+			return plan, err
+		}
+	}
+	return plan, nil
+})
+
+// Missing tasks are allowed. A receipt outlives a deleted issue.
+func verifyRoutes(tx *sql.Tx, installed bool) error {
+	invalid := `p.part<>1 OR p.task_id='' OR p.handling NOT IN ('handed_off','backlog','started','canceled')`
+	if installed {
+		invalid = `p.part<1 OR p.task_id='' OR (p.task_id IS NULL)<>(p.handling IN ('failed','pending'))
+ OR p.handling NOT IN ('handed_off','backlog','started','canceled','forwarded','failed','pending')
+ OR instr(coalesce(json_extract(e.payload,'$.text'),''),p.source_text)=0`
+	}
+	var bad bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_parts p LEFT JOIN project_events e
+ ON p.project_id=e.project_id AND p.source_seq=e.seq WHERE e.type IS NOT 'message' OR ` + invalid + ")").Scan(&bad)
+	if err != nil {
+		return err
+	}
+	if bad {
+		return fmt.Errorf("invalid channel binding")
+	}
+	return nil
+}
+
+// Every staged row must match, even beyond the cursor (a concurrent write).
+// A missing row below the cursor cannot be repaired by resuming the scan.
+func verifyCopy(tx *sql.Tx, cursor, ceiling int64) error {
+	var bad bool
+	err := tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM route_stage s LEFT JOIN channel_parts p USING(project_id,source_seq,part)
+ LEFT JOIN project_events e ON e.project_id=s.project_id AND e.seq=s.source_seq
+ WHERE p.rowid IS NULL OR s.task_id IS NOT p.task_id OR s.handling<>p.handling
+ OR s.source_text<>coalesce(json_extract(e.payload,'$.text'),'') OR s.candidates IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM channel_parts p LEFT JOIN route_stage s USING(project_id,source_seq,part)
+ WHERE (p.rowid<=? OR p.rowid>?) AND s.rowid IS NULL)`, cursor, ceiling).Scan(&bad)
+	if err != nil {
+		return err
+	}
+	if bad {
+		return fmt.Errorf("staged channel binding mismatch")
+	}
+	return nil
+}
+
+func copyBatch(tx *sql.Tx, cursor, ceiling int64) error {
+	var last int64
+	if err := tx.QueryRow(`SELECT coalesce(max(id),?) FROM (SELECT rowid AS id FROM channel_parts
+ WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?)`, ceiling, cursor, ceiling, routeBatch).Scan(&last); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO route_stage(project_id,source_seq,part,task_id,handling,source_text)
+ SELECT p.project_id,p.source_seq,p.part,p.task_id,p.handling,coalesce(json_extract(e.payload,'$.text'),'')
+ FROM channel_parts p JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
+ WHERE p.rowid>? AND p.rowid<=? ON CONFLICT(project_id,source_seq,part) DO NOTHING`, cursor, last)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE route_copy SET cursor=? WHERE id=1", last)
+	return err
+}
+
+// Each step releases the writer between batches. A failed swap leaves the
+// last committed cursor and live mirrors available for a verified restart.
+func migrateRoutes(d *sql.DB, before func(string) error) error {
+	plan, err := channelPlan()
+	if err != nil {
+		return err
+	}
+	phase := "check"
+	for phase != "done" {
+		if before != nil {
+			if err := before(phase); err != nil {
+				return err
+			}
+		}
+		tx, err := d.Begin()
+		if err != nil {
+			return err
+		}
+		next, err := plan.step(tx, phase)
+		if err != nil {
+			tx.Rollback()
+			return fmt.Errorf("0031 %s: %w", phase, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		phase = next
+	}
+	return nil
+}
+
+func (plan routePlan) step(tx *sql.Tx, phase string) (string, error) {
+	var installed bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=?)", routeFile).Scan(&installed); err != nil {
+		return "", err
+	}
+	actual, err := routeSchema(tx)
+	if err != nil {
+		return "", err
+	}
+	staged := actual == plan.staged
+	if (installed && actual != plan.installed) || (!installed && !staged && actual != plan.legacy) {
+		return "", fmt.Errorf("channel schema mismatch, stop and inspect the database")
+	}
+	if phase == "check" || phase == "swap" {
+		if err := verifyRoutes(tx, installed); err != nil {
+			return "", err
+		}
+	}
+	if installed {
+		return "done", nil
+	}
+	if !staged {
+		if phase != "check" {
+			return "", fmt.Errorf("missing staging table")
+		}
+		if _, err := tx.Exec(plan.setup); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`INSERT INTO route_copy SELECT 1,0,coalesce(max(rowid),0) FROM channel_parts`); err != nil {
+			return "", err
+		}
+	}
+	var cursor, ceiling int64
+	if err := tx.QueryRow("SELECT cursor,ceiling FROM route_copy WHERE id=1").Scan(&cursor, &ceiling); err != nil {
+		return "", err
+	}
+	if phase == "check" || phase == "swap" {
+		if err := verifyCopy(tx, cursor, ceiling); err != nil {
+			return "", err
+		}
+	}
+	if cursor < ceiling {
+		return "copy", copyBatch(tx, cursor, ceiling)
+	}
+	if phase != "swap" {
+		return "swap", nil
+	}
+	if _, err := tx.Exec(plan.swap); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec("INSERT INTO schema_migrations(name) VALUES (?)", routeFile); err != nil {
+		return "", err
+	}
+	var recorded int
+	if err := tx.QueryRow("SELECT count(*) FROM schema_migrations WHERE name=?", routeFile).Scan(&recorded); err != nil {
+		return "", err
+	}
+	actual, err = routeSchema(tx)
+	if err != nil {
+		return "", err
+	}
+	if recorded != 1 || actual != plan.installed {
+		return "", fmt.Errorf("incomplete channel cutover")
+	}
+	return "done", nil
+}
