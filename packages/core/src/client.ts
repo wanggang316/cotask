@@ -118,6 +118,11 @@ export interface CreateLarkBindingInput {
   agentId?: string | null;
 }
 
+const channelReceiptSchema = z.object({
+  accepted: z.boolean(),
+  event: channelEventSchema.nullable().optional(),
+});
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: unknown;
@@ -766,6 +771,30 @@ export class ApiClient {
         null,
         fileIds.length > 0 ? { text, fileIds } : { text },
       ),
+    /**
+     * Writes a message once (ADR 0015): the first message of the user with
+     * this client id wins, and a repeat returns the same event.
+     */
+    send: async (projectId: string, clientId: string, text: string, fileIds: string[] = []): Promise<ChannelEvent> => {
+      const r = await this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
+        channelReceiptSchema,
+        fileIds.length > 0 ? { text, fileIds } : { text },
+      );
+      if (!r.accepted || !r.event) throw new ApiError(500, "The server did not keep the message.");
+      return r.event;
+    },
+    /** The message of the user with this client id, or null when the server has none. */
+    receipt: async (projectId: string, clientId: string): Promise<ChannelEvent | null> => {
+      const r = await this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
+        channelReceiptSchema,
+      );
+      if (r.accepted !== (r.event != null)) throw new ApiError(500, "The receipt of the message is not consistent.");
+      return r.event ?? null;
+    },
     /** Uploads a file for a message of the channel. Its content URL is `attachments.contentUrl`. */
     uploadFile: (projectId: string, file: Blob, name?: string): Promise<Attachment> => {
       const form = new FormData();
