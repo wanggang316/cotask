@@ -405,6 +405,26 @@ actor APIClient: Observable {
         try await sendNoContent(.POST, "/tasks/\(taskId)/room/messages", body: ["text": text])
     }
 
+    private struct RoomReceipt: Decodable {
+        let accepted: Bool
+        let event: RoomEvent?
+    }
+
+    /// Writes a message in a room once per client id (ADR 0017).
+    func postRoomMessage(taskId: String, id: String, text: String, sessionID: UUID) async throws {
+        let r = try await send(
+            .POST, "/tasks/\(taskId)/room/messages/\(id)", body: ["text": text], sessionID: sessionID, as: RoomReceipt.self
+        )
+        guard r.accepted, r.event?.payload.str("clientId") == id else { throw APIError.unknown }
+    }
+
+    /// Whether the room has the message of the user with a client id.
+    func roomReceipt(taskId: String, id: String, sessionID: UUID) async throws -> Bool {
+        let r = try await send(.GET, "/tasks/\(taskId)/room/messages/\(id)", sessionID: sessionID, as: RoomReceipt.self)
+        guard r.accepted == (r.event != nil) else { throw APIError.unknown }
+        return r.accepted
+    }
+
     func resolveRoom(taskId: String, action: RoomResolveAction, verdict: String = "") async throws {
         try await sendNoContent(
             .POST, "/tasks/\(taskId)/room/resolve",
@@ -646,6 +666,31 @@ actor APIClient: Observable {
             .POST, "/chat/sessions/\(sessionId)/messages",
             body: ["content": content], as: SendChatMessageResponse.self
         )
+    }
+
+    /// Sends a chat message once per client id (ADR 0017); a repeat returns the same turn.
+    func sendChatMessage(sessionId: String, id: String, content: String, sessionID: UUID) async throws -> SendChatMessageResponse {
+        let res = try await send(
+            .POST, "/chat/sessions/\(sessionId)/messages/\(id)", body: ["content": content],
+            sessionID: sessionID, as: SendChatMessageResponse.self
+        )
+        guard res.messageId == id else { throw APIError.unknown }
+        return res
+    }
+
+    private struct ChatReceipt: Decodable {
+        let accepted: Bool
+        let messageId: String?
+        let taskId: String?
+        let createdAt: String?
+    }
+
+    /// The turn of the chat message with a client id, or nil when the session has none.
+    func chatReceipt(sessionId: String, id: String, sessionID: UUID) async throws -> SendChatMessageResponse? {
+        let r = try await send(.GET, "/chat/sessions/\(sessionId)/messages/\(id)", sessionID: sessionID, as: ChatReceipt.self)
+        guard r.accepted else { return nil }
+        guard let messageId = r.messageId, let taskId = r.taskId, let createdAt = r.createdAt else { throw APIError.unknown }
+        return SendChatMessageResponse(messageId: messageId, taskId: taskId, createdAt: createdAt)
     }
 
     func pendingTask(sessionId: String) async throws -> PendingTask {
