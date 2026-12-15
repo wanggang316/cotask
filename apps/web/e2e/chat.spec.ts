@@ -57,12 +57,12 @@ test.describe("chat", () => {
     const box = page.getByRole("textbox").last();
     await box.fill("A follow-up through the outbox");
     // The first message starts the agent: stop it, so the composer can send again.
-    const send = page.getByRole("button", { name: "Send" });
-    const stop = page.getByRole("button", { name: "Stop" });
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
     await expect(send.or(stop)).toBeVisible();
     if (await stop.isVisible()) await stop.click();
     await expect(send).toBeEnabled({ timeout: 30_000 });
-    await page.getByRole("button", { name: "Send" }).click();
+    await send.click();
     const unsent = page.getByRole("list", { name: "Unsent messages" });
     await expect(unsent.getByText("May not have been sent")).toBeVisible();
 
