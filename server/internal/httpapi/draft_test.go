@@ -413,6 +413,9 @@ func TestChannelFollowUp(t *testing.T) {
 				n := 0
 				for _, ev := range events {
 					if ev.Type == "message" && ev.Payload["text"] == text && ev.Payload["by"] == "user" && ev.Payload["sourceSeq"] == float64(seq) {
+						if ev.Payload["sourceProject"] != f.projectID {
+							t.Fatalf("missing source project: %v", ev.Payload)
+						}
 						n++
 					}
 				}

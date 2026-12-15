@@ -140,8 +140,9 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 	if bad {
 		return fmt.Errorf("channel action does not match its binding")
 	}
-	// A live task must have the original room input. The legacy payload
-	// predates numbered parts and always represents part one.
+	// Drafts start a room. Forwards can occur at any room sequence.
+	// For an unstamped forward, verify the original project's route action
+	// against the stable task key. A task can move after delivery.
 	text := "coalesce(json_extract(e.payload,'$.text'),'')"
 	if installed {
 		text = "p.source_text"
@@ -150,9 +151,23 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
  JOIN tasks t ON t.id=p.task_id
  JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
  WHERE NOT EXISTS(SELECT 1 FROM room_events r WHERE r.task_id=t.id AND r.type='message'
- AND json_extract(r.payload,'$.by')='user' AND (p.handling='forwarded' OR r.seq=1)
+ AND json_extract(r.payload,'$.by')='user'
+ AND json_type(r.payload,'$.replyTo') IS NULL AND json_type(r.payload,'$.quote') IS NULL
  AND json_extract(r.payload,'$.sourceSeq')=p.source_seq
- AND coalesce(json_extract(r.payload,'$.part'),1)=p.part
+ AND CASE WHEN p.handling='forwarded' THEN
+     json_extract(r.payload,'$.part')=p.part
+     AND json_extract(r.payload,'$.userId') IS json_extract(e.payload,'$.userId')
+     AND json_extract(r.payload,'$.clientId') IS json_extract(e.payload,'$.clientId')
+ ELSE r.seq=1 AND coalesce(json_extract(r.payload,'$.part'),1)=p.part END
+ AND CASE
+   WHEN json_type(r.payload,'$.sourceProject') IS NOT NULL
+     THEN json_extract(r.payload,'$.sourceProject')=p.project_id
+   WHEN p.handling='forwarded' THEN (p.project_id,p.source_seq,p.part,t.identifier) IN (
+     SELECT a.project_id,json_extract(a.payload,'$.sourceSeq'),json_extract(a.payload,'$.part'),
+            json_extract(a.payload,'$.identifier')
+     FROM project_events a WHERE a.type='action' AND json_extract(a.payload,'$.action')='route'
+     AND json_extract(a.payload,'$.handling')='forwarded')
+   ELSE 1 END
  AND coalesce(json_extract(r.payload,'$.text'),'')=` + text + "))").Scan(&bad)
 	if err != nil {
 		return err

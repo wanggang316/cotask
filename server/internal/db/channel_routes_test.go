@@ -332,3 +332,65 @@ func TestChannelPendingRestart(t *testing.T) {
 		}
 	}
 }
+
+// COT-54 round 4: channel 19 reached room 7. Room 19 only quotes it.
+func TestChannelForwardedOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		quote  bool
+		change string
+		valid  bool
+	}{
+		{"intact", false, "", true},
+		{"with quote", true, "", true},
+		{"quote only", true, "DELETE FROM room_events WHERE seq=7", false},
+		{"damaged with quote", true, "UPDATE room_events SET payload=json_set(payload,'$.text','wrong') WHERE seq=7", false},
+		{"wrong project", false, "UPDATE room_events SET payload=json_set(payload,'$.sourceProject','other') WHERE seq=7", false},
+		{"neither", false, "DELETE FROM room_events WHERE seq=7", false},
+		{"moved", true, "UPDATE tasks SET project_id=NULL", true},
+		{"deleted", true, "DELETE FROM tasks", true},
+		{"legacy moved", true, "UPDATE room_events SET payload=json_remove(payload,'$.sourceProject') WHERE seq=7; UPDATE tasks SET project_id=NULL", true},
+		{"legacy without action", false, "UPDATE room_events SET payload=json_remove(payload,'$.sourceProject') WHERE seq=7; DELETE FROM project_events WHERE seq=23", false},
+		{"missing part", false, "UPDATE room_events SET payload=json_remove(payload,'$.part') WHERE seq=7", false},
+		{"legacy wrong sender", false, "UPDATE room_events SET payload=json_set(json_remove(payload,'$.sourceProject'),'$.userId','other') WHERE seq=7", false},
+		{"wrong part", true, "UPDATE room_events SET payload=json_set(payload,'$.part',2) WHERE seq=7", false},
+		{"wrong sequence", true, "UPDATE room_events SET payload=json_set(payload,'$.sourceSeq',7) WHERE seq=7", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openAt(t, routeFile)
+			exec(t, d, `INSERT INTO teams(id,name,slug,created_at,updated_at) VALUES ('t','Team','team',?,?);
+ INSERT INTO projects(id,team_id,key,name,created_at,updated_at) VALUES ('p','t','ENG','Engineering',?,?);
+ INSERT INTO tasks(id,team_id,number,identifier,title,project_id,position,created_at,updated_at)
+ VALUES ('target','t',1,'ENG-1','Export','p',1,?,?);
+ INSERT INTO project_events VALUES
+ ('p',19,'message','{"by":"user","text":"Which export?","userId":"u"}',?),
+ ('p',23,'action','{"action":"route","handling":"forwarded","identifier":"ENG-1","part":1,"sourceSeq":19}',?);
+ INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling,source_text)
+ VALUES ('p',19,1,'target','forwarded','Which export?');
+ INSERT INTO room_events(task_id,seq,type,payload,created_at) VALUES
+ ('target',7,'message','{"by":"user","part":1,"sourceProject":"p","sourceSeq":19,"text":"Which export?","userId":"u"}',?)`, now, now, now, now, now, now, now, now, now)
+			if tc.quote {
+				exec(t, d, `INSERT INTO room_events(task_id,seq,type,payload,created_at) VALUES
+ ('target',19,'message','{"by":"user","part":1,"replyTo":19,"quote":"Which export?","sourceProject":"p","sourceSeq":19,"text":"Which export?","userId":"u"}',?)`, now)
+			}
+			if tc.change != "" {
+				exec(t, d, tc.change)
+			}
+			var path string
+			if err := d.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			check := func(entry string, err error) {
+				if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "channel binding does not match room input") {
+					t.Errorf("%s: expected valid=%v, got %v", entry, tc.valid, err)
+				}
+			}
+			check("coordinator", MigrateChannelRoutes(path, nil))
+			reopened, err := Open(path)
+			if reopened != nil {
+				reopened.Close()
+			}
+			check("startup", err)
+		})
+	}
+}

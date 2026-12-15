@@ -263,6 +263,7 @@ func appendSource(ctx context.Context, tx *sql.Tx, in TaskInput, id string) erro
 	if err := json.Unmarshal([]byte(raw), &message); err != nil {
 		return err
 	}
+	message["sourceProject"] = project
 	message["sourceSeq"] = in.SourceSeq
 	message["text"] = in.SourceText
 	message["part"] = in.Part
