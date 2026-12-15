@@ -403,7 +403,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */,
 				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
 				883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */,
 				92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */,
@@ -419,6 +418,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
+				FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,
 				A77E196ED36CD48C41EAA0C4 /* AgentPicker.swift in Sources */,
 				DB50C63C48EB0FF39AED68DA /* AgentsViews.swift in Sources */,
