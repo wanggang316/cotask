@@ -91,6 +91,25 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 	if bad {
 		return fmt.Errorf("invalid channel binding")
 	}
+	// A live task must have the original room input. The legacy payload
+	// predates numbered parts and always represents part one.
+	text := "coalesce(json_extract(e.payload,'$.text'),'')"
+	if installed {
+		text = "p.source_text"
+	}
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_parts p
+ JOIN tasks t ON t.id=p.task_id
+ JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
+ WHERE NOT EXISTS(SELECT 1 FROM room_events r WHERE r.task_id=t.id AND r.type='message'
+ AND json_extract(r.payload,'$.sourceSeq')=p.source_seq
+ AND coalesce(json_extract(r.payload,'$.part'),1)=p.part
+ AND coalesce(json_extract(r.payload,'$.text'),'')=` + text + "))").Scan(&bad)
+	if err != nil {
+		return err
+	}
+	if bad {
+		return fmt.Errorf("channel binding does not match room input")
+	}
 	return nil
 }
 

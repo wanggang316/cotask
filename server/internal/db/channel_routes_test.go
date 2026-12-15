@@ -226,3 +226,14 @@ func TestChannelCoordinator(t *testing.T) {
 		t.Fatal("lost the late write")
 	}
 }
+
+func TestChannelActiveBindingMismatch(t *testing.T) {
+	d := legacyRoutes(t)
+	exec(t, d, `INSERT INTO tasks(id,team_id,number,identifier,title,project_id,position,created_at,updated_at)
+ VALUES ('issue-1','t',1,'ENG-1','Export','p',1,?,?)`, now, now)
+	exec(t, d, `INSERT INTO room_events(task_id,seq,type,payload,created_at)
+ VALUES ('issue-1',1,'message','{"by":"user","sourceSeq":9,"text":"request 9"}',?)`, now)
+	if err := migrate(d, ""); err == nil {
+		t.Fatal("accepted a binding to another source")
+	}
+}
