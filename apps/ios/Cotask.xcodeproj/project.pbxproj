@@ -66,6 +66,8 @@
 		FAEE9BD1DE26FC12C9111E6C /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B57D05357901D391F7DC81 /* ChatModels.swift */; };
 		FCD5D2B1A0CD86238741E3B5 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD104976A900AB861B1C288C /* AttachmentPicker.swift */; };
 		FFB1486E1E882D15468A6725 /* IssuesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */; };
+		FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23F230CA2E7916EF89C905D /* StreamConnection.swift */; };
+		92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -140,6 +142,8 @@
 		F87665981795D2C89EBF2680 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
 		FA6D16A0BFF0B5F78AB01552 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
 		FA9A52B92A5AE7C5855ECCF1 /* Cotask.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cotask.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D23F230CA2E7916EF89C905D /* StreamConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnection.swift; sourceTree = "<group>"; };
+		E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnectionTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -196,6 +200,7 @@
 		2C3B6F04E829044F14BDA8E2 /* Networking */ = {
 			isa = PBXGroup;
 			children = (
+				D23F230CA2E7916EF89C905D /* StreamConnection.swift */,
 				60623927DE9579316C5FCE31 /* APIClient.swift */,
 				5E19F59A4C27459D2B30FA8F /* GoogleAuth.swift */,
 				E5880CF6A15895111687D6AC /* TokenStore.swift */,
@@ -262,6 +267,7 @@
 			children = (
 				BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */,
 				0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */,
+				E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */,
 				4045C4E2F65B0A773A02F162 /* ListenProjectsTests.swift */,
 				8F362C5A4EAFAB0A88AFB283 /* PickerAndAgentPresentationTests.swift */,
 				19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */,
@@ -399,6 +405,7 @@
 			files = (
 				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
 				883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */,
+				92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */,
 				605D9BAB277362E1DD43E2C4 /* ListenProjectsTests.swift in Sources */,
 				C3B3350A44962081649B7260 /* PickerAndAgentPresentationTests.swift in Sources */,
 				96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */,
@@ -411,6 +418,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
+				FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,
 				A77E196ED36CD48C41EAA0C4 /* AgentPicker.swift in Sources */,
 				DB50C63C48EB0FF39AED68DA /* AgentsViews.swift in Sources */,

@@ -15,11 +15,12 @@ final class ListenProjectsTests: XCTestCase {
     /// The pauses that the store asked for, in order.
     private var pauses: [Duration] = []
 
-    private func makeStore() -> TaskStore {
+    private func makeStore(stableAfter: Duration = .seconds(10)) -> TaskStore {
         pauses = []
         let session = StubURLProtocol.session()
         let api = APIClient(baseURL: "https://cotask.test/api", session: session)
-        return TaskStore(api: api, sleep: { [unowned self] in self.pauses.append($0) })
+        let policy = StreamPolicy(stableAfter: stableAfter, jitter: { $0 })
+        return TaskStore(api: api, streamPolicy: policy, sleep: { [unowned self] in self.pauses.append($0) })
     }
 
     func testAClientErrorReadsTheListOnceAndStops() async {
@@ -72,17 +73,29 @@ final class ListenProjectsTests: XCTestCase {
         XCTAssertFalse(store.sessionExpired)
     }
 
-    func testAnOpenStreamStartsThePausesAgain() async {
+    func testAStableStreamStartsThePausesAgain() async {
         let event = "event: bot_status\ndata: {\"projectId\":\"p1\",\"botStatus\":\"working\"}\n\n"
         StubURLProtocol.script(
             stream: [.init(503), .init(503), .init(200, event), .init(503), .init(404)],
+            projects: .init(200, projectsJSON)
+        )
+        let store = makeStore(stableAfter: .zero)
+
+        await store.listenProjects()
+
+        XCTAssertEqual(pauses, [1, 2, 1, 2].map { Duration.seconds($0) })
+    }
+
+    func testAStreamThatClosesAtOnceKeepsThePausesGrowing() async {
+        StubURLProtocol.script(
+            stream: [.init(503), .init(200), .init(503), .init(404)],
             projects: .init(200, projectsJSON)
         )
         let store = makeStore()
 
         await store.listenProjects()
 
-        XCTAssertEqual(pauses, [1, 2, 1, 2].map { Duration.seconds($0) })
+        XCTAssertEqual(pauses, [1, 2, 4].map { Duration.seconds($0) })
     }
 }
 

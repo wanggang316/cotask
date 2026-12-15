@@ -11,10 +11,13 @@ final class StubURLProtocol: URLProtocol {
         let delay: TimeInterval
         let error: URLError.Code?
         let gate: DispatchGroup?
+        /// Keeps the connection open after the body, like a quiet stream.
+        let hold: Bool
 
         init(_ status: Int, _ body: String = "", delay: TimeInterval = 0,
-             error: URLError.Code? = nil, gate: DispatchGroup? = nil) {
+             error: URLError.Code? = nil, gate: DispatchGroup? = nil, hold: Bool = false) {
             self.gate = gate
+            self.hold = hold
             self.delay = delay
             self.error = error
             self.status = status
@@ -90,7 +93,8 @@ final class StubURLProtocol: URLProtocol {
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+        if !reply.body.isEmpty { client?.urlProtocol(self, didLoad: Data(reply.body.utf8)) }
+        if reply.hold { return }
         client?.urlProtocolDidFinishLoading(self)
     }
 

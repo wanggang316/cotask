@@ -467,13 +467,17 @@ actor APIClient: Observable {
         try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/dismiss")
     }
 
-    /// Opens the stream of changes to the projects of the team (server-sent
-    /// events): a `bot_status` event names a project and its new bot status.
-    func projectsStream() async throws -> (URLSession.AsyncBytes, URLResponse) {
+    /// Opens a stream on the session of the client, so a test can answer it.
+    func streamBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        try await session.bytes(for: request)
+    }
+
+    /// The request of the stream of changes to the projects of the team.
+    func projectsStreamRequest() throws -> URLRequest {
         var request = try makeRequest(.GET, "/projects/stream")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 3600
-        return try await session.bytes(for: request)
+        return request
     }
 
     /// The request of the change notifications of a channel (server-sent events).
