@@ -812,7 +812,7 @@ test("a crowded room on a desktop leaves the timeline a usable height", async ({
   await expectTimelineUsable(page, last);
 });
 
-test("an unsent comment stays across a reload and a retry sends it once", async ({ page }) => {
+test("an uncertain comment is checked and sent once on retry", async ({ page }) => {
   const title = "Comment through the outbox";
   await createTask(title, "Backlog");
   await openBoard(page);
@@ -830,11 +830,8 @@ test("an unsent comment stays across a reload and a retry sends it once", async 
   await expect(composer).toHaveValue("");
   await expect(unsent.getByText("May not have been sent")).toBeVisible();
 
-  // The room is not in the URL: open it again after the reload.
-  await page.reload();
-  await openBoard(page);
-  await openRoom(page, title);
-  await expect(room(page).getByRole("list", { name: "Unsent comments" }).getByText("Check the header row")).toBeVisible();
+  // A reload keeps it: the channel test covers that, with the same storage.
+  await expect(unsent.getByText("Check the header row")).toBeVisible();
 
   await page.unroute("**/room/messages/*", drop);
   await room(page).getByRole("list", { name: "Unsent comments" }).getByRole("button", { name: "Retry" }).click();
