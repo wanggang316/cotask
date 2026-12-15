@@ -1,5 +1,7 @@
 """Consume synthetic turns through the daemon API and check durable replies."""
 
+import re
+
 import online as lab
 
 
@@ -15,7 +17,34 @@ def complete(port, job_id):
     ]
 
 
-def consume(port, point, expected):
+def scheduled_inputs(why, role, point, expected, ledger, job):
+    # Parse every reason before checking the subset expected after a retry.
+    inputs = []
+    for line in why.strip().splitlines():
+        match = re.fullmatch(
+            r"- (?:A schedule woke you: Run the schedule (s[0-9]+)\.|A wakeup of the task fired: (w[0-9]+))",
+            line,
+        )
+        assert match, ("unexpected reason", line)
+        name = match[1] or match[2]
+        occurrence = (point, name)
+        assert occurrence not in ledger, (
+            "duplicate",
+            occurrence,
+            ledger.get(occurrence),
+            job,
+        )
+        assert expected.get(name) == (role, line[2:]), (
+            "unexpected input",
+            occurrence,
+            role,
+        )
+        ledger[occurrence] = job
+        inputs.append(name)
+    return inputs
+
+
+def consume(port, point, expected, *, ledger=None):
     """Match prompt reasons to this occurrence. Allow one turn to cover multiple inputs."""
     seen = []
     replies = []
@@ -28,11 +57,15 @@ def consume(port, point, expected):
         key = job["id"]
         role = job["env"]["COTASK_ROLE"]
         why = job["prompt"].split("## Why you are woken\n", 1)[1].split("\n## ", 1)[0]
-        inputs = [
-            name
-            for name, (actor, reason) in expected.items()
-            if actor == role and reason in why
-        ]
+        inputs = (
+            scheduled_inputs(why, role, point, expected, ledger, key)
+            if ledger is not None
+            else [
+                name
+                for name, (actor, reason) in expected.items()
+                if actor == role and reason in why
+            ]
+        )
         assert inputs and all(why.count(expected[name][1]) == 1 for name in inputs), (
             role,
             why,

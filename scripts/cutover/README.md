@@ -58,6 +58,8 @@ The run recorded seven distinct completed jobs and seven durable acknowledgement
 
 For each day the lab joins schedule events by run ID and matches wakeups by plannedAt. It checks the next due time, occurrence count and destination. A synthetic daemon claims each job, checks its prompt reasons, starts it, delivers an acknowledgement and completes it through the HTTP API. Each occurrence must appear once in the consumed inputs. The lab checks durable replies separately. Multiple reasons may share a turn. These checks exercise the server protocol with scripted replies. They do not run an external model.
 
+Run `python3 -B scripts/cutover/test_daemon.py` from the repository root for the prompt controls. They simulate the daemon transport. The scheduled input check reads every reason in the prompt and records the job ID by due time and item ID across retries. An s2 retry that also contains the consumed s1 must fail before delivery. A single job with s1 and s2 once each must pass, including when both recur on another day. The controls also check omission and repetition within one job.
+
 ## AC3. Delivery
 
 - An old owner request receives 100 Continue before installation. Its last byte arrives after the switch. First completion, byte-identical replay and replay after a candidate restart all return 200. Room counts grow from one to two to three. No scoped receipt, queue entry or channel post exists. The compatible instance rejects the old grant with 409.

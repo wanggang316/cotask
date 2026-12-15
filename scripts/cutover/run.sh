@@ -35,6 +35,7 @@ archive relay 9c0d2240784cdc03cb1896237ac1959a696c0809
     sed '/go api.RunScheduler/d' cmd/cotask-server/main.go > passive.go
     go build -o "$CHECK/passive-api" passive.go
 )
+python3 -B "$src/test_daemon.py" 2>&1
 python3 -B -u "$src/scheduler.py"
 (cd candidate/server && go build -o "$CHECK/candidate-api" ./cmd/cotask-server)
 # Apply COT-63/64 compatibility changes only to disposable source copies.

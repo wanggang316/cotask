@@ -195,7 +195,7 @@ def check_cycles(c, points):
         print("occurrences", key, state, rows)
 
 
-def drain(point, keys):
+def drain(point, keys, ledger):
     proc, port = lab.launch("passive")
     try:
         return daemon.consume(
@@ -207,12 +207,13 @@ def drain(point, keys):
                 else ("owner", f"A wakeup of the task fired: {key}")
                 for key in keys
             },
+            ledger=ledger,
         )
     finally:
         lab.halt(proc)
 
 
-def second_cycle(c):
+def second_cycle(c, ledger):
     # Leave the first transaction committed. Fail the next BEGIN with a live writer.
     p = tick(2, "conflict", False, second)
     assert p.stdout.readline().strip() == "waiting s2"
@@ -231,11 +232,11 @@ def second_cycle(c):
     assert c.execute(
         "select next_run_at from task_wakeups where id='w2'"
     ).fetchone() == (second,)
-    receipts = drain(second, ["s1"])
+    receipts = drain(second, ["s1"], ledger)
     tick(2, at=second)
     tick(2, at=second)
     check_cycles(c, [due, second])
-    receipts += drain(second, ["s2", "w2"])
+    receipts += drain(second, ["s2", "w2"], ledger)
     return receipts
 
 
@@ -313,8 +314,13 @@ for mode in ("race", "loss", "protected"):
     )
     if protected:
         check_cycles(c, [due])
-        replies = drain(due, items)
-        replies += second_cycle(c)
+        ledger = {}
+        replies = drain(due, items, ledger)
+        replies += second_cycle(c, ledger)
+        assert set(ledger) == {(due, key) for key in items} | {
+            (second, key) for key in ("s1", "s2", "w2")
+        }
+        print("verified inputs", sorted(ledger.items()))
         daemon.check_replies(replies)
         manual(c)
     c.close()
