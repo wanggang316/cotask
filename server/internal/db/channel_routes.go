@@ -140,9 +140,7 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 	if bad {
 		return fmt.Errorf("channel action does not match its binding")
 	}
-	// Drafts start a room. Forwards can occur at any room sequence.
-	// For an unstamped forward, verify the original project's route action
-	// against the stable task key. A task can move after delivery.
+	// A Draft starts the room. Its first input belongs to that receipt.
 	text := "coalesce(json_extract(e.payload,'$.text'),'')"
 	if installed {
 		text = "p.source_text"
@@ -150,25 +148,17 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_parts p
  JOIN tasks t ON t.id=p.task_id
  JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
- WHERE NOT EXISTS(SELECT 1 FROM room_events r WHERE r.task_id=t.id AND r.type='message'
+ WHERE p.handling<>'forwarded' AND NOT EXISTS(SELECT 1 FROM room_events r
+ WHERE r.task_id=t.id AND r.seq=1 AND r.type='message'
  AND json_extract(r.payload,'$.by')='user'
  AND json_type(r.payload,'$.replyTo') IS NULL AND json_type(r.payload,'$.quote') IS NULL
  AND json_extract(r.payload,'$.sourceSeq')=p.source_seq
- AND CASE WHEN p.handling='forwarded' THEN
-     json_extract(r.payload,'$.part')=p.part
-     AND json_extract(r.payload,'$.userId') IS json_extract(e.payload,'$.userId')
-     AND json_extract(r.payload,'$.clientId') IS json_extract(e.payload,'$.clientId')
- ELSE r.seq=1 AND coalesce(json_extract(r.payload,'$.part'),1)=p.part END
- AND CASE
-   WHEN json_type(r.payload,'$.sourceProject') IS NOT NULL
-     THEN json_extract(r.payload,'$.sourceProject')=p.project_id
-   WHEN p.handling='forwarded' THEN (p.project_id,p.source_seq,p.part,t.identifier) IN (
-     SELECT a.project_id,json_extract(a.payload,'$.sourceSeq'),json_extract(a.payload,'$.part'),
-            json_extract(a.payload,'$.identifier')
-     FROM project_events a WHERE a.type='action' AND json_extract(a.payload,'$.action')='route'
-     AND json_extract(a.payload,'$.handling')='forwarded')
-   ELSE 1 END
+ AND coalesce(json_extract(r.payload,'$.part'),1)=p.part
+ AND (json_type(r.payload,'$.sourceProject') IS NULL OR json_extract(r.payload,'$.sourceProject')=p.project_id)
  AND coalesce(json_extract(r.payload,'$.text'),'')=` + text + "))").Scan(&bad)
+	if installed && err == nil && !bad {
+		bad, err = missingForwardInput(tx)
+	}
 	if err != nil {
 		return err
 	}
@@ -176,6 +166,42 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 		return fmt.Errorf("channel binding does not match room input")
 	}
 	return nil
+}
+
+// A project stamp identifies a single receipt by its primary key. Remove
+// those matches first. Within each remaining group the same unstamped inputs
+// are eligible for every receipt, so their count must cover the whole group.
+// Each legacy receipt also needs its own route in the original project.
+func missingForwardInput(tx *sql.Tx) (bool, error) {
+	var bad bool
+	err := tx.QueryRow(`WITH unmatched AS (
+ SELECT p.project_id,p.source_seq,p.part,p.task_id,p.source_text,t.identifier,
+        json_extract(e.payload,'$.userId') AS sender,json_extract(e.payload,'$.clientId') AS client,
+        count(r.task_id) FILTER (WHERE json_type(r.payload,'$.sourceProject') IS NULL) AS originals
+ FROM channel_parts p
+ JOIN tasks t ON t.id=p.task_id
+ JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
+ LEFT JOIN room_events r ON r.task_id=p.task_id AND r.type='message'
+ AND json_extract(r.payload,'$.by')='user'
+ AND json_type(r.payload,'$.replyTo') IS NULL AND json_type(r.payload,'$.quote') IS NULL
+ AND json_extract(r.payload,'$.sourceSeq')=p.source_seq AND json_extract(r.payload,'$.part')=p.part
+ AND json_extract(r.payload,'$.text')=p.source_text
+ AND json_extract(r.payload,'$.userId') IS json_extract(e.payload,'$.userId')
+ AND json_extract(r.payload,'$.clientId') IS json_extract(e.payload,'$.clientId')
+ AND (r.seq<>1 OR NOT EXISTS(SELECT 1 FROM channel_parts d WHERE d.task_id=p.task_id AND d.handling!='forwarded'))
+ WHERE p.handling='forwarded'
+ GROUP BY p.project_id,p.source_seq,p.part
+ HAVING count(*) FILTER (WHERE json_extract(r.payload,'$.sourceProject')=p.project_id)=0
+)
+SELECT EXISTS(SELECT 1 FROM unmatched
+ GROUP BY task_id,source_seq,part,source_text,sender,client
+ HAVING count(*)>min(originals))
+ OR EXISTS(SELECT 1 FROM unmatched WHERE (project_id,source_seq,part,identifier) IN (
+ SELECT a.project_id,json_extract(a.payload,'$.sourceSeq'),json_extract(a.payload,'$.part'),
+        json_extract(a.payload,'$.identifier')
+ FROM project_events a WHERE a.type='action' AND json_extract(a.payload,'$.action')='route'
+ AND json_extract(a.payload,'$.handling')='forwarded') IS NOT TRUE)`).Scan(&bad)
+	return bad, err
 }
 
 // Every staged row must match, even beyond the cursor (a concurrent write).
