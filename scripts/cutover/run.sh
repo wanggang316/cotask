@@ -52,6 +52,7 @@ PY
         sed -i '' 's/?_pragma=busy/?_txlock=immediate\&_pragma=busy/' internal/db/db.go
         sed -i '' 's/a.linkPullRequests(r, taskID, req.Body)/if taskID != "" { a.linkPullRequests(r, taskID, req.Body) }/' internal/httpapi/room_handlers.go
         if [[ $dir == recovery ]]; then
+            go build -o "$CHECK/compatible-api" ./cmd/cotask-server
             cp ../../relay/server/migrations/003[23]* migrations/
             sed -i '' '/case <-t.C:/a\
                 if err := a.store.RelayOwners(ctx, "", func(id string){ a.engine.OnBotChange(id,false) }); err != nil { slog.Error("relay", "err", err) }
@@ -63,5 +64,8 @@ PY
 done
 cp "$src/worker.go.txt" bridge/server/worker.go
 (cd bridge/server && go build -o "$CHECK/worker" worker.go)
-shasum -a 256 *-api tick
+shasum -a 256 *-api tick worker
 python3 -u "$src/online.py"
+for api in candidate compatible compatible-copy; do
+    python3 -B -u "$src/traffic.py" "$api"
+done
