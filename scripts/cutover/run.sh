@@ -14,7 +14,7 @@ archive() {
     git -C "$repo" archive "$2" server | tar -xf - -C "$1"
 }
 archive base 2200a2663f0b6b55d9a8feb7fa05bb7f0b203d27
-archive candidate 5b517ce0531aeb6f2586e3c4461ec541a5d11785
+archive candidate de5223bf628186022ebf44f17b8da7ace446a42a
 (
     cd base/server
     cp "$src/seed.go.txt" internal/httpapi/seed_test.go

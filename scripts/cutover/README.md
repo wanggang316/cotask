@@ -9,7 +9,7 @@ Use macOS, Bash, BSD sed, Python 3.11 or later, Go 1.24.3 and a clone with the f
 | Input | Revision |
 | --- | --- |
 | main and scheduler | 2200a2663f0b6b55d9a8feb7fa05bb7f0b203d27 |
-| COT-56 staged 0031, PR #128 | 5b517ce0531aeb6f2586e3c4461ec541a5d11785 |
+| COT-56 staged 0031, PR #128 | de5223bf628186022ebf44f17b8da7ace446a42a |
 | Relay sources and 0032/0033 from PR #130 | 9c0d2240784cdc03cb1896237ac1959a696c0809 |
 
 From the repository root, run the following commands.
@@ -20,21 +20,21 @@ bash scripts/cutover/run.sh | tee /tmp/cot65-run.log
 grep -E 'PASS |summary |longest-combined|gate-us swap|relay-during-copy' /tmp/cot65-run.log
 ```
 
-The previous 2913be4 control is in COT-65 attachment 01M9WRX0C3NMTZ97WNZ5RDRJXZ. The measurements below use the revised candidate.
+The previous 2913be4 control is in COT-65 attachment 01M9WRX0C3NMTZ97WNZ5RDRJXZ. The v2 control used 5b517ce0531aeb6f2586e3c4461ec541a5d11785 (attachment 01M9WV5AW5MEYJSNVV8K5NDV1F). Only the staged candidate changed among the three pinned inputs.
 
 The first line names a new private directory. It contains servers.log, executable files and disposable databases. Keep fixture and databases private. They contain synthetic access tokens. The harness needs no installed service, production settings or backup. It reuses the COT-62 v2 handoff fixture, COT-63 generation checks and COT-64 split delivery and queue experiments. See COT-56 log 01M9WR41C3J1HAEDMD3SBTR8TZ for the earlier 100 Continue control. No migration ownership changes.
 
 ## AC1. Admission and progress
 
-The three 5b517ce runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
+The three de5223b runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
 
 | Target and publication time | Reads | Project writes | Background writes | Reads during swap | Swap ms | Longest combined gap ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Candidate, drain | 605 | 382 | 415 | 71 | 374.847 | 376.138 |
-| Compatible, drain | 551 | 365 | 400 | 82 | 421.972 | 423.422 |
-| Compatible, copy | 566 | 363 | 392 | 82 | 463.280 | 465.758 |
+| Candidate, drain | 624 | 406 | 435 | 74 | 400.996 | 403.037 |
+| Compatible, drain | 572 | 378 | 400 | 73 | 360.366 | 362.384 |
+| Compatible, copy | 571 | 377 | 398 | 74 | 369.746 | 374.267 |
 
-All three streams completed work in each of six intervals. The counts in each summary cover startup, failed readiness to migration, migration, activation, drain and post-drain. Zero load failures. Maximum read, foreground and background latencies were 8.225, 463.429 and 463.203 ms. Both writers were pending in each longest gap. **Writes stopped during swap.** No latency threshold was assumed.
+All three streams completed work in each of six intervals. The counts in each summary cover startup, failed readiness to migration, migration, activation, drain and post-drain. Zero load failures. Maximum read, foreground and background latencies were 4.738, 398.735 and 399.680 ms. Both writers were pending in each longest gap. **Writes stopped during swap.** No latency threshold was assumed.
 
 The timeline uses Unix microseconds. Each accepted entry is a load generator attempt. Admitted means the client acquired the writer gate. A SQLite trigger records the statement time and sequence in the same transaction. Visible records the first check from a separate connection after the API or worker returned. These two timestamps bound the commit. Complete ends the client measurement. The exact storage flush time is unknown. The independent Go worker calls HeartbeatRuntimes and RelayOwners. The combined gap covers project writes and heartbeats. Relay publication has its own timestamp. In the copy case it committed between batches at cursor 500 of 80,001.
 
@@ -62,11 +62,17 @@ Run `python3 -B scripts/cutover/test_daemon.py` from the repository root for the
 
 ## AC3. Delivery
 
+### Source project and replay
+
+The base server sends 100 Continue before staged migration. A channel message finishes after the candidate is ready. The candidate accepts a route for that message across a second port switch. The lab checks the original room event, client ID, project, source sequence, part and ENG-1 binding at completion, exact replay and replay after a second migration check and restart. The same bot grant remains active. In the v2 control the route returned 200 with no sourceProject on the original. With de5223b the same marked original survives all three checks. This case uses stock binaries. It does not repeat the COT-56 damaged data matrix.
+
+### Owner delivery and notices
+
 - An old owner request receives 100 Continue before installation. Its last byte arrives after the switch. First completion, byte-identical replay and replay after a candidate restart all return 200. Room counts grow from one to two to three. No scoped receipt, queue entry or channel post exists. The compatible instance rejects the old grant with 409.
 - With a scoped grant, the bridge finishes a partial request after queue replacement. A separate case carries a pending row through replacement. Each retains the original task, project, source 1, part 1, job and both generations. Active replays return 200. Two compatible starts leave one room receipt and one quoted post. Replay after completion returns 409.
 - After relay publication a new channel input on stock #128 also generates a notice for the same help text. The compatible target produces zero such notices. Count notices separately from posts.
 
-Each target also receives the same channel input in a clean control without a help request. That input starts one bot job. In the relay cases there are no additional bot jobs before the input. After the input, the candidate includes the notice in the reason for the same job. The compatible builds omit it. The lab checks the job ID, prompt, matching turn_started event and the job set after both restarts.
+Each target also receives the same channel input in a clean control without a help request. That input starts one bot job. These runs send the new input before the first independent notice sweep. Only this ordering showed zero additional jobs. In the sweep-first control, stock #128 also started an extra job (COT-54 attachment 01M9WVFJTVW9DV8C45GTAKWYR4 on 5b517ce). After the input, the candidate includes the notice in the reason for the same job. The compatible builds omit it. The lab checks the job ID, prompt, matching turn_started event and the job set after both restarts.
 
 The lab installs scratch equivalents of 0032/0033 under stable SQL names before 0031. Promotion rebuilds the queue, copies pending rows and retains counters and revocation triggers. It writes markers only in the disposable file. This assumes compatible producers, a coordinated promotion and a known grant from the start. It cannot recover missing authorization history. The bridge and recovery builds combine selected relay files with the old and new APIs. Recovery sweeps every 100 ms. No stock PR supplies this whole path.
 
@@ -78,8 +84,8 @@ A separate thread reads the task on the same port before the kill and until it r
 
 | Target and publication time | Failed probes | First to last failure ms | Last to next success ms |
 | --- | ---: | ---: | ---: |
-| Candidate, drain | 24 | 161.698 | 176.044 |
-| Compatible, drain | 21 | 148.963 | 164.536 |
-| Compatible, copy | 20 | 142.417 | 158.317 |
+| Candidate, drain | 26 | 185.159 | 201.349 |
+| Compatible, drain | 27 | 192.276 | 208.001 |
+| Compatible, copy | 27 | 189.255 | 203.925 |
 
 The synthetic daemon completes the old owner job after the recovery wakeup arrives, then processes the input and the wakeup. The second start checks both acknowledgements, the original help and all bot IDs. The daemon performs the completion explicitly. Automatic completion of an abandoned job remains outside this test.

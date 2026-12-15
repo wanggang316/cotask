@@ -102,11 +102,21 @@ def split(port):
     job = request(port, f"/daemon/runtimes/{runtime}/tasks/claim", {})["task"]
     assert job["env"]["COTASK_ROLE"] == "owner"
     request(port, "/daemon/tasks/" + job["id"] + "/start", {}, 204)
-    body = json.dumps({"verdict": "escalate", "body": "late-help"}).encode()
+    return job["id"], partial(
+        port,
+        "/deliver",
+        {"verdict": "escalate", "body": "late-help"},
+        auth=job["env"]["COTASK_TURN_TOKEN"],
+    )
+
+
+def partial(port, path, data, auth=token, turn=None):
+    body = json.dumps(data).encode()
     head = (
-        "POST /api/deliver HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+        f"POST /api{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
         "Authorization: Bearer "
-        + job["env"]["COTASK_TURN_TOKEN"]
+        + auth
+        + (f"\r\nX-Cotask-Turn-Token: {turn}" if turn else "")
         + "\r\nX-Cotask-Team: "
         + team
         + "\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: "
@@ -123,7 +133,7 @@ def split(port):
             assert part
             data += part
         assert data.startswith(b"HTTP/1.1 100 Continue"), data
-        mark("continue", target, job["id"])
+        mark("continue", target, path)
         return s
 
     pending = open_request(port)
@@ -141,7 +151,7 @@ def split(port):
             )
             return response.status
 
-    return job["id"], finish
+    return finish
 
 
 def audit(job, scoped, queued, sent, copies=1, notices=0):
@@ -330,7 +340,81 @@ def legacy():
     mark("PASS legacy negative control")
 
 
+def forward():
+    reset("forward")
+    old, port = launch("base")
+    text = "For ENG-1 use CSV."
+    post = partial(port, feed + "/messages/forward-input", {"text": text})
+    migrate(lambda phase: lock)
+    first, addr = launch("candidate")
+    assert post() == 200
+    halt(old)
+    assert post(addr) == 200
+    source = "select seq from project_events where project_id=? and json_extract(payload,'$.clientId')='forward-input'"
+    [(seq,)] = query(source, (project,))
+    job = request(addr, f"/daemon/runtimes/{runtime}/tasks/claim", {})["task"]
+    assert job["env"]["COTASK_ROLE"] == "bot"
+    request(addr, "/daemon/tasks/" + job["id"] + "/start", {}, 204)
+    route = partial(
+        addr,
+        feed + "/routes",
+        {"sourceSeq": seq, "candidates": ["ENG-1"]},
+        turn=job["env"]["COTASK_TURN_TOKEN"],
+    )
+
+    def snapshot():
+        assert os.stat(db).st_ino == inode
+        assert query(source, (project,)) == [(seq,)]
+        assert query(
+            "select part,task_id,handling,source_text from channel_parts where project_id=? and source_seq=?",
+            (project, seq),
+        ) == [(1, task, "forwarded", text)]
+        [(dest, room_seq, raw)] = query(
+            "select task_id,seq,payload from room_events where json_extract(payload,'$.text')=?",
+            (text,),
+        )
+        msg = json.loads(raw)
+        values = [
+            msg.get(k)
+            for k in (
+                "by",
+                "sourceProject",
+                "sourceSeq",
+                "part",
+                "clientId",
+                "replyTo",
+                "quote",
+            )
+        ]
+        mark("forward-original", dest, room_seq, values)
+        assert dest == task and values == [
+            "user",
+            project,
+            seq,
+            1,
+            "forward-input",
+            None,
+            None,
+        ], values
+        return room_seq, raw
+
+    second, target = launch("candidate")
+    assert route() == 200
+    original = snapshot()
+    halt(first)
+    assert route(target) == 200
+    assert snapshot() == original
+    halt(second)
+    migrate(lambda phase: lock)
+    final, restart = launch("candidate")
+    assert post(restart) == 200 and route(restart) == 200
+    assert snapshot() == original
+    halt(final)
+    mark("PASS forward")
+
+
 if __name__ == "__main__":
+    forward()
     legacy()
     handover(False)
     handover(True)
