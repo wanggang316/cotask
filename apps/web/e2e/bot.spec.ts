@@ -247,8 +247,12 @@ test("the open channel tracks cancellation, heartbeat expiry and member removal"
   const header = page.getByRole("region", { name: "Bot", exact: true }).locator("header");
   const claim = async (message: string) => {
     await write(page, message);
-    const { task } = await callAs<{ task: { id: string } }>(member, "POST", `/daemon/runtimes/${runtimeId}/tasks/claim`);
-    expect(task.id).toBeTruthy();
+    // The box clears when the outbox takes the message, before the POST that
+    // queues the bot job has committed, so claim until the job is there.
+    await expect.poll(async () => {
+      const { task } = await callAs<{ task: { id: string } | null }>(member, "POST", `/daemon/runtimes/${runtimeId}/tasks/claim`);
+      return task?.id;
+    }).toBeTruthy();
     await expect(dot).toHaveAttribute("data-bot-status", "working");
   };
   await claim("Start the first turn");
