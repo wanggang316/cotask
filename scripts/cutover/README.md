@@ -20,19 +20,21 @@ bash scripts/cutover/run.sh | tee /tmp/cot65-run.log
 grep -E 'PASS |summary |longest-combined|gate-us swap|relay-during-copy' /tmp/cot65-run.log
 ```
 
+The previous 2913be4 control is in COT-65 attachment 01M9WRX0C3NMTZ97WNZ5RDRJXZ. The measurements below use the revised candidate.
+
 The first line names a new private directory. It contains servers.log, executable files and disposable databases. Keep fixture and databases private. They contain synthetic access tokens. The harness needs no installed service, production settings or backup. It reuses the COT-62 v2 handoff fixture, COT-63 generation checks and COT-64 split delivery and queue experiments. See COT-56 log 01M9WR41C3J1HAEDMD3SBTR8TZ for the earlier 100 Continue control. No migration ownership changes.
 
 ## AC1. Admission and progress
 
-The previous 2913be4 control runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
+The three 5b517ce runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
 
 | Target and publication time | Reads | Project writes | Background writes | Reads during swap | Swap ms | Longest combined gap ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Candidate, drain | 600 | 394 | 414 | 74 | 371.055 | 372.482 |
-| Compatible, drain | 611 | 434 | 474 | 77 | 451.348 | 453.901 |
-| Compatible, copy | 544 | 357 | 387 | 82 | 420.659 | 426.580 |
+| Candidate, drain | 605 | 382 | 415 | 71 | 374.847 | 376.138 |
+| Compatible, drain | 551 | 365 | 400 | 82 | 421.972 | 423.422 |
+| Compatible, copy | 566 | 363 | 392 | 82 | 463.280 | 465.758 |
 
-All three streams completed work in each of six intervals. The counts in each summary cover startup, failed readiness to migration, migration, activation, drain and post-drain. Zero load failures. Maximum read, foreground and background latencies were 6.189, 453.070 and 452.940 ms. Both writers were pending in each longest gap. **Writes stopped during swap.** No latency threshold was assumed.
+All three streams completed work in each of six intervals. The counts in each summary cover startup, failed readiness to migration, migration, activation, drain and post-drain. Zero load failures. Maximum read, foreground and background latencies were 8.225, 463.429 and 463.203 ms. Both writers were pending in each longest gap. **Writes stopped during swap.** No latency threshold was assumed.
 
 The timeline uses Unix microseconds. Each accepted entry is a load generator attempt. Admitted means the client acquired the writer gate. A SQLite trigger records the statement time and sequence in the same transaction. Visible records the first check from a separate connection after the API or worker returned. These two timestamps bound the commit. Complete ends the client measurement. The exact storage flush time is unknown. The independent Go worker calls HeartbeatRuntimes and RelayOwners. The combined gap covers project writes and heartbeats. Relay publication has its own timestamp. In the copy case it committed between batches at cursor 500 of 80,001.
 
@@ -48,11 +50,11 @@ The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and 
 
 ### Interrupted legacy advancement
 
-The lab refuses to transfer authority if the latest advancement of a fixture item lacks a unique matching event. The check and epoch update share a write transaction. In the loss case the old process exits after advancing s1 and then w1. The epoch stays at one. A separate unsafe copy bypasses the check and starts the successor twice to prove that both missing occurrences stay missing. The lab cannot reconstruct past authorization or repair arbitrary historical omissions.
+The lab refuses to transfer authority if the latest advancement of a fixture item lacks a unique matching event. The check and epoch update share a write transaction. In the loss case two legacy processes exit after advancing s1 and w1 respectively. The epoch stays at one. A separate unsafe copy bypasses the check and starts the successor twice to prove that both missing occurrences stay missing. The lab cannot reconstruct past authorization or repair arbitrary historical omissions.
 
 ### From due time to daemon receipt
 
-The protected run uses a one-shot wakeup, a daily wakeup and two daily schedules. On day two a separate connection holds the writer lock before s2. The scheduler exits with SQLITE_BUSY (5) after committing s1. The lab verifies the s1 event and consumes its job before retrying. This exercises contention at BEGIN, not the snapshot conflict (517) in the COT-54 baseline.
+The run recorded seven distinct completed jobs and seven durable acknowledgements across four schedule occurrences and three wakeup occurrences. The protected run uses a one-shot wakeup, a daily wakeup and two daily schedules. On day two a separate connection holds the writer lock before s2. The scheduler exits with SQLITE_BUSY (5) after committing s1. The lab verifies the s1 event and consumes its job before retrying. The conflict occurs at BEGIN. COT-54 separately exercised a snapshot conflict (517).
 
 For each day the lab joins schedule events by run ID and matches wakeups by plannedAt. It checks the next due time, occurrence count and destination. A synthetic daemon claims each job, checks its prompt reasons, starts it, delivers an acknowledgement and completes it through the HTTP API. Each occurrence must appear once in the consumed inputs. The lab checks durable replies separately. Multiple reasons may share a turn. These checks exercise the server protocol with scripted replies. They do not run an external model.
 
@@ -71,5 +73,11 @@ The lab installs scratch equivalents of 0032/0033 under stable SQL names before 
 After a new channel receipt, the lab kills the target, promotes the scratch queue and seeds one due wakeup. Two sequential compatible starts on the same inode each run one scheduler. The original receipt sequence survives replay, the wakeup advances once with one event, and integrity and foreign keys pass. This tests forward recovery with a service gap. Target backup restoration, production admission, uninterrupted writes and safe handoff of an already running unmodified fleet remain open.
 
 A separate thread reads the task on the same port before the kill and until it recovers. Each probe-gap-us line records the last success, first and last failures, first recovered success, failure count and spacing between successes. The thread waits 5 ms between attempts. These samples bound the interruption. The ordinary load stops before the crash. The second restart checks persistence only.
+
+| Target and publication time | Failed probes | First to last failure ms | Last to next success ms |
+| --- | ---: | ---: | ---: |
+| Candidate, drain | 24 | 161.698 | 176.044 |
+| Compatible, drain | 21 | 148.963 | 164.536 |
+| Compatible, copy | 20 | 142.417 | 158.317 |
 
 The synthetic daemon completes the old owner job after the recovery wakeup arrives, then processes the input and the wakeup. The second start checks both acknowledgements, the original help and all bot IDs. The daemon performs the completion explicitly. Automatic completion of an abandoned job remains outside this test.
