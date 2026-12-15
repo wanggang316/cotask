@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -74,10 +75,41 @@ var channelPlan = sync.OnceValues(func() (routePlan, error) {
 	return plan, nil
 })
 
+// Candidates are a snapshot. A move or deletion can make a valid ID
+// unavailable, so check the stored list without resolving current tasks.
+func verifyPending(tx *sql.Tx) error {
+	rows, err := tx.Query("SELECT candidates FROM channel_parts WHERE handling='pending'")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var ids []string
+		if json.Unmarshal(raw, &ids) != nil || len(ids) == 0 {
+			return fmt.Errorf("invalid pending candidates")
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" || seen[id] {
+				return fmt.Errorf("invalid pending candidates")
+			}
+			seen[id] = true
+		}
+	}
+	return rows.Err()
+}
+
 // Missing tasks are allowed. A receipt outlives a deleted issue.
 func verifyRoutes(tx *sql.Tx, installed bool) error {
 	invalid := `p.part<>1 OR p.task_id='' OR p.handling NOT IN ('handed_off','backlog','started','canceled')`
 	if installed {
+		if err := verifyPending(tx); err != nil {
+			return err
+		}
 		invalid = `p.part<1 OR p.task_id='' OR (p.task_id IS NULL)<>(p.handling IN ('failed','pending'))
  OR p.handling NOT IN ('handed_off','backlog','started','canceled','forwarded','failed','pending')
  OR instr(coalesce(json_extract(e.payload,'$.text'),''),p.source_text)=0`

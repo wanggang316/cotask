@@ -302,3 +302,33 @@ func TestChannelMovedAndDeleted(t *testing.T) {
 		t.Fatal("lost receipt")
 	}
 }
+
+func TestChannelPendingRestart(t *testing.T) {
+	d := liveHandoff(t)
+	if err := migrate(d, ""); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, "UPDATE tasks SET project_id=NULL")
+	exec(t, d, `INSERT INTO channel_parts(project_id,source_seq,part,handling,source_text,candidates)
+ VALUES ('p',1002,1,'pending','request 1002','["issue-1","deleted"]')`)
+	var path string
+	if err := d.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid.Close()
+	for _, raw := range []any{nil, "malformed", "null", "{}", "[]", `"issue"`, `[""]`, `[" "]`, `["id",null]`, `["id",1]`, `["id","id"]`} {
+		exec(t, d, "UPDATE channel_parts SET candidates=? WHERE handling='pending'", raw)
+		for range 2 {
+			if reopened, err := Open(path); err == nil {
+				reopened.Close()
+				t.Errorf("accepted invalid pending candidates %v", raw)
+			} else if !strings.Contains(err.Error(), "pending candidates") {
+				t.Fatalf("unexpected startup error: %v", err)
+			}
+		}
+	}
+}
