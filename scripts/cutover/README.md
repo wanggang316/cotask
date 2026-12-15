@@ -9,7 +9,7 @@ Use macOS, Bash, BSD sed, Python 3.11 or later, Go 1.24.3 and a clone with the f
 | Input | Revision |
 | --- | --- |
 | main and scheduler | 2200a2663f0b6b55d9a8feb7fa05bb7f0b203d27 |
-| COT-56 staged 0031, PR #128 | 2913be455c064b3c3d31fc672c7e5f775cc927ed |
+| COT-56 staged 0031, PR #128 | 5b517ce0531aeb6f2586e3c4461ec541a5d11785 |
 | Relay sources and 0032/0033 from PR #130 | 9c0d2240784cdc03cb1896237ac1959a696c0809 |
 
 From the repository root, run the following commands.
@@ -24,7 +24,7 @@ The first line names a new private directory. It contains servers.log, executabl
 
 ## AC1. Admission and progress
 
-Three runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
+The previous 2913be4 control runs use 80,001 bindings each. A bad secrets key forces a candidate startup failure. The original process continues to serve authenticated requests. A test client selects the new loopback port only after a successful task read. The original and bridge processes stay up until the split request finishes. The candidate binary runs migrate-0031 with one step per drained interval.
 
 | Target and publication time | Reads | Project writes | Background writes | Reads during swap | Swap ms | Longest combined gap ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -40,11 +40,11 @@ Block, drained and release delimit each step. Gate-us reports its start, end, du
 
 ## AC2. Authority and atomicity
 
-A separate process test loads two real run_only triggers and two one-shot wakeups before transfer. It calls the Go due queries and tick handlers directly. Without protection each wakeup produces two events after a late batch. Exit 65 after advancement loses one schedule event and one wakeup. The oracle checks each ID, planned time, run completion, fire count and destination independently.
+A separate process test loads two real run_only triggers and two wakeups before transfer. It calls the Go due queries and tick handlers directly. Without protection each wakeup produces two events after a late batch. Exit 65 after advancement loses one schedule event and one wakeup. The oracle checks each ID, planned time, run completion, fire count and destination independently.
 
 The protected test transfers the epoch and installs SQLite guards in one transaction. Legacy batches resume both before and after the successor processes the work. All eight attempts hit the guards. A zero-row wakeup update can still lead to an insert, so the guard covers events too. A cooperating old process rejects all four items on epoch mismatch.
 
-The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and due-time check, and a transaction-local gate. Store transactions use savepoints. Two process exits after advancement roll back the incomplete items. Two more starts leave one event per item. This covers database effects for these handlers only. It does not fence an already committed advancement, all manual paths, external callbacks or task creation. The guards could also block manual schedule events. The driver and guards are lab code.
+The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and due-time check, and a transaction-local gate. Store transactions use savepoints. Two process exits after advancement roll back the incomplete items. Two more starts leave one event per item. This covers database effects for these handlers only. It does not fence an already committed advancement, all manual paths, external callbacks or task creation. A manual run_only event passes only if its run ID matches a pending manual run in that project. The passive server runs the HTTP handlers with the automatic scheduler disabled. A manual POST must complete and emit one matching event. The driver and guards are lab code.
 
 ## AC3. Delivery
 
@@ -57,3 +57,7 @@ The lab installs scratch equivalents of 0032/0033 under stable SQL names before 
 ## AC4. Forward recovery
 
 After a new channel receipt, the lab kills the target, promotes the scratch queue and seeds one due wakeup. Two sequential compatible starts on the same inode each run one scheduler. The original receipt sequence survives replay, the wakeup advances once with one event, and integrity and foreign keys pass. This tests forward recovery with a service gap. Target backup restoration, production admission, uninterrupted writes and safe handoff of an already running unmodified fleet remain open.
+
+### Interrupted legacy advancement
+
+The lab refuses to transfer authority if the latest advancement of a fixture item lacks a unique matching event. The check and epoch update share a write transaction. In the loss case the old process exits after advancing s1 and then w1. The epoch stays at one. A separate unsafe copy bypasses the check and starts the successor twice to prove that both missing occurrences stay missing. The lab cannot reconstruct past authorization or repair arbitrary historical omissions.

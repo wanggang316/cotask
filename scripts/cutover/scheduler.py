@@ -6,9 +6,11 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+import online as lab
+
 assert __debug__ and Path.cwd() == Path(os.environ["CHECK"]).resolve()
 _, team, project, _, _, task = Path("fixture").read_text().splitlines()
-due = "2026-01-01T00:00:00.000000000Z"
+due, second, third = [f"2026-01-0{day}T00:00:00.000000000Z" for day in (1, 2, 3)]
 items = ("s1", "s2", "w1", "w2")
 
 
@@ -34,13 +36,15 @@ def seed(c):
             values(?,?,?,?,?,?)""",
                 (key, task, key, due, due, due),
             )
+    if mode == "protected":
+        c.execute("update task_wakeups set cron='0 0 * * *' where id='w2'")
     c.commit()
 
 
-def tick(epoch, action="", wait=True):
+def tick(epoch, action="", wait=True, at=due):
     proc = subprocess.Popen(
         ["./tick", "-test.run=^TestTickLab$"],
-        env={"DB": db, "EPOCH": str(epoch), "ACTION": action},
+        env={"DB": db, "EPOCH": str(epoch), "ACTION": action, "NOW": at},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -96,20 +100,64 @@ def audit(c, expected):
         assert (advance, events) == expected.get(key, (due, 1)), key
 
 
-def transfer(c):
+def incomplete(c):
+    # Limit the check to the fixture's latest run_only and wakeup occurrences.
+    return c.execute("""
+        select t.id from schedule_triggers t where t.last_fired_at is not null and
+        1 <> (select count(*) from schedule_runs r join project_events e
+            on e.type='schedule' and json_extract(e.payload,'$.runId')=r.id
+            where r.trigger_id=t.id and r.planned_at=t.last_fired_at and r.status='completed')
+        union all
+        select w.id from task_wakeups w where w.last_fired_at is not null and
+        1 <> (select count(*) from room_events e where e.task_id=w.task_id and e.type='wakeup'
+            and json_extract(e.payload,'$.wakeupId')=w.id
+            and json_extract(e.payload,'$.plannedAt')=strftime('%Y-%m-%dT%H:%M:%SZ',w.last_fired_at))
+        order by 1""").fetchall()
+
+
+def transfer(c, *, unsafe_control=False):
     with c:
+        c.execute("begin immediate")
+        missing = incomplete(c)
+        if missing and not unsafe_control:
+            print("handoff refused", missing)
+            return False
         c.execute("update authority set epoch=2")
         # A finished wakeup can skip its UPDATE and still emit an event.
         for table, action, condition in [
             ("task_wakeups", "update of last_fired_at", "1"),
             ("schedule_triggers", "update of last_fired_at", "1"),
             ("room_events", "insert", "new.type='wakeup'"),
-            ("project_events", "insert", "new.type='schedule'"),
+            (
+                "project_events",
+                "insert",
+                """new.type='schedule' and not exists(
+                select 1 from schedule_runs r join schedules s on s.id=r.schedule_id
+                where r.id=json_extract(new.payload,'$.runId')
+                and s.id=json_extract(new.payload,'$.scheduleId') and s.project_id=new.project_id
+                and r.source='manual' and r.status='pending' and r.trigger_id is null)""",
+            ),
         ]:
             c.execute(f"""create trigger guard_{table} before {action} on {table}
               when ({condition}) and (select active from authority)=0
               begin select raise(abort,'retired scheduler'); end""")
     print("authority transferred", c.execute("select * from authority").fetchall())
+
+    return True
+
+
+def manual(c):
+    proc, port = lab.launch("passive")
+    try:
+        run = lab.request(port, "/schedules/s1/run", {}, 201)
+        assert (run["source"], run["status"]) == ("manual", "completed"), run
+        assert c.execute(
+            "select count(*) from project_events where type='schedule' and json_extract(payload,'$.runId')=?",
+            (run["id"],),
+        ).fetchone() == (1,)
+        print("PASS manual", run["id"])
+    finally:
+        lab.halt(proc)
 
 
 def release_legacy(proc):
@@ -119,7 +167,7 @@ def release_legacy(proc):
 
 
 for mode in ("race", "loss", "protected"):
-    db = mode + ".db"
+    db = lab.db = mode + ".db"
     shutil.copyfile("backup.db", db)
     c = sqlite3.connect(db)
     seed(c)
@@ -129,7 +177,7 @@ for mode in ("race", "loss", "protected"):
         if protected:
             before = tick(0, "legacy", False)
             after = tick(0, "legacy", False)
-            transfer(c)
+            assert transfer(c)
             release_legacy(before)
             audit(c, {item: (None, 0) for item in items})
         else:
@@ -142,8 +190,19 @@ for mode in ("race", "loss", "protected"):
                 audit(c, {item: (None, 0) for item in items})
         if protected:
             audit(c, {"w1": (None, 0), "w2": (None, 0)})
+    if mode == "loss":
+        assert incomplete(c) == [("s1",), ("w1",)]
+        assert not transfer(c)
+        assert c.execute("select epoch from authority").fetchone() == (1,)
+        # Replay the unsafe handoff only in a separate negative control.
+        db = "unsafe.db"
+        with sqlite3.connect(db) as copy:
+            c.backup(copy)
+        c.close()
+        c = copy
+        assert transfer(c, unsafe_control=True)
     for _ in range(2):
-        tick(2 if protected else 0)
+        tick(0 if mode == "race" else 2)
     if mode != "loss":
         out, _ = old.communicate("resume\n", timeout=10)
         print("late", out)
@@ -159,5 +218,7 @@ for mode in ("race", "loss", "protected"):
             "protected": {},
         }[mode],
     )
+    if protected:
+        manual(c)
     c.close()
     print("PASS", mode)
