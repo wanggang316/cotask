@@ -184,16 +184,87 @@ final class ProjectMenuTests: XCTestCase {
 }
 
 extension ProjectMenuTests {
-    private func openChannel() {
+    private func openChannel(hasBot: Bool = true) {
         app.launch()
         app.tabBars.buttons["Projects"].tap()
         let alpha = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Alpha'")).firstMatch
         XCTAssertTrue(alpha.waitForExistence(timeout: 5))
         alpha.tap()
-        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+        if hasBot {
+            XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 5))
+        } else {
+            XCTAssertTrue(noBot.waitForExistence(timeout: 5))
+        }
+    }
+
+    private var noBot: XCUIElement {
+        app.staticTexts["This project has no bot. Choose one in the workflow of the project."]
+    }
+
+    func testSplitReply() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
+        app.launchArguments = ["-draft", "-quote", "-splitReply"]
+        openChannel()
+        app.descendants(matching: .any)["reply-1"].tap()
+        let second = app.buttons["ALP-2 · Fix search."]
+        XCTAssertTrue(second.waitForExistence(timeout: 3))
+        capture("Reply-Parts")
+        second.tap()
+        XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: 3))
+        capture("Reply-Second")
+    }
+
+    func testQuotedReplyWithoutBot() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
+        app.launchArguments = ["-draft", "-quote", "-noBot"]
+        openChannel(hasBot: false)
+        let reply = app.buttons["reply-2"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.tap()
+        let cancel = app.buttons["Cancel reply"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        cancel.tap()
+        XCTAssertTrue(noBot.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Send"].exists)
+        capture("NoBot-Cancel")
+        reply.tap()
+        composer.tap()
+        composer.typeText("CSV")
+        capture("NoBot-Reply")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["reply-3"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["CSV"].exists)
+        XCTAssertTrue(noBot.exists)
+        capture("NoBot-Sent")
     }
 
     private var composer: XCUIElement { app.textFields.firstMatch }
+
+    func testQuotedReply() {
+        continueAfterFailure = false
+        app.launchEnvironment["CHANNEL_USER"] = "draft-user"
+        app.launchArguments = ["-draft", "-quote"]
+        openChannel()
+        XCTAssertTrue(app.staticTexts["Owner · ALP-1"].waitForExistence(timeout: 5))
+        capture("Owner-Question")
+        app.buttons["reply-1"].tap()
+        let cancel = app.buttons["Cancel reply"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        capture("Reply-Source")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 3))
+        app.buttons["reply-2"].tap()
+        composer.tap()
+        composer.typeText("CSV")
+        capture("Reply-Question")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["reply-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(app.staticTexts["CSV"].exists)
+        capture("Reply-Sent")
+    }
 
     func testChannelLostReceipt() {
         continueAfterFailure = false

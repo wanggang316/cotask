@@ -89,8 +89,8 @@ People talk to the bot in the channel of the project: the Bot link of a project 
 
 | Event | What the bot does |
 |---|---|
-| A person writes in the channel | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
-| The owner of a task escalates or cannot work | Decides what the person must know, and tells them |
+| A person writes in the channel without a quote | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
+| The owner cannot work or escalates a task without a channel binding in this project | Decides what the person must know, and tells them |
 | A task that the bot created reaches done or canceled | Checks if the goal needs more work, and tells the person who asked |
 | A person applies or dismisses a proposal of the bot | Continues |
 
@@ -105,6 +105,8 @@ Use a test project with a bot, an owner and the standard table. Add a state name
 The channel receipt confirms storage only. For a clear new problem the bot runs `cotask task create "<title>" --project <key> --source-seq <message number>`. It answers status questions directly. The server uses the original message, including file references, as the first room message. The issue, first owner job and channel handoff action commit together. The action names the issue and source message. If the owner is unavailable, the receipt stays valid and no issue or handoff is saved. Restore or replace the owner and ask the bot to retry with the original message number. Reposting the receipt alone does not wake the bot again. The project, message sequence and part (1 for this single-problem path) identify the handoff across retries. A retry returns the existing issue without sending assignment notifications again. The source survives edits to the issue description.
 
 The owner asks questions in Draft. When the scope is clear, the owner saves the description with a nonempty `## Acceptance criteria` section and no `## Open questions` section. The owner moves the issue to Backlog unless the latest human message (the source or a room reply) has `/start` alone on the first line. Only a ready issue with this authorization goes to Todo. A person can also explicitly move ready work to Todo. The bot cannot start it. Both Backlog and Todo require the clarified description. Canceling before the first start keeps these checks in force. A person can reopen the issue in Draft to continue clarification. The issue stays in its project until it starts.
+
+A quoted reply goes to the issue linked to the original channel message. It waits if the handoff is pending. The owner’s questions, blockers and results appear with the original quote and issue key. They do not start a bot turn. If the issue moves to another project after it starts, the new owner’s escalations use the new project’s bot. Earlier replies stay in the original project.
 
 ### Projects without Draft intake
 

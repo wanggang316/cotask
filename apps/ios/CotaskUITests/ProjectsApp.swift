@@ -27,6 +27,7 @@ struct ProjectsApp: App {
         let empty = StubURLProtocol.Reply(200, "[]")
         let drafts = CommandLine.arguments.contains("-draft")
         if drafts { UserDefaults.standard.removeObject(forKey: "issues.foldedGroups") }
+        var sentQuote: String?
         let tasks = """
         [{"id":"1","number":1,"identifier":"ALP-1","title":"Fix export","projectId":"a","stateId":"d","state":"Draft","status":"backlog"},
          {"id":"2","number":2,"identifier":"ALP-2","title":"Improve search","projectId":"a","stateId":"b","state":"Backlog","status":"backlog"}]
@@ -54,6 +55,35 @@ struct ProjectsApp: App {
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in
             guard ProcessInfo.processInfo.environment["CHANNEL_USER"] != nil, let url = request.url else { return nil }
+            if CommandLine.arguments.contains("-quote") {
+                if url.path == "/api/projects/a/bot", CommandLine.arguments.contains("-noBot") {
+                    return .init(200, "{}")
+                }
+                if url.path == "/api/projects/a/channel" {
+                    var question = """
+                    [\(receipt),
+                     {"seq":2,"type":"message","payload":{"by":"owner","identifier":"ALP-1","status":"waiting","sourceSeq":1,
+                      "replyTo":1,"quote":"Export fails on an empty board.","text":"Which format?"}}]
+                    """
+                    if CommandLine.arguments.contains("-splitReply") {
+                        question = """
+                        [{"seq":1,"type":"message","payload":{"by":"user","userId":"draft-user","text":"Fix index. Fix search."},
+                          "parts":[{"part":1,"sourceText":"Fix index.","identifier":"ALP-1","handling":"handed_off","candidates":[]},
+                                   {"part":2,"sourceText":"Fix search.","identifier":"ALP-2","handling":"handed_off","candidates":[]}]}]
+                        """
+                    }
+                    if let sentQuote { question = String(question.dropLast()) + ",\(sentQuote)]" }
+                    return .init(200, question)
+                }
+                if url.path.hasPrefix("/api/projects/a/channel/messages/") {
+                    let event = """
+                    {"seq":3,"type":"message","payload":{"by":"user","userId":"draft-user","clientId":"\(url.lastPathComponent)",
+                     "text":"CSV","replyTo":2,"quote":"Which format?","sourceSeq":1,"identifier":"ALP-1"}}
+                    """
+                    sentQuote = event
+                    return .init(200, #"{"accepted":true,"event":\#(event)}"#)
+                }
+            }
             switch url.path {
             case "/api/projects/a/bot":
                 return .init(200, bot)

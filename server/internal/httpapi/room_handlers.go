@@ -42,6 +42,7 @@ func (a *API) RunSweeper(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			a.relayOwners(ctx, "")
 			if err := a.engine.Sweep(ctx); err != nil {
 				slog.Warn("sweep", "err", err)
 			}
@@ -237,6 +238,15 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeEngineErr(w, err)
 		return
 	}
-	a.linkPullRequests(r, taskID, req.Body)
+	if taskID != "" {
+		a.relayOwners(r.Context(), taskID)
+		a.linkPullRequests(r, taskID, req.Body)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+}
+
+func (a *API) relayOwners(ctx context.Context, task string) {
+	if err := a.store.RelayOwners(ctx, task, func(project string) { a.engine.OnBotChange(project, false) }); err != nil {
+		slog.Warn("relay owner delivery", "task", task, "err", err)
+	}
 }

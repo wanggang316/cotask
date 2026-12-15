@@ -202,6 +202,11 @@ type OwnerState struct {
 	Handled map[string]int `json:"handled,omitempty"`
 	// Ask is set while the owner waits for the person.
 	Ask *OwnerAsk `json:"ask,omitempty"`
+
+	// The turn keeps the grant and project it started with.
+	ProjectID          string `json:"projectId,omitempty"`
+	Generation         int64  `json:"generation,omitempty"`
+	TransferGeneration int64  `json:"transferGeneration,omitempty"`
 }
 
 // OwnerAsk is what the owner needs from the person.
@@ -251,6 +256,8 @@ type Delivery struct {
 
 // Task is the engine's view of a task.
 type Task struct {
+	TransferGeneration int64
+
 	ID          string
 	Identifier  string
 	Title       string
@@ -295,7 +302,8 @@ type Skill struct {
 
 // Settings are the owner settings of a project.
 type Settings struct {
-	OwnerAgentID string
+	OwnerGeneration int64
+	OwnerAgentID    string
 	// OwnerMayMerge lets the owner move a task out of a state it handles.
 	OwnerMayMerge bool
 	// OwnerSince is when the project got its owner. The owner does not see

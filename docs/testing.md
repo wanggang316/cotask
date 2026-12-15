@@ -130,3 +130,5 @@ The flows below were run by hand on 2026-11-20 with the workflow library (Claude
 | `COTASK_WORKSPACES` | Directory of the working directories of tasks (default `~/cotask_workspaces`) |
 | `COTASK_DAEMON_ADDR` | Address of the daemon's health and control server (default `127.0.0.1:19514`) |
 | `COTASK_DAEMON_POLL` | How often the daemon asks for jobs, as a Go duration (default `3s`) |
+
+The HTTP tests in `channel_reply_test.go` cover pending quotes, interleaved issues, duplicate requests, a busy bot, failed publication, reconnect, revoked ownership and project changes. The Web Draft test checks the owner result and key.

@@ -133,8 +133,8 @@ final class ChannelStore {
     var isPosting: Bool { pending.contains { $0.status == .sending } }
 
     @discardableResult
-    func send(_ text: String, files: [PickedFile], id: UUID = UUID()) -> _Concurrency.Task<Void, Never>? {
-        let item = PendingMessage(id: id, createdAt: Date(), text: text, files: files, status: .sending)
+    func send(_ text: String, files: [PickedFile], replyTo: Int? = nil, replyPart: Int? = nil, id: UUID = UUID()) -> _Concurrency.Task<Void, Never>? {
+        let item = PendingMessage(id: id, createdAt: Date(), text: text, files: files, status: .sending, replyTo: replyTo, replyPart: replyPart)
         return start(item, checkReceipt: false)
     }
 
@@ -191,7 +191,7 @@ final class ChannelStore {
             let event: ChannelEvent
             do {
                 event = try await api.postChannelMessage(
-                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, sessionID: sessionID
+                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, replyTo: item.replyTo, replyPart: item.replyPart, sessionID: sessionID
                 )
             } catch let error as APIError {
                 switch error {

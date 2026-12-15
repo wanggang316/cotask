@@ -371,6 +371,15 @@ func (o *op) attention(kind, stepID, reason string) error {
 }
 
 func (o *op) event(typ string, payload map[string]any) error {
+	// Both explicit deliveries and exhausted owner retries can become
+	// channel notices. Use the grant at turn start, even after a move.
+	if (typ == EventMessage && payload["by"] == OwnerRole && payload["status"] != nil) ||
+		(typ == EventAttention && payload["kind"] == OwnerRole) {
+		os := o.tc.Owner
+		payload["projectId"] = os.ProjectID
+		payload["ownerGeneration"] = os.Generation
+		payload["transferGeneration"] = os.TransferGeneration
+	}
 	ev := Event{Type: typ, Payload: payload}
 	if o.run != nil {
 		ev.RunID = o.run.ID

@@ -46,6 +46,13 @@ private struct ErrorEnvelope: Decodable { let error: String }
 
 /// A message of a person in the channel of a project.
 private struct ChannelMessageBody: Encodable {
+    struct Reference: Encodable {
+        let projectId: String
+        let seq: Int
+        let part: Int?
+    }
+
+    let replyTo: Reference?
     let text: String
     let fileIds: [String]?
 }
@@ -443,10 +450,13 @@ actor APIClient: Observable {
         return receipt.event
     }
 
-    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], sessionID: UUID) async throws -> ChannelEvent {
+    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], replyTo: Int?, replyPart: Int?, sessionID: UUID) async throws -> ChannelEvent {
         let receipt = try await send(
             .POST, "/projects/\(projectId)/channel/messages/\(id)",
-            body: ChannelMessageBody(text: text, fileIds: fileIds.isEmpty ? nil : fileIds),
+            body: ChannelMessageBody(
+                replyTo: replyTo.map { .init(projectId: projectId, seq: $0, part: replyPart) },
+                text: text, fileIds: fileIds.isEmpty ? nil : fileIds
+            ),
             sessionID: sessionID, as: Receipt.self
         )
         guard receipt.accepted, let event = receipt.event else { throw APIError.unknown }

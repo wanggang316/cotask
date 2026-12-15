@@ -109,7 +109,9 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 		   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-		  WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq`, projectID, seq)
+		  WHERE e.project_id = ? AND e.seq > ?
+            AND NOT (e.type='message' AND json_extract(e.payload,'$.sourceSeq') IS NOT NULL)
+            ORDER BY e.seq`, projectID, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +161,8 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 	// RFC 3339 with nanoseconds does not sort as text; the second is a lower
 	// bound that does, and the exact time is checked below.
 	from := since.UTC().Format("2006-01-02T15:04:05")
+	// Older deliveries have no project stamp. If the issue has a receipt,
+	// never replay an unscoped escalation in a different project.
 	type notice struct {
 		at   time.Time
 		text string
@@ -168,8 +172,15 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 		`SELECT t.identifier, t.title, e.type, e.payload, e.created_at
 		   FROM room_events e JOIN tasks t ON t.id = e.task_id
 		  WHERE t.project_id = ? AND e.created_at >= ?
+		    AND COALESCE(json_extract(e.payload, '$.projectId'), t.project_id) = t.project_id
+		    AND COALESCE(json_extract(e.payload, '$.transferGeneration'), 0) = t.transfer_generation
+		    AND COALESCE(json_extract(e.payload, '$.ownerGeneration'), 0) =
+		        (SELECT owner_generation FROM projects WHERE id=t.project_id)
 		    AND ((e.type = 'message' AND json_extract(e.payload, '$.by') = 'owner'
-		          AND json_extract(e.payload, '$.status') = 'escalate')
+		          AND json_extract(e.payload, '$.status') = 'escalate'
+		          AND json_extract(e.payload, '$.channelSourceSeq') IS NULL
+		          AND (json_extract(e.payload, '$.projectId') IS NOT NULL OR
+		               NOT EXISTS (SELECT 1 FROM channel_parts c WHERE c.task_id=t.id)))
 		      OR (e.type = 'attention' AND json_extract(e.payload, '$.kind') = 'owner'))
 		  ORDER BY e.created_at`, projectID, from)
 	if err != nil {
