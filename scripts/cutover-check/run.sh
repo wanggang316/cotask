@@ -19,3 +19,5 @@ export CHECK
 CHECK=$(head -1 "$root/build.log")
 cd "$CHECK"
 python3 -B -u "$src/replay.py"
+python3 -B -u "$src/progress.py" | tee progress.log
+python3 -B "$src/verify.py" progress.log
