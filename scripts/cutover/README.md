@@ -44,19 +44,7 @@ A separate process test loads two real run_only triggers and two wakeups before 
 
 The protected test transfers the epoch and installs SQLite guards in one transaction. Legacy batches resume both before and after the successor processes the work. All eight attempts hit the guards. A zero-row wakeup update can still lead to an insert, so the guard covers events too. A cooperating old process rejects all four items on epoch mismatch.
 
-The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and due-time check, and a transaction-local gate. Store transactions use savepoints. Two process exits after advancement roll back the incomplete items. Two more starts leave one event per item. This covers database effects for these handlers only. It does not fence an already committed advancement, all manual paths, external callbacks or task creation. A manual run_only event passes only if its run ID matches a pending manual run in that project. The passive server runs the HTTP handlers with the automatic scheduler disabled. A manual POST must complete and emit one matching event. The driver and guards are lab code.
-
-## AC3. Delivery
-
-- An old owner request receives 100 Continue before installation. Its last byte arrives after the switch. First completion, byte-identical replay and replay after a candidate restart all return 200. Room counts grow from one to two to three. No scoped receipt, queue entry or channel post exists. The compatible instance rejects the old grant with 409.
-- With a scoped grant, the bridge finishes a partial request after queue replacement. A separate case carries a pending row through replacement. Each retains the original task, project, source 1, part 1, job and both generations. Active replays return 200. Two compatible starts leave one room receipt and one quoted post. Replay after completion returns 409.
-- After relay publication a new channel input on stock #128 also generates a notice for the same help text. The compatible target produces zero such notices. Count notices separately from posts.
-
-The lab installs scratch equivalents of 0032/0033 under stable SQL names before 0031. Promotion rebuilds the queue, copies pending rows and retains counters and revocation triggers. It writes markers only in the disposable file. This assumes compatible producers, a coordinated promotion and a known grant from the start. It cannot recover missing authorization history. The bridge and recovery builds combine selected relay files with the old and new APIs. Recovery sweeps every 100 ms. No stock PR supplies this whole path.
-
-## AC4. Forward recovery
-
-After a new channel receipt, the lab kills the target, promotes the scratch queue and seeds one due wakeup. Two sequential compatible starts on the same inode each run one scheduler. The original receipt sequence survives replay, the wakeup advances once with one event, and integrity and foreign keys pass. This tests forward recovery with a service gap. Target backup restoration, production admission, uninterrupted writes and safe handoff of an already running unmodified fleet remain open.
+The successor uses a dedicated single connection, BEGIN IMMEDIATE, an epoch and due-time check, and a transaction-local gate. Store transactions use savepoints. Two process exits after advancement roll back the incomplete items. Two more starts leave one event per item. These guards only apply to the tested database operations. They do not undo committed advancements or cover task creation or external callbacks. A manual run_only event passes only if its run ID matches a pending manual run in that project. The passive server runs the HTTP handlers with the automatic scheduler disabled. A manual POST must complete and emit one matching event. The driver and guards are lab code.
 
 ### Interrupted legacy advancement
 
@@ -67,3 +55,21 @@ The lab refuses to transfer authority if the latest advancement of a fixture ite
 The protected run uses a one-shot wakeup, a daily wakeup and two daily schedules. On day two a separate connection holds the writer lock before s2. The scheduler exits with SQLITE_BUSY (5) after committing s1. The lab verifies the s1 event and consumes its job before retrying. This exercises contention at BEGIN, not the snapshot conflict (517) in the COT-54 baseline.
 
 For each day the lab joins schedule events by run ID and matches wakeups by plannedAt. It checks the next due time, occurrence count and destination. A synthetic daemon claims each job, checks its prompt reasons, starts it, delivers an acknowledgement and completes it through the HTTP API. Each occurrence must appear once in the consumed inputs. The lab checks durable replies separately. Multiple reasons may share a turn. These checks exercise the server protocol with scripted replies. They do not run an external model.
+
+## AC3. Delivery
+
+- An old owner request receives 100 Continue before installation. Its last byte arrives after the switch. First completion, byte-identical replay and replay after a candidate restart all return 200. Room counts grow from one to two to three. No scoped receipt, queue entry or channel post exists. The compatible instance rejects the old grant with 409.
+- With a scoped grant, the bridge finishes a partial request after queue replacement. A separate case carries a pending row through replacement. Each retains the original task, project, source 1, part 1, job and both generations. Active replays return 200. Two compatible starts leave one room receipt and one quoted post. Replay after completion returns 409.
+- After relay publication a new channel input on stock #128 also generates a notice for the same help text. The compatible target produces zero such notices. Count notices separately from posts.
+
+Each target also receives the same channel input in a clean control without a help request. That input starts one bot job. In the relay cases there are no additional bot jobs before the input. After the input, the candidate includes the notice in the reason for the same job. The compatible builds omit it. The lab checks the job ID, prompt, matching turn_started event and the job set after both restarts.
+
+The lab installs scratch equivalents of 0032/0033 under stable SQL names before 0031. Promotion rebuilds the queue, copies pending rows and retains counters and revocation triggers. It writes markers only in the disposable file. This assumes compatible producers, a coordinated promotion and a known grant from the start. It cannot recover missing authorization history. The bridge and recovery builds combine selected relay files with the old and new APIs. Recovery sweeps every 100 ms. No stock PR supplies this whole path.
+
+## AC4. Forward recovery
+
+After a new channel receipt, the lab kills the target, promotes the scratch queue and seeds one due wakeup. Two sequential compatible starts on the same inode each run one scheduler. The original receipt sequence survives replay, the wakeup advances once with one event, and integrity and foreign keys pass. This tests forward recovery with a service gap. Target backup restoration, production admission, uninterrupted writes and safe handoff of an already running unmodified fleet remain open.
+
+A separate thread reads the task on the same port before the kill and until it recovers. Each probe-gap-us line records the last success, first and last failures, first recovered success, failure count and spacing between successes. The thread waits 5 ms between attempts. These samples bound the interruption. The ordinary load stops before the crash. The second restart checks persistence only.
+
+The synthetic daemon completes the old owner job after the recovery wakeup arrives, then processes the input and the wakeup. The second start checks both acknowledgements, the original help and all bot IDs. The daemon performs the completion explicitly. Automatic completion of an abandoned job remains outside this test.

@@ -1,5 +1,6 @@
 """Run a continuous read, project writer and independent Go background writer."""
 
+import http.client
 import itertools
 import os
 import sqlite3
@@ -10,12 +11,66 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
+import daemon
 import online as lab
 from online import mark, project, query, request, task
 
 name = sys.argv[1].split("-")[0]
 during_copy = sys.argv[1] == "compatible-copy"
+path = lab.feed + "/messages/post-switch"
+body = {"text": "after cutover"}
+
+
+def bots():
+    return dict(query("select id,prompt from agent_tasks where role='bot'"))
+
+
+def check_input(before, notice):
+    jobs = bots()
+    new = jobs.keys() - before.keys()
+    assert len(new) == 1, new
+    key = new.pop()
+    prompt = jobs[key]
+    why = prompt.split("## Why you are woken\n", 1)[1].split("\n## ", 1)[0]
+    assert body["text"] in prompt and why.count("wrote in the channel.") == 1
+    assert why.count("late-help") == notice, why
+    assert query("select count(*) from project_events where type='notice'") == [
+        (notice,)
+    ]
+    assert query(
+        """select count(*) from project_events where type='turn_started'
+        and json_extract(payload,'$.jobId')=?""",
+        (key,),
+    ) == [(1,)]
+    mark(
+        "bot-input",
+        name,
+        key,
+        "new-input-jobs",
+        1,
+        "additional-jobs",
+        len(jobs) - len(before) - 1,
+        "help-notices",
+        notice,
+    )
+    return key
+
+
+def input_only():
+    lab.reset("input-only-" + sys.argv[1])
+    lab.install()
+    lab.migrate(lambda phase: gate)
+    proc, port = lab.launch(name)
+    before = bots()
+    request(port, path, body)
+    check_input(before, 0)
+    lab.halt(proc)
+
+
+gate = threading.Lock()
+input_only()
 lab.reset("traffic-" + sys.argv[1])
+baseline = bots()
 old, route = lab.launch("base")
 filler = request(route, "/projects", {"name": "Archive", "key": "ARC"}, 201)["id"]
 size = 80000
@@ -33,7 +88,6 @@ create trigger foreground after update of description on projects begin
  insert into evidence values(null,'front',new.description,strftime('%Y-%m-%dT%H:%M:%fZ','now')); end;
 create trigger background after update of last_seen_at on runtimes begin
  insert into evidence values(null,'back',new.last_seen_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')); end;""")
-gate = threading.Lock()
 stop = threading.Event()
 worker = subprocess.Popen(
     ["./worker", lab.db, lab.runtime],
@@ -235,23 +289,68 @@ for k, future in jobs.items():
     report(k, future.result())
 stalls()
 
-# A new receipt must still refer to the same event after a forced exit.
-path = lab.feed + "/messages/post-switch"
-body = {"text": "after cutover"}
+
+def probe(first):
+    # Keep probing the same address before, during and after replacement.
+    failures = []
+    last_ok = None
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        try:
+            assert request(target, "/tasks/" + task)["id"] == task
+        except (OSError, http.client.HTTPException) as exc:
+            failures.append(time.time_ns() // 1000)
+            mark("probe-failure", failures[-1], type(exc).__name__)
+        else:
+            now = time.time_ns() // 1000
+            if failures:
+                assert last_ok is not None
+                mark(
+                    "probe-gap-us",
+                    last_ok,
+                    failures[0],
+                    failures[-1],
+                    now,
+                    "failed",
+                    len(failures),
+                    "success-spacing",
+                    now - last_ok,
+                )
+                return
+            last_ok = now
+            first.set()
+        time.sleep(0.005)
+    raise TimeoutError("no recovery after failed probe")
+
+
+def restart():
+    first = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        observed = pool.submit(probe, first)
+        assert first.wait(3)
+        new.kill()
+        assert new.wait(5) == -9
+        mark("crash", new.pid, receipt["seq"])
+        lab.promote()
+        query(
+            """insert into task_wakeups(id,task_id,instruction,next_run_at,created_at,updated_at)
+            values('recover',?,'recovery-check',strftime('%Y-%m-%dT%H:%M:%f000000Z','now','-1 second'),datetime('now'),datetime('now'))""",
+            (task,),
+        )
+        proc, port = lab.launch("recovery", port=target)
+        observed.result()
+        return proc, port
+
+
+assert bots() == baseline
+mark("before-input", name, "help-only-jobs", 0)
 receipt = request(target, path, body)["event"]
 assert receipt["payload"]["text"] == body["text"]
-lab.audit(job, True, 0, 1, notices=int(name == "candidate"))
-new.kill()
-assert new.wait(5) == -9
-mark("crash", new.pid, receipt["seq"])
-lab.promote()
-query(
-    """insert into task_wakeups(id,task_id,next_run_at,created_at,updated_at)
-    values('recover',?,strftime('%Y-%m-%dT%H:%M:%f000000Z','now','-1 second'),datetime('now'),datetime('now'))""",
-    (task,),
-)
-for _ in range(2):
-    proc, port = lab.launch("recovery")
+notice = int(name == "candidate")
+input_job = check_input(baseline, notice)
+lab.audit(job, True, 0, 1, notices=notice)
+for attempt_no in range(2):
+    proc, port = restart() if not attempt_no else lab.launch("recovery")
     assert request(port, path, body)["event"]["seq"] == receipt["seq"]
     assert query(
         "select project_id,seq from project_events where json_extract(payload,'$.clientId')='post-switch'"
@@ -272,6 +371,27 @@ for _ in range(2):
     )
     assert os.stat(lab.db).st_ino == lab.inode
     lab.audit(job, True, 0, 1, notices=int(name == "candidate"))
+    if not attempt_no:
+        assert query("select status from agent_tasks where id=?", (job,)) == [
+            ("running",)
+        ]
+        daemon.complete(port, job)
+        replies = daemon.consume(
+            port,
+            "recovery",
+            {
+                "input": ("bot", "wrote in the channel."),
+                "recover": ("owner", "A wakeup of the task fired: recovery-check"),
+            },
+        )
+    for _ in range(150):
+        if not query("select * from owner_relays"):
+            break
+        time.sleep(0.01)
+    daemon.check_replies(replies)
+    assert bots().keys() == baseline.keys() | {input_job}
+    assert not query("select id from agent_tasks where status in ('queued','running')")
+    lab.audit(job, True, 0, 1, notices=notice)
     mark("recovered", proc.pid, lab.inode, receipt["seq"], "recover", 1, 1)
     lab.halt(proc)
 mark("PASS traffic and forward recovery")

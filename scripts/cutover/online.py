@@ -66,10 +66,11 @@ def halt(proc):
         assert proc.wait(12) == 0
 
 
-def launch(name, fail=False):
-    with socket.socket() as sock:
-        sock.bind((host, 0))
-        port = sock.getsockname()[1]
+def launch(name, fail=False, port=None):
+    if port is None:
+        with socket.socket() as sock:
+            sock.bind((host, 0))
+            port = sock.getsockname()[1]
     env = {
         "COTASK_ADDR": f"{host}:{port}",
         "COTASK_DB": str(Path(db).resolve()),
