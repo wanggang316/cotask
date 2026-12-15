@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { openStream, type StreamHandle, type StreamHandlers, type StreamPolicy } from "./stream";
 import {
   agentEnvSchema,
   agentJobSchema,
@@ -142,8 +143,15 @@ export interface ApiClientOptions {
   getTeam?: () => string | null;
   /** Optional fetch override (for testing). Defaults to global fetch. */
   fetch?: typeof fetch;
-  /** Invoked when a request returns 401. Useful for clearing auth state. */
+  /**
+   * Invoked when a request of the current login returns 401 (ADR 0017). A
+   * 401 for a token that is no longer current, such as a late answer to a
+   * request of an earlier login, is not reported. The handler should clear
+   * the token, so further 401s of the same login are not reported either.
+   */
   onUnauthorized?: () => void;
+  /** The timing of the event streams; tests shorten it. */
+  streamPolicy?: Partial<StreamPolicy>;
 }
 
 export interface CreateProjectInput {
@@ -336,6 +344,7 @@ export class ApiClient {
   private readonly getTeam: () => string | null;
   private readonly fetchImpl: typeof fetch;
   private readonly onUnauthorized?: () => void;
+  private readonly streamPolicy?: Partial<StreamPolicy>;
 
   constructor(opts: ApiClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
@@ -343,6 +352,36 @@ export class ApiClient {
     this.getTeam = opts.getTeam ?? (() => null);
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
     this.onUnauthorized = opts.onUnauthorized;
+    this.streamPolicy = opts.streamPolicy;
+  }
+
+  /** Reports a 401 only when the token that got it is still the current one. */
+  private unauthorized(token: string | null): void {
+    if (token && this.getToken() === token) this.onUnauthorized?.();
+  }
+
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {};
+    const token = this.getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const team = this.getTeam();
+    if (team) headers[TEAM_HEADER] = team;
+    return headers;
+  }
+
+  /** Follows a server-sent events stream of the API (ADR 0017). */
+  private stream(path: string, handlers: StreamHandlers): StreamHandle {
+    const url = new URL(`${this.baseUrl}${path}`, globalThis.location?.origin ?? "http://localhost").toString();
+    return openStream(
+      {
+        url,
+        headers: () => this.headers(),
+        fetch: this.fetchImpl,
+        onUnauthorized: (token) => this.unauthorized(token),
+        policy: this.streamPolicy,
+      },
+      handlers,
+    );
   }
 
   private async request<T>(
@@ -351,11 +390,8 @@ export class ApiClient {
     schema: z.ZodType<T, z.ZodTypeDef, unknown> | null,
     body?: unknown,
   ): Promise<T> {
-    const headers: Record<string, string> = {};
+    const headers = this.headers();
     const token = this.getToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const team = this.getTeam();
-    if (team) headers[TEAM_HEADER] = team;
 
     let payload: BodyInit | undefined;
     if (typeof FormData !== "undefined" && body instanceof FormData) {
@@ -373,7 +409,7 @@ export class ApiClient {
     });
 
     if (res.status === 401) {
-      this.onUnauthorized?.();
+      this.unauthorized(token);
     }
 
     if (res.status === 204) {
@@ -519,13 +555,8 @@ export class ApiClient {
       this.request("PATCH", `/projects/${encodeURIComponent(id)}`, projectSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/projects/${encodeURIComponent(id)}`, null),
-    /** Absolute SSE URL that reports the changes of the projects of the team (`bot_status`). */
-    streamUrl: (token: string | null): string => {
-      const u = new URL(`${this.baseUrl}/projects/stream`, globalThis.location?.origin ?? "http://localhost");
-      if (token) u.searchParams.set("token", token);
-      this.setTeamParam(u);
-      return u.toString();
-    },
+    /** Follows the changes of the projects of the team (`bot_status`). */
+    stream: (handlers: StreamHandlers): StreamHandle => this.stream("/projects/stream", handlers),
 
     states: (id: string): Promise<ProjectState[]> =>
       this.request("GET", `/projects/${encodeURIComponent(id)}/states`, z.array(projectStateSchema)),
@@ -751,16 +782,9 @@ export class ApiClient {
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
-    /** Absolute SSE URL that reports changes of the channel and of the bot. */
-    streamUrl: (projectId: string, token: string | null): string => {
-      const u = new URL(
-        `${this.baseUrl}/projects/${encodeURIComponent(projectId)}/channel/stream`,
-        globalThis.location?.origin ?? "http://localhost",
-      );
-      if (token) u.searchParams.set("token", token);
-      this.setTeamParam(u);
-      return u.toString();
-    },
+    /** Follows the changes of the channel and of the bot. */
+    stream: (projectId: string, handlers: StreamHandlers): StreamHandle =>
+      this.stream(`/projects/${encodeURIComponent(projectId)}/channel/stream`, handlers),
   };
 
   // ---- rooms ----
@@ -780,16 +804,9 @@ export class ApiClient {
         action,
         verdict: verdict ?? "",
       }),
-    /** Absolute SSE URL that reports changes of a room (consumed via EventSource). */
-    streamUrl: (taskId: string, token: string | null): string => {
-      const u = new URL(
-        `${this.baseUrl}/tasks/${encodeURIComponent(taskId)}/room/stream`,
-        globalThis.location?.origin ?? "http://localhost",
-      );
-      if (token) u.searchParams.set("token", token);
-      this.setTeamParam(u);
-      return u.toString();
-    },
+    /** Follows the changes of a room. */
+    stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>
+      this.stream(`/tasks/${encodeURIComponent(taskId)}/room/stream`, handlers),
   };
 
   // ---- tasks ----
@@ -950,12 +967,9 @@ export class ApiClient {
       this.request("GET", `/tasks/${encodeURIComponent(taskId)}/messages`, z.array(taskMessageSchema)),
     cancelTask: (taskId: string): Promise<void> =>
       this.request("POST", `/tasks/${encodeURIComponent(taskId)}/cancel`, null),
-    /** Absolute SSE URL for a session's live stream (consumed via EventSource). */
-    streamUrl: (sessionId: string, token: string | null): string => {
-      const u = new URL(`${this.baseUrl}/chat/sessions/${encodeURIComponent(sessionId)}/stream`, globalThis.location?.origin ?? "http://localhost");
-      if (token) u.searchParams.set("token", token);
-      return u.toString();
-    },
+    /** Follows the live stream of a session; a reconnect resumes after the last event. */
+    stream: (sessionId: string, handlers: StreamHandlers): StreamHandle =>
+      this.stream(`/chat/sessions/${encodeURIComponent(sessionId)}/stream`, handlers),
   };
 
   // ---- lark / feishu ----

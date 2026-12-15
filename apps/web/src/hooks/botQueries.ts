@@ -9,7 +9,7 @@ import {
   type ProjectBot,
 } from "@cotask/core";
 import { api } from "@/lib/api";
-import { getToken } from "@/lib/token";
+import { followStream } from "@/lib/stream";
 import { queryKeys } from "./queries";
 
 export const botKeys = {
@@ -74,38 +74,32 @@ export function useChannelStream(projectId: string | null): void {
   const qc = useQueryClient();
   useEffect(() => {
     if (!projectId) return;
-    const es = new EventSource(api.channel.streamUrl(projectId, getToken()));
-    let opened = false;
     const onChanged = () => {
       void qc.invalidateQueries({ queryKey: botKeys.bot(projectId) });
       void qc.invalidateQueries({ queryKey: botKeys.channel(projectId) });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
-    const onOpen = () => {
-      if (opened) {
-        onChanged();
-        void qc.invalidateQueries({ queryKey: botKeys.output(projectId) });
-      }
-      opened = true;
-    };
-    const onOutput = (e: MessageEvent<string>) => {
+    const onOutput = (data: string) => {
       let next: BotOutput;
       try {
-        next = botOutputSchema.parse(JSON.parse(e.data));
+        next = botOutputSchema.parse(JSON.parse(data));
       } catch {
         return;
       }
       qc.setQueryData<BotOutput>(botKeys.output(projectId), (old) => mergeBotOutput(old, next));
     };
-    es.addEventListener("open", onOpen);
-    es.addEventListener("changed", onChanged);
-    es.addEventListener("bot_output", onOutput);
-    return () => {
-      es.removeEventListener("open", onOpen);
-      es.removeEventListener("changed", onChanged);
-      es.removeEventListener("bot_output", onOutput);
-      es.close();
-    };
+    return followStream(
+      api.channel.stream(projectId, {
+        onEvent: (event, data) => {
+          if (event === "changed") onChanged();
+          else if (event === "bot_output") onOutput(data);
+        },
+        resync: () => {
+          onChanged();
+          void qc.invalidateQueries({ queryKey: botKeys.output(projectId) });
+        },
+      }),
+    );
   }, [projectId, qc]);
 }
 
@@ -118,16 +112,10 @@ export function useChannelStream(projectId: string | null): void {
 export function useProjectsStream(teamId: string): void {
   const qc = useQueryClient();
   useEffect(() => {
-    const es = new EventSource(api.projects.streamUrl(getToken()));
-    let opened = false;
-    const onOpen = () => {
-      if (opened) void qc.invalidateQueries({ queryKey: queryKeys.projects });
-      opened = true;
-    };
-    const onStatus = (e: MessageEvent<string>) => {
+    const onStatus = (raw: string) => {
       let data: { projectId?: string; botStatus?: string };
       try {
-        data = JSON.parse(e.data);
+        data = JSON.parse(raw);
       } catch {
         return;
       }
@@ -139,13 +127,14 @@ export function useProjectsStream(teamId: string): void {
       );
       void qc.invalidateQueries({ queryKey: botKeys.bot(projectId) });
     };
-    es.addEventListener("open", onOpen);
-    es.addEventListener("bot_status", onStatus);
-    return () => {
-      es.removeEventListener("open", onOpen);
-      es.removeEventListener("bot_status", onStatus);
-      es.close();
-    };
+    return followStream(
+      api.projects.stream({
+        onEvent: (event, data) => {
+          if (event === "bot_status") onStatus(data);
+        },
+        resync: () => void qc.invalidateQueries({ queryKey: queryKeys.projects }),
+      }),
+    );
   }, [teamId, qc]);
 }
 
