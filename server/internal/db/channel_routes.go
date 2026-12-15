@@ -3,6 +3,9 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"io/fs"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -128,6 +131,23 @@ func copyBatch(tx *sql.Tx, cursor, ceiling int64) error {
 	return err
 }
 
+// MigrateChannelRoutes advances only 0031 on an existing database. The
+// coordinator admits a single transaction at a time without starting workers.
+func MigrateChannelRoutes(path string, before func(string) error) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"}
+	d, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	d.SetMaxOpenConns(1)
+	return migrateRoutes(d, before)
+}
+
 // Each step releases the writer between batches. A failed swap leaves the
 // last committed cursor and live mirrors available for a verified restart.
 func migrateRoutes(d *sql.DB, before func(string) error) error {
@@ -160,10 +180,21 @@ func migrateRoutes(d *sql.DB, before func(string) error) error {
 }
 
 func (plan routePlan) step(tx *sql.Tx, phase string) (string, error) {
-	var installed bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=?)", routeFile).Scan(&installed); err != nil {
+	names, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
 		return "", err
 	}
+	if err := checkLedger(tx, names); err != nil {
+		return "", err
+	}
+	var legacy, installed bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=?),EXISTS(SELECT 1 FROM schema_migrations WHERE name=?)", legacyFile, routeFile).Scan(&legacy, &installed); err != nil {
+		return "", err
+	}
+	if !legacy || (installed && phase != "check") {
+		return "", fmt.Errorf("unexpected migration version")
+	}
+
 	actual, err := routeSchema(tx)
 	if err != nil {
 		return "", err

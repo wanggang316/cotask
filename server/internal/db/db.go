@@ -7,8 +7,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
-	"sort"
-	"strings"
+	"io/fs"
 
 	"github.com/gump/cotask/server/migrations"
 	_ "modernc.org/sqlite"
@@ -47,18 +46,10 @@ func migrate(d *sql.DB, upTo string) error {
 		return fmt.Errorf("create migrations table: %w", err)
 	}
 
-	entries, err := migrations.FS.ReadDir(".")
+	names, err := fs.Glob(migrations.FS, "*.sql")
 	if err != nil {
-		return fmt.Errorf("read migrations: %w", err)
+		return err
 	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-
 	if err := checkLedger(d, names); err != nil {
 		return err
 	}
@@ -94,7 +85,9 @@ func migrate(d *sql.DB, upTo string) error {
 }
 
 // A missing marker in the middle of an applied sequence is not a new migration.
-func checkLedger(d *sql.DB, names []string) error {
+func checkLedger(d interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, names []string) error {
 	rows, err := d.Query("SELECT name FROM schema_migrations ORDER BY name")
 	if err != nil {
 		return err

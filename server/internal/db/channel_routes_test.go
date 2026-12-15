@@ -188,3 +188,41 @@ func TestChannelInterruptedCopy(t *testing.T) {
 		t.Fatal("lost a binding after interrupted copy")
 	}
 }
+
+func TestChannelCoordinator(t *testing.T) {
+	d := legacyRoutes(t)
+	var path string
+	if err := d.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateChannelRoutes(path, func(phase string) error {
+		if phase == "copy" {
+			return io.EOF
+		}
+		return nil
+	}); err != io.EOF {
+		t.Fatal(err)
+	}
+	if count(t, d, "SELECT count(*) FROM route_stage") != 500 {
+		t.Fatal("expected one batch")
+	}
+	exec(t, d, "INSERT INTO channel_parts VALUES ('p',1002,1,'late','backlog')")
+	if err := MigrateChannelRoutes(path, func(phase string) error {
+		if phase == "swap" {
+			exec(t, d, "DELETE FROM schema_migrations WHERE name=?", legacyFile)
+		}
+		return nil
+	}); err == nil {
+		t.Fatal("accepted ledger drift")
+	}
+	if count(t, d, "SELECT count(*) FROM pragma_table_info('channel_parts')") != 5 {
+		t.Fatal("unexpected cutover")
+	}
+	exec(t, d, "INSERT INTO schema_migrations(name) VALUES (?)", legacyFile)
+	if err := MigrateChannelRoutes(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, d, "SELECT count(*) FROM channel_parts WHERE task_id='late' AND source_text='request 1002'") != 1 {
+		t.Fatal("lost the late write")
+	}
+}
