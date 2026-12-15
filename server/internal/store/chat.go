@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gump/cotask/server/internal/models"
@@ -159,6 +160,8 @@ type SendResult struct {
 	MessageID string
 	TaskID    string
 	CreatedAt time.Time
+	// Replayed is set when the message was there already.
+	Replayed bool
 }
 
 // SendChatMessage atomically records a user turn and enqueues the agent task
@@ -166,6 +169,57 @@ type SendResult struct {
 // enqueue agent_task(status=queued) on the session's agent runtime, link the
 // message to the task, and touch the session.
 func (s *Store) SendChatMessage(ctx context.Context, userID, sessionID, content string) (*SendResult, error) {
+	return s.SendChatMessageOnce(ctx, userID, sessionID, content, "")
+}
+
+// SendChatMessageOnce sends a message whose id the client chose (ADR 0017).
+// The first message with the id wins: a repeat returns it, with Replayed
+// set, and starts no second turn. An id of another session is a conflict.
+func (s *Store) SendChatMessageOnce(ctx context.Context, userID, sessionID, content, clientID string) (*SendResult, error) {
+	if clientID != "" {
+		if prior, err := s.ChatReceipt(ctx, userID, sessionID, clientID); err != nil || prior != nil {
+			return prior, err
+		}
+	}
+	res, err := s.sendChatMessage(ctx, userID, sessionID, content, clientID)
+	if err != nil && clientID != "" && strings.Contains(err.Error(), "UNIQUE") {
+		// A concurrent repeat won the insert.
+		prior, rerr := s.ChatReceipt(ctx, userID, sessionID, clientID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if prior != nil {
+			return prior, nil
+		}
+		return nil, fmt.Errorf("%w: the message id is taken", ErrConflict)
+	}
+	return res, err
+}
+
+// ChatReceipt returns the message with a client id in a session of the
+// user, or nil when there is none. An id of another session is a conflict.
+func (s *Store) ChatReceipt(ctx context.Context, userID, sessionID, clientID string) (*SendResult, error) {
+	if _, err := s.GetChatSession(ctx, userID, sessionID); err != nil {
+		return nil, err
+	}
+	var session, created string
+	var taskID sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT chat_session_id, task_id, created_at FROM chat_messages WHERE id = ? AND role = 'user'`, clientID,
+	).Scan(&session, &taskID, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if session != sessionID {
+		return nil, fmt.Errorf("%w: the message id is taken", ErrConflict)
+	}
+	return &SendResult{MessageID: clientID, TaskID: taskID.String, CreatedAt: parseTime(created), Replayed: true}, nil
+}
+
+func (s *Store) sendChatMessage(ctx context.Context, userID, sessionID, content, clientID string) (*SendResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -196,6 +250,9 @@ func (s *Store) SendChatMessage(ctx context.Context, userID, sessionID, content 
 
 	now := nowStr()
 	msgID := newID()
+	if clientID != "" {
+		msgID = clientID
+	}
 	taskID := newID()
 
 	if _, err := tx.ExecContext(ctx,

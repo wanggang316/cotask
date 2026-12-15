@@ -70,6 +70,9 @@
 		FFB1486E1E882D15468A6725 /* IssuesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */; };
 		FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23F230CA2E7916EF89C905D /* StreamConnection.swift */; };
 		92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */; };
+		B12CB141B6DB2238E79C67F7 /* MessageOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D53BFCAF907DEC0A84FA55F /* MessageOutbox.swift */; };
+		80768D1EF0DA68B6F2C2D701 /* OutboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36398069FA8984F45F717E69 /* OutboxViews.swift */; };
+		7FB7302CE7D8CCE8A1BC3832 /* MessageOutboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B1183352BBA9D2949D0CC7A /* MessageOutboxTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -149,6 +152,9 @@
 		FA9A52B92A5AE7C5855ECCF1 /* Cotask.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cotask.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D23F230CA2E7916EF89C905D /* StreamConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnection.swift; sourceTree = "<group>"; };
 		E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnectionTests.swift; sourceTree = "<group>"; };
+		0D53BFCAF907DEC0A84FA55F /* MessageOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageOutbox.swift; sourceTree = "<group>"; };
+		36398069FA8984F45F717E69 /* OutboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxViews.swift; sourceTree = "<group>"; };
+		8B1183352BBA9D2949D0CC7A /* MessageOutboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageOutboxTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -167,6 +173,7 @@
 		0CC4E9FC330EDE65618C9C7B /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				36398069FA8984F45F717E69 /* OutboxViews.swift */,
 				1D54CAF0D65992839F3C4BF5 /* AgentPicker.swift */,
 				3A480ACEB58EEDBDDB311C60 /* AgentsViews.swift */,
 				AD104976A900AB861B1C288C /* AttachmentPicker.swift */,
@@ -216,6 +223,7 @@
 		735354DC868214E0C8FE4CB3 /* Stores */ = {
 			isa = PBXGroup;
 			children = (
+				0D53BFCAF907DEC0A84FA55F /* MessageOutbox.swift */,
 				E5C2A4C78C99F2A80678ACD6 /* AppStore.swift */,
 				B3A11357105974BA7C01CEA0 /* ChannelStore.swift */,
 				773C0403106A5634B2A9F342 /* ChatStore.swift */,
@@ -273,6 +281,7 @@
 			children = (
 				BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */,
 				0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */,
+				8B1183352BBA9D2949D0CC7A /* MessageOutboxTests.swift */,
 				E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */,
 				4045C4E2F65B0A773A02F162 /* ListenProjectsTests.swift */,
 				8F362C5A4EAFAB0A88AFB283 /* PickerAndAgentPresentationTests.swift */,
@@ -413,6 +422,7 @@
 			files = (
 				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
 				883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */,
+				7FB7302CE7D8CCE8A1BC3832 /* MessageOutboxTests.swift in Sources */,
 				92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */,
 				605D9BAB277362E1DD43E2C4 /* ListenProjectsTests.swift in Sources */,
 				C3B3350A44962081649B7260 /* PickerAndAgentPresentationTests.swift in Sources */,
@@ -426,6 +436,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				80768D1EF0DA68B6F2C2D701 /* OutboxViews.swift in Sources */,
+				B12CB141B6DB2238E79C67F7 /* MessageOutbox.swift in Sources */,
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
 				FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,

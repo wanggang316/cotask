@@ -3,13 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ArrowUp, ChevronRight, PanelRightClose, Pencil, Plus, X } from "lucide-react";
 import { DrawerTab } from "@/components/ui/Drawer";
-import type { ProjectState, Room, Task } from "@cotask/core";
+import type { Outbox, ProjectState, Room, RoomEvent, Task } from "@cotask/core";
+import { useRoomOutbox } from "@/hooks/useRoomOutbox";
+import { PendingMessage } from "@/components/chat/PendingMessage";
 import { api } from "@/lib/api";
 import { queryKeys, useTasks, useUpdateTask } from "@/hooks/queries";
 import {
   roomKeys,
   useAttachments,
-  usePostRoomMessage,
   useProjectStates,
   useRoom,
   useRoomEvents,
@@ -66,6 +67,7 @@ export function RoomPanel({
   });
   const room = useRoom(taskId);
   const events = useRoomEvents(taskId);
+  const outbox = useRoomOutbox(taskId, events.data);
   const states = useProjectStates(task.data?.projectId);
   const updateTask = useUpdateTask();
   const files = useAttachments(taskId);
@@ -266,8 +268,18 @@ export function RoomPanel({
                 <RoomDecision room={r} task={t} states={states.data ?? []} onMove={moveTo} />
               </div>
             )}
+            {outbox.items.length > 0 && (
+              <ol aria-label="Unsent comments" className="flex flex-col gap-2">
+                {outbox.items.map((item) => (
+                  <li key={item.id}>
+                    <PendingMessage item={item} outbox={outbox.box} />
+                  </li>
+                ))}
+              </ol>
+            )}
             <RoomComposer
-              taskId={taskId}
+              outbox={outbox.box}
+              sending={outbox.items.some((i) => i.status === "sending")}
               room={r}
               projectId={t?.projectId ?? null}
               onAttach={attach}
@@ -388,14 +400,16 @@ function SubTasks({ taskId }: { taskId: string }) {
 }
 
 function RoomComposer({
-  taskId,
   room,
   projectId,
   onAttach,
   uploading,
   uploadError,
+  outbox,
+  sending,
 }: {
-  taskId: string;
+  outbox: Outbox<RoomEvent> | null;
+  sending: boolean;
   room: Room | undefined;
   projectId: string | null;
   onAttach: (files: FileList | null) => void;
@@ -404,7 +418,6 @@ function RoomComposer({
 }) {
   const [draft, setDraft] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
-  const post = usePostRoomMessage(taskId);
   const ref = useRef<HTMLTextAreaElement>(null);
 
   // Auto-grow the textarea up to a cap.
@@ -417,12 +430,13 @@ function RoomComposer({
 
   function submit() {
     const text = draft.trim();
-    if (!text || post.isPending) return;
-    post.mutate(text, { onSuccess: () => setDraft("") });
+    if (!text || sending || !outbox) return;
+    // The comment shows at once; the outbox sends it (ADR 0017).
+    if (outbox.send(text)) setDraft("");
   }
 
   const waitsForReply = room?.run?.waitKind === "input";
-  const canSend = !!draft.trim() && !post.isPending;
+  const canSend = !!draft.trim() && !!outbox && !sending;
   const hasWorkflow = (room?.roles.length ?? 0) > 0 || !!room?.owner;
 
   return (
