@@ -61,3 +61,9 @@ After a new channel receipt, the lab kills the target, promotes the scratch queu
 ### Interrupted legacy advancement
 
 The lab refuses to transfer authority if the latest advancement of a fixture item lacks a unique matching event. The check and epoch update share a write transaction. In the loss case the old process exits after advancing s1 and then w1. The epoch stays at one. A separate unsafe copy bypasses the check and starts the successor twice to prove that both missing occurrences stay missing. The lab cannot reconstruct past authorization or repair arbitrary historical omissions.
+
+### From due time to daemon receipt
+
+The protected run uses a one-shot wakeup, a daily wakeup and two daily schedules. On day two a separate connection holds the writer lock before s2. The scheduler exits with SQLITE_BUSY (5) after committing s1. The lab verifies the s1 event and consumes its job before retrying. This exercises contention at BEGIN, not the snapshot conflict (517) in the COT-54 baseline.
+
+For each day the lab joins schedule events by run ID and matches wakeups by plannedAt. It checks the next due time, occurrence count and destination. A synthetic daemon claims each job, checks its prompt reasons, starts it, delivers an acknowledgement and completes it through the HTTP API. Each occurrence must appear once in the consumed inputs. The lab checks durable replies separately. Multiple reasons may share a turn. These checks exercise the server protocol with scripted replies. They do not run an external model.

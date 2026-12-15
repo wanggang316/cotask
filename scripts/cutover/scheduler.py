@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+import daemon
 import online as lab
 
 assert __debug__ and Path.cwd() == Path(os.environ["CHECK"]).resolve()
@@ -52,7 +53,7 @@ def tick(epoch, action="", wait=True, at=due):
     if not wait:
         line = proc.stdout.readline()
         print(line.strip())
-        assert "loaded 2 2" in line, line
+        assert line.strip() == ("loaded 2 1" if at == second else "loaded 2 2"), line
         return proc
     out, _ = proc.communicate(timeout=10)
     print(action, epoch, proc.returncode, out.strip())
@@ -146,6 +147,98 @@ def transfer(c, *, unsafe_control=False):
     return True
 
 
+def check_cycles(c, points):
+    assert not incomplete(c)
+    for key in items:
+        expected = points[:1] if key == "w1" else points
+        following = None if key == "w1" else (second if len(points) == 1 else third)
+        if key.startswith("s"):
+            state = c.execute(
+                "select last_fired_at,next_run_at from schedule_triggers where id=?",
+                (key,),
+            ).fetchone()
+            assert state == (expected[-1], following), state
+            rows = c.execute(
+                """select r.planned_at,r.id,e.seq,r.status from schedule_runs r
+                left join project_events e on e.type='schedule' and e.project_id=?
+                and json_extract(e.payload,'$.runId')=r.id and json_extract(e.payload,'$.scheduleId')=r.schedule_id
+                where r.trigger_id=? order by r.planned_at""",
+                (project, key),
+            ).fetchall()
+            assert [row[0] for row in rows] == expected and all(
+                seq and status == "completed" for _, _, seq, status in rows
+            ), rows
+            assert c.execute(
+                "select count(*) from project_events where type='schedule' and json_extract(payload,'$.scheduleId')=?",
+                (key,),
+            ).fetchone() == (len(expected),)
+        else:
+            state = c.execute(
+                "select last_fired_at,next_run_at,fire_count,status from task_wakeups where id=?",
+                (key,),
+            ).fetchone()
+            assert state == (
+                expected[-1],
+                following,
+                len(expected),
+                "done" if not following else "active",
+            ), state
+            rows = c.execute(
+                """select json_extract(payload,'$.plannedAt'),seq,json_extract(payload,'$.last')
+                from room_events where type='wakeup' and task_id=? and json_extract(payload,'$.wakeupId')=?
+                order by seq""",
+                (task, key),
+            ).fetchall()
+            assert [(when, last) for when, _, last in rows] == [
+                (point.replace(".000000000", ""), key == "w1") for point in expected
+            ], rows
+        print("occurrences", key, state, rows)
+
+
+def drain(point, keys):
+    proc, port = lab.launch("passive")
+    try:
+        return daemon.consume(
+            port,
+            point,
+            {
+                key: ("bot", f"A schedule woke you: Run the schedule {key}.")
+                if key.startswith("s")
+                else ("owner", f"A wakeup of the task fired: {key}")
+                for key in keys
+            },
+        )
+    finally:
+        lab.halt(proc)
+
+
+def second_cycle(c):
+    # Leave the first transaction committed. Fail the next BEGIN with a live writer.
+    p = tick(2, "conflict", False, second)
+    assert p.stdout.readline().strip() == "waiting s2"
+    with c:
+        c.execute("begin immediate")
+        out, _ = p.communicate("resume\n", timeout=10)
+        print("conflict", out)
+        assert p.returncode == 66 and "busy s2" in out
+    rows = c.execute(
+        """select r.trigger_id,r.id,e.seq from schedule_runs r join project_events e
+        on json_extract(e.payload,'$.runId')=r.id where e.type='schedule' and r.planned_at=?""",
+        (second,),
+    ).fetchall()
+    assert len(rows) == 1 and rows[0][0] == "s1", rows
+    print("before retry", rows)
+    assert c.execute(
+        "select next_run_at from task_wakeups where id='w2'"
+    ).fetchone() == (second,)
+    receipts = drain(second, ["s1"])
+    tick(2, at=second)
+    tick(2, at=second)
+    check_cycles(c, [due, second])
+    receipts += drain(second, ["s2", "w2"])
+    return receipts
+
+
 def manual(c):
     proc, port = lab.launch("passive")
     try:
@@ -219,6 +312,10 @@ for mode in ("race", "loss", "protected"):
         }[mode],
     )
     if protected:
+        check_cycles(c, [due])
+        replies = drain(due, items)
+        replies += second_cycle(c)
+        daemon.check_replies(replies)
         manual(c)
     c.close()
     print("PASS", mode)

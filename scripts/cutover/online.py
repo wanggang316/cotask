@@ -42,14 +42,14 @@ def script(body):
         )
 
 
-def request(port, path, body=None, status=200, method=None):
+def request(port, path, body=None, status=200, method=None, auth=token):
     with closing(http.client.HTTPConnection(host, port, timeout=6)) as h:
         h.request(
             method or ("GET" if body is None else "POST"),
             "/api" + path,
             None if body is None else json.dumps(body),
             {
-                "Authorization": "Bearer " + token,
+                "Authorization": "Bearer " + auth,
                 "X-Cotask-Team": team,
                 "Content-Type": "application/json",
             },
