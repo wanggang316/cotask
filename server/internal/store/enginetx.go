@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/workflow"
@@ -18,7 +19,7 @@ import (
 // a call on the store itself would wait for the connection that the
 // transaction holds.
 func (s *Store) EngineTx(ctx context.Context, fn func(engine.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -286,14 +287,18 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 	}
 	var ref engine.JobRef
 	var taskID, projectID, runID, stepID, role sql.NullString
+	var status string
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT id, room_task_id, project_id, run_id, step_id, role FROM agent_tasks WHERE token = ?`, token).
-		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role)
+		`SELECT id, room_task_id, project_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
+		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if role.String == engine.OwnerRole && status == engine.JobCancelled {
+		return nil, engine.ErrNotExpecting
 	}
 	ref.TaskID, ref.RunID, ref.StepID, ref.Role = taskID.String, runID.String, stepID.String, role.String
 	ref.ProjectID = projectID.String
@@ -380,6 +385,40 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
+// ExpireTurn ends a claimed turn only while its runtime is still offline.
+func (e *engineTx) ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error) {
+	res, err := e.tx.ExecContext(ctx, `UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = 'heartbeat_expired', completed_at = ?
+		WHERE id = ? AND role IN ('owner','bot') AND status IN ('running', 'dispatched') AND EXISTS
+		(SELECT 1 FROM runtimes WHERE id = agent_tasks.runtime_id AND (last_seen_at IS NULL OR julianday(last_seen_at) < julianday(?)))`,
+		engine.HeartbeatExpired, nowStr(), jobID, now.Add(-runtimeOnlineWindow).UTC().Format(rfc3339))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n != 0, err
+}
+
+func (e *engineTx) retireOwner(ctx context.Context, taskID string, transfer bool) error {
+	tc, err := e.Context(ctx, taskID)
+	if err != nil || tc == nil || tc.Owner == nil {
+		return err
+	}
+	os := tc.Owner
+	// A reply can precede new input while the daemon job is still active.
+	// Sweep both cases, but rewind only an unanswered turn.
+	pending := os.TransferPending || os.JobID != ""
+	if transfer && os.JobID != "" && !os.Replied {
+		os.ReadSeq = os.PrevSeq
+	}
+	if err := tc.StopOwner(ctx, e); err != nil {
+		return err
+	}
+	if transfer {
+		tc.Owner = &engine.OwnerState{ReadSeq: os.ReadSeq, TransferPending: pending}
+	}
+	return e.SaveContext(ctx, tc)
+}
+
 func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 	_, err := e.tx.ExecContext(ctx,
 		`UPDATE agent_tasks SET status = 'cancelled', completed_at = ?
@@ -389,10 +428,12 @@ func (e *engineTx) CancelJob(ctx context.Context, jobID string) error {
 
 func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, error) {
 	var a engine.Agent
+	var seen sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT a.id, a.name, r.daemon_id, a.user_id, a.archived_at IS NOT NULL, r.provider
+		`SELECT a.id, a.name, r.daemon_id, a.user_id, a.archived_at IS NOT NULL, r.provider, r.last_seen_at
 		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id WHERE a.id = ?`, agentID).
-		Scan(&a.ID, &a.Name, &a.DaemonID, &a.UserID, &a.Archived, &a.Provider)
+		Scan(&a.ID, &a.Name, &a.DaemonID, &a.UserID, &a.Archived, &a.Provider, &seen)
+	a.Online = runtimeStatusFor(parseTimePtr(seen)) == "online"
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -605,12 +646,14 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 	return out, rows.Err()
 }
 
-// SweepTaskIDs lists the tasks that can have engine work: a task with an
-// active run, and an open or tracked task of a project that enables a
-// workflow.
+// SweepTaskIDs lists the tasks that can have engine work: a task with a
+// live run, owner turn or pending transfer, or an open or tracked task in a workflow project.
 func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT task_id FROM runs WHERE status IN ('running', 'attention')
+		 UNION
+		 SELECT task_id FROM task_contexts WHERE json_extract(state, '$.owner.jobId') IS NOT NULL
+		    OR json_extract(state, '$.owner.transferPending') = 1
 		 UNION
 		 SELECT t.id FROM tasks t
 		  WHERE (t.project_id IN (SELECT project_id FROM project_workflows)

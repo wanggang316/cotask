@@ -31,6 +31,7 @@ type TaskInput struct {
 // TaskFilter expresses the list/board query. Empty slices/nil mean "no
 // constraint on this dimension".
 type TaskFilter struct {
+	Owner      OwnerScope // An owner searches its task and direct children.
 	Statuses   []models.TaskStatus
 	Priorities []models.Priority
 	ProjectID  *string // filter to a specific project
@@ -54,7 +55,7 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	if in.Status == "" {
 		in.Status = models.StatusBacklog
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -191,6 +192,10 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 	where := []string{"t.team_id = ?"}
 	args := []any{teamID}
 
+	if f.Owner.TaskID != "" {
+		where = append(where, "(t.id = ? OR (t.parent_id = ? AND t.project_id = ?))")
+		args = append(args, f.Owner.TaskID, f.Owner.TaskID, f.Owner.ProjectID)
+	}
 	if len(f.Statuses) > 0 {
 		ph := make([]string, len(f.Statuses))
 		for i, st := range f.Statuses {
@@ -279,14 +284,30 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
 func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	owner, _ := ctx.Value(ownerWriteKey{}).(OwnerScope)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	if err := applyStateRules(ctx, tx, id, fields); err != nil {
+	childStart := owner.TaskID != "" && owner.TaskID != id
+	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
+		return nil, ErrForbidden
+	}
+	if err := applyStateRules(ctx, tx, id, fields, owner); err != nil {
 		return nil, err
+	}
+	if childStart {
+		var eligible bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks
+            WHERE id=? AND parent_id=? AND project_id=? AND status='backlog')`, id, owner.TaskID, owner.ProjectID).Scan(&eligible)
+		if err != nil {
+			return nil, err
+		}
+		if !eligible || fields["status"] != string(models.StatusTodo) {
+			return nil, ErrForbidden
+		}
 	}
 	if err := checkDraftMove(ctx, tx, id, actor, fields); err != nil {
 		return nil, err
@@ -294,6 +315,9 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
 		if st.Terminal() {
+			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, false); err != nil {
+				return nil, err
+			}
 			fields["completed_at"] = nowStr()
 		} else {
 			fields["completed_at"] = nil
@@ -332,14 +356,19 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+	tx, err := s.beginTaskWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- helpers ---
@@ -358,7 +387,7 @@ const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.d
 //     new project, else to the first state of its category.
 //   - status set, by a client that does not know states: the task moves to
 //     the first state of that category, unless its state already has it.
-func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any) error {
+func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any, owner OwnerScope) error {
 	var curProject, curState sql.NullString
 	var team, curStatus, curStateName string
 	err := tx.QueryRowContext(ctx,
@@ -377,6 +406,14 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 	if v, ok := fields["project_id"]; ok {
 		next, _ := v.(string)
 		projectChanged = next != project
+		if projectChanged {
+			if owner.TaskID != "" {
+				return ErrForbidden
+			}
+			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, true); err != nil {
+				return err
+			}
+		}
 		project = next
 		if projectChanged && project != "" {
 			// A task moves only to a project of its own team.

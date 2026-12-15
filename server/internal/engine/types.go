@@ -184,12 +184,15 @@ type Context struct {
 // OwnerState is the owner's part of a task context. The owner is not a step
 // of a run: events of the room wake it for one turn.
 type OwnerState struct {
-	AgentID   string `json:"agentId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	WorkDir   string `json:"workDir,omitempty"` // the owner's own directory on its daemon
-	JobID     string `json:"jobId,omitempty"`   // the running turn
-	Token     string `json:"token,omitempty"`
-	Replied   bool   `json:"replied,omitempty"` // the running turn delivered its reply
+	// TransferPending keeps unfinished input visible to the sweep until
+	// the destination owner reconciles, even without a workflow.
+	TransferPending bool   `json:"transferPending,omitempty"`
+	AgentID         string `json:"agentId,omitempty"`
+	SessionID       string `json:"sessionId,omitempty"`
+	WorkDir         string `json:"workDir,omitempty"` // the owner's own directory on its daemon
+	JobID           string `json:"jobId,omitempty"`   // the running turn
+	Token           string `json:"token,omitempty"`
+	Replied         bool   `json:"replied,omitempty"` // the running turn delivered its reply
 	// ReadSeq is the last room event that an owner turn received. PrevSeq is
 	// the value before the running turn, to give the events again to a
 	// second attempt.
@@ -206,6 +209,7 @@ type OwnerState struct {
 
 // OwnerAsk is what the owner needs from the person.
 type OwnerAsk struct {
+	Failed bool   `json:"failed,omitempty"`
 	Status string `json:"status"` // waiting | escalate
 	Text   string `json:"text"`
 	State  string `json:"state"` // the task state when the owner asked
@@ -283,6 +287,7 @@ type Agent struct {
 	UserID   string // the owner of the agent and of its machine
 	// Provider is the provider of the runtime of the agent: claude, codex…
 	Provider string
+	Online   bool
 	Archived bool
 }
 
@@ -490,6 +495,7 @@ type Tx interface {
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	Enqueue(ctx context.Context, spec JobSpec) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
+	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
 	// Repo returns the repository path of a project on the machine of a

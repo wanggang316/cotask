@@ -67,6 +67,11 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 			out.AgentName, out.AgentProvider = ag.Name, ag.Provider
 		}
 	}
+	out.OwnerWork, err = a.store.OwnerWork(r.Context(), p.ID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
 	st, err := a.store.GetBotState(r.Context(), p.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -322,6 +327,31 @@ var (
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
 )
 
+// The CLI searches by identifier before it edits a task. The list query
+// and teamTask restrict the results to the room of this turn.
+func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
+	path := strings.TrimPrefix(r.URL.Path, "/api")
+	if path == "/tasks" {
+		return r.Method == http.MethodPost || r.Method == http.MethodGet && r.URL.Query().Get("search") != ""
+	}
+	if match := reTask.FindStringSubmatch(path); match != nil {
+		// Only task routes that pass through teamTask can check the room.
+		switch match[2] {
+		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups":
+			return true
+		}
+		return reWakeup.MatchString(match[2])
+	}
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch path {
+	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/projects/" + scope.ProjectID + "/states":
+		return true
+	}
+	return reFileContent.MatchString(path)
+}
+
 // botGuard keeps a turn of a bot to its project. It runs after the
 // authentication, for every request that carries a turn token of a bot:
 //
@@ -339,6 +369,26 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			return
 		}
 		if bt == nil {
+			scope, err := a.store.OwnerTurn(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
+			if errors.Is(err, store.ErrForbidden) {
+				writeErr(w, http.StatusUnauthorized, "the owner turn has ended")
+				return
+			}
+			if err != nil {
+				writeStoreErr(w, err)
+				return
+			}
+			if scope != nil {
+				if project := reProject.FindStringSubmatch(strings.TrimPrefix(r.URL.Path, "/api")); project != nil && project[1] != scope.ProjectID {
+					writeErr(w, http.StatusNotFound, "not found")
+					return
+				}
+				if !ownerRequestAllowed(r, *scope) {
+					writeErr(w, http.StatusForbidden, "the owner can only act on its task")
+					return
+				}
+				r = r.WithContext(context.WithValue(r.Context(), ownerTaskKey, *scope))
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

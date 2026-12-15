@@ -22,7 +22,7 @@ import (
 // BotRole is the role of a turn of the bot.
 const BotRole = "bot"
 
-const BotHeartbeatExpired = "the machine heartbeat expired"
+const HeartbeatExpired = "the machine heartbeat expired"
 
 // botSkill is the slug of the skill with the notes of the team for the bot.
 const botSkill = "bot"
@@ -97,7 +97,7 @@ type BotState struct {
 	// the value before the running turn, for a retry.
 	ReadSeq int64 `json:"readSeq"`
 	PrevSeq int64 `json:"prevSeq"`
-	// After a bulk cancel or heartbeat expiry, pending messages stay unread
+	// After a bulk cancel or non-Draft heartbeat expiry, messages stay unread
 	// for the next turn. Only a later event can start that turn.
 	WakeAfter int64 `json:"wakeAfter,omitempty"`
 	// Steered are the messages of people after ReadSeq that the running or
@@ -121,6 +121,8 @@ type BotState struct {
 	// Failed is why the last turn failed; the next turn clears it.
 	Failed string `json:"failed,omitempty"`
 
+	// RetryIntake holds an interrupted Draft turn until the runtime returns.
+	RetryIntake     bool    `json:"retryIntake,omitempty"`
 	PreviousStopped bool    `json:"previousStopped,omitempty"`
 	Ask             *BotAsk `json:"ask,omitempty"`
 }
@@ -148,10 +150,11 @@ func (s *BotState) Status() string {
 
 // ChannelEvent is a stored event of the channel of a project.
 type ChannelEvent struct {
-	Seq     int64
-	Type    string
-	Payload map[string]any
-	At      time.Time
+	HandedOff bool // The receipt already belongs to an issue room.
+	Seq       int64
+	Type      string
+	Payload   map[string]any
+	At        time.Time
 	// Author is the name of the person who made the event.
 	Author string
 }
@@ -204,7 +207,7 @@ type BotTx interface {
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
-	ExpireBotJob(ctx context.Context, jobID string, now time.Time) (bool, error)
+	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 	BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
 
@@ -517,6 +520,21 @@ func (b *botOp) reconcile(projectID string) error {
 		return b.save()
 	}
 
+	if b.st.RetryIntake {
+		agent, err := b.tx.Agent(b.ctx, p.BotAgentID)
+		if err != nil {
+			return err
+		}
+		if !agent.Online {
+			return b.save()
+		}
+		b.st.RetryIntake = false
+		b.st.WakeAfter = 0
+		b.interrupted = false
+		if b.st.Attempts > 0 {
+			b.st.Failed = ""
+		}
+	}
 	// Events of the tasks of the project become notices of the channel.
 	texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
 	if err != nil {
@@ -548,6 +566,9 @@ func (b *botOp) reconcile(projectID string) error {
 		return b.save()
 	}
 	last := events[len(events)-1].Seq
+	// A retry must keep unrelated input even if the bot committed a handoff
+	// before it stopped. Keep the action in the digest for context.
+	events = slices.DeleteFunc(events, func(ev ChannelEvent) bool { return ev.HandedOff })
 	events = b.st.unsteered(events)
 	if b.interrupted {
 		b.st.WakeAfter = last
@@ -558,6 +579,7 @@ func (b *botOp) reconcile(projectID string) error {
 			return b.save()
 		}
 		b.st.read(last)
+		b.st.Attempts = 0
 		return b.save()
 	}
 	b.st.WakeAfter = 0
@@ -641,12 +663,12 @@ func (b *botOp) poll() (running bool, err error) {
 	}
 	expired := false
 	if job != nil && (job.Status == JobRunning || job.Status == JobDispatched) {
-		expired, err = b.tx.ExpireBotJob(b.ctx, job.ID, b.e.Now())
+		expired, err = b.tx.ExpireTurn(b.ctx, job.ID, b.e.Now())
 		if err != nil {
 			return false, err
 		}
 		if expired {
-			job.Status, job.Error = JobFailed, BotHeartbeatExpired
+			job.Status, job.Error = JobFailed, HeartbeatExpired
 		}
 	}
 	if job != nil && job.Active() {
@@ -663,6 +685,17 @@ func (b *botOp) poll() (running bool, err error) {
 	replied, attempts := st.Replied, st.Attempts
 	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
 	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
+	// Draft intake waits for the runtime even after the final attempt.
+	// Only the retry branch below rewinds the cursor for the failed input.
+	if expired {
+		rows, err := b.tx.Table(b.ctx, b.p.ID)
+		if err != nil {
+			return false, err
+		}
+		st.RetryIntake = slices.ContainsFunc(rows, func(row workflow.Row) bool { return draftIntake(b.p, row) })
+	}
+	// Keep the cursor and accepted inputs of a delivered turn. On return,
+	// only later unread messages can wake the bot.
 	if replied {
 		return false, nil
 	}
@@ -682,13 +715,15 @@ func (b *botOp) poll() (running bool, err error) {
 			reason += ": " + line
 		}
 	}
-	if !expired && attempts < botMaxAttempts {
+	if (!expired || st.RetryIntake) && attempts < botMaxAttempts {
 		// The events of the failed turn wake the bot again, with the
 		// messages that it accepted while it ran.
 		st.ReadSeq = st.PrevSeq
 		st.Steered = nil
 		st.Attempts = attempts
-		return false, nil
+		if !expired {
+			return false, nil
+		}
 	}
 	st.Failed = reason
 	return false, b.event(ChannelStatus, map[string]any{"status": "failed", "text": "The bot could not work: " + reason})

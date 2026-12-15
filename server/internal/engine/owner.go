@@ -49,7 +49,7 @@ func QueueDraftOwner(ctx context.Context, tx Tx, taskID string) (bool, error) {
 // works beside the run, in its own directory.
 func (o *op) owner() error {
 	if o.task.ProjectID == "" || o.task.Category == "done" || o.task.Category == "canceled" {
-		return nil
+		return o.tc.StopOwner(o.ctx, o.tx)
 	}
 	set, err := o.tx.Settings(o.ctx, o.task.ProjectID)
 	if err != nil {
@@ -61,11 +61,14 @@ func (o *op) owner() error {
 	var os *OwnerState
 	if o.tc != nil {
 		os = o.tc.Owner
+		if os != nil {
+			os.TransferPending = false
+		}
 	}
 
 	retry := false
 	if os != nil && os.JobID != "" {
-		running, again, err := o.pollOwner(os)
+		running, again, err := o.pollOwner(os, set.OwnerAgentID)
 		if err != nil || running {
 			return err
 		}
@@ -113,19 +116,49 @@ func (o *op) owner() error {
 	last := events[len(events)-1].Seq
 	if os.Turns >= ownerMaxTurns {
 		os.PrevSeq, os.ReadSeq = os.ReadSeq, last
-		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State,
+		os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State,
 			Text: fmt.Sprintf("the owner used its %d turns on this task; it needs you now", ownerMaxTurns)}
 		return nil
 	}
 	return o.startOwner(os, set, rows, events, wakes, retry)
 }
 
+// OwnerRevoked marks a canceled turn whose unfinished input needs a new owner.
+const OwnerRevoked = "owner_revoked"
+
 // pollOwner checks the running turn of the owner. running is true while the
 // turn runs. again is true when the turn failed and must run a second time.
-func (o *op) pollOwner(os *OwnerState) (running, again bool, err error) {
+func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err error) {
 	job, err := o.tx.Job(o.ctx, os.JobID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return false, false, err
+	}
+	if job != nil && job.Status == JobQueued && os.AgentID != agentID {
+		if err := o.tx.CancelJob(o.ctx, job.ID); err != nil {
+			return false, false, err
+		}
+		job.Status, job.Error = JobCancelled, OwnerRevoked
+	}
+	if job != nil && job.Status == JobCancelled && job.Error == OwnerRevoked {
+		os.JobID, os.Token, os.SessionID, os.WorkDir = "", "", "", ""
+		if os.Replied {
+			os.Replied, os.Attempts = false, 0
+			return false, false, nil
+		}
+		// An administrative reassignment does not consume a retry.
+		os.ReadSeq = os.PrevSeq
+		os.Attempts--
+		os.Turns--
+		return false, true, nil
+	}
+	if job != nil && (job.Status == JobDispatched || job.Status == JobRunning) {
+		expired, err := o.tx.ExpireTurn(o.ctx, job.ID, o.e.Now())
+		if err != nil {
+			return false, false, err
+		}
+		if expired {
+			job.Status, job.Error = JobFailed, HeartbeatExpired
+		}
 	}
 	if job != nil && job.Active() {
 		return true, false, nil
@@ -162,7 +195,7 @@ func (o *op) pollOwner(os *OwnerState) (running, again bool, err error) {
 		os.Attempts = attempts // startOwner continues the count
 		return false, true, nil
 	}
-	os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
+	os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
 	return false, false, o.event(EventAttention, map[string]any{"kind": "owner", "reason": os.Ask.Text})
 }
 
@@ -269,7 +302,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	agent, err := o.tx.Agent(o.ctx, set.OwnerAgentID)
 	if errors.Is(err, ErrNotFound) || (err == nil && agent.Archived) {
 		os.PrevSeq, os.ReadSeq = os.ReadSeq, events[len(events)-1].Seq
-		os.Ask = &OwnerAsk{Status: OwnerEscalate, State: o.task.State, Text: "the owner agent of the project does not exist or is archived"}
+		os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State, Text: "the owner agent of the project does not exist or is archived"}
 		return nil
 	}
 	if err != nil {
@@ -318,7 +351,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 
 // ownerReply accepts the reply that ends a turn of the owner.
 func (o *op) ownerReply(ref *JobRef, status, body string) error {
-	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID {
+	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID || o.tc.Owner.Replied {
 		return ErrNotExpecting
 	}
 	os := o.tc.Owner
