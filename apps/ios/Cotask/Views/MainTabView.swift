@@ -10,6 +10,7 @@ struct MainTabView: View {
 
     @State private var selection: TabID = .inbox
     @State private var showChat = false
+    private let push = PushNotifications.shared
 
     enum TabID: Hashable { case inbox, issues, projects, me, chat }
 
@@ -45,6 +46,25 @@ struct MainTabView: View {
             if store.data.tasks.isEmpty && store.data.projects.isEmpty {
                 await store.data.loadInitial()
             }
+        }
+        // Pushes: ask once, then register at each launch and send the token.
+        .task { await push.register() }
+        .task(id: push.deviceToken) {
+            guard let token = push.deviceToken else { return }
+            await store.registerDevice(token: token)
+        }
+        // A tap on a push opens its task, in its team.
+        .task(id: push.pendingRoute) {
+            guard let route = push.pendingRoute else { return }
+            push.pendingRoute = nil
+            await store.open(route)
+        }
+        .onChange(of: store.inbox.requestedTaskId) { _, id in
+            if id != nil { selection = .inbox }
+        }
+        // A push while the app is open: the inbox reads itself again.
+        .onChange(of: push.foregroundPushes) { _, _ in
+            _Concurrency.Task { await store.inbox.load() }
         }
         // The badge of the inbox stays current on the other tabs too.
         .task(id: scenePhase) {

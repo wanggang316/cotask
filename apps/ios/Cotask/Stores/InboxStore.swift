@@ -1,10 +1,12 @@
 import Foundation
 import Observation
+import UserNotifications
 
 // MARK: - API
 
 private struct SnoozeBody: Encodable { let until: String }
 private struct SubscriptionBody: Codable { let subscribed: Bool }
+private struct DeviceBody: Encodable { let token, environment, bundleId: String }
 
 extension APIClient {
     /// The inbox, newest first; with snoozed, also the snoozed rows.
@@ -41,6 +43,16 @@ extension APIClient {
         try await sendNoContent(.POST, "/notifications/archive-read")
     }
 
+    /// Registers the APNs token of the device for the pushes of the user.
+    func registerDevice(token: String, environment: String, bundleId: String) async throws {
+        try await sendNoContent(.PUT, "/devices",
+                                body: DeviceBody(token: token, environment: environment, bundleId: bundleId))
+    }
+
+    func removeDevice(token: String) async throws {
+        try await sendNoContent(.DELETE, "/devices/\(token)")
+    }
+
     func setSubscribed(taskId: String, _ subscribed: Bool) async throws {
         _ = try await send(.PUT, "/tasks/\(taskId)/subscription",
                            body: SubscriptionBody(subscribed: subscribed), as: SubscriptionBody.self)
@@ -58,7 +70,12 @@ final class InboxStore {
     var showSnoozed = false
     var isLoading = false
     var errorMessage: String?
-    var unread = 0
+    var unread = 0 {
+        didSet { if unread != oldValue { Self.setAppBadge(unread) } }
+    }
+    /// A task to open, from a tap on a push. The inbox opens it and clears
+    /// this.
+    var requestedTaskId: String?
 
     private let api: APIClient
 
@@ -70,6 +87,13 @@ final class InboxStore {
         items = []
         unread = 0
         errorMessage = nil
+        requestedTaskId = nil
+    }
+
+    /// The badge of the app icon follows the unread count of the inbox. A
+    /// push sets it too, from the server.
+    private static func setAppBadge(_ count: Int) {
+        UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
     }
 
     /// The rows that wait for the person's decision or answer.
