@@ -237,3 +237,68 @@ func TestChannelActiveBindingMismatch(t *testing.T) {
 		t.Fatal("accepted a binding to another source")
 	}
 }
+
+func liveHandoff(t *testing.T) *sql.DB {
+	t.Helper()
+	d := legacyRoutes(t)
+	exec(t, d, `INSERT INTO tasks(id,team_id,number,identifier,title,project_id,position,via_bot,created_at,updated_at)
+ VALUES ('issue-1','t',1,'ENG-1','Export','p',1,1,?,?)`, now, now)
+	exec(t, d, `INSERT INTO project_events VALUES ('p',1101,'action',
+ '{"action":"handoff","identifier":"ENG-1","sourceSeq":1,"part":1}',?)`, now)
+	exec(t, d, `INSERT INTO room_events(task_id,seq,type,payload,created_at) VALUES
+ ('issue-1',1,'message','{"by":"user","sourceSeq":1,"text":"request 1"}',?),
+ ('issue-1',6,'message','{"by":"owner","status":"escalate","text":"late-help"}',?),
+ ('issue-1',7,'message','{"by":"owner","status":"escalate","text":"late-help"}',?),
+ ('issue-1',8,'message','{"by":"owner","status":"escalate","text":"late-help"}',?)`, now, now, now, now)
+	return d
+}
+
+func TestChannelReverseBinding(t *testing.T) {
+	for _, phase := range []string{"legacy", "swap", "installed"} {
+		for name, damage := range map[string]string{
+			"missing":    "DELETE FROM channel_parts WHERE source_seq=1",
+			"dangling":   "UPDATE channel_parts SET task_id='missing-id' WHERE source_seq=1",
+			"reply only": `UPDATE room_events SET payload='{"by":"owner","sourceSeq":1,"text":"request 1"}' WHERE seq=1`,
+		} {
+			t.Run(phase+"/"+name, func(t *testing.T) {
+				d := liveHandoff(t)
+				if phase == "installed" {
+					if err := migrate(d, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if phase != "swap" {
+					exec(t, d, damage)
+				}
+				err := migrateRoutes(d, func(step string) error {
+					if phase == "swap" && step == "swap" {
+						exec(t, d, damage)
+					}
+					return nil
+				})
+				if err == nil || migrate(d, "") == nil {
+					t.Fatal("accepted damaged handoff")
+				}
+				if (count(t, d, "SELECT count(*) FROM schema_migrations WHERE name=?", routeFile) == 1) != (phase == "installed") {
+					t.Fatal("changed marker")
+				}
+			})
+		}
+	}
+}
+
+func TestChannelMovedAndDeleted(t *testing.T) {
+	d := liveHandoff(t)
+	exec(t, d, "UPDATE channel_parts SET handling='started' WHERE source_seq=1")
+	exec(t, d, "UPDATE tasks SET project_id=NULL")
+	if err := migrate(d, ""); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, "DELETE FROM tasks")
+	if err := migrate(d, ""); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, d, "SELECT count(*) FROM channel_parts WHERE task_id='issue-1'") != 1 {
+		t.Fatal("lost receipt")
+	}
+}

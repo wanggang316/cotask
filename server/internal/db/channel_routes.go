@@ -91,6 +91,23 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
 	if bad {
 		return fmt.Errorf("invalid channel binding")
 	}
+	// Check the action side as well. A lost receipt cannot be found by
+	// scanning channel_parts. Task keys survive moves within a team.
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM project_events a
+ JOIN projects j ON j.id=a.project_id
+ LEFT JOIN tasks t ON t.team_id=j.team_id AND t.identifier=json_extract(a.payload,'$.identifier')
+ LEFT JOIN channel_parts p ON p.project_id=a.project_id
+ AND p.source_seq=json_extract(a.payload,'$.sourceSeq') AND p.part=coalesce(json_extract(a.payload,'$.part'),1)
+ WHERE a.type='action' AND (json_extract(a.payload,'$.action')='handoff'
+ OR (json_extract(a.payload,'$.action')='route' AND json_extract(a.payload,'$.handling')='forwarded'))
+ AND (p.task_id IS NULL OR (t.id IS NOT NULL AND p.task_id<>t.id)
+ OR (p.handling='forwarded')<>(json_extract(a.payload,'$.action')='route')))`).Scan(&bad)
+	if err != nil {
+		return err
+	}
+	if bad {
+		return fmt.Errorf("channel action does not match its binding")
+	}
 	// A live task must have the original room input. The legacy payload
 	// predates numbered parts and always represents part one.
 	text := "coalesce(json_extract(e.payload,'$.text'),'')"
@@ -101,6 +118,7 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
  JOIN tasks t ON t.id=p.task_id
  JOIN project_events e ON e.project_id=p.project_id AND e.seq=p.source_seq
  WHERE NOT EXISTS(SELECT 1 FROM room_events r WHERE r.task_id=t.id AND r.type='message'
+ AND json_extract(r.payload,'$.by')='user' AND (p.handling='forwarded' OR r.seq=1)
  AND json_extract(r.payload,'$.sourceSeq')=p.source_seq
  AND coalesce(json_extract(r.payload,'$.part'),1)=p.part
  AND coalesce(json_extract(r.payload,'$.text'),'')=` + text + "))").Scan(&bad)
