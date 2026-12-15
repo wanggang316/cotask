@@ -28,11 +28,12 @@ final class TaskStore {
     private let api: APIClient
 
     private let sleep: (Duration) async throws -> Void
+    private let streamPolicy: StreamPolicy
 
-    init(api: APIClient = .shared, sleep: @escaping (Duration) async throws -> Void = {
-        try await _Concurrency.Task.sleep(for: $0)
-    }) {
+    init(api: APIClient = .shared, streamPolicy: StreamPolicy = StreamPolicy(),
+         sleep: @escaping (Duration) async throws -> Void = { try await _Concurrency.Task.sleep(for: $0) }) {
         self.sleep = sleep
+        self.streamPolicy = streamPolicy
         self.api = api
     }
 
@@ -101,51 +102,24 @@ final class TaskStore {
         }
     }
 
-    /// A client error ends the stream after one list read. A transient
-    /// failure backs off until a successful connection resets the delay.
+    /// Follows the stream of the projects of the team (ADR 0017). Every open
+    /// reads the list; a client error reads it once more and stops.
     func listenProjects() async {
-        var retrySeconds = 1
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let streamLogin = api.loginID
-                let (bytes, response) = try await api.projectsStream()
-                guard !_Concurrency.Task.isCancelled else { return }
-                guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
-                if (400..<500).contains(http.statusCode) {
-                    bytes.task.cancel()
-                    await reloadProjects()
-                    if http.statusCode == 401 {
-                        await api.reportStreamExpiry(loginID: streamLogin)
-                        sessionExpired = true
-                    }
-                    return
-                }
-                guard http.statusCode == 200 else {
-                    bytes.task.cancel()
-                    throw APIError.server(http.statusCode, "Projects stream unavailable")
-                }
-                retrySeconds = 1
-                await reloadProjects()
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        if event == "bot_status" {
-                            applyBotStatus(String(line.dropFirst("data:".count)))
-                        }
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
-                // Without a stream the list is still read.
-                if projects.isEmpty { await reloadProjects() }
+        let api = self.api
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.projectsStreamRequest() },
+            policy: streamPolicy,
+            resyncOnFirstOpen: true,
+            sleep: sleep,
+            resync: { await self.reloadProjects() },
+            // Without a stream the list is still read.
+            onLost: { if self.projects.isEmpty { await self.reloadProjects() } },
+            onEvent: { event, data in
+                if event == "bot_status" { self.applyBotStatus(data) }
             }
-            do { try await sleep(.seconds(retrySeconds)) } catch { return }
-            retrySeconds = min(retrySeconds * 2, 30)
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     private struct BotStatusEvent: Decodable {
