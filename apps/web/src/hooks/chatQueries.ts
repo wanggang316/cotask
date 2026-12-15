@@ -8,7 +8,6 @@ import type {
   ChatMessage,
   ChatSession,
   PendingTask,
-  SendChatMessageResponse,
   TaskMessage,
 } from "@cotask/core";
 import { api } from "@/lib/api";

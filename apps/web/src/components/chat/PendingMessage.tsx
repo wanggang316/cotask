@@ -1,4 +1,4 @@
-import type { Outbox, OutboxItem } from "@cotask/core";
+import type { OutboxItem } from "@cotask/core";
 import { MyBubble } from "@/components/chat/Conversation";
 import { FileKindIcon } from "@/components/room/RoomFiles";
 import { cn } from "@/lib/cn";
@@ -8,7 +8,10 @@ import { cn } from "@/lib/cn";
  * shows at once; a message that surely did not arrive offers Retry, and one
  * that may have arrived checks first when retried.
  */
-export function PendingMessage({ item, outbox }: { item: OutboxItem; outbox: Outbox<never> | null }) {
+/** What a pending message needs of its outbox, whatever the server answers. */
+type PendingActions = { readonly isSending: boolean; retry(id: string): unknown; delete(id: string): unknown };
+
+export function PendingMessage({ item, outbox }: { item: OutboxItem; outbox: PendingActions | null }) {
   const label =
     item.status === "sending"
       ? item.files.some((f) => !f.uploadedId)

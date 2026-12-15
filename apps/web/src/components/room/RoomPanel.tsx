@@ -280,7 +280,6 @@ export function RoomPanel({
             <RoomComposer
               outbox={outbox.box}
               sending={outbox.items.some((i) => i.status === "sending")}
-              taskId={taskId}
               room={r}
               projectId={t?.projectId ?? null}
               onAttach={attach}
@@ -401,7 +400,6 @@ function SubTasks({ taskId }: { taskId: string }) {
 }
 
 function RoomComposer({
-  taskId,
   room,
   projectId,
   onAttach,
@@ -412,7 +410,6 @@ function RoomComposer({
 }: {
   outbox: Outbox<RoomEvent> | null;
   sending: boolean;
-  taskId: string;
   room: Room | undefined;
   projectId: string | null;
   onAttach: (files: FileList | null) => void;
