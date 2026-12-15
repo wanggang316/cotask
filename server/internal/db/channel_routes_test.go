@@ -3,13 +3,16 @@ package db
 import (
 	"database/sql"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/migrations"
 )
 
 func legacyRoutes(t *testing.T) *sql.DB {
-	d := openAt(t, "0030_channel_parts.sql")
+	d := openAt(t, beforeRoutes(t))
 	exec(t, d, "INSERT INTO teams (id,name,slug,created_at,updated_at) VALUES ('t','Team','team',?,?)", now, now)
 	exec(t, d, "INSERT INTO projects (id,team_id,key,name,created_at,updated_at) VALUES ('p','t','ENG','Engineering',?,?)", now, now)
 	exec(t, d, `WITH RECURSIVE series(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM series WHERE i<1100)
@@ -19,7 +22,7 @@ func legacyRoutes(t *testing.T) *sql.DB {
 }
 
 func rejectMarker(t *testing.T, d *sql.DB) {
-	exec(t, d, `CREATE TRIGGER reject_marker BEFORE INSERT ON schema_migrations WHEN NEW.name LIKE '0031%'
+	exec(t, d, `CREATE TRIGGER reject_marker BEFORE INSERT ON schema_migrations WHEN NEW.name LIKE '0035%'
  BEGIN SELECT raise(abort,'marker rejected'); END`)
 	if err := migrate(d, ""); err == nil || !strings.Contains(err.Error(), "marker rejected") {
 		t.Fatalf("marker injection: %v", err)
@@ -30,7 +33,7 @@ func rejectMarker(t *testing.T, d *sql.DB) {
 func TestChannelMarkerRecovery(t *testing.T) {
 	d := legacyRoutes(t)
 	rejectMarker(t, d)
-	if count(t, d, "SELECT count(*) FROM pragma_table_info('channel_parts')") != 5 || count(t, d, "SELECT count(*) FROM schema_migrations WHERE name LIKE '0031%'") != 0 {
+	if count(t, d, "SELECT count(*) FROM pragma_table_info('channel_parts')") != 5 || count(t, d, "SELECT count(*) FROM schema_migrations WHERE name LIKE '0035%'") != 0 {
 		t.Fatal("partial swap after marker failure")
 	}
 	exec(t, d, "INSERT INTO channel_parts VALUES ('p',1002,1,'late','backlog')")
@@ -53,7 +56,7 @@ func TestChannelMarkerRecovery(t *testing.T) {
 
 func TestChannelMigrationMismatch(t *testing.T) {
 	for name, q := range map[string]string{
-		"version": "INSERT INTO schema_migrations(name) VALUES ('0031_channel_routes.sql')",
+		"version": "INSERT INTO schema_migrations(name) VALUES ('0035_channel_routes.sql')",
 		"gap":     "DELETE FROM schema_migrations WHERE name LIKE '0029%'",
 		"schema":  "ALTER TABLE channel_parts ADD COLUMN unknown TEXT",
 		"partial": "ALTER TABLE channel_parts RENAME TO draft_parts",
@@ -113,7 +116,7 @@ func TestChannelResumeMismatch(t *testing.T) {
 		"missing mirror":    "DROP TRIGGER mirror_insert",
 		"wrong index":       "DROP INDEX channel_draft; CREATE INDEX channel_draft ON route_stage(task_id)",
 		"extra table":       "CREATE TABLE draft_parts AS SELECT * FROM channel_parts",
-		"unexpected marker": "INSERT INTO schema_migrations(name) VALUES ('0031_partial.sql')",
+		"unexpected marker": "INSERT INTO schema_migrations(name) VALUES ('0035_partial.sql')",
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := legacyRoutes(t)
@@ -148,7 +151,7 @@ func TestChannelFreshAndRestart(t *testing.T) {
 
 func TestChannelInstalledMismatch(t *testing.T) {
 	for name, q := range map[string]string{
-		"unmarked":            "DELETE FROM schema_migrations WHERE name='0031_channel_routes.sql'",
+		"unmarked":            "DELETE FROM schema_migrations WHERE name='0035_channel_routes.sql'",
 		"removed index":       "DROP INDEX channel_draft",
 		"missing trigger":     "DROP TRIGGER legacy_source",
 		"missing destination": "UPDATE channel_parts SET task_id=NULL WHERE source_seq=1",
@@ -448,4 +451,49 @@ func TestChannelDistinctForwardInputs(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Production applied 0034_push.sql before the channel routes migration
+// existed. The ledger must stay a prefix of the files so the next start works.
+func TestChannelRoutesAfterLaterMigration(t *testing.T) {
+	d := openAt(t, beforeRoutes(t))
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("upgrade after 0034: %v", err)
+	}
+	if count(t, d, "SELECT count(*) FROM schema_migrations WHERE name=?", routeFile) != 1 {
+		t.Fatal("routes migration not recorded")
+	}
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+}
+
+// The standalone command must not record 0035 while an earlier file is missing.
+func TestChannelRoutesRequireEarlierMigrations(t *testing.T) {
+	d := openAt(t, legacyFile)
+	if err := migrateRoutes(d, nil); err == nil || !strings.Contains(err.Error(), "first") {
+		t.Fatalf("want refusal, got %v", err)
+	}
+	if count(t, d, "SELECT count(*) FROM schema_migrations WHERE name=?", routeFile) != 0 {
+		t.Fatal("routes migration recorded with a gap")
+	}
+}
+
+// beforeRoutes names the migration just before the routes migration, which is
+// where an existing database stands when it upgrades.
+func beforeRoutes(t *testing.T) string {
+	t.Helper()
+	names, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := ""
+	for _, name := range names {
+		if name == routeFile {
+			return prev
+		}
+		prev = name
+	}
+	t.Fatal("routes migration missing")
+	return ""
 }

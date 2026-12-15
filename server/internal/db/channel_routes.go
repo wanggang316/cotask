@@ -15,7 +15,7 @@ import (
 
 const (
 	legacyFile = "0030_channel_parts.sql"
-	routeFile  = "0031_channel_routes.sql"
+	routeFile  = "0035_channel_routes.sql"
 	routeBatch = 500
 )
 
@@ -241,7 +241,7 @@ func copyBatch(tx *sql.Tx, cursor, ceiling int64) error {
 	return err
 }
 
-// MigrateChannelRoutes advances only 0031 on an existing database. The
+// MigrateChannelRoutes advances only 0035 on an existing database. The
 // coordinator admits a single transaction at a time without starting workers.
 func MigrateChannelRoutes(path string, before func(string) error) error {
 	absolute, err := filepath.Abs(path)
@@ -279,7 +279,7 @@ func migrateRoutes(d *sql.DB, before func(string) error) error {
 		next, err := plan.step(tx, phase)
 		if err != nil {
 			tx.Rollback()
-			return fmt.Errorf("0031 %s: %w", phase, err)
+			return fmt.Errorf("0035 %s: %w", phase, err)
 		}
 		if err := tx.Commit(); err != nil {
 			return err
@@ -296,6 +296,20 @@ func (plan routePlan) step(tx *sql.Tx, phase string) (string, error) {
 	}
 	if err := checkLedger(tx, names); err != nil {
 		return "", err
+	}
+	// Every earlier migration must be recorded, or recording this one would
+	// leave a gap that checkLedger rejects on the next start.
+	var earlier, applied int
+	for _, name := range names {
+		if name < routeFile {
+			earlier++
+		}
+	}
+	if err := tx.QueryRow("SELECT count(*) FROM schema_migrations WHERE name<?", routeFile).Scan(&applied); err != nil {
+		return "", err
+	}
+	if applied != earlier {
+		return "", fmt.Errorf("apply the migrations before %s first", routeFile)
 	}
 	var legacy, installed bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=?),EXISTS(SELECT 1 FROM schema_migrations WHERE name=?)", legacyFile, routeFile).Scan(&legacy, &installed); err != nil {

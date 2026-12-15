@@ -25,9 +25,9 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "migrate-0031" {
+	if len(os.Args) > 1 && os.Args[1] == "migrate-0035" {
 		if len(os.Args) != 3 {
-			fmt.Fprintln(os.Stderr, "usage: cotask-server migrate-0031 DATABASE")
+			fmt.Fprintln(os.Stderr, "usage: cotask-server migrate-0035 DATABASE")
 			os.Exit(2)
 		}
 		input := bufio.NewScanner(os.Stdin)
