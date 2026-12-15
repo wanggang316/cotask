@@ -35,9 +35,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  changed:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    outputs:
+      release: ${{ steps.changed.outputs.release }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,8 +82,25 @@ jobs:
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
           echo "release=$RELEASE"
 
+  # Publishing waits for approval in the `production` environment, like the
+  # server deploy. Approve it after the server that this CLI talks to is live.
+  release:
+    needs: changed
+    if: needs.changed.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
       - name: Check the tap token
-        if: steps.changed.outputs.release == 'true'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
@@ -91,12 +110,10 @@ jobs:
           fi
 
       - name: Test the CLI
-        if: steps.changed.outputs.release == 'true'
         working-directory: server
         run: go vet ./cmd/cotask ./internal/cli && go test ./internal/cli/...
 
       - name: Pick the version
-        if: steps.changed.outputs.release == 'true'
         id: version
         run: |
           set -euo pipefail
@@ -121,7 +138,6 @@ jobs:
           echo "last=${LAST:-none} next=$NEXT"
 
       - name: Build
-        if: steps.changed.outputs.release == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -139,7 +155,6 @@ jobs:
           ./scripts/cli-formula.sh "$VERSION" dist > dist/cotask.rb
 
       - name: Create the GitHub release
-        if: steps.changed.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -162,7 +177,6 @@ jobs:
             --latest=false
 
       - name: Publish the formula to the tap
-        if: steps.changed.outputs.release == 'true'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
