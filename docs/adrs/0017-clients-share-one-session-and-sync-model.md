@@ -18,7 +18,11 @@ iOS keeps two generations in `APIClient` (`loginID`, `sessionID`). The web clien
 
 **Outbox.** A message that a person writes shows at once and stays on the device until the server has it.
 
-- It has a client id; `POST /projects/{id}/channel/messages/{clientId}` keeps the first message with that id, and `GET` at the same path is its receipt (ADR 0015).
+- It has a client id; the first message of the person with that id wins, a repeat changes nothing and wakes no one, and `GET` at the same path is its receipt:
+  - channel: `POST|GET /projects/{id}/channel/messages/{clientId}` (ADR 0015), answers `{accepted, event}`;
+  - room: `POST|GET /tasks/{id}/room/messages/{clientId}`, answers `{accepted, event}`; only a person sends with a client id;
+  - chat: `POST|GET /chat/sessions/{id}/messages/{clientId}`; the client id becomes the id of the message, so a repeat returns the same turn (200 instead of 201), and an id of another session is a conflict (409).
+- A client id is up to 64 letters, digits, dashes and underscores. The ids live in the payload of the event or as the id of the chat message, so no migration was needed.
 - `failed`: the server surely has no message (offline, an upload failed, 400/401/403/404/413). Retry sends it again.
 - `unknown`: the server may have it (a timeout, a 5xx, the app closed while sending). Retry reads the receipt first and sends again only when the server has none, with the same id.
 - A file that is up keeps its id; a retry does not upload it again.
@@ -36,5 +40,5 @@ iOS keeps two generations in `APIClient` (`loginID`, `sessionID`). The web clien
 
 ## Consequences
 
-- Room and chat messages do not have the outbox yet: they need idempotent endpoints with a client id, and a migration, first.
+- The web app sends channel, room and chat messages through the outbox. A new chat's first message, which also creates the session, does not use it yet.
 - Each rule has a test on both clients: `StreamConnectionTests`, `ListenProjectsTests` and `ChannelSendTests` on iOS; `packages/core/test` (vitest) on the web, plus an e2e test of an unsent channel message.

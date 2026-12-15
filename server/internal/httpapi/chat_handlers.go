@@ -107,15 +107,47 @@ func (a *API) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "content is required")
 		return
 	}
-	res, err := a.store.SendChatMessage(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), req.Content)
+	clientID := chi.URLParam(r, "clientId")
+	if !validClientID(clientID) {
+		writeErr(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	res, err := a.store.SendChatMessageOnce(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), req.Content, clientID)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
+	status := http.StatusCreated
+	if res.Replayed {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{
 		"messageId": res.MessageID,
 		"taskId":    res.TaskID,
 		"createdAt": res.CreatedAt,
+	})
+}
+
+// handleChatReceipt tells whether the server has the message of a client
+// id in a session (ADR 0017).
+func (a *API) handleChatReceipt(w http.ResponseWriter, r *http.Request) {
+	clientID := chi.URLParam(r, "clientId")
+	if !validClientID(clientID) || clientID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	res, err := a.store.ChatReceipt(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "id"), clientID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if res == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"accepted": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted": true, "messageId": res.MessageID, "taskId": res.TaskID, "createdAt": res.CreatedAt,
 	})
 }
 

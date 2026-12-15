@@ -118,6 +118,18 @@ export interface CreateLarkBindingInput {
   agentId?: string | null;
 }
 
+const roomReceiptSchema = z.object({
+  accepted: z.boolean(),
+  event: roomEventSchema.nullable().optional(),
+});
+
+const chatReceiptSchema = z.object({
+  accepted: z.boolean(),
+  messageId: z.string().optional(),
+  taskId: z.string().optional(),
+  createdAt: z.string().optional(),
+});
+
 const channelReceiptSchema = z.object({
   accepted: z.boolean(),
   event: channelEventSchema.nullable().optional(),
@@ -828,6 +840,27 @@ export class ApiClient {
       ),
     postMessage: (taskId: string, text: string): Promise<void> =>
       this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/messages`, null, { text }),
+    /** Writes a message once per client id (ADR 0017); a repeat returns the same event. */
+    sendMessage: async (taskId: string, clientId: string, text: string): Promise<RoomEvent> => {
+      const r = await this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/messages/${encodeURIComponent(clientId)}`,
+        roomReceiptSchema,
+        { text },
+      );
+      if (!r.accepted || !r.event) throw new ApiError(500, "The server did not keep the message.");
+      return r.event;
+    },
+    /** The message of the user with this client id, or null when the room has none. */
+    receipt: async (taskId: string, clientId: string): Promise<RoomEvent | null> => {
+      const r = await this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/room/messages/${encodeURIComponent(clientId)}`,
+        roomReceiptSchema,
+      );
+      if (r.accepted !== (r.event != null)) throw new ApiError(500, "The receipt of the message is not consistent.");
+      return r.event ?? null;
+    },
     resolve: (taskId: string, action: RoomResolveAction, verdict?: string): Promise<void> =>
       this.request("POST", `/tasks/${encodeURIComponent(taskId)}/room/resolve`, null, {
         action,
@@ -984,6 +1017,24 @@ export class ApiClient {
         sendChatMessageResponseSchema,
         { content },
       ),
+    /** Sends a message once per client id (ADR 0017); a repeat returns the same turn. */
+    sendMessageOnce: (sessionId: string, clientId: string, content: string): Promise<SendChatMessageResponse> =>
+      this.request(
+        "POST",
+        `/chat/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(clientId)}`,
+        sendChatMessageResponseSchema,
+        { content },
+      ),
+    /** The message with this client id, or null when the session has none. */
+    receipt: async (sessionId: string, clientId: string): Promise<SendChatMessageResponse | null> => {
+      const r = await this.request(
+        "GET",
+        `/chat/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(clientId)}`,
+        chatReceiptSchema,
+      );
+      if (!r.accepted) return null;
+      return sendChatMessageResponseSchema.parse(r);
+    },
     pendingTask: (sessionId: string): Promise<PendingTask> =>
       this.request(
         "GET",

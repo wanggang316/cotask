@@ -476,6 +476,9 @@ func (a Actor) Stamp(payload map[string]any) map[string]any {
 // engine operation in the same transaction.
 type Tx interface {
 	Task(ctx context.Context, taskID string) (*Task, error)
+	// HasRoomMessage tells whether the room has the message of a person
+	// with a client id.
+	HasRoomMessage(ctx context.Context, taskID, userID, clientID string) (bool, error)
 	Bindings(ctx context.Context, projectID string) ([]Binding, error)
 	Binding(ctx context.Context, versionID, projectID string) (*Binding, error)
 

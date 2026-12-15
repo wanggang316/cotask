@@ -811,3 +811,33 @@ test("a crowded room on a desktop leaves the timeline a usable height", async ({
   await page.screenshot({ path: testInfo.outputPath("room.png"), animations: "disabled" });
   await expectTimelineUsable(page, last);
 });
+
+test("an unsent comment stays across a reload and a retry sends it once", async ({ page }) => {
+  const title = "Comment through the outbox";
+  await createTask(title, "Backlog");
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+  const unsent = panel.getByRole("list", { name: "Unsent comments" });
+
+  // The connection drops while the comment is on its way: the server may have it.
+  const drop = (route: import("@playwright/test").Route) =>
+    route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
+  await page.route("**/room/messages/*", drop);
+  const composer = panel.getByRole("textbox", { name: "Comment" });
+  await composer.fill("Check the header row");
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("");
+  await expect(unsent.getByText("May not have been sent")).toBeVisible();
+
+  // The room is not in the URL: open it again after the reload.
+  await page.reload();
+  await openBoard(page);
+  await openRoom(page, title);
+  await expect(room(page).getByRole("list", { name: "Unsent comments" }).getByText("Check the header row")).toBeVisible();
+
+  await page.unroute("**/room/messages/*", drop);
+  await room(page).getByRole("list", { name: "Unsent comments" }).getByRole("button", { name: "Retry" }).click();
+  await expect(room(page).getByRole("list", { name: "Unsent comments" })).toHaveCount(0);
+  await expect(room(page).getByText("Check the header row")).toHaveCount(1);
+});

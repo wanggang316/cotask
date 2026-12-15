@@ -272,6 +272,33 @@ func (e *Engine) PostMessageBy(ctx context.Context, taskID string, by Actor, tex
 	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: by.Stamp(map[string]any{"text": text})})
 }
 
+// PostMessageOnce writes a message of a person in the room once per client
+// id (ADR 0017): a repeat changes nothing and wakes no one. An empty id
+// writes the message every time.
+func (e *Engine) PostMessageOnce(ctx context.Context, taskID string, by Actor, text, clientID string) error {
+	if clientID == "" {
+		return e.PostMessageBy(ctx, taskID, by, text)
+	}
+	ev := Event{Type: EventMessage, Payload: by.Stamp(map[string]any{"text": text, "clientId": clientID})}
+	wrote := false
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		// Check and append in the same transaction.
+		found, err := tx.HasRoomMessage(ctx, taskID, by.UserID, clientID)
+		if err != nil || found {
+			return err
+		}
+		if err := tx.AppendEvent(ctx, taskID, ev); err != nil {
+			return err
+		}
+		wrote = true
+		return e.reconcile(ctx, tx, taskID)
+	})
+	if err == nil && wrote {
+		e.changed(taskID)
+	}
+	return err
+}
+
 // Emit appends an event to the room of a task and reconciles the task.
 func (e *Engine) Emit(ctx context.Context, taskID string, ev Event) error {
 	err := e.store.EngineTx(ctx, func(tx Tx) error {
