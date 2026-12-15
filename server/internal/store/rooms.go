@@ -16,7 +16,11 @@ import (
 
 // AppendRoomEvent adds an entry to a room's timeline outside the engine.
 func (s *Store) AppendRoomEvent(ctx context.Context, taskID string, ev engine.Event) error {
-	return appendRoomEvent(ctx, s.db, taskID, ev)
+	if err := appendRoomEvent(ctx, s.db, taskID, ev); err != nil {
+		return err
+	}
+	s.kickPush()
+	return nil
 }
 
 // ListRoomEvents returns the timeline of a room after the given seq.

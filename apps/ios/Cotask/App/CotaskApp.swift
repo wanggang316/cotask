@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct CotaskApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AppStore()
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.dark
     @Environment(\.scenePhase) private var scenePhase

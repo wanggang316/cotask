@@ -209,12 +209,45 @@ final class AppStore {
     }
 
     func logout() async {
+        // The device stops getting the pushes of this person: first, while
+        // the request is still signed in.
+        if let token = PushNotifications.shared.deviceToken {
+            try? await api.removeDevice(token: token)
+            PushNotifications.shared.forgetToken()
+        }
         await api.setToken(nil)
         await clearTeam()
         data.reset()
         inbox.reset()
         // Re-evaluate route (will land on login since instance is initialized).
         await bootstrap()
+    }
+
+    // MARK: - Push notifications
+
+    /// Sends the APNs token of the device to the server. It is sent at each
+    /// launch, because a token can change.
+    func registerDevice(token: String) async {
+        do {
+            try await api.registerDevice(token: token, environment: apsEnvironment,
+                                         bundleId: Bundle.main.bundleIdentifier ?? "")
+        } catch APIError.unauthorized {
+            await handleUnauthorized()
+        } catch {
+            // The next launch sends it again.
+        }
+    }
+
+    /// Opens the task of a push that the person tapped: selects the team of
+    /// the push, then asks the inbox to open the task. A push of a team that
+    /// the person left opens nothing.
+    func open(_ route: PushRoute) async {
+        if currentTeam?.id != route.teamId {
+            if !teams.contains(where: { $0.id == route.teamId }) { await refreshTeams() }
+            guard let team = teams.first(where: { $0.id == route.teamId }) else { return }
+            await selectTeam(team)
+        }
+        inbox.requestedTaskId = route.taskId
     }
 
     /// Central handler for 401s bubbled up from data calls.
