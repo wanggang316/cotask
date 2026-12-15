@@ -16,6 +16,7 @@
 		1E8E02BB6AAD2C0168A9407D /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 419F0BCA2DCDAD5961B914DD /* InboxView.swift */; };
 		293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */; };
 		2FD8EFBED5526E1F96A3F368 /* CotaskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755EF42D2432B40EFA794F9F /* CotaskApp.swift */; };
+		34335844C912CA259AC2AB7A /* PushRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 177447239C246590568A258C /* PushRouteTests.swift */; };
 		38C38E481566569BA7BFDE1B /* RoomStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B299AEE666B3BDE5A025D93 /* RoomStore.swift */; };
 		3A30700CBD823AF762BF4D78 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 773C0403106A5634B2A9F342 /* ChatStore.swift */; };
 		4502F3C25A830D4944CAA34C /* TaskDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC2AE3DDA5CE620234D0107 /* TaskDetailView.swift */; };
@@ -32,6 +33,7 @@
 		72AD4E1572EA7310E6A68EFC /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA6D16A0BFF0B5F78AB01552 /* ChatViews.swift */; };
 		732D6E136C3681EC51EB97C2 /* ChannelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44312581E0A34CFEC66EEA8B /* ChannelView.swift */; };
 		7817E3494E0A5085A198B1F8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67BCEF57199B8E9998BF30DD /* Theme.swift */; };
+		7B742F8418CF4A793698329B /* PushNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70141B86C459F48DA90B35F /* PushNotifications.swift */; };
 		8098D44E2B317F742298B5B0 /* ChannelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3A11357105974BA7C01CEA0 /* ChannelStore.swift */; };
 		832268767EEE8DB7EF0F52A1 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8641D42837D61BEE61BBDB /* AuthView.swift */; };
 		847182933FD0254B634523C8 /* PendingMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9DDA6FA6CA32E95FCEF44E /* PendingMessage.swift */; };
@@ -66,6 +68,8 @@
 		FAEE9BD1DE26FC12C9111E6C /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B57D05357901D391F7DC81 /* ChatModels.swift */; };
 		FCD5D2B1A0CD86238741E3B5 /* AttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD104976A900AB861B1C288C /* AttachmentPicker.swift */; };
 		FFB1486E1E882D15468A6725 /* IssuesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50382E4F8C3439F3F87D9FF7 /* IssuesListView.swift */; };
+		FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23F230CA2E7916EF89C905D /* StreamConnection.swift */; };
+		92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -84,6 +88,7 @@
 		10CC73FD71327485F8E7600E /* TaskStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskStore.swift; sourceTree = "<group>"; };
 		1320A1D29349861DC30D0FC9 /* Cotask.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Cotask.xcconfig; sourceTree = "<group>"; };
 		14DC0FCC8C03B952A7B5C538 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
+		177447239C246590568A258C /* PushRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRouteTests.swift; sourceTree = "<group>"; };
 		19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepoPickerTests.swift; sourceTree = "<group>"; };
 		1D54CAF0D65992839F3C4BF5 /* AgentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPicker.swift; sourceTree = "<group>"; };
 		279998A979C57345D61306E8 /* MeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeView.swift; sourceTree = "<group>"; };
@@ -122,11 +127,13 @@
 		A6EB98DB9AFC0F3AF2FCF004 /* TeamViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamViews.swift; sourceTree = "<group>"; };
 		A904056879D72CE0127CC845 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		AD104976A900AB861B1C288C /* AttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPicker.swift; sourceTree = "<group>"; };
+		ADD0AD27C1C0F25F848CCBD0 /* Cotask.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Cotask.entitlements; sourceTree = "<group>"; };
 		AE90D2F576A7447514C3BD88 /* RoomModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomModels.swift; sourceTree = "<group>"; };
 		B253D47AEAB4339DC4A851BF /* RoomTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomTimeline.swift; sourceTree = "<group>"; };
 		B3A11357105974BA7C01CEA0 /* ChannelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelStore.swift; sourceTree = "<group>"; };
 		B5648832660E9FB613A1CFA8 /* ProjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDetailView.swift; sourceTree = "<group>"; };
 		B67D96BF8C300CC0CC0525F8 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
+		B70141B86C459F48DA90B35F /* PushNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotifications.swift; sourceTree = "<group>"; };
 		BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelPreviewTests.swift; sourceTree = "<group>"; };
 		BD8641D42837D61BEE61BBDB /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
 		BEE8FC9DA18166BDE6F474A4 /* CotaskTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CotaskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -140,6 +147,8 @@
 		F87665981795D2C89EBF2680 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
 		FA6D16A0BFF0B5F78AB01552 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
 		FA9A52B92A5AE7C5855ECCF1 /* Cotask.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cotask.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D23F230CA2E7916EF89C905D /* StreamConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnection.swift; sourceTree = "<group>"; };
+		E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamConnectionTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -196,6 +205,7 @@
 		2C3B6F04E829044F14BDA8E2 /* Networking */ = {
 			isa = PBXGroup;
 			children = (
+				D23F230CA2E7916EF89C905D /* StreamConnection.swift */,
 				60623927DE9579316C5FCE31 /* APIClient.swift */,
 				5E19F59A4C27459D2B30FA8F /* GoogleAuth.swift */,
 				E5880CF6A15895111687D6AC /* TokenStore.swift */,
@@ -227,6 +237,7 @@
 				AE522CE262BDF88DB8F5508C /* Theme */,
 				0CC4E9FC330EDE65618C9C7B /* Views */,
 				E3AF40EAF2B3A32D6505F712 /* Assets.xcassets */,
+				ADD0AD27C1C0F25F848CCBD0 /* Cotask.entitlements */,
 				79D9B928EACC54AC4247311E /* Info.plist */,
 			);
 			path = Cotask;
@@ -262,8 +273,10 @@
 			children = (
 				BBA26E5A651A702642179598 /* ChannelPreviewTests.swift */,
 				0206D17906EF9EF7F4F3F05F /* ChannelSendTests.swift */,
+				E44060E8EDF31B3376CE24D3 /* StreamConnectionTests.swift */,
 				4045C4E2F65B0A773A02F162 /* ListenProjectsTests.swift */,
 				8F362C5A4EAFAB0A88AFB283 /* PickerAndAgentPresentationTests.swift */,
+				177447239C246590568A258C /* PushRouteTests.swift */,
 				19446E3070242F6D2F5B28A9 /* RepoPickerTests.swift */,
 				967CF91800C184A6100C5D81 /* StubURLProtocol.swift */,
 			);
@@ -297,6 +310,7 @@
 			isa = PBXGroup;
 			children = (
 				755EF42D2432B40EFA794F9F /* CotaskApp.swift */,
+				B70141B86C459F48DA90B35F /* PushNotifications.swift */,
 				82BCD87A2EB2D7108F993B3D /* RootView.swift */,
 			);
 			path = App;
@@ -399,8 +413,10 @@
 			files = (
 				293A236175C70DB3D4627C7B /* ChannelPreviewTests.swift in Sources */,
 				883B0DD2EF1D157B8E551A09 /* ChannelSendTests.swift in Sources */,
+				92E7DF2E5055DE2BC263E718 /* StreamConnectionTests.swift in Sources */,
 				605D9BAB277362E1DD43E2C4 /* ListenProjectsTests.swift in Sources */,
 				C3B3350A44962081649B7260 /* PickerAndAgentPresentationTests.swift in Sources */,
+				34335844C912CA259AC2AB7A /* PushRouteTests.swift in Sources */,
 				96B4698B683E661E9F5FD240 /* RepoPickerTests.swift in Sources */,
 				50736D175D58197446AF0868 /* StubURLProtocol.swift in Sources */,
 			);
@@ -411,6 +427,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E79AA4A31A7E551EA263A595 /* APIClient.swift in Sources */,
+				FBA0DF1E06AA192CD7496AB5 /* StreamConnection.swift in Sources */,
 				DD8B90C62D417592CB53D159 /* AgentModels.swift in Sources */,
 				A77E196ED36CD48C41EAA0C4 /* AgentPicker.swift in Sources */,
 				DB50C63C48EB0FF39AED68DA /* AgentsViews.swift in Sources */,
@@ -441,6 +458,7 @@
 				C85E6882A722490CB2CC175D /* PreferencesViews.swift in Sources */,
 				B056B7400BB2E9D889E2C0D9 /* ProjectDetailView.swift in Sources */,
 				B5BC36D8A0EC6048014A805D /* ProjectsView.swift in Sources */,
+				7B742F8418CF4A793698329B /* PushNotifications.swift in Sources */,
 				18171BA96F508B735065C2F3 /* RoomDecisionView.swift in Sources */,
 				BCC2BCEB78C05EF350929926 /* RoomModels.swift in Sources */,
 				38C38E481566569BA7BFDE1B /* RoomStore.swift in Sources */,
@@ -479,6 +497,7 @@
 			baseConfigurationReference = 1320A1D29349861DC30D0FC9 /* Cotask.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Cotask/Cotask.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = Cotask/Info.plist;
@@ -562,6 +581,7 @@
 			baseConfigurationReference = 1320A1D29349861DC30D0FC9 /* Cotask.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Cotask/Cotask.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = Cotask/Info.plist;

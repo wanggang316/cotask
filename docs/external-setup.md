@@ -12,9 +12,17 @@ Privacy contact for [the public policy](https://cotask.gumpw.com/privacy): `gump
 | Item | Value |
 |---|---|
 | iOS bundle id | `com.gumpw.cotask` |
+| APNs auth key "Cotask APNs" | Key ID `M65SJVCZX5`, team `HC438T2B8P`, Production only, topic-specific to `com.gumpw.cotask` |
 
 The bundle id is set in `apps/ios/project.yml`. The keychain service of the
 auth token (`apps/ios/Cotask/Networking/TokenStore.swift`) is the same value.
+
+The production server sends pushes with the APNs key above
+(`COTASK_APNS_KEY_ID`, `COTASK_APNS_TEAM_ID`, `COTASK_APNS_KEY` in its
+environment; see `docs/plans/ios-push.md`). The key works only for the
+production environment, which TestFlight and App Store builds use. A Debug
+build registers in the sandbox; a local server that should push to it needs a
+sandbox key of its own.
 
 ## Google Cloud
 

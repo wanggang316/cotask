@@ -53,6 +53,12 @@ struct InboxView: View {
             }
         }
         .onChange(of: inbox.showSnoozed) { _, _ in act { await inbox.load() } }
+        // A tap on a push opens its task.
+        .task(id: inbox.requestedTaskId) {
+            guard let id = inbox.requestedTaskId else { return }
+            inbox.requestedTaskId = nil
+            path = [InboxRoute(taskId: id)]
+        }
     }
 
     private var snoozeDialog: Binding<Bool> {

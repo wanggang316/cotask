@@ -106,36 +106,20 @@ final class RoomStore {
     }
 
     /// Listens to the change notifications of the room until the calling
-    /// task is cancelled. A lost connection is opened again after a pause.
+    /// task is cancelled (ADR 0017). A reconnect reads the room again,
+    /// because a workflow can have moved the task.
     func listen() async {
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let request = try await api.roomStreamRequest(taskId: taskId)
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-                    sessionExpired = true
-                    return
-                }
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        // The lines iterator drops the empty line that ends an
-                        // event, so an event ends at its data.
-                        if event == "changed" { await refresh() }
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
+        let api = self.api
+        let id = taskId
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.roomStreamRequest(taskId: id) },
+            resync: { await self.refresh() },
+            onEvent: { event, _ in
+                if event == "changed" { await self.refresh() }
             }
-            // Read again what changed while the stream was closed.
-            try? await _Concurrency.Task.sleep(for: .seconds(3))
-            if _Concurrency.Task.isCancelled { return }
-            await refresh()
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     // MARK: - Acting

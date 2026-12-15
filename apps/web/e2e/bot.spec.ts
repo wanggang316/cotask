@@ -297,3 +297,28 @@ test("Edit issue saves a clarified channel draft in its original project", async
   await expect.poll(async () => (await tasks()).map((t) => [t.title, t.state])).toEqual([[title, "Backlog"]]);
   await page.screenshot({ path: testInfo.outputPath("Draft-Edited.png"), animations: "disabled" });
 });
+
+test("an unsent channel message stays across a reload and a retry sends it once", async ({ page }) => {
+  await createProject("Bot Outbox", "BOTO");
+  await openChannel(page, "Bot Outbox");
+  const channel = page.getByRole("log", { name: "Channel" });
+  const unsent = channel.getByRole("list", { name: "Unsent messages" });
+
+  // The connection drops while the message is on its way: the server may have it.
+  const drop = (route: import("@playwright/test").Route) =>
+    route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
+  await page.route("**/channel/messages/*", drop);
+  await write(page, "Plan the outbox");
+  await expect(unsent.getByText("Plan the outbox")).toBeVisible();
+  await expect(unsent.getByText("May not have been sent")).toBeVisible();
+
+  // The message is kept on the device.
+  await page.reload();
+  await expect(unsent.getByText("Plan the outbox")).toBeVisible();
+
+  // Retry reads the receipt, finds no message, and sends it with the same id.
+  await page.unroute("**/channel/messages/*", drop);
+  await unsent.getByRole("button", { name: "Retry" }).click();
+  await expect(unsent).toHaveCount(0);
+  await expect(channel.getByText("Plan the outbox")).toHaveCount(1);
+});

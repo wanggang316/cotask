@@ -26,7 +26,11 @@ func (s *Store) EngineTx(ctx context.Context, fn func(engine.Tx) error) error {
 	if err := fn(&engineTx{tx: tx}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.kickPush()
+	return nil
 }
 
 // engineTx is the SQLite implementation of the engine's port.

@@ -24,7 +24,7 @@ import type {
   WorkflowDefinition,
 } from "@cotask/core";
 import { api } from "@/lib/api";
-import { getToken } from "@/lib/token";
+import { followStream } from "@/lib/stream";
 
 export const roomKeys = {
   states: (projectId: string) => ["project-states", projectId] as const,
@@ -77,7 +77,6 @@ export function useRoomStream(taskId: string | null): void {
   const qc = useQueryClient();
   useEffect(() => {
     if (!taskId) return;
-    const es = new EventSource(api.rooms.streamUrl(taskId, getToken()));
     const onChanged = () => {
       void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
@@ -85,11 +84,14 @@ export function useRoomStream(taskId: string | null): void {
       void qc.invalidateQueries({ queryKey: ["wakeups", taskId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
-    es.addEventListener("changed", onChanged);
-    return () => {
-      es.removeEventListener("changed", onChanged);
-      es.close();
-    };
+    return followStream(
+      api.rooms.stream(taskId, {
+        onEvent: (event) => {
+          if (event === "changed") onChanged();
+        },
+        resync: onChanged,
+      }),
+    );
   }, [taskId, qc]);
 }
 
