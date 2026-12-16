@@ -1,18 +1,33 @@
 name: Build and Deploy
 
+# A push to main builds the release and runs the test suite. The deploy job
+# then waits for approval in the `production` environment (Settings →
+# Environments → production → Required reviewers). Approving it is the manual
+# promote: do it inside the maintenance window when the release has migrations.
+
 on:
   push:
     branches: [main]
+    # Changes that cannot affect the server or the web bundle do not restart
+    # production.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "scripts/cutover/**"
+      - "apps/ios/**"
+      - ".github/workflows/ios*.yml"
+      - ".github/workflows/cli-release.yml"
   workflow_dispatch: {}
 
-concurrency:
-  group: deploy-vm
-  cancel-in-progress: false
-
 jobs:
-  build-and-deploy:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      release_name: ${{ steps.meta.outputs.release_name }}
     env:
       PNPM_VERSION: "10.30.3"
       NODE_VERSION: "22"
@@ -87,6 +102,32 @@ jobs:
           TS=$(date -u +%Y%m%d-%H%M%S)
           echo "release_name=${TS}-${SHORT}" >> "$GITHUB_OUTPUT"
 
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only the VM step is serialized, so a release waiting for approval does
+    # not hold up building and testing later pushes.
+    concurrency:
+      group: deploy-vm
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: https://cotask.gumpw.com
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release
+
       - name: SCP release to VM
         uses: appleboy/scp-action@v0.1.7
         with:
@@ -104,8 +145,8 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key:      ${{ secrets.DEPLOY_SSH_KEY }}
           port:     ${{ secrets.DEPLOY_PORT || '22' }}
-          command_timeout: 5m
+          command_timeout: 10m
           script_stop: true
           script: |
             set -euo pipefail
-            bash /opt/cotask/bin/activate.sh /tmp/release.tgz "${{ steps.meta.outputs.release_name }}"
+            bash /opt/cotask/bin/activate.sh /tmp/release.tgz "${{ needs.build.outputs.release_name }}"
