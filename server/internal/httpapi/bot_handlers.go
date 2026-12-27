@@ -128,7 +128,7 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		files = append(files, engine.File{ID: att.ID, Name: att.Name, ContentType: att.ContentType, Size: att.Size})
 	}
 	clientID := chi.URLParam(r, "clientId")
-	if len(clientID) > 64 {
+	if !validClientID(clientID) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
@@ -859,4 +859,18 @@ func (a *API) handleChannelRoute(w http.ResponseWriter, r *http.Request) {
 	a.reconcile(r, result.TaskID)
 	a.hub.Publish(channelTopic(project), "changed", map[string]string{"projectId": project})
 	writeJSON(w, 200, result)
+}
+
+// validClientID accepts the id that a client gives a message to send it once
+// (ADR 0017): empty, or up to 64 letters, digits, dashes and underscores.
+func validClientID(id string) bool {
+	if len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }

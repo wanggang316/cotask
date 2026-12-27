@@ -41,4 +41,37 @@ test.describe("chat", () => {
     await page.getByRole("link", { name: "Back to chat" }).click();
     await expect(page.getByText("Chat with your agent")).toBeVisible();
   });
+
+  test("an unsent message stays across a reload and a retry sends it once", async ({ page }) => {
+    const world = readWorld();
+    const first = `Start the outbox chat (${Date.now()})`;
+    await page.goto("/chat");
+    await page.getByPlaceholder(`Message ${world.agentName}…`).fill(first);
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page).toHaveURL(/\/chat\/[^/?]+$/);
+
+    // The connection drops while the message is on its way: the server may have it.
+    const drop = (route: import("@playwright/test").Route) =>
+      route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
+    await page.route("**/chat/sessions/*/messages/*", drop);
+    const box = page.getByRole("textbox").last();
+    await box.fill("A follow-up through the outbox");
+    // The first message starts the agent: stop it, so the composer can send again.
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await expect(send.or(stop)).toBeVisible();
+    if (await stop.isVisible()) await stop.click();
+    await expect(send).toBeEnabled({ timeout: 30_000 });
+    await send.click();
+    const unsent = page.getByRole("list", { name: "Unsent messages" });
+    await expect(unsent.getByText("May not have been sent")).toBeVisible();
+
+    await page.reload();
+    await expect(unsent.getByText("A follow-up through the outbox")).toBeVisible();
+
+    await page.unroute("**/chat/sessions/*/messages/*", drop);
+    await unsent.getByRole("button", { name: "Retry" }).click();
+    await expect(unsent).toHaveCount(0);
+    await expect(page.getByText("A follow-up through the outbox", { exact: true })).toHaveCount(1);
+  });
 });

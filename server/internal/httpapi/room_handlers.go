@@ -113,11 +113,42 @@ func (a *API) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := a.engine.PostMessageBy(r.Context(), taskIDFrom(r), a.actor(r), strings.TrimSpace(req.Text)); err != nil {
+	clientID := chi.URLParam(r, "clientId")
+	if !validClientID(clientID) {
+		writeErr(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	by := a.actor(r)
+	if clientID != "" && by.UserID == "" {
+		writeErr(w, http.StatusBadRequest, "only a person sends a message with a client id")
+		return
+	}
+	if err := a.engine.PostMessageOnce(r.Context(), taskIDFrom(r), by, strings.TrimSpace(req.Text), clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
+	if clientID != "" {
+		a.handleRoomReceipt(w, r)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRoomReceipt tells whether the room has the message of the caller
+// with a client id, and returns it (ADR 0017).
+func (a *API) handleRoomReceipt(w http.ResponseWriter, r *http.Request) {
+	clientID := chi.URLParam(r, "clientId")
+	if clientID == "" || !validClientID(clientID) {
+		writeErr(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	event, err := a.store.RoomReceipt(r.Context(), taskIDFrom(r), userIDFrom(r.Context()), clientID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": event != nil, "event": event})
 }
 
 type roomResolveRequest struct {

@@ -21,6 +21,8 @@ async function write(page: Page, text: string): Promise<void> {
   await box.fill(text);
   await box.press("Enter");
   await expect(box).toHaveValue("");
+  // The composer clears at once; the message is on the server once it leaves the outbox.
+  await expect(page.getByRole("list", { name: "Unsent messages" })).toHaveCount(0);
 }
 
 test("the bot of a project creates an issue, proposes a change and asks with options", async ({ page }, testInfo) => {
@@ -304,7 +306,10 @@ test("an unsent channel message stays across a reload and a retry sends it once"
   const drop = (route: import("@playwright/test").Route) =>
     route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
   await page.route("**/channel/messages/*", drop);
-  await write(page, "Plan the outbox");
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  await box.fill("Plan the outbox");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
   await expect(unsent.getByText("Plan the outbox")).toBeVisible();
   await expect(unsent.getByText("May not have been sent")).toBeVisible();
 

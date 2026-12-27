@@ -354,6 +354,11 @@ struct ChatSessionView: View {
     /// Settings > Chat > Show live timeline.
     @State private var showTimeline = PreferenceKey.chatShowTimeline.defaultValue
 
+    private var meId: String? {
+        if case .authenticated(let user) = app.phase { return user.id }
+        return nil
+    }
+
     init(session: ChatSession, agent: Agent?, onChange: @escaping () -> Void) {
         self.session = session
         self.agent = agent
@@ -370,7 +375,12 @@ struct ChatSessionView: View {
                 messages
             }
         }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                PendingMessagesView(outbox: store.outbox).padding(.horizontal, 16)
+                composer
+            }
+        }
         .navigationTitle(session.title.isEmpty ? "Untitled chat" : session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -393,6 +403,7 @@ struct ChatSessionView: View {
         }
         .task { await store.load(); onChange() }
         .task { await store.listen() }
+        .task(id: meId) { if let meId { store.openOutbox(userId: meId) } }
         .task {
             if let prefs = try? await APIClient.shared.settings().preferences {
                 showTimeline = prefs[.chatShowTimeline]
@@ -494,10 +505,7 @@ struct ChatSessionView: View {
             canSend: canSend,
             running: store.pending.isRunning,
             onSend: {
-                let text = draft
-                _Concurrency.Task {
-                    if await store.send(text) { draft = "" }
-                }
+                if store.send(draft) { draft = "" }
             },
             onStop: { _Concurrency.Task { await store.cancel() } }
         )
