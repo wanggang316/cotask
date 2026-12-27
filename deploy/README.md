@@ -201,10 +201,10 @@ The CLI release (`cli-release.yml`) waits for the same approval. Approve it
 after the server that the new CLI talks to is live.
 
 On the VM, `activate.sh` stops the service, copies the database to
-`shared/backups/pre-<release>.db` with `VACUUM INTO`, and checks the copy with
-`integrity_check` and `foreign_key_check`. If any step fails it starts the old
-release again and leaves `current` unchanged. It keeps the 10 newest backups.
-The new release then starts and runs any pending migrations.
+`backups/pre-<release>.db` (outside `shared/`) with `VACUUM INTO`, and checks
+the copy with `integrity_check` and `foreign_key_check`. If any step fails it
+starts the old release again and leaves `current` unchanged. It keeps the 10
+newest backups. The new release then starts and runs any pending migrations.
 
 For a release with migrations, approve it only inside a maintenance window.
 Pause incoming work and drain owner jobs first; see the release notes of the

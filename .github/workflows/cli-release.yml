@@ -27,10 +27,6 @@ on:
         type: boolean
         default: true
 
-concurrency:
-  group: cli-release
-  cancel-in-progress: false
-
 permissions:
   contents: write
 
@@ -89,6 +85,11 @@ jobs:
     if: needs.changed.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Only the release step is serialized, so a CLI release waiting for
+    # approval does not block or cancel non-CLI server pushes in `changed`.
+    concurrency:
+      group: cli-release
+      cancel-in-progress: false
     environment: production
     steps:
       - uses: actions/checkout@v4
