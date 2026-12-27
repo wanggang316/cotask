@@ -92,14 +92,40 @@ fi
 # so nothing writes during the snapshot, copy the database with VACUUM INTO and
 # check the copy. On any failure, start the old release again and abort before
 # the switch, so the old binary never runs against a migrated database.
+#
+# Backups live at $ROOT/backups (outside $SHARED_DIR) so nanops-backup does not
+# re-snapshot and upload historical copies alongside the live database.
 # ---------------------------------------------------------------
-BACKUP_DIR="$SHARED_DIR/backups"
+parse_env_var() {
+  local file="$1" key="$2" line val=""
+  local re_assign="^[[:space:]]*${key}=(.*)$"
+  local re_dquote='^"([^"]*)"([[:space:]]*(#.*)?)?$'
+  local re_squote="^'([^']*)'([[:space:]]*(#.*)?)?$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $re_assign ]]; then
+      val="${BASH_REMATCH[1]}"
+      if [[ "$val" =~ $re_dquote ]]; then
+        val="${BASH_REMATCH[1]}"
+      elif [[ "$val" =~ $re_squote ]]; then
+        val="${BASH_REMATCH[1]}"
+      else
+        val="${val%%#*}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+      fi
+    fi
+  done < "$file"
+  printf '%s' "$val"
+}
+
+BACKUP_DIR="$ROOT/backups"
 KEEP_BACKUPS=10
-DB_PATH="$(sed -nE 's/^[[:space:]]*COTASK_DB=["'\'']?([^"'\'']*)["'\'']?[[:space:]]*$/\1/p' "$SHARED_DIR/.env" | tail -1)"
-DB_PATH="${DB_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/cotask/cotask.db}"
+DB_PATH="$(parse_env_var "$SHARED_DIR/.env" COTASK_DB)"
+DB_PATH="${DB_PATH:-${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/cotask/cotask.db}"
 BACKUP_FILE=""
 
-if [[ -f "$DB_PATH" ]]; then
+if [[ -n "$DB_PATH" && -f "$DB_PATH" ]]; then
   command -v sqlite3 >/dev/null || { err "sqlite3 is required to back up $DB_PATH"; exit 1; }
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR"
@@ -121,7 +147,7 @@ if [[ -f "$DB_PATH" ]]; then
 
   log "Backing up $DB_PATH -> $BACKUP_FILE"
   rm -f "$BACKUP_FILE"
-  sqlite3 "$DB_PATH" "VACUUM INTO '$BACKUP_FILE'" || restart_old
+  sqlite3 -cmd '.timeout 10000' "$DB_PATH" "VACUUM INTO '$BACKUP_FILE'" || restart_old
 
   INTEGRITY="$(sqlite3 "$BACKUP_FILE" 'PRAGMA integrity_check;' 2>&1)" || restart_old
   if [[ "$INTEGRITY" != "ok" ]]; then
@@ -141,6 +167,9 @@ if [[ -f "$DB_PATH" ]]; then
 
   # shellcheck disable=SC2012
   ls -1t "$BACKUP_DIR"/pre-*.db 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+elif [[ -L "$ROOT/current" ]]; then
+  err "Refusing to deploy without a backup: $ROOT/current exists but no database was found at '${DB_PATH:-<empty>}'"
+  exit 1
 else
   log "No database at $DB_PATH yet; skipping backup (first install)"
 fi
