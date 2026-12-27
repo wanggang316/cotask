@@ -35,6 +35,11 @@ targets:
     configFiles:
       Debug: Config/Cotask.xcconfig
       Release: Config/Cotask.xcconfig
+    # Push notifications; APS_ENVIRONMENT of Config/Cotask.xcconfig.
+    entitlements:
+      path: Cotask/Cotask.entitlements
+      properties:
+        aps-environment: $(APS_ENVIRONMENT)
     info:
       path: Cotask/Info.plist
       properties:
@@ -67,6 +72,8 @@ targets:
         GIDClientID: $(GOOGLE_IOS_CLIENT_ID)
         # The API address of the build configuration; see Config/Cotask.xcconfig.
         CotaskAPIBaseURL: $(COTASK_API_BASE_URL)
+        # The APNs environment of the build, as the app reports its token.
+        CotaskAPSEnvironment: $(APS_ENVIRONMENT)
         CFBundleURLTypes:
           - CFBundleURLName: google
             CFBundleURLSchemes:

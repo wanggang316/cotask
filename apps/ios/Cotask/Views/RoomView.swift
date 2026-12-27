@@ -79,6 +79,7 @@ struct RoomView: View {
         }
         .task { await store.load() }
         .task { await store.listen() }
+        .task(id: meId) { if let meId { store.openOutbox(userId: meId) } }
         .refreshable { await store.refresh() }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
@@ -505,6 +506,7 @@ struct RoomView: View {
             if store.room != nil, store.task != nil {
                 RoomDecisionView(store: store)
             }
+            PendingMessagesView(outbox: store.outbox)
             composer
         }
         .padding(.horizontal, 16)
@@ -531,10 +533,7 @@ struct RoomView: View {
                     focused: $composerFocused
                 )
                 Button {
-                    let text = draft
-                    _Concurrency.Task {
-                        if await store.post(text) { draft = "" }
-                    }
+                    if store.post(draft) { draft = "" }
                 } label: {
                     ComposerBarIcon(systemImage: "arrow.up", filled: canSend, enabled: canSend)
                 }

@@ -18,9 +18,12 @@ type Store struct {
 	// secrets encrypts the secrets of the database. Without it (development
 	// without COTASK_SECRETS_KEY) they are stored as plain text.
 	secrets *secrets.Box
+	// pushKick wakes the push worker after a commit that may have queued
+	// a push.
+	pushKick chan struct{}
 }
 
-func New(db *sql.DB) *Store { return &Store{db: db} }
+func New(db *sql.DB) *Store { return &Store{db: db, pushKick: make(chan struct{}, 1)} }
 
 // UseSecrets sets the box that encrypts the secrets of the database.
 func (s *Store) UseSecrets(box *secrets.Box) { s.secrets = box }

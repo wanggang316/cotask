@@ -235,6 +235,10 @@ func notifyRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event
 		}
 		if err := upsertNotification(ctx, q, teamID, u, taskID, n, at); err != nil {
 			slog.Warn("notify", "task", taskID, "user", u, "err", err)
+			continue
+		}
+		if err := queuePush(ctx, q, teamID, u, taskID, n, at); err != nil {
+			slog.Warn("notify: push", "task", taskID, "user", u, "err", err)
 		}
 	}
 }

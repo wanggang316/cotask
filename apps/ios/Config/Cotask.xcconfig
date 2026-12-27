@@ -18,4 +18,10 @@ GOOGLE_IOS_URL_SCHEME = com.googleusercontent.apps.391507242444-d1mht2tcdu03mibo
 COTASK_API_BASE_URL[config=Debug] = http:/$()/localhost:8080/api
 COTASK_API_BASE_URL[config=Release] = https:/$()/cotask.gumpw.com/api
 
+// The APNs environment: a Debug build gets the pushes of the sandbox, a
+// Release build (TestFlight, App Store) those of production. The entitlement
+// and the token that the app sends to the server both use it.
+APS_ENVIRONMENT[config=Debug] = development
+APS_ENVIRONMENT[config=Release] = production
+
 #include? "Google.local.xcconfig"

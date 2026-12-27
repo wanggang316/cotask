@@ -25,11 +25,11 @@ struct RootView: View {
                 await store.bootstrap()
             }
         }
-        // React to a session expiry surfaced from data calls.
-        .onChange(of: store.data.sessionExpired) { _, expired in
-            if expired {
-                store.data.sessionExpired = false
-                _Concurrency.Task { await store.handleUnauthorized() }
+        .onChange(of: store.sessionExpired) { _, expired in
+            guard expired else { return }
+            _Concurrency.Task {
+                guard store.sessionExpired else { return }
+                await store.handleUnauthorized()
             }
         }
         .animation(.easeInOut(duration: 0.25), value: phaseKey)

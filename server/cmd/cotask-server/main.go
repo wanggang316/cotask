@@ -13,10 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gump/cotask/server/internal/apns"
 	"github.com/gump/cotask/server/internal/auth"
 	"github.com/gump/cotask/server/internal/config"
 	"github.com/gump/cotask/server/internal/db"
 	"github.com/gump/cotask/server/internal/httpapi"
+	"github.com/gump/cotask/server/internal/push"
 	"github.com/gump/cotask/server/internal/store"
 )
 
@@ -82,6 +84,21 @@ func main() {
 	go api.RunSweeper(sweepCtx, 30*time.Second)
 	// The scheduler starts the runs of the schedules of the projects.
 	go api.RunScheduler(sweepCtx, 30*time.Second)
+	// Pushes of the inbox to the iOS app.
+	if cfg.PushEnabled() {
+		key, err := apns.ParseKey(cfg.APNsKey)
+		if err != nil {
+			slog.Error("COTASK_APNS_KEY", "err", err)
+			os.Exit(1)
+		}
+		client := &apns.Client{KeyID: cfg.APNsKeyID, TeamID: cfg.APNsTeamID, Topic: cfg.APNsTopic, Key: key}
+		w := &push.Worker{Store: st, Sender: client, Interval: 30 * time.Second}
+		go w.Run(sweepCtx)
+		slog.Info("push notifications on", "topic", cfg.APNsTopic)
+	} else if n, err := st.ClearPushes(context.Background()); err == nil && n > 0 {
+		// Nothing sends them: a queue from a time with a key is dropped.
+		slog.Info("push notifications off: dropped the queue", "pushes", n)
+	}
 
 	streams, endStreams := context.WithCancel(context.Background())
 	defer endStreams()

@@ -111,7 +111,6 @@ final class ChatSessionStore {
     /// The work of the pending task, as it streams.
     var live: [TaskMessage] = []
     var isLoading = true
-    var isSending = false
     var errorMessage: String?
     var sessionExpired = false
 
@@ -130,6 +129,7 @@ final class ChatSessionStore {
             async let messages = api.chatMessages(sessionId: id)
             async let pending = api.pendingTask(sessionId: id)
             self.messages = try await messages
+            self.outbox?.reconcile(sentIDs: self.messages.map(\.id))
             self.pending = (try? await pending) ?? .none
         }
         if let taskId = pending.taskId, pending.isRunning {
@@ -139,28 +139,39 @@ final class ChatSessionStore {
         try? await api.markChatRead(sessionId: id)
     }
 
-    func send(_ text: String) async -> Bool {
-        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty, !isSending else { return false }
-        isSending = true
-        defer { isSending = false }
-        let optimistic = ChatMessage(
-            id: "optimistic-\(UUID().uuidString)", chatSessionId: sessionId, role: "user",
-            content: content, createdAt: ISO8601DateFormatter().string(from: Date())
+    /// Sends a message through the outbox (ADR 0017). Returns whether it started.
+    @discardableResult
+    func send(_ text: String) -> Bool {
+        guard let outbox else { return false }
+        return outbox.send(text) != nil
+    }
+
+    var isSending: Bool { outbox?.isSending ?? true }
+
+    /// The messages of the person that the server does not have yet. Nil
+    /// until the view knows who is signed in.
+    private(set) var outbox: MessageOutbox?
+    private var outboxUser: String?
+
+    /// Opens the outbox of the signed-in person in this session.
+    func openOutbox(userId: String, root: URL = .applicationSupportDirectory) {
+        guard outboxUser != userId else { return }
+        outboxUser = userId
+        let api = self.api
+        let id = sessionId
+        outbox = MessageOutbox(
+            kind: .chat, userId: userId, targetId: id, api: api, root: root,
+            send: { clientID, text, sessionID in
+                _ = try await api.sendChatMessage(
+                    sessionId: id, id: clientID.uuidString.lowercased(), content: text, sessionID: sessionID
+                )
+            },
+            receipt: { clientID, sessionID in
+                try await api.chatReceipt(sessionId: id, id: clientID.uuidString.lowercased(), sessionID: sessionID) != nil
+            },
+            onAccepted: { [weak self] in await self?.load() }
         )
-        messages.append(optimistic)
-        do {
-            let res = try await api.sendChatMessage(sessionId: sessionId, content: content)
-            live = []
-            pending = PendingTask(taskId: res.taskId, status: "running", createdAt: res.createdAt)
-            return true
-        } catch APIError.unauthorized {
-            sessionExpired = true
-        } catch {
-            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
-        }
-        messages.removeAll { $0.id == optimistic.id }
-        return false
+        outbox?.reconcile(sentIDs: messages.map(\.id))
     }
 
     func cancel() async {
@@ -171,38 +182,27 @@ final class ChatSessionStore {
     }
 
     private func reloadMessages() async {
-        await run { self.messages = try await self.api.chatMessages(sessionId: self.sessionId) }
+        await run {
+            self.messages = try await self.api.chatMessages(sessionId: self.sessionId)
+            self.outbox?.reconcile(sentIDs: self.messages.map(\.id))
+        }
         try? await api.markChatRead(sessionId: sessionId)
     }
 
-    /// Follows the stream of the session until the calling task is cancelled.
+    /// Follows the stream of the session until the calling task is cancelled
+    /// (ADR 0017). A reconnect reads the session again.
     func listen() async {
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let request = try await api.chatStreamRequest(sessionId: sessionId)
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-                    sessionExpired = true
-                    return
-                }
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        let data = Data(line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces).utf8)
-                        await handle(event: event, data: data)
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
+        let api = self.api
+        let id = sessionId
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.chatStreamRequest(sessionId: id) },
+            resync: { await self.load() },
+            onEvent: { event, data in
+                await self.handle(event: event, data: Data(data.utf8))
             }
-            try? await _Concurrency.Task.sleep(for: .seconds(3))
-            if _Concurrency.Task.isCancelled { return }
-            await load()
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     private struct StreamTask: Decodable {

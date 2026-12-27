@@ -33,6 +33,8 @@ jobs:
         with:
           go-version-file: server/go.mod
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cotask/core typecheck
+      - run: pnpm --filter @cotask/core test
       - run: pnpm --filter @cotask/web typecheck
       - run: pnpm --filter @cotask/web build
       - run: pnpm --filter @cotask/web exec playwright install --with-deps chromium

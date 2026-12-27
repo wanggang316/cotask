@@ -33,19 +33,21 @@
 	<string>1</string>
 	<key>CotaskAPIBaseURL</key>
 	<string>$(COTASK_API_BASE_URL)</string>
+	<key>CotaskAPSEnvironment</key>
+	<string>$(APS_ENVIRONMENT)</string>
 	<key>GIDClientID</key>
 	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>NSCameraUsageDescription</key>
-	<string>Cotask uses the camera to take a photo and attach it to an issue.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Cotask saves an image of an issue to your photos when you ask it to.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Cotask uses the camera to take a photo and attach it to an issue.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Cotask saves an image of an issue to your photos when you ask it to.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

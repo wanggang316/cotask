@@ -41,9 +41,12 @@ def main(paths):
         if not m:
             sys.exit(f"no group {group} for {rel}")
         s = s[: m.end()] + f"\t\t\t\t{ref} /* {name} */,\n" + s[m.end():]
-        m = re.search(r"isa = PBXSourcesBuildPhase;\n\t\t\tbuildActionMask = \d+;\n\t\t\tfiles = \(\n", s)
+        # The app target's phase, the one that builds AppStore.swift: the
+        # phase of the tests can come first in the file.
+        phases = list(re.finditer(r"isa = PBXSourcesBuildPhase;\n\t\t\tbuildActionMask = \d+;\n\t\t\tfiles = \(\n", s))
+        m = next((p for p in phases if "AppStore.swift in Sources" in s[p.end():s.find(");", p.end())]), None)
         if not m:
-            sys.exit("no sources build phase")
+            sys.exit("no sources build phase of the app")
         s = s[: m.end()] + f"\t\t\t\t{build} /* {name} in Sources */,\n" + s[m.end():]
         print(f"added {rel}")
     open(PBX, "w").write(s)

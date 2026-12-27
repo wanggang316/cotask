@@ -18,7 +18,6 @@ final class RoomStore {
     var parent: Task?
 
     var isLoading = true
-    var isPosting = false
     var isResolving = false
     var isUploading = false
     var errorMessage: String?
@@ -50,6 +49,7 @@ final class RoomStore {
             self.task = t
             self.room = try await room
             self.events = try await events
+            self.reconcileOutbox()
             self.files = try await files
             self.subTasks = (try? await subTasks) ?? []
             self.onTaskChanged(t)
@@ -103,57 +103,69 @@ final class RoomStore {
     private func append(_ newEvents: [RoomEvent]) {
         let last = events.last?.seq ?? 0
         events.append(contentsOf: newEvents.filter { $0.seq > last })
+        reconcileOutbox()
+    }
+
+    // MARK: - Outbox (ADR 0017)
+
+    /// The comments of the person that the server does not have yet. Nil
+    /// until the view knows who is signed in.
+    private(set) var outbox: MessageOutbox?
+    private var outboxUser: String?
+
+    /// Opens the outbox of the signed-in person in this room.
+    func openOutbox(userId: String, root: URL = .applicationSupportDirectory) {
+        guard outboxUser != userId else { return }
+        outboxUser = userId
+        let api = self.api
+        let id = taskId
+        outbox = MessageOutbox(
+            kind: .room, userId: userId, targetId: id, api: api, root: root,
+            send: { clientID, text, sessionID in
+                try await api.postRoomMessage(taskId: id, id: clientID.uuidString.lowercased(), text: text, sessionID: sessionID)
+            },
+            receipt: { clientID, sessionID in
+                try await api.roomReceipt(taskId: id, id: clientID.uuidString.lowercased(), sessionID: sessionID)
+            },
+            onAccepted: { [weak self] in await self?.refresh() }
+        )
+        reconcileOutbox()
+    }
+
+    private func reconcileOutbox() {
+        guard let outbox, let me = outboxUser else { return }
+        outbox.reconcile(sentIDs: events.compactMap { ev in
+            ev.type == "message" && ev.payload.str("userId") == me ? ev.payload.str("clientId") : nil
+        })
     }
 
     /// Listens to the change notifications of the room until the calling
-    /// task is cancelled. A lost connection is opened again after a pause.
+    /// task is cancelled (ADR 0017). A reconnect reads the room again,
+    /// because a workflow can have moved the task.
     func listen() async {
-        while !_Concurrency.Task.isCancelled {
-            do {
-                let request = try await api.roomStreamRequest(taskId: taskId)
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 401 {
-                    sessionExpired = true
-                    return
-                }
-                var event = ""
-                for try await line in bytes.lines {
-                    if _Concurrency.Task.isCancelled { return }
-                    if line.hasPrefix("event:") {
-                        event = line.dropFirst("event:".count).trimmingCharacters(in: .whitespaces)
-                    } else if line.hasPrefix("data:") {
-                        // The lines iterator drops the empty line that ends an
-                        // event, so an event ends at its data.
-                        if event == "changed" { await refresh() }
-                        event = ""
-                    }
-                }
-            } catch {
-                if _Concurrency.Task.isCancelled { return }
+        let api = self.api
+        let id = taskId
+        let end = await StreamConnection(
+            api: api,
+            request: { try await api.roomStreamRequest(taskId: id) },
+            resync: { await self.refresh() },
+            onEvent: { event, _ in
+                if event == "changed" { await self.refresh() }
             }
-            // Read again what changed while the stream was closed.
-            try? await _Concurrency.Task.sleep(for: .seconds(3))
-            if _Concurrency.Task.isCancelled { return }
-            await refresh()
-        }
+        ).run()
+        if end == .expired { sessionExpired = true }
     }
 
     // MARK: - Acting
 
-    /// Writes a message in the room. Returns whether it was sent.
-    func post(_ text: String) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isPosting else { return false }
-        isPosting = true
-        defer { isPosting = false }
-        var ok = false
-        await run {
-            try await self.api.postRoomMessage(taskId: self.taskId, text: trimmed)
-            ok = true
-        }
-        await refresh()
-        return ok
+    /// Writes a message in the room through the outbox. Returns whether it started.
+    @discardableResult
+    func post(_ text: String) -> Bool {
+        guard let outbox else { return false }
+        return outbox.send(text) != nil
     }
+
+    var isPosting: Bool { outbox?.isSending ?? true }
 
     func resolve(_ action: RoomResolveAction, verdict: String = "") async {
         guard !isResolving else { return }

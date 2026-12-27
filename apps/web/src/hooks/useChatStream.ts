@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChatMessage, PendingTask, TaskMessage } from "@cotask/core";
 import { api } from "@/lib/api";
-import { getToken } from "@/lib/token";
+import { followStream } from "@/lib/stream";
 import { chatKeys } from "./chatQueries";
 
 function safeParse<T>(raw: string | null | undefined): T | null {
@@ -50,10 +50,8 @@ export function useChatStream(sessionId: string | undefined): void {
 
   useEffect(() => {
     if (!sessionId) return;
-    const url = api.chat.streamUrl(sessionId, getToken());
-    const es = new EventSource(url);
 
-    const onTaskMessage = (ev: MessageEvent) => {
+    const onTaskMessage = (ev: { data: string }) => {
       const msg = safeParse<TaskMessage>(ev.data);
       if (!msg || !msg.taskId) return;
       qc.setQueryData<TaskMessage[]>(chatKeys.taskMessages(msg.taskId), (old) =>
@@ -61,13 +59,13 @@ export function useChatStream(sessionId: string | undefined): void {
       );
     };
 
-    const onStatus = (ev: MessageEvent) => {
+    const onStatus = (ev: { data: string }) => {
       const data = safeParse<PendingTask>(ev.data);
       if (!data) return;
       qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), data);
     };
 
-    const onDone = (ev: MessageEvent) => {
+    const onDone = (ev: { data: string }) => {
       const data = safeParse<ChatMessage | { message?: ChatMessage }>(ev.data);
       const message: ChatMessage | undefined =
         data && typeof data === "object" && "role" in data
@@ -87,9 +85,8 @@ export function useChatStream(sessionId: string | undefined): void {
       void qc.invalidateQueries({ queryKey: chatKeys.sessions });
     };
 
-    const onStreamError = (ev: MessageEvent) => {
-      // The native EventSource 'error' (connection drop) carries no data; only
-      // act on server-sent `event: error` frames that include a payload.
+    const onStreamError = (ev: { data: string }) => {
+      // Only act on server-sent `event: error` frames that include a payload.
       if (!ev.data) return;
       const data = safeParse<{ taskId?: string | null; reason?: string }>(ev.data);
       qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), {
@@ -100,17 +97,21 @@ export function useChatStream(sessionId: string | undefined): void {
       void qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
     };
 
-    es.addEventListener("task_message", onTaskMessage as EventListener);
-    es.addEventListener("status", onStatus as EventListener);
-    es.addEventListener("done", onDone as EventListener);
-    es.addEventListener("error", onStreamError as EventListener);
-
-    return () => {
-      es.removeEventListener("task_message", onTaskMessage as EventListener);
-      es.removeEventListener("status", onStatus as EventListener);
-      es.removeEventListener("done", onDone as EventListener);
-      es.removeEventListener("error", onStreamError as EventListener);
-      es.close();
+    const handlers: Record<string, (ev: { data: string }) => void> = {
+      task_message: onTaskMessage,
+      status: onStatus,
+      done: onDone,
+      error: onStreamError,
     };
+    return followStream(
+      api.chat.stream(sessionId, {
+        onEvent: (event, data) => handlers[event]?.({ data }),
+        // A reconnect resumes after the last event; a gap is read again.
+        resync: () => {
+          void qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
+          void qc.invalidateQueries({ queryKey: chatKeys.pending(sessionId) });
+        },
+      }),
+    );
   }, [sessionId, qc]);
 }

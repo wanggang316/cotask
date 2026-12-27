@@ -10,8 +10,14 @@ final class StubURLProtocol: URLProtocol {
 
         let delay: TimeInterval
         let error: URLError.Code?
+        let gate: DispatchGroup?
+        /// Keeps the connection open after the body, like a quiet stream.
+        let hold: Bool
 
-        init(_ status: Int, _ body: String = "", delay: TimeInterval = 0, error: URLError.Code? = nil) {
+        init(_ status: Int, _ body: String = "", delay: TimeInterval = 0,
+             error: URLError.Code? = nil, gate: DispatchGroup? = nil, hold: Bool = false) {
+            self.gate = gate
+            self.hold = hold
             self.delay = delay
             self.error = error
             self.status = status
@@ -67,6 +73,17 @@ final class StubURLProtocol: URLProtocol {
             if path.hasSuffix("/projects") { return Self.projectsReply }
             return Self.handler?(request) ?? Self.replies[path] ?? Reply(404)
         }
+        if let gate = reply.gate {
+            // Leave the URL loading thread free to start other requests.
+            gate.notify(queue: .global()) {
+                self.deliver(reply)
+            }
+        } else {
+            deliver(reply)
+        }
+    }
+
+    private func deliver(_ reply: Reply) {
         if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
         if let error = reply.error {
             client?.urlProtocol(self, didFailWithError: URLError(error))
@@ -76,7 +93,8 @@ final class StubURLProtocol: URLProtocol {
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+        if !reply.body.isEmpty { client?.urlProtocol(self, didLoad: Data(reply.body.utf8)) }
+        if reply.hold { return }
         client?.urlProtocolDidFinishLoading(self)
     }
 

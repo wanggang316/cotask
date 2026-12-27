@@ -140,6 +140,9 @@ func (a *API) buildRouter() http.Handler {
 
 				r.Get("/auth/me", a.handleMe)
 				r.Post("/join/{code}", a.handleJoin)
+				// The devices of the user that receive pushes.
+				r.Put("/devices", a.handleRegisterDevice)
+				r.Delete("/devices/{token}", a.handleRemoveDevice)
 
 				r.Route("/teams", func(r chi.Router) {
 					r.Get("/", a.handleListTeams)
@@ -242,6 +245,8 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/{id}/room", a.handleGetRoom)
 							r.Get("/{id}/room/events", a.handleListRoomEvents)
 							r.Post("/{id}/room/messages", a.handlePostRoomMessage)
+							r.Post("/{id}/room/messages/{clientId}", a.handlePostRoomMessage)
+							r.Get("/{id}/room/messages/{clientId}", a.handleRoomReceipt)
 							r.Post("/{id}/room/resolve", a.handleResolveRoom)
 							// Wakeups of the owner of the task.
 							r.Get("/{id}/wakeups", a.handleListWakeups)
@@ -326,6 +331,8 @@ func (a *API) buildRouter() http.Handler {
 					r.Delete("/{id}", a.handleDeleteChatSession)
 					r.Get("/{id}/messages", a.handleListChatMessages)
 					r.Post("/{id}/messages", a.handleSendChatMessage)
+					r.Post("/{id}/messages/{clientId}", a.handleSendChatMessage)
+					r.Get("/{id}/messages/{clientId}", a.handleChatReceipt)
 					r.Get("/{id}/pending-task", a.handlePendingTask)
 					r.Post("/{id}/read", a.handleMarkChatRead)
 				})

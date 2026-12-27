@@ -21,6 +21,8 @@ async function write(page: Page, text: string): Promise<void> {
   await box.fill(text);
   await box.press("Enter");
   await expect(box).toHaveValue("");
+  // The composer clears at once; the message is on the server once it leaves the outbox.
+  await expect(page.getByRole("list", { name: "Unsent messages" })).toHaveCount(0);
 }
 
 test("the bot of a project creates an issue, proposes a change and asks with options", async ({ page }, testInfo) => {
@@ -292,4 +294,32 @@ test("Edit issue saves a clarified channel draft in its original project", async
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText(title);
   await expect.poll(async () => (await tasks()).map((t) => [t.title, t.state])).toEqual([[title, "Backlog"]]);
   await page.screenshot({ path: testInfo.outputPath("Draft-Edited.png"), animations: "disabled" });
+});
+
+test("an unsent channel message stays across a reload and a retry sends it once", async ({ page }) => {
+  await createProject("Bot Outbox", "BOTO");
+  await openChannel(page, "Bot Outbox");
+  const channel = page.getByRole("log", { name: "Channel" });
+  const unsent = channel.getByRole("list", { name: "Unsent messages" });
+
+  // The connection drops while the message is on its way: the server may have it.
+  const drop = (route: import("@playwright/test").Route) =>
+    route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
+  await page.route("**/channel/messages/*", drop);
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  await box.fill("Plan the outbox");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect(unsent.getByText("Plan the outbox")).toBeVisible();
+  await expect(unsent.getByText("May not have been sent")).toBeVisible();
+
+  // The message is kept on the device.
+  await page.reload();
+  await expect(unsent.getByText("Plan the outbox")).toBeVisible();
+
+  // Retry reads the receipt, finds no message, and sends it with the same id.
+  await page.unroute("**/channel/messages/*", drop);
+  await unsent.getByRole("button", { name: "Retry" }).click();
+  await expect(unsent).toHaveCount(0);
+  await expect(channel.getByText("Plan the outbox")).toHaveCount(1);
 });

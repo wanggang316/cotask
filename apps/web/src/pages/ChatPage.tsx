@@ -10,10 +10,11 @@ import {
   useChatMessages,
   useChatSessions,
   usePendingTask,
-  useSendMessage,
   useStartChat,
 } from "@/hooks/chatQueries";
 import { useChatStream } from "@/hooks/useChatStream";
+import { useChatOutbox } from "@/hooks/useChatOutbox";
+import { PendingMessage } from "@/components/chat/PendingMessage";
 import { useChatStore } from "@/store/useChatStore";
 import { api } from "@/lib/api";
 import { SessionList } from "@/components/chat/SessionList";
@@ -36,7 +37,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
   const agents = useAgents();
   const messages = useChatMessages(sessionId);
   const pending = usePendingTask(sessionId);
-  const send = useSendMessage(sessionId);
+  const outbox = useChatOutbox(sessionId, messages.data);
   const cancel = useCancelTask(sessionId);
   const settings = useSettings();
 
@@ -112,7 +113,7 @@ function Conversation({ sessionId }: { sessionId: string }) {
             <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--color-border)] border-t-[var(--color-accent)]" />
             Loading messages…
           </div>
-        ) : messageCount === 0 && !running ? (
+        ) : messageCount === 0 && !running && outbox.items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[var(--color-faint)]">
             <AgentMark role="agent" provider={agent?.provider} size={40} />
             <div className="text-[13px]">Send a message to get started.</div>
@@ -125,6 +126,15 @@ function Conversation({ sessionId }: { sessionId: string }) {
               showTimeline={showTimeline}
               agent={{ name: agent?.name ?? "Agent", provider: agent?.provider }}
             />
+            {outbox.items.length > 0 && (
+              <ol aria-label="Unsent messages" className="mt-4 flex flex-col gap-4">
+                {outbox.items.map((item) => (
+                  <li key={item.id}>
+                    <PendingMessage item={item} outbox={outbox.box} />
+                  </li>
+                ))}
+              </ol>
+            )}
           </div>
         )}
         <ScrollToEndButton scrollRef={messagesRef} />
@@ -133,8 +143,8 @@ function Conversation({ sessionId }: { sessionId: string }) {
       {/* Composer */}
       <Composer
         sessionId={sessionId}
-        busy={running}
-        onSend={(content) => send.mutate(content)}
+        busy={running || outbox.items.some((i) => i.status === "sending") || !outbox.box}
+        onSend={(content) => void outbox.box?.send(content)}
         onCancel={
           pendingTaskId ? () => cancel.mutate(pendingTaskId) : undefined
         }
