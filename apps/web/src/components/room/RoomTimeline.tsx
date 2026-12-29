@@ -358,6 +358,18 @@ function TimelineEvent({
       );
     }
 
+    case "external_escalation": {
+      const text = str(p.text);
+      return (
+        <div className="flex flex-col gap-1">
+          <Line time={ev.createdAt} icon={<AlarmClock size={13} />} tone="danger">
+            Human review required
+          </Line>
+          {text && <Quote>{text}</Quote>}
+        </div>
+      );
+    }
+
     case "wakeup": {
       const by = str(p.by);
       return (

@@ -112,7 +112,7 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 func appendChannelSource(ctx context.Context, tx dbtx, task string, source int64, ev engine.Event) error {
 	var project string
 	err := tx.QueryRowContext(ctx, `SELECT t.project_id FROM tasks t JOIN members m ON m.team_id=t.team_id
-        JOIN project_events e ON e.project_id=t.project_id AND e.seq=?
+        JOIN project_events e ON e.project_id=t.project_id AND e.chat_id IS NULL AND e.seq=?
         WHERE t.id=? AND m.user_id=json_extract(e.payload,'$.userId')
         AND json_extract(e.payload,'$.replyTo') IS NULL`, source, task).Scan(&project)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -129,7 +129,7 @@ func appendChannelSource(ctx context.Context, tx dbtx, task string, source int64
 	rows, err := tx.QueryContext(ctx, `SELECT e.payload FROM project_events e
         JOIN projects p ON p.id=e.project_id
         JOIN members m ON m.team_id=p.team_id AND m.user_id=json_extract(e.payload,'$.userId')
-        WHERE e.project_id=? AND e.seq>? AND e.type='message' AND json_extract(e.payload,'$.by')='user'
+        WHERE e.project_id=? AND e.chat_id IS NULL AND e.seq>? AND e.type='message' AND json_extract(e.payload,'$.by')='user'
         AND json_extract(e.payload,'$.sourceSeq')=? AND COALESCE(json_extract(e.payload,'$.part'),1)=? ORDER BY e.seq`, project, source, source, max(part, 1))
 	if err != nil {
 		return err

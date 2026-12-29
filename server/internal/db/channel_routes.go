@@ -103,8 +103,18 @@ func verifyPending(tx *sql.Tx) error {
 	return rows.Err()
 }
 
+func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`, table, column).Scan(&ok)
+	return ok, err
+}
+
 // Missing tasks are allowed. A receipt outlives a deleted issue.
 func verifyRoutes(tx *sql.Tx, installed bool) error {
+	hasChatID, err := tableHasColumn(tx, "project_events", "chat_id")
+	if err != nil {
+		return err
+	}
 	invalid := `p.part<>1 OR p.task_id='' OR p.handling NOT IN ('handed_off','backlog','started','canceled')`
 	if installed {
 		if err := verifyPending(tx); err != nil {
@@ -114,9 +124,15 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
  OR p.handling NOT IN ('handed_off','backlog','started','canceled','forwarded','failed','pending')
  OR instr(coalesce(json_extract(e.payload,'$.text'),''),p.source_text)=0`
 	}
+	homeOnlyBinding := ""
+	homeOnlyAction := ""
+	if hasChatID {
+		homeOnlyBinding = " OR e.chat_id IS NOT NULL"
+		homeOnlyAction = " AND a.chat_id IS NULL"
+	}
 	var bad bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_parts p LEFT JOIN project_events e
- ON p.project_id=e.project_id AND p.source_seq=e.seq WHERE e.type IS NOT 'message' OR ` + invalid + ")").Scan(&bad)
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_parts p LEFT JOIN project_events e
+ ON p.project_id=e.project_id AND p.source_seq=e.seq WHERE e.type IS NOT 'message'` + homeOnlyBinding + ` OR ` + invalid + ")").Scan(&bad)
 	if err != nil {
 		return err
 	}
@@ -130,7 +146,7 @@ func verifyRoutes(tx *sql.Tx, installed bool) error {
  LEFT JOIN tasks t ON t.team_id=j.team_id AND t.identifier=json_extract(a.payload,'$.identifier')
  LEFT JOIN channel_parts p ON p.project_id=a.project_id
  AND p.source_seq=json_extract(a.payload,'$.sourceSeq') AND p.part=coalesce(json_extract(a.payload,'$.part'),1)
- WHERE a.type='action' AND (json_extract(a.payload,'$.action')='handoff'
+ WHERE a.type='action'` + homeOnlyAction + ` AND (json_extract(a.payload,'$.action')='handoff'
  OR (json_extract(a.payload,'$.action')='route' AND json_extract(a.payload,'$.handling')='forwarded'))
  AND (p.task_id IS NULL OR (t.id IS NOT NULL AND p.task_id<>t.id)
  OR (p.handling='forwarded')<>(json_extract(a.payload,'$.action')='route')))`).Scan(&bad)

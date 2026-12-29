@@ -35,8 +35,8 @@ func (a *API) handleUpdateBotCharter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req updateBotCharterRequest
-	if err := decode(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeStrictRequest(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
 	if req.Purpose == nil && req.HowIWork == nil && req.NeverRules == nil && req.TrustedGitHubLogins == nil && req.OnboardingState == nil {

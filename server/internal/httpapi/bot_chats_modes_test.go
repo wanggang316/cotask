@@ -142,7 +142,7 @@ func TestLiveHandlerSteerInterruptAndWorkerQuestionMediation(t *testing.T) {
 
 	// Owner wakes with the worker's fenced question and replies via /room/reply-worker.
 	ownerJob := f.mustClaim("turn")
-	if !strings.Contains(ownerJob.Prompt, "Worker question awaiting your reply") || !strings.Contains(ownerJob.Prompt, "Should empty cells be quoted?") {
+	if !strings.Contains(ownerJob.Prompt, "Worker questions awaiting your reply") || !strings.Contains(ownerJob.Prompt, "Should empty cells be quoted?") {
 		t.Fatalf("owner prompt missing worker question:\n%s", ownerJob.Prompt)
 	}
 	ownerAct := f.asAgent(ownerJob)

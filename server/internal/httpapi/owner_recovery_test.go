@@ -569,7 +569,7 @@ func TestOwnerTerminalTasksReleaseCapacityWithoutWorkflow(t *testing.T) {
 		if status == "" {
 			continue
 		}
-		if code := f.c.status("PATCH", "/tasks/"+ids[i], map[string]string{"status": status}); code != 200 {
+		if code := f.c.status("PATCH", "/tasks/"+ids[i], map[string]any{"status": status, "force": true, "closeReason": "test close"}); code != 200 {
 			t.Fatal(code)
 		}
 		var got string

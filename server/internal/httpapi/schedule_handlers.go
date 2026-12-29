@@ -11,10 +11,43 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/schedule"
 	"github.com/gump/cotask/server/internal/store"
 )
+
+func isShellPrecheck(cmd string) bool {
+	c := strings.TrimSpace(cmd)
+	return c != "" && !strings.HasPrefix(c, "builtin:")
+}
+
+// authorizeShellPrecheck enforces explicit runtime-owner authorization and
+// binds an approved shell precheck command to its exact agent and repository.
+func (a *API) authorizeShellPrecheck(r *http.Request, projectID string, agentID *string, precheckCmd string) (approvedAgent, approvedRepo string, errStatus int, errMsg string) {
+	if !isShellPrecheck(precheckCmd) {
+		return "", "", 0, ""
+	}
+	by := a.actor(r)
+	if by.By == engine.BotRole || by.By == engine.OwnerRole {
+		return "", "", http.StatusForbidden, "only the owner of the target agent runtime can approve a shell precheck"
+	}
+	if agentID == nil || strings.TrimSpace(*agentID) == "" {
+		return "", "", http.StatusBadRequest, "shell precheckCmd requires an explicit agentId owned by you"
+	}
+	ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), strings.TrimSpace(*agentID))
+	if err != nil {
+		return "", "", http.StatusBadRequest, "the agent is not an agent of the team"
+	}
+	if ag.OwnerID != userIDFrom(r.Context()) {
+		return "", "", http.StatusForbidden, "only the owner of the selected agent runtime can configure a shell precheck"
+	}
+	repoRoot, err := a.store.AgentProjectRepoRoot(r.Context(), projectID, ag.ID)
+	if err != nil {
+		return "", "", http.StatusBadRequest, "cannot resolve runtime repository for shell precheck"
+	}
+	return ag.ID, repoRoot, 0, ""
+}
 
 // maxTriggers bounds the triggers of one schedule.
 const maxTriggers = 10
@@ -86,13 +119,14 @@ func (a *API) checkScheduleAgent(r *http.Request, agentID *string) error {
 }
 
 // checkMode checks the mode of a schedule and its agent. A run_only
-// schedule wakes the bot of the project: it takes no other agent yet.
-func checkMode(mode string, agentID *string) error {
+// schedule wakes the bot of the project and takes no agent unless it binds an
+// explicit runtime for a shell precheck command.
+func checkMode(mode string, agentID *string, precheckCmd string) error {
 	switch mode {
 	case "", models.ScheduleCreateTask:
 		return nil
 	case models.ScheduleRunOnly:
-		if agentID != nil {
+		if agentID != nil && !isShellPrecheck(precheckCmd) {
 			return errors.New("a run_only schedule wakes the bot of the project; leave the agent empty")
 		}
 		return nil
@@ -131,8 +165,18 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentID, stateID := emptyToNil(req.AgentID), emptyToNil(req.InitialStateID)
-	if err := checkMode(req.Mode, agentID); err != nil {
+	precheckCmd := strings.TrimSpace(req.PrecheckCmd)
+	if err := checkMode(req.Mode, agentID, precheckCmd); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.PrecheckTimeoutSec < 0 || req.PrecheckTimeoutSec > 300 {
+		writeErr(w, http.StatusBadRequest, "precheckTimeoutSec must be between 1 and 300")
+		return
+	}
+	approvedAgent, approvedRepo, errStatus, errMsg := a.authorizeShellPrecheck(r, req.ProjectID, agentID, precheckCmd)
+	if errStatus != 0 {
+		writeErr(w, errStatus, errMsg)
 		return
 	}
 	if err := a.checkScheduleAgent(r, agentID); err != nil {
@@ -161,8 +205,10 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		Mode:               req.Mode,
 		InitialStateID:     stateID,
 		TitleTemplate:      strings.TrimSpace(req.TitleTemplate),
-		PrecheckCmd:        strings.TrimSpace(req.PrecheckCmd),
+		PrecheckCmd:        precheckCmd,
 		PrecheckTimeoutSec: req.PrecheckTimeoutSec,
+		PrecheckAgentID:    approvedAgent,
+		PrecheckRepo:       approvedRepo,
 		RunsIn:             req.RunsIn,
 		ResultsTo:          req.ResultsTo,
 		CreatedBy:          userIDFrom(ctx),
@@ -296,10 +342,6 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 				bad("agentId must be an agent id or null")
 				return
 			}
-			if err := a.checkScheduleAgent(r, v); err != nil {
-				bad(err.Error())
-				return
-			}
 			p.AgentID = &v
 		case "status":
 			v, ok := str(msg)
@@ -325,10 +367,37 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "the schedule is archived")
 		return
 	}
+	effCmd := sc.PrecheckCmd
+	if p.PrecheckCmd != nil {
+		effCmd = *p.PrecheckCmd
+	}
+	effAgent := sc.AgentID
 	if p.AgentID != nil {
-		if err := checkMode(sc.Mode, *p.AgentID); err != nil {
+		effAgent = *p.AgentID
+	}
+	if p.AgentID != nil || p.PrecheckCmd != nil {
+		if err := checkMode(sc.Mode, effAgent, effCmd); err != nil {
 			bad(err.Error())
 			return
+		}
+		if isShellPrecheck(effCmd) {
+			approvedAgent, approvedRepo, errStatus, errMsg := a.authorizeShellPrecheck(r, sc.ProjectID, effAgent, effCmd)
+			if errStatus != 0 {
+				writeErr(w, errStatus, errMsg)
+				return
+			}
+			p.PrecheckAgentID = &approvedAgent
+			p.PrecheckRepo = &approvedRepo
+		} else {
+			empty := ""
+			p.PrecheckAgentID = &empty
+			p.PrecheckRepo = &empty
+		}
+		if p.AgentID != nil {
+			if err := a.checkScheduleAgent(r, *p.AgentID); err != nil {
+				bad(err.Error())
+				return
+			}
 		}
 	}
 	now := time.Now()

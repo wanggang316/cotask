@@ -174,7 +174,7 @@ func TestAWakeupOnACronFiresUntilItsEndAndEndsWithTheTask(t *testing.T) {
 
 	// The task ends: its wakeups are canceled, and it takes no new one.
 	other := createWakeup(t, f.owner, taskID, map[string]any{"at": now.Add(time.Hour)})
-	if code := f.owner.status(http.MethodPatch, "/tasks/"+taskID, map[string]string{"status": "done"}); code != http.StatusOK {
+	if code := f.owner.status(http.MethodPatch, "/tasks/"+taskID, map[string]any{"status": "done", "force": true, "closeReason": "test done"}); code != http.StatusOK {
 		t.Fatalf("done: %d", code)
 	}
 	tickAt(t, f.api, now)

@@ -443,7 +443,7 @@ func (o *op) filesSection() (string, error) {
 	var b strings.Builder
 	b.WriteString("\n## Files of the task\n\n")
 	for _, f := range files {
-		fmt.Fprintf(&b, "- `%s` %s (%s, %d bytes)\n", f.ID, f.Name, f.ContentType, f.Size)
+		fmt.Fprintf(&b, "- `%s` %s (%s, %d bytes)\n", f.ID, fence(f.Name), f.ContentType, f.Size)
 	}
 	b.WriteString("\nDownload one with `cotask files get <id>`. Add one with `cotask attach <file>`.\n")
 	return b.String(), nil

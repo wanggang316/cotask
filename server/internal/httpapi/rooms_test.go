@@ -388,7 +388,7 @@ func TestStateRules(t *testing.T) {
 	if got := f.task(task.ID); got.State != "Reviewed" {
 		t.Fatalf("a status of the same category must keep the state: %+v", got)
 	}
-	c.do(http.MethodPatch, "/tasks/"+task.ID, map[string]any{"status": "canceled"})
+	c.do(http.MethodPatch, "/tasks/"+task.ID, map[string]any{"status": "canceled", "force": true, "closeReason": "test legacy status"})
 	if got := f.task(task.ID); got.State != "Canceled" || got.Status != "canceled" {
 		t.Fatalf("legacy status: %+v", got)
 	}

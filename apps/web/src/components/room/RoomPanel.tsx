@@ -297,14 +297,14 @@ export function RoomPanel({
                         type="text"
                         value={closeReason}
                         onChange={(e) => setCloseReason(e.target.value)}
-                        placeholder="Optional close reason…"
+                        placeholder="Close reason (required to override blockers)…"
                         className="h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12px] text-[var(--color-fg)] focus-ring"
                       />
                       <div className="flex items-center gap-2">
                         <Button
                           size="sm"
                           variant="danger"
-                          disabled={updateTask.isPending}
+                          disabled={updateTask.isPending || !closeReason.trim()}
                           onClick={() => moveTo(closeGuard.state, true, closeReason)}
                         >
                           Close anyway

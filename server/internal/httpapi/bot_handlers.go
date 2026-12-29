@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -488,6 +489,77 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 //     creates labels;
 //   - a change of the settings of its project becomes a proposal (202);
 //   - everything else is 403, and a resource of another project is 404.
+// decodeStrictJSON decodes a JSON object into a pointer to struct dst while
+// enforcing exact (case-sensitive) field names, rejecting unknown fields, and
+// rejecting duplicate or case-colliding keys.
+func decodeStrictJSON(body []byte, dst any) error {
+	rt := reflect.TypeOf(dst)
+	if rt == nil || rt.Kind() != reflect.Ptr || rt.Elem().Kind() != reflect.Struct {
+		return errors.New("destination must be a struct pointer")
+	}
+	allowed := map[string]struct{}{}
+	st := rt.Elem()
+	for i := 0; i < st.NumField(); i++ {
+		tag := st.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("expected JSON object")
+	}
+	seenLower := map[string]struct{}{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return errors.New("expected object key")
+		}
+		if _, ok := allowed[key]; !ok {
+			return fmt.Errorf("unknown or invalid field %q", key)
+		}
+		low := strings.ToLower(key)
+		if _, dup := seenLower[low]; dup {
+			return fmt.Errorf("duplicate or ambiguous field %q", key)
+		}
+		seenLower[low] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON data")
+	}
+	strict := json.NewDecoder(bytes.NewReader(body))
+	strict.DisallowUnknownFields()
+	return strict.Decode(dst)
+}
+
+func decodeStrictRequest(r *http.Request, dst any) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	return decodeStrictJSON(body, dst)
+}
+
 func (a *API) botGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bt, err := a.store.BotTurnOf(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
@@ -606,7 +678,8 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		case r.Method == http.MethodPatch && path == "/projects/"+bt.ProjectID+"/bot/look-around":
-			if bt.RequesterID == "" {
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if !requesterIsAdmin {
 				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
 					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
 					"summary": "update project look-around scan settings", "status": "pending", "requesterId": bt.RequesterID,
@@ -629,10 +702,19 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				writeErr(w, http.StatusNotFound, "not found")
 				return
 			}
-			// Guardrail edits (neverRules, trustedGithubLogins) or autonomous edits without a human requester require proposal approval.
-			_, touchesNever := fields["neverRules"]
-			_, touchesTrusted := fields["trustedGithubLogins"]
-			if touchesNever || touchesTrusted || bt.RequesterID == "" {
+			// Decode once into the exact typed patch struct used by the handler.
+			var charterReq updateBotCharterRequest
+			if err := decodeStrictJSON(body, &charterReq); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+				return
+			}
+			// Guardrail/trust edits (neverRules, trustedGithubLogins) ALWAYS require
+			// explicit admin proposal approval when submitted by a bot; non-protected
+			// charter fields require an authorized team manager requester.
+			touchesNever := charterReq.NeverRules != nil
+			touchesTrusted := charterReq.TrustedGitHubLogins != nil
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if touchesNever || touchesTrusted || !requesterIsAdmin {
 				summary := "update the project bot charter"
 				if touchesNever {
 					summary = "update the project bot charter (including Never guardrails)"
@@ -678,11 +760,25 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				writeErr(w, http.StatusNotFound, "not found")
 				return
 			}
-			// Structural operating mode changes by a bot without a human requester become proposals.
-			if bt.RequesterID == "" {
+			// Decode once into the exact typed patch struct used by the handler.
+			var settingsReq updateBotSettingsRequest
+			if err := decodeStrictJSON(body, &settingsReq); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+				return
+			}
+			// Repository access mode (codeWorkMode) ALWAYS requires explicit admin
+			// proposal approval when requested by a bot; other operating settings
+			// require an authorized team manager requester.
+			touchesCodeMode := settingsReq.CodeWorkMode != nil
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if touchesCodeMode || !requesterIsAdmin {
+				summary := "update project bot operating mode settings"
+				if touchesCodeMode {
+					summary = "update project bot code work mode (repository access)"
+				}
 				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
 					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
-					"summary": "update project bot operating mode settings", "status": "pending", "requesterId": bt.RequesterID,
+					"summary": summary, "status": "pending", "requesterId": bt.RequesterID,
 				}})
 				if err != nil {
 					writeErr(w, http.StatusInternalServerError, err.Error())

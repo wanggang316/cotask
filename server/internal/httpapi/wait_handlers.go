@@ -245,12 +245,17 @@ func (a *API) dispatchEventWaits(
 		return
 	}
 	trusted := true
-	if requesterLogin != "" {
-		var err error
-		trusted, err = a.store.IsTrustedGitHubLogin(ctx, teamID, projectID, requesterLogin)
-		if err != nil {
-			slog.Warn("check trusted github login", "login", requesterLogin, "err", err)
+	interpersonal := eventType == "pr.review" || eventType == "pr.comment"
+	if interpersonal || strings.TrimSpace(requesterLogin) != "" {
+		if strings.TrimSpace(requesterLogin) == "" {
 			trusted = false
+		} else {
+			var err error
+			trusted, err = a.store.IsTrustedGitHubLogin(ctx, teamID, projectID, requesterLogin)
+			if err != nil {
+				slog.Warn("check trusted github login", "login", requesterLogin, "err", err)
+				trusted = false
+			}
 		}
 	}
 	matches, err := a.store.MatchAndConsumeEventWaits(ctx, projectID, taskID, eventType, attrs, summary, trusted)
@@ -320,12 +325,14 @@ func (a *API) wakeWaitTarget(ctx context.Context, w models.EventWait, eventType,
 	}
 }
 
-// escalateWatchPRToHuman posts an escalation notice to the task room (without
-// waking code handlers) and notifies the project channel.
+// escalateWatchPRToHuman records a passive human-only escalation event in the
+// task room and project channel. Neither EventExternalEscalation nor
+// ChannelExternalEscalation is treated as a wake or live input by Owner or Bot
+// sweeps.
 func (a *API) escalateWatchPRToHuman(ctx context.Context, w models.EventWait, text string) {
 	if w.TaskID != nil && *w.TaskID != "" {
-		_ = a.store.AppendRoomEvent(ctx, *w.TaskID, engine.Event{
-			Type: engine.EventMessage,
+		_ = a.store.AppendPassiveRoomEvent(ctx, *w.TaskID, engine.Event{
+			Type: engine.EventExternalEscalation,
 			Payload: map[string]any{
 				"by":       "system",
 				"status":   "escalate",
@@ -337,7 +344,7 @@ func (a *API) escalateWatchPRToHuman(ctx context.Context, w models.EventWait, te
 		a.hub.Publish(roomTopic(*w.TaskID), "changed", map[string]string{"taskId": *w.TaskID})
 	}
 	_, _ = a.store.AppendChannelEvent(ctx, w.ProjectID, engine.Event{
-		Type: engine.ChannelNotice,
+		Type: engine.ChannelExternalEscalation,
 		Payload: map[string]any{
 			"text":     text,
 			"waitId":   w.ID,

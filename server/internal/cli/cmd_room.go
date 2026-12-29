@@ -250,7 +250,8 @@ func newRoomSteerCmd(st *appState) *cobra.Command {
 }
 
 func newRoomReplyWorkerCmd(st *appState) *cobra.Command {
-	return &cobra.Command{
+	var questionID, role string
+	cmd := &cobra.Command{
 		Use:   "reply-worker <identifier|id> <answer>",
 		Short: "Answer a worker question and resume the waiting workflow step",
 		Args:  cobra.MinimumNArgs(2),
@@ -264,6 +265,12 @@ func newRoomReplyWorkerCmd(st *appState) *cobra.Command {
 				return err
 			}
 			body := map[string]string{"answer": strings.Join(args[1:], " ")}
+			if questionID != "" {
+				body["questionId"] = questionID
+			}
+			if role != "" {
+				body["role"] = role
+			}
 			if err := st.client.do(ctx, http.MethodPost, "/tasks/"+t.ID+"/room/reply-worker", body, nil); err != nil {
 				return err
 			}
@@ -271,6 +278,9 @@ func newRoomReplyWorkerCmd(st *appState) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&questionID, "question-id", "", "worker question id (required when multiple workers are waiting)")
+	cmd.Flags().StringVar(&role, "role", "", "target worker role when disambiguating pending questions")
+	return cmd
 }
 
 // newTaskMoveCmd moves a task to a state of its project, by the name of the

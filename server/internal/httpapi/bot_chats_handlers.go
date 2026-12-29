@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -33,8 +34,8 @@ func (a *API) handleUpdateBotSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req updateBotSettingsRequest
-	if err := decode(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeStrictRequest(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
 	if req.CodeWorkMode == nil && req.AskMode == nil && req.DefaultModel == nil && req.DefaultThinkingLevel == nil {
@@ -214,13 +215,28 @@ func (a *API) handleSteerRoom(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleReplyWorker(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Answer string `json:"answer"`
+		Answer     string `json:"answer"`
+		QuestionID string `json:"questionId"`
+		Role       string `json:"role"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := a.engine.ReplyWorker(r.Context(), taskIDFrom(r), a.actor(r), req.Answer); err != nil {
+	if err := a.engine.ReplyWorker(r.Context(), taskIDFrom(r), a.actor(r), req.Answer, req.QuestionID, req.Role); err != nil {
+		var amb *engine.AmbiguousWorkerQuestionError
+		if errors.As(err, &amb) {
+			ids := make([]string, len(amb.Pending))
+			for i, q := range amb.Pending {
+				ids[i] = q.ID
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":              amb.Error(),
+				"pendingQuestionIds": ids,
+				"pendingQuestions":   amb.Pending,
+			})
+			return
+		}
 		writeEngineErr(w, err)
 		return
 	}

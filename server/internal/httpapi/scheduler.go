@@ -413,8 +413,11 @@ func (a *API) runSchedulePrecheck(ctx context.Context, sc *models.Schedule, now 
 	if strings.HasPrefix(cmd, "builtin:") {
 		return a.store.EvalBuiltinPrecheck(ctx, sc.TeamID, sc.ProjectID, cmd, now)
 	}
-	jobID, err := a.store.EnqueuePrecheckJob(ctx, sc.TeamID, sc.ProjectID, sc.AgentID, cmd)
+	jobID, err := a.store.EnqueuePrecheckJob(ctx, sc, cmd)
 	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			return false, err.Error(), nil
+		}
 		return false, "no online runtime for shell precheck", nil
 	}
 	timeout := time.Duration(sc.PrecheckTimeoutSec) * time.Second

@@ -15,6 +15,7 @@ import (
 	"github.com/gump/cotask/server/internal/auth"
 	"github.com/gump/cotask/server/internal/config"
 	"github.com/gump/cotask/server/internal/db"
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/httpapi"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -175,6 +176,19 @@ func TestWatchPRBoundedRemediationUnauthorizedGateAndCloseGuard(t *testing.T) {
 	resp, data = c.do(http.MethodGet, "/tasks/"+task.ID+"/room/events", nil)
 	if !strings.Contains(string(data), "unauthorized GitHub user") || !strings.Contains(string(data), "COTASK_TEXT_") {
 		t.Fatalf("expected fenced untrusted escalation in room events: %s", data)
+	}
+	if !strings.Contains(string(data), `"type":"external_escalation"`) {
+		t.Fatalf("expected passive external_escalation event in room events: %s", data)
+	}
+	// Sweeping BOTH Owner and Bot after an untrusted GitHub escalation MUST enqueue zero jobs.
+	if err := engine.New(st).Sweep(t.Context()); err != nil {
+		t.Fatalf("owner sweep: %v", err)
+	}
+	if err := api.SweepBotsForTest(t.Context()); err != nil {
+		t.Fatalf("bot sweep: %v", err)
+	}
+	if j := f.claim(); j != nil {
+		t.Fatalf("untrusted GitHub escalation must not wake Owner or Bot on sweep, got job %+v", j)
 	}
 
 	// 2) Trusted reviewer requests changes -> attempt 1/2 (still active).

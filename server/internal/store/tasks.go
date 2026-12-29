@@ -311,8 +311,23 @@ func (e *VersionConflictError) Error() string {
 }
 
 // UpdateTaskOpts carries optional preconditions for UpdateTaskWithOpts.
+// CloseBlockersError is returned when a terminal transition is attempted while
+// open work (PRs, active jobs, active workflow runs, wakeups, or event waits)
+// remains and force close was not requested.
+type CloseBlockersError struct {
+	Blockers []string
+}
+
+func (e *CloseBlockersError) Error() string {
+	return "cannot close task with open blockers; pass force=true and closeReason to override"
+}
+
 type UpdateTaskOpts struct {
-	ExpectedVersion *int64
+	ExpectedVersion    *int64
+	CheckCloseBlockers bool
+	ForceClose         bool
+	CloseReason        string
+	ExcludeJobID       string
 }
 
 // UpdateTask applies the provided column map. When status transitions into or
@@ -323,8 +338,8 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	return s.UpdateTaskWithOpts(ctx, id, actor, fields, labelIDs, UpdateTaskOpts{})
 }
 
-// UpdateTaskWithOpts is UpdateTask with optimistic-concurrency checking and
-// wait-state tracking.
+// UpdateTaskWithOpts is UpdateTask with optimistic-concurrency checking,
+// transactional close-guard evaluation, and wait-state tracking.
 func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string, opts UpdateTaskOpts) (*models.Task, string, error) {
 	owner, _ := ctx.Value(ownerWriteKey{}).(OwnerScope)
 	tx, err := s.beginTaskWrite(ctx)
@@ -334,8 +349,8 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	defer tx.Rollback()
 
 	var curVersion int64
-	var curWaitingNote string
-	if err := tx.QueryRowContext(ctx, `SELECT version, waiting_note FROM tasks WHERE id = ?`, id).Scan(&curVersion, &curWaitingNote); err != nil {
+	var curStatus, curWaitingNote string
+	if err := tx.QueryRowContext(ctx, `SELECT version, status, waiting_note FROM tasks WHERE id = ?`, id).Scan(&curVersion, &curStatus, &curWaitingNote); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, "", ErrNotFound
 		}
@@ -382,6 +397,22 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
 		if st.Terminal() {
+			// Enforce close guard atomically inside the write transaction for
+			// every open -> terminal transition when CheckCloseBlockers is enabled.
+			if opts.CheckCloseBlockers && !models.TaskStatus(curStatus).Terminal() {
+				blockers, berr := taskCloseBlockersTx(ctx, tx, id, opts.ExcludeJobID)
+				if berr != nil {
+					return nil, "", berr
+				}
+				if len(blockers) > 0 {
+					if !opts.ForceClose {
+						return nil, "", &CloseBlockersError{Blockers: blockers}
+					}
+					if strings.TrimSpace(opts.CloseReason) == "" {
+						return nil, "", fmt.Errorf("%w: closeReason is required when forcing close with open blockers", ErrInvalid)
+					}
+				}
+			}
 			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, false); err != nil {
 				return nil, "", err
 			}
@@ -433,10 +464,14 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 
 // TaskCloseBlockers returns human-readable descriptions of open work that
 // blocks closing a task (open PRs, active agent jobs other than excludeJobID,
-// attention-paused runs, and active wakeups).
+// active or attention-paused workflow runs, active wakeups, and active event waits).
 func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID string) ([]string, error) {
+	return taskCloseBlockersTx(ctx, s.db, taskID, excludeJobID)
+}
+
+func taskCloseBlockersTx(ctx context.Context, q dbtx, taskID, excludeJobID string) ([]string, error) {
 	var blockers []string
-	prRows, err := s.db.QueryContext(ctx, `SELECT repo, number FROM pull_requests WHERE task_id = ? AND state = 'open' ORDER BY number`, taskID)
+	prRows, err := q.QueryContext(ctx, `SELECT repo, number FROM pull_requests WHERE task_id = ? AND state = 'open' ORDER BY number`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +486,7 @@ func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID stri
 	}
 	prRows.Close()
 
-	jobRows, err := s.db.QueryContext(ctx,
+	jobRows, err := q.QueryContext(ctx,
 		`SELECT COALESCE(NULLIF(role, ''), kind), status FROM agent_tasks
 		  WHERE room_task_id = ? AND status IN ('queued', 'dispatched', 'running') AND id != ?
 		  ORDER BY created_at`, taskID, excludeJobID)
@@ -468,22 +503,26 @@ func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID stri
 	}
 	jobRows.Close()
 
-	runRows, err := s.db.QueryContext(ctx,
-		`SELECT workflow FROM runs WHERE task_id = ? AND status = 'attention' ORDER BY started_at`, taskID)
+	runRows, err := q.QueryContext(ctx,
+		`SELECT workflow, status FROM runs WHERE task_id = ? AND status IN ('running', 'attention') ORDER BY started_at`, taskID)
 	if err != nil {
 		return nil, err
 	}
 	for runRows.Next() {
-		var wf string
-		if err := runRows.Scan(&wf); err != nil {
+		var wf, st string
+		if err := runRows.Scan(&wf, &st); err != nil {
 			runRows.Close()
 			return nil, err
 		}
-		blockers = append(blockers, fmt.Sprintf("workflow run needs attention (%s)", wf))
+		if st == "attention" {
+			blockers = append(blockers, fmt.Sprintf("workflow run needs attention (%s)", wf))
+		} else {
+			blockers = append(blockers, fmt.Sprintf("active workflow run (%s)", wf))
+		}
 	}
 	runRows.Close()
 
-	wRows, err := s.db.QueryContext(ctx,
+	wRows, err := q.QueryContext(ctx,
 		`SELECT instruction FROM task_wakeups WHERE task_id = ? AND status = 'active' ORDER BY created_at`, taskID)
 	if err != nil {
 		return nil, err
@@ -506,7 +545,7 @@ func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID stri
 	}
 	wRows.Close()
 
-	ewRows, err := s.db.QueryContext(ctx,
+	ewRows, err := q.QueryContext(ctx,
 		`SELECT kind, event_pattern FROM event_waits WHERE task_id = ? AND status = 'active' ORDER BY created_at`, taskID)
 	if err != nil {
 		return nil, err

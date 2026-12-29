@@ -953,6 +953,20 @@ function Event({
           <div className="h-px flex-1 bg-[var(--color-hairline)]" />
         </div>
       );
+    case "external_escalation":
+      return (
+        <ActivityCard
+          time={ev.createdAt}
+          head={
+            <>
+              <CircleAlert size={13} className="text-[var(--color-warm)]" />
+              <span className="font-semibold text-[var(--color-fg-strong)]">Human review required</span>
+            </>
+          }
+        >
+          <p className="whitespace-pre-wrap text-[12.5px] text-[var(--color-fg)]">{str(p.text)}</p>
+        </ActivityCard>
+      );
     default:
       return null;
   }

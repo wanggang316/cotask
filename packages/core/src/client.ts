@@ -1156,12 +1156,20 @@ export class ApiClient {
         z.object({ status: z.string() }),
         input,
       ),
-    replyWorker: (taskId: string, answer: string): Promise<{ status: string }> =>
+    replyWorker: (
+      taskId: string,
+      answer: string,
+      opts?: { questionId?: string; role?: string },
+    ): Promise<{ status: string }> =>
       this.request(
         "POST",
         `/tasks/${encodeURIComponent(taskId)}/room/reply-worker`,
         z.object({ status: z.string() }),
-        { answer },
+        {
+          answer,
+          ...(opts?.questionId ? { questionId: opts.questionId } : {}),
+          ...(opts?.role ? { role: opts.role } : {}),
+        },
       ),
     /** Follows the changes of a room. */
     stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>

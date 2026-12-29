@@ -646,19 +646,30 @@ func (s *Store) GetAgentMail(ctx context.Context, teamID, id string) (*models.Ag
 	return out, err
 }
 
-// MailFilter filters team mail queries.
+// MailFilter filters team mail queries, intersecting with authenticated
+// participant scope (ScopeProjectID / ScopeTaskID) when set.
 type MailFilter struct {
-	ProjectID string
-	TaskID    string
-	Kind      string
-	Status    string
-	Limit     int
+	ScopeProjectID string
+	ScopeTaskID    string
+	ProjectID      string
+	TaskID         string
+	Kind           string
+	Status         string
+	Limit          int
 }
 
-// ListAgentMail lists mail visible to a team, filtered optionally by project/task/kind/status.
+// ListAgentMail lists mail visible to a team, intersected with caller scope and
+// optional query filters.
 func (s *Store) ListAgentMail(ctx context.Context, teamID string, f MailFilter) ([]models.AgentMail, error) {
 	where := []string{"team_id = ?"}
 	args := []any{teamID}
+	if f.ScopeTaskID != "" {
+		where = append(where, "(to_task_id = ? OR from_task_id = ?)")
+		args = append(args, f.ScopeTaskID, f.ScopeTaskID)
+	} else if f.ScopeProjectID != "" {
+		where = append(where, "(to_project_id = ? OR from_project_id = ?)")
+		args = append(args, f.ScopeProjectID, f.ScopeProjectID)
+	}
 	if f.ProjectID != "" {
 		where = append(where, "(to_project_id = ? OR from_project_id = ?)")
 		args = append(args, f.ProjectID, f.ProjectID)
@@ -702,15 +713,40 @@ func (s *Store) ListAgentMail(ctx context.Context, teamID string, f MailFilter) 
 	return out, rows.Err()
 }
 
-// AppendMailReply appends a reply to an existing question or handoff mail
-// record (repeatable on the same mail ID).
-func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, reply models.MailReply) (*models.AgentMail, error) {
-	mail, err := s.GetAgentMail(ctx, teamID, id)
+// MailCallerScope identifies the authenticated sender/responder of a mail call.
+type MailCallerScope struct {
+	Role      string
+	ProjectID string
+	TaskID    string
+	UserID    string
+}
+
+// AppendMailReply verifies recipient authorization inside the write transaction
+// and appends a reply to an existing question or handoff mail (repeatable on
+// the same mail ID).
+func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller MailCallerScope, reply models.MailReply) (*models.AgentMail, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	mail, err := scanAgentMail(tx.QueryRowContext(ctx,
+		`SELECT id, team_id, kind, from_role, from_project_id, from_task_id, from_user_id,
+		        to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at, replied_at
+		   FROM agent_mail
+		  WHERE team_id = ? AND id = ?`, teamID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
 	if mail.Kind == "status" {
 		return nil, fmt.Errorf("%w: cannot reply to a passive status mail", ErrInvalid)
+	}
+	if !mailRecipientMatches(mail, caller) {
+		return nil, fmt.Errorf("%w: only the addressed recipient can reply to this mail", ErrForbidden)
 	}
 	if reply.CreatedAt == "" {
 		reply.CreatedAt = nowStr()
@@ -720,7 +756,7 @@ func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, reply mo
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`UPDATE agent_mail
 		    SET replies_json = ?, status = 'replied', replied_at = ?
 		  WHERE team_id = ? AND id = ?`,
@@ -728,7 +764,29 @@ func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, reply mo
 	if err != nil {
 		return nil, err
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return s.GetAgentMail(ctx, teamID, id)
+}
+
+func mailRecipientMatches(mail *models.AgentMail, caller MailCallerScope) bool {
+	if caller.Role == "user" {
+		return true
+	}
+	if mail.ToTaskID != nil && *mail.ToTaskID != "" {
+		if caller.Role != engine.OwnerRole || caller.TaskID != *mail.ToTaskID {
+			return false
+		}
+		if mail.ToProjectID != nil && *mail.ToProjectID != "" && caller.ProjectID != *mail.ToProjectID {
+			return false
+		}
+		return true
+	}
+	if mail.ToProjectID != nil && *mail.ToProjectID != "" {
+		return caller.Role == engine.BotRole && caller.ProjectID == *mail.ToProjectID
+	}
+	return false
 }
 
 // HasUnrepliedInboundMail reports whether the sender currently owes a reply to

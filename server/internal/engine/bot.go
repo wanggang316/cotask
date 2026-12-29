@@ -58,9 +58,10 @@ const (
 	ChannelAction   = "action"       // something that the bot did
 	ChannelQuiet    = "quiet"        // a turn that needed nothing
 	ChannelTurn     = "turn_started" // a turn of the bot started
-	ChannelProposal     = "proposal"      // a change that the bot proposes
-	ChannelStatus       = "bot_status"    // the bot paused, failed or was limited
-	ChannelFreshSession = "fresh_session" // a person or bot reset the conversation session
+	ChannelProposal           = "proposal"            // a change that the bot proposes
+	ChannelStatus             = "bot_status"          // the bot paused, failed or was limited
+	ChannelFreshSession       = "fresh_session"       // a person or bot reset the conversation session
+	ChannelExternalEscalation = "external_escalation" // passive human-only escalation; never wakes the bot
 )
 
 // BotProject is what the bot reads of its project.
@@ -89,9 +90,10 @@ type BotAsk struct {
 
 // BotState is the state of the bot of one project.
 type BotState struct {
-	AgentID   string `json:"agentId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	WorkDir   string `json:"workDir,omitempty"`
+	AgentID     string `json:"agentId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+	WorkDir     string `json:"workDir,omitempty"`
+	SessionMode string `json:"sessionMode,omitempty"` // delegate | direct
 
 	JobID    string `json:"jobId,omitempty"`
 	Token    string `json:"token,omitempty"`
@@ -512,6 +514,7 @@ func (e *Engine) ResetBotChat(ctx context.Context, projectID, chatID string, by 
 		}
 		st.SessionID = ""
 		st.WorkDir = ""
+		st.SessionMode = ""
 		st.JobID = ""
 		st.Token = ""
 		st.Replied = false
@@ -726,8 +729,28 @@ func applyStructuredAnswers(questions []StructuredQuestion, answers []QuestionAn
 	return all, strings.Join(lines, "\n"), nil
 }
 
-// AnswerBotAsk records structured answers to an open bot ask, posts the reply
-// in the channel, and wakes the bot once all questions are answered.
+// formatAllStructuredAnswers renders a consolidated human-readable summary of
+// every answered question in a structured ask once all questions are complete.
+func formatAllStructuredAnswers(questions []StructuredQuestion) string {
+	var lines []string
+	for _, q := range questions {
+		if len(q.Answer) == 0 {
+			continue
+		}
+		joined := strings.Join(q.Answer, ", ")
+		if q.Question != "" && len(questions) > 1 {
+			lines = append(lines, fmt.Sprintf("%s %s", q.Question, joined))
+		} else {
+			lines = append(lines, joined)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// AnswerBotAsk records structured answers to an open bot ask. Partial answers
+// are persisted inside BotState.Ask without emitting a waking ChannelMessage so
+// sweeps keep the ask intact; once all questions are answered, one consolidated
+// reply is posted and the bot wakes.
 func (e *Engine) AnswerBotAsk(ctx context.Context, projectID string, by Actor, answers []QuestionAnswer) (allAnswered bool, err error) {
 	return e.AnswerBotAskChat(ctx, projectID, "", by, answers)
 }
@@ -750,23 +773,26 @@ func (e *Engine) AnswerBotAskChat(ctx context.Context, projectID, chatID string,
 			return err
 		}
 		allAnswered = all
+		if !all {
+			// Persist partial progress without waking the bot or emitting a
+			// ChannelMessage so sweeps leave Ask intact for remaining answers.
+			return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
+		}
+		if len(st.Ask.Questions) > 0 {
+			summary = formatAllStructuredAnswers(st.Ask.Questions)
+		}
 		payload := by.Stamp(map[string]any{"text": summary, "answers": answers})
 		if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
 			return err
 		}
-		if all {
-			st.Ask = nil
-		}
+		st.Ask = nil
 		if err := tx.SaveBotStateForChat(ctx, projectID, chatID, st); err != nil {
 			return err
 		}
-		if all {
-			return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
-		}
-		return nil
+		return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
 	})
 	if err == nil {
-		e.botChanged(projectID, true)
+		e.botChanged(projectID, allAnswered)
 	}
 	return allAnswered, err
 }
@@ -1203,8 +1229,47 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 	}
 	if st.AgentID != agent.ID {
 		// A session belongs to the agent that opened it.
-		st.AgentID, st.SessionID, st.WorkDir = agent.ID, "", ""
+		st.AgentID, st.SessionID, st.WorkDir, st.SessionMode = agent.ID, "", "", ""
 	}
+	var modelOverride, thinkingOverride string
+	effMode := "delegate"
+	if settings, serr := b.tx.BotSettings(b.ctx, b.p.ID); serr == nil && settings != nil {
+		modelOverride = settings.DefaultModel
+		thinkingOverride = settings.DefaultThinkingLevel
+		if settings.CodeWorkMode == "direct" {
+			effMode = "direct"
+		}
+	}
+	// Bind session and working directory strictly to the effective code_work_mode
+	// so switching delegate <-> direct never leaks repository access or reuses a
+	// mismatched directory or session.
+	repoRoot, repoErr := b.tx.ProjectRepoRoot(b.ctx, b.p.ID, agent.ID)
+	repoRoot = strings.TrimSpace(repoRoot)
+	if effMode == "direct" {
+		if repoErr != nil || repoRoot == "" {
+			st.read(last)
+			st.Failed = "direct code-work mode requires a configured project repository on the bot machine"
+			if err := b.event(ChannelStatus, map[string]any{
+				"status": "failed",
+				"text":   "Direct code-work mode cannot run because no project repository is configured on the bot machine.",
+			}); err != nil {
+				return err
+			}
+			return b.save()
+		}
+		if st.SessionMode != "direct" || st.WorkDir != repoRoot {
+			st.SessionID = ""
+			st.WorkDir = repoRoot
+		}
+	} else {
+		if st.SessionMode == "direct" || (repoRoot != "" && st.WorkDir == repoRoot) {
+			st.SessionID = ""
+			st.WorkDir = ""
+		}
+	}
+	st.SessionMode = effMode
+	workDir := st.WorkDir
+
 	prompt, charterVer, memVer, err := b.prompt(events, wakes)
 	if err != nil {
 		return err
@@ -1216,17 +1281,6 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 	token, err := newToken()
 	if err != nil {
 		return err
-	}
-	var modelOverride, thinkingOverride string
-	workDir := st.WorkDir
-	if settings, serr := b.tx.BotSettings(b.ctx, b.p.ID); serr == nil && settings != nil {
-		modelOverride = settings.DefaultModel
-		thinkingOverride = settings.DefaultThinkingLevel
-		if settings.CodeWorkMode == "direct" && workDir == "" {
-			if root, rerr := b.tx.ProjectRepoRoot(b.ctx, b.p.ID, agent.ID); rerr == nil && root != "" {
-				workDir = root
-			}
-		}
 	}
 	env := map[string]string{
 		"COTASK_TURN_TOKEN": token,

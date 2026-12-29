@@ -40,7 +40,7 @@ func TestAPersonSendsFilesToTheBot(t *testing.T) {
 
 	// The bot reads the name and the id, and the command to download it.
 	j := f.mustClaim("turn")
-	for _, want := range []string{"Read the spec.", "spec.pdf (`" + att.ID + "`", "cotask files get <id>"} {
+	for _, want := range []string{"Read the spec.", "\nspec.pdf\n", "(`" + att.ID + "`", "cotask files get <id>"} {
 		if !strings.Contains(j.Prompt, want) {
 			t.Fatalf("the prompt misses %q:\n%s", want, j.Prompt)
 		}

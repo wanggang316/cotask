@@ -183,12 +183,15 @@ func (a *API) handleListTeamBots(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleListMail(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	_, scopeProj, scopeTask, _ := a.mailCaller(r)
 	list, err := a.store.ListAgentMail(r.Context(), teamIDFrom(r.Context()), store.MailFilter{
-		ProjectID: strings.TrimSpace(r.URL.Query().Get("projectId")),
-		TaskID:    strings.TrimSpace(r.URL.Query().Get("taskId")),
-		Kind:      strings.TrimSpace(r.URL.Query().Get("kind")),
-		Status:    strings.TrimSpace(r.URL.Query().Get("status")),
-		Limit:     limit,
+		ScopeProjectID: scopeProj,
+		ScopeTaskID:    scopeTask,
+		ProjectID:      strings.TrimSpace(r.URL.Query().Get("projectId")),
+		TaskID:         strings.TrimSpace(r.URL.Query().Get("taskId")),
+		Kind:           strings.TrimSpace(r.URL.Query().Get("kind")),
+		Status:         strings.TrimSpace(r.URL.Query().Get("status")),
+		Limit:          limit,
 	})
 	if err != nil {
 		writeStoreErr(w, err)
@@ -399,12 +402,17 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 	}
 	teamID := teamIDFrom(r.Context())
 	mailID := chi.URLParam(r, "id")
-	byRole, _, _, byUser := a.mailCaller(r)
+	byRole, byProj, byTask, byUser := a.mailCaller(r)
 	var byUserPtr *string
 	if byUser != "" {
 		byUserPtr = &byUser
 	}
-	mail, err := a.store.AppendMailReply(r.Context(), teamID, mailID, models.MailReply{
+	mail, err := a.store.AppendMailReply(r.Context(), teamID, mailID, store.MailCallerScope{
+		Role:      byRole,
+		ProjectID: byProj,
+		TaskID:    byTask,
+		UserID:    byUser,
+	}, models.MailReply{
 		Body:     strings.TrimSpace(req.Body),
 		ByRole:   byRole,
 		ByUserID: byUserPtr,
@@ -414,7 +422,7 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replyNotice := fmt.Sprintf("Mail reply to %s (%s): %s\n\n%s", mail.Kind, mail.ID, mail.Subject, engine.Fence(strings.TrimSpace(req.Body)))
+	replyNotice := fmt.Sprintf("Mail reply to %s (%s): %s\n\n%s", mail.Kind, mail.ID, engine.Fence(mail.Subject), engine.Fence(strings.TrimSpace(req.Body)))
 	// Wake the original caller with the fenced answer.
 	if mail.FromTaskID != nil && *mail.FromTaskID != "" {
 		_ = a.engine.Emit(r.Context(), *mail.FromTaskID, engine.Event{
@@ -444,7 +452,7 @@ func formatMailNotice(m *models.AgentMail) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Cross-agent %s mail [%s]", m.Kind, m.ID)
 	if m.Subject != "" {
-		fmt.Fprintf(&b, ": %s", m.Subject)
+		fmt.Fprintf(&b, ":\n%s", engine.Fence(m.Subject))
 	}
 	fmt.Fprintf(&b, "\nFrom: %s", m.FromRole)
 	if m.FromProjectID != nil && *m.FromProjectID != "" {

@@ -250,7 +250,11 @@ func TestFlows(t *testing.T) {
 			_, err := os.Stat(path + "/.slow-started")
 			return err == nil
 		})
-		w.move(tk.ID, "Canceled")
+		w.call("PATCH", "/tasks/"+tk.ID, map[string]any{
+			"stateId":     w.states["Canceled"],
+			"force":       true,
+			"closeReason": "cancel midway e2e test",
+		}, nil)
 		canceled := w.waitTask(tk.ID, "the room of a canceled task is idle", func(t task) bool {
 			return t.State == "Canceled" && t.RoomStatus == "idle"
 		})

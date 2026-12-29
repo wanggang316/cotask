@@ -23,6 +23,8 @@ type ScheduleInput struct {
 	TitleTemplate      string
 	PrecheckCmd        string
 	PrecheckTimeoutSec int
+	PrecheckAgentID    string
+	PrecheckRepo       string
 	RunsIn             string
 	ResultsTo          string
 	CreatedBy          string
@@ -47,6 +49,8 @@ type SchedulePatch struct {
 	TitleTemplate      *string
 	PrecheckCmd        *string
 	PrecheckTimeoutSec *int
+	PrecheckAgentID    *string
+	PrecheckRepo       *string
 	RunsIn             *string
 	ResultsTo          *string
 	Status             *string
@@ -72,14 +76,14 @@ func nullTime(t *time.Time) any {
 }
 
 const scheduleSelect = `SELECT id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id,
-	title_template, precheck_cmd, precheck_timeout_sec, runs_in, results_to, status, paused_reason, failure_streak, created_by, last_run_at, created_at, updated_at FROM schedules`
+	title_template, precheck_cmd, precheck_timeout_sec, precheck_agent_id, precheck_repo, runs_in, results_to, status, paused_reason, failure_streak, created_by, last_run_at, created_at, updated_at FROM schedules`
 
 func scanSchedule(row interface{ Scan(...any) error }) (*models.Schedule, error) {
 	var s models.Schedule
 	var agentID, stateID, createdBy, lastRun sql.NullString
 	var created, updated string
 	if err := row.Scan(&s.ID, &s.TeamID, &s.ProjectID, &s.Name, &s.Instructions, &agentID, &s.Mode, &stateID,
-		&s.TitleTemplate, &s.PrecheckCmd, &s.PrecheckTimeoutSec, &s.RunsIn, &s.ResultsTo, &s.Status, &s.PausedReason, &s.FailureStreak, &createdBy, &lastRun, &created, &updated); err != nil {
+		&s.TitleTemplate, &s.PrecheckCmd, &s.PrecheckTimeoutSec, &s.PrecheckAgentID, &s.PrecheckRepo, &s.RunsIn, &s.ResultsTo, &s.Status, &s.PausedReason, &s.FailureStreak, &createdBy, &lastRun, &created, &updated); err != nil {
 		return nil, err
 	}
 	s.AgentID, s.InitialStateID, s.CreatedBy = strPtr(agentID), strPtr(stateID), strPtr(createdBy)
@@ -161,10 +165,10 @@ func (s *Store) CreateSchedule(ctx context.Context, teamID string, in ScheduleIn
 	}
 	id, now := newID(), nowStr()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schedules (id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id, title_template, precheck_cmd, precheck_timeout_sec, runs_in, results_to, status, created_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+		`INSERT INTO schedules (id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id, title_template, precheck_cmd, precheck_timeout_sec, precheck_agent_id, precheck_repo, runs_in, results_to, status, created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
 		id, teamID, in.ProjectID, in.Name, in.Instructions, nullStr(in.AgentID), in.Mode, nullStr(in.InitialStateID),
-		in.TitleTemplate, strings.TrimSpace(in.PrecheckCmd), in.PrecheckTimeoutSec, in.RunsIn, in.ResultsTo, nullIfEmpty(in.CreatedBy), now, now); err != nil {
+		in.TitleTemplate, strings.TrimSpace(in.PrecheckCmd), in.PrecheckTimeoutSec, in.PrecheckAgentID, in.PrecheckRepo, in.RunsIn, in.ResultsTo, nullIfEmpty(in.CreatedBy), now, now); err != nil {
 		return nil, err
 	}
 	if err := insertTriggers(ctx, tx, id, triggers); err != nil {
@@ -223,6 +227,12 @@ func (s *Store) UpdateSchedule(ctx context.Context, teamID, id string, p Schedul
 	}
 	if p.PrecheckCmd != nil {
 		add("precheck_cmd", strings.TrimSpace(*p.PrecheckCmd))
+	}
+	if p.PrecheckAgentID != nil {
+		add("precheck_agent_id", strings.TrimSpace(*p.PrecheckAgentID))
+	}
+	if p.PrecheckRepo != nil {
+		add("precheck_repo", strings.TrimSpace(*p.PrecheckRepo))
 	}
 	if p.PrecheckTimeoutSec != nil {
 		timeout := *p.PrecheckTimeoutSec
@@ -587,46 +597,79 @@ func (s *Store) EvalBuiltinPrecheck(ctx context.Context, teamID, projectID, cmd 
 	}
 }
 
-// EnqueuePrecheckJob queues a shell precheck command as a daemon exec job on an
-// online runtime of the schedule's agent or the project's bot/owner agent.
-func (s *Store) EnqueuePrecheckJob(ctx context.Context, teamID, projectID string, preferredAgent *string, script string) (string, error) {
-	var agentID, runtimeID, userID, workDir string
-	candidates := []string{}
-	if preferredAgent != nil && *preferredAgent != "" {
-		candidates = append(candidates, *preferredAgent)
-	}
-	var botID, ownerID sql.NullString
-	_ = s.db.QueryRowContext(ctx, `SELECT bot_agent_id, owner_agent_id FROM projects WHERE id = ? AND team_id = ?`, projectID, teamID).Scan(&botID, &ownerID)
-	if botID.Valid && botID.String != "" {
-		candidates = append(candidates, botID.String)
-	}
-	if ownerID.Valid && ownerID.String != "" {
-		candidates = append(candidates, ownerID.String)
-	}
-	for _, cid := range candidates {
-		var rtStatus, daemonID string
-		err := s.db.QueryRowContext(ctx,
-			`SELECT a.id, a.runtime_id, a.user_id, r.status, r.daemon_id
-			   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
-			  WHERE a.id = ? AND a.team_id = ? AND a.archived_at IS NULL`, cid, teamID).
-			Scan(&agentID, &runtimeID, &userID, &rtStatus, &daemonID)
-		if err == nil && rtStatus == "online" {
-			var root sql.NullString
-			_ = s.db.QueryRowContext(ctx, `SELECT root FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, projectID, userID, daemonID).Scan(&root)
-			workDir = root.String
-			break
-		}
-		agentID = ""
-	}
-	if agentID == "" {
+// AgentProjectRepoRoot returns the configured local repository root for an
+// agent's daemon on a project (or "" when none is configured).
+func (s *Store) AgentProjectRepoRoot(ctx context.Context, projectID, agentID string) (string, error) {
+	var root sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(pr.root, '')
+		   FROM agents a
+		   JOIN runtimes r ON r.id = a.runtime_id
+		   LEFT JOIN project_repos pr
+		     ON pr.project_id = ? AND pr.user_id = a.user_id AND pr.daemon_id = r.daemon_id
+		  WHERE a.id = ? AND a.archived_at IS NULL`, projectID, agentID).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
+	}
+	return strings.TrimSpace(root.String), err
+}
+
+// CanUserManageTeam reports whether userID is an owner or admin in teamID.
+func (s *Store) CanUserManageTeam(ctx context.Context, teamID, userID string) (bool, error) {
+	if strings.TrimSpace(teamID) == "" || strings.TrimSpace(userID) == "" {
+		return false, nil
+	}
+	var role string
+	err := s.db.QueryRowContext(ctx, `SELECT role FROM members WHERE team_id = ? AND user_id = ?`, teamID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return models.Role(role).AtLeast(models.RoleAdmin), nil
+}
+
+// EnqueuePrecheckJob queues an approved shell precheck command strictly on the
+// schedule's explicitly bound and runtime-owner-approved agent and repository.
+// It never falls back to the project bot or task owner runtime.
+func (s *Store) EnqueuePrecheckJob(ctx context.Context, sc *models.Schedule, script string) (string, error) {
+	if sc == nil || sc.AgentID == nil || strings.TrimSpace(*sc.AgentID) == "" {
+		return "", fmt.Errorf("%w: shell precheck requires an explicitly bound agent", ErrForbidden)
+	}
+	approvedAgent := strings.TrimSpace(sc.PrecheckAgentID)
+	if approvedAgent == "" || approvedAgent != strings.TrimSpace(*sc.AgentID) {
+		return "", fmt.Errorf("%w: shell precheck agent approval is missing or changed", ErrForbidden)
+	}
+	var agentID, runtimeID, userID, rtStatus, daemonID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT a.id, a.runtime_id, a.user_id, r.status, r.daemon_id
+		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
+		  WHERE a.id = ? AND a.team_id = ? AND a.archived_at IS NULL`, approvedAgent, sc.TeamID).
+		Scan(&agentID, &runtimeID, &userID, &rtStatus, &daemonID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if rtStatus != "online" {
+		return "", ErrNotFound
+	}
+	var root sql.NullString
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT root FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`,
+		sc.ProjectID, userID, daemonID).Scan(&root)
+	workDir := strings.TrimSpace(root.String)
+	if workDir != strings.TrimSpace(sc.PrecheckRepo) {
+		return "", fmt.Errorf("%w: shell precheck repository changed since approval", ErrForbidden)
 	}
 	payload := fmt.Sprintf(`{"script":%q}`, script)
 	id := newID()
-	_, err := s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, work_dir, kind, project_id, payload, created_at)
 		 VALUES (?, ?, ?, ?, 'queued', '', ?, 'exec', ?, ?, ?)`,
-		id, userID, agentID, runtimeID, nullIfEmpty(workDir), projectID, payload, nowStr())
+		id, userID, agentID, runtimeID, nullIfEmpty(workDir), sc.ProjectID, payload, nowStr())
 	if err != nil {
 		return "", err
 	}

@@ -173,11 +173,23 @@ type PendingSteer struct {
 // WorkerQuestion records a question raised by a workflow handler via verdict
 // "question" while waiting for the task owner (or a person) to reply.
 type WorkerQuestion struct {
+	ID       string    `json:"id"`
+	RunID    string    `json:"runId,omitempty"`
 	StepID   string    `json:"stepId"`
 	Role     string    `json:"role"`
 	JobID    string    `json:"jobId"`
 	Question string    `json:"question"`
 	AskedAt  time.Time `json:"askedAt"`
+}
+
+// AmbiguousWorkerQuestionError is returned when multiple parallel cursors are
+// waiting for a worker answer and reply-worker did not specify questionId/role.
+type AmbiguousWorkerQuestionError struct {
+	Pending []WorkerQuestion
+}
+
+func (e *AmbiguousWorkerQuestionError) Error() string {
+	return "multiple worker questions are pending; specify questionId or role"
 }
 
 // Context is the long-lived state of one task: its workspace, the agent
@@ -197,8 +209,12 @@ type Context struct {
 	Owner *OwnerState `json:"owner,omitempty"`
 	// PendingSteers holds live mid-turn steer messages for active handler jobs.
 	PendingSteers []PendingSteer `json:"pendingSteers,omitempty"`
-	// PendingWorkerQuestion holds a worker's question awaiting owner mediation.
+	// PendingWorkerQuestion is preserved for backward compatibility when reading
+	// legacy single-question contexts; new turns write PendingWorkerQuestions.
 	PendingWorkerQuestion *WorkerQuestion `json:"pendingWorkerQuestion,omitempty"`
+	// PendingWorkerQuestions holds concurrent questions raised by parallel
+	// workflow cursors awaiting owner mediation.
+	PendingWorkerQuestions []WorkerQuestion `json:"pendingWorkerQuestions,omitempty"`
 	// Backs counts how many times the task went back from each state.
 	Backs        map[string]int             `json:"backs,omitempty"`
 	ParkedState  string                     `json:"parkedState,omitempty"`
@@ -501,9 +517,10 @@ const (
 	EventSubtask      = "subtask"    // a sub-task reached a terminal state
 	EventAttachment   = "attachment" // a file was added to the task
 	EventPullRequest  = "pull_request"
-	EventWakeup       = "wakeup"      // a wakeup of the task fired
-	EventQuiet        = "quiet"       // the owner had nothing to report to people
-	EventMailStatus   = "mail_status" // passive cross-bot or role status note; never wakes
+	EventWakeup             = "wakeup"              // a wakeup of the task fired
+	EventQuiet              = "quiet"               // the owner had nothing to report to people
+	EventMailStatus         = "mail_status"         // passive cross-bot or role status note; never wakes
+	EventExternalEscalation = "external_escalation" // passive human-only escalation (e.g., untrusted PR actor); never wakes owner
 	// EventFieldChanged records a change of one field of the task other than
 	// its state: priority, assignee, labels, project, due date, estimate,
 	// title, or the status of a task without a project.

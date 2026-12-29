@@ -565,3 +565,24 @@ func TestSuggestionsAndMailMigration(t *testing.T) {
 		t.Fatalf("agent_mail should cascade delete with target project, got %d", n)
 	}
 }
+
+func TestPrecheckApprovalMigration(t *testing.T) {
+	d := openAt(t, "0042_suggestions_and_mail.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'create_task', 'active', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0042 to 0043: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var approvedAgent, approvedRepo string
+	if err := d.QueryRow(`SELECT precheck_agent_id, precheck_repo FROM schedules WHERE id = 's1'`).Scan(&approvedAgent, &approvedRepo); err != nil {
+		t.Fatalf("scan precheck approval columns: %v", err)
+	}
+	if approvedAgent != "" || approvedRepo != "" {
+		t.Fatalf("expected empty defaults, got %q %q", approvedAgent, approvedRepo)
+	}
+}

@@ -995,6 +995,7 @@ export const ROOM_EVENT_TYPES = [
   "pull_request",
   "wakeup",
   "mail_status",
+  "external_escalation",
   "field_changed",
 ] as const;
 export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
@@ -1179,6 +1180,7 @@ export const CHANNEL_EVENT_TYPES = [
   "proposal",
   "bot_status",
   "fresh_session",
+  "external_escalation",
 ] as const;
 export type ChannelEventType = (typeof CHANNEL_EVENT_TYPES)[number];
 

@@ -538,6 +538,17 @@ private struct ChannelScreen: View {
                 Rectangle().fill(Theme.border).frame(height: 1)
             }
             .padding(.vertical, 4)
+        case "external_escalation":
+            VStack(alignment: .leading, spacing: 6) {
+                ActivityLine(time: event.createdAt, danger: true) {
+                    ChannelSymbol("exclamationmark.triangle", danger: true)
+                } text: {
+                    Text("Human review required")
+                }
+                if !p.str("text").isEmpty {
+                    ChannelQuote(text: p.str("text"))
+                }
+            }
         default:
             EmptyView()
         }

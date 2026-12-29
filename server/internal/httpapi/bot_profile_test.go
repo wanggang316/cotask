@@ -153,7 +153,8 @@ func TestBotDurableMemorySecretRejectionForgetAndSearch(t *testing.T) {
 	for _, want := range []string{
 		"## Durable memory",
 		"Production deploys run on Tuesdays only.",
-		"`release-process`: Release process",
+		"`release-process`: <<COTASK_TEXT_",
+		"\nRelease process\n",
 	} {
 		if !strings.Contains(j.Prompt, want) {
 			t.Fatalf("first turn missing memory %q:\n%s", want, j.Prompt)

@@ -82,18 +82,18 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 	}
 
 	if b.st.SessionID == "" {
-		fmt.Fprintf(&s, "You are the bot of the project **%s** (key %s) in cotask.\n\n", p.Name, p.Key)
+		fmt.Fprintf(&s, "You are the bot of the project **%s** (key %s) in cotask.\n\n", fence(p.Name), p.Key)
 		s.WriteString(botRules)
 		if charter != nil && (charter.Purpose != "" || charter.HowIWork != "" || charter.NeverRules != "") {
 			s.WriteString("\n## Project charter\n\n")
 			if charter.Purpose != "" {
-				fmt.Fprintf(&s, "**Purpose:** %s\n\n", charter.Purpose)
+				fmt.Fprintf(&s, "**Purpose:**\n%s\n\n", fence(charter.Purpose))
 			}
 			if charter.HowIWork != "" {
-				fmt.Fprintf(&s, "### How I work\n\n%s\n\n", charter.HowIWork)
+				fmt.Fprintf(&s, "### How I work\n\n%s\n\n", fence(charter.HowIWork))
 			}
 			if charter.NeverRules != "" {
-				fmt.Fprintf(&s, "### Never\n\n%s\n\n", charter.NeverRules)
+				fmt.Fprintf(&s, "### Never\n\n%s\n\n", fence(charter.NeverRules))
 			}
 		}
 		if charter != nil && charter.OnboardingState == "pending" {
@@ -104,14 +104,14 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 			if len(mem.Facts) > 0 {
 				s.WriteString("Dated facts (newest first):\n\n")
 				for _, f := range mem.Facts {
-					fmt.Fprintf(&s, "- [%s] (`%s`) %s\n", f.CreatedAt.UTC().Format("2006-01-02"), f.ID, f.Content)
+					fmt.Fprintf(&s, "- [%s] (`%s`) %s\n", f.CreatedAt.UTC().Format("2006-01-02"), f.ID, fence(f.Content))
 				}
 				s.WriteString("\n")
 			}
 			if len(mem.Topics) > 0 {
 				s.WriteString("Topic notes (read with `cotask bot memory topic get <slug>`):\n\n")
 				for _, t := range mem.Topics {
-					fmt.Fprintf(&s, "- `%s`: %s\n", t.Slug, t.Title)
+					fmt.Fprintf(&s, "- `%s`: %s\n", t.Slug, fence(t.Title))
 				}
 				s.WriteString("\n")
 			}
@@ -156,22 +156,22 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		if charter != nil && charter.Version > b.st.CharterVersion {
 			fmt.Fprintf(&s, "## Project charter updated externally (v%d)\n\n", charter.Version)
 			if charter.Purpose != "" {
-				fmt.Fprintf(&s, "**Purpose:** %s\n\n", charter.Purpose)
+				fmt.Fprintf(&s, "**Purpose:**\n%s\n\n", fence(charter.Purpose))
 			}
 			if charter.HowIWork != "" {
-				fmt.Fprintf(&s, "### How I work\n\n%s\n\n", charter.HowIWork)
+				fmt.Fprintf(&s, "### How I work\n\n%s\n\n", fence(charter.HowIWork))
 			}
 			if charter.NeverRules != "" {
-				fmt.Fprintf(&s, "### Never\n\n%s\n\n", charter.NeverRules)
+				fmt.Fprintf(&s, "### Never\n\n%s\n\n", fence(charter.NeverRules))
 			}
 		}
 		if mem != nil && mem.Version > b.st.MemoryVersion {
 			s.WriteString("## Durable memory changed externally\n\n")
 			for _, f := range mem.AddedSince {
-				fmt.Fprintf(&s, "+ [%s] (`%s`) %s\n", f.CreatedAt.UTC().Format("2006-01-02"), f.ID, f.Content)
+				fmt.Fprintf(&s, "+ [%s] (`%s`) %s\n", f.CreatedAt.UTC().Format("2006-01-02"), f.ID, fence(f.Content))
 			}
 			for _, f := range mem.ForgottenSince {
-				fmt.Fprintf(&s, "- (`%s`) %s\n", f.ID, f.Content)
+				fmt.Fprintf(&s, "- (`%s`) %s\n", f.ID, fence(f.Content))
 			}
 			if len(mem.AddedSince) == 0 && len(mem.ForgottenSince) == 0 {
 				s.WriteString("Topic notes were updated; run `cotask bot memory list` to inspect.\n")
@@ -181,7 +181,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 	}
 
 	if b.chatID != "" {
-		fmt.Fprintf(&s, "## Active topic chat\n\nYou are replying inside topic chat **%s** (`%s`), separate from the Home Channel.\n\n", b.chatTitle, b.chatID)
+		fmt.Fprintf(&s, "## Active topic chat\n\nYou are replying inside topic chat %s (`%s`), separate from the Home Channel.\n\n", fence(b.chatTitle), b.chatID)
 	}
 	s.WriteString("## The project now\n\n")
 	if d := strings.TrimSpace(p.Description); d != "" {
@@ -200,7 +200,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		}
 	}
 	if workflow.HasHandlers(rows) {
-		s.WriteString("| State | Handler | Next | Back |\n|---|---|---|---|\n")
+		s.WriteString("Workflow states:\n\n")
 		for _, r := range rows {
 			handler := "a person"
 			switch r.Handler {
@@ -209,24 +209,24 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 			case workflow.HandlerAgent:
 				handler = "an agent"
 				if a, err := b.tx.Agent(b.ctx, r.AgentID); err == nil {
-					handler = "agent " + a.Name
+					handler = "agent " + fence(a.Name)
 				}
 			}
 			if r.Category == "done" || r.Category == "canceled" {
 				handler = "(end)"
 			}
-			fmt.Fprintf(&s, "| %s | %s | %s | %s |\n", r.State, handler, dash(r.Next), dash(r.Back))
+			fmt.Fprintf(&s, "- State: %s | Handler: %s | Next: %s | Back: %s\n", fence(r.State), handler, fence(dash(r.Next)), fence(dash(r.Back)))
 		}
 	} else {
 		var names []string
 		for _, r := range rows {
-			names = append(names, r.State)
+			names = append(names, fence(r.State))
 		}
 		fmt.Fprintf(&s, "States: %s. No state has a handler: agents work on a task only when a person sets up the state table.\n", strings.Join(names, ", "))
 	}
 	if p.OwnerAgentID != "" {
 		if a, err := b.tx.Agent(b.ctx, p.OwnerAgentID); err == nil {
-			fmt.Fprintf(&s, "\nOwner of the tasks: agent %s.", a.Name)
+			fmt.Fprintf(&s, "\nOwner of the tasks: agent %s.", fence(a.Name))
 			if !p.OwnerMayMerge {
 				s.WriteString(" Only a person approves a merge.")
 			}
@@ -249,13 +249,13 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		}
 		s.WriteString("):\n\n")
 		for _, t := range tasks {
-			fmt.Fprintf(&s, "- %s %s: %s", t.Identifier, t.State, fence(firstLine(t.Title)))
+			fmt.Fprintf(&s, "- %s (%s): %s", t.Identifier, fence(t.State), fence(firstLine(t.Title)))
 			var extra []string
 			if t.Priority > 0 {
 				extra = append(extra, priorityName(t.Priority))
 			}
 			if t.Assignee != "" {
-				extra = append(extra, "assigned to "+t.Assignee)
+				extra = append(extra, "assigned to "+fence(t.Assignee))
 			}
 			if t.RoomStatus != "" && t.RoomStatus != "idle" {
 				extra = append(extra, strings.ReplaceAll(t.RoomStatus, "_", " "))
@@ -322,9 +322,9 @@ func channelDigest(events []ChannelEvent) string {
 			fmt.Fprintf(&b, "- A schedule woke you with these instructions:\n\n%s\n\n", indent(fence(clip(str(ev, "text")))))
 		case ChannelAction:
 			if q := str(ev, "quote"); q != "" {
-				fmt.Fprintf(&b, "- You did: %s:\n\n%s\n\n", str(ev, "text"), indent(fence(firstLine(q))))
+				fmt.Fprintf(&b, "- You did: %s:\n\n%s\n\n", fence(str(ev, "text")), indent(fence(firstLine(q))))
 			} else {
-				fmt.Fprintf(&b, "- You did: %s\n", str(ev, "text"))
+				fmt.Fprintf(&b, "- You did: %s\n", fence(str(ev, "text")))
 			}
 		case ChannelProposal:
 			switch st := str(ev, "status"); st {
@@ -334,7 +334,7 @@ func channelDigest(events []ChannelEvent) string {
 				fmt.Fprintf(&b, "- You proposed:\n\n%s\n\n", indent(fence(str(ev, "summary"))))
 			}
 		case ChannelStatus:
-			fmt.Fprintf(&b, "- %s\n", str(ev, "text"))
+			fmt.Fprintf(&b, "- %s\n", fence(str(ev, "text")))
 		}
 	}
 	return b.String()
@@ -369,7 +369,7 @@ func channelFiles(ev ChannelEvent) string {
 		if id == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "  - %s (`%s`, %s, %s)\n", name, id, ct, humanSize(size))
+		fmt.Fprintf(&b, "  - %s (`%s`, %s, %s)\n", fence(name), id, ct, humanSize(size))
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -403,7 +403,7 @@ func priorityName(p int) string {
 // a proactive look-around scan (role == "bot_scan").
 func (e *Engine) buildLookAroundPrompt(ctx context.Context, tx BotTx, p *BotProject, focus string) (string, error) {
 	var s strings.Builder
-	fmt.Fprintf(&s, "You are running a read-only Look-Around scan for the project %s (%s).\n", p.Name, p.Key)
+	fmt.Fprintf(&s, "You are running a read-only Look-Around scan for the project %s (%s).\n", fence(p.Name), p.Key)
 	s.WriteString("Your access token is strictly read-only: you may inspect the workspace, tasks, charter, and memory, and you may record high-signal suggestions with `cotask bot suggestions add`. Do NOT attempt to create/edit tasks, modify settings, write to rooms, or mutate repository files.\n\n")
 
 	if ch, err := tx.BotCharter(ctx, p.ID); err == nil && ch != nil {
@@ -423,7 +423,7 @@ func (e *Engine) buildLookAroundPrompt(ctx context.Context, tx BotTx, p *BotProj
 	if err == nil {
 		fmt.Fprintf(&s, "## Open tasks (%d)\n\n", total)
 		for _, t := range tasks {
-			fmt.Fprintf(&s, "- %s [%s]: %s\n", t.Identifier, t.State, fence(firstLine(t.Title)))
+			fmt.Fprintf(&s, "- %s [%s]: %s\n", t.Identifier, fence(t.State), fence(firstLine(t.Title)))
 		}
 		s.WriteString("\n")
 	}

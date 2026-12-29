@@ -49,6 +49,8 @@ type Schedule struct {
 	// PrecheckCmd is an optional gate (builtin:* or shell command) skipped on manual runs.
 	PrecheckCmd        string `json:"precheckCmd"`
 	PrecheckTimeoutSec int    `json:"precheckTimeoutSec"`
+	PrecheckAgentID    string `json:"-"`
+	PrecheckRepo       string `json:"-"`
 	RunsIn             string `json:"runsIn"`    // channel | new
 	ResultsTo          string `json:"resultsTo"` // channel | quiet
 	Status             string `json:"status"`

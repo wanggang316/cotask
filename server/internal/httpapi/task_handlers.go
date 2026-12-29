@@ -342,38 +342,20 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Close guard: prevent closing a task with open PRs, active turns, or active
-	// wakeups unless forced with an explicit reason.
-	closing, err := a.isClosingMove(r, before, fields)
-	if err != nil {
-		writeStoreErr(w, err)
-		return
-	}
-	if closing && (by.By != "user" || checkBlockers) {
-		excludeJob := a.store.TurnJobID(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
-		blockers, err := a.store.TaskCloseBlockers(r.Context(), id, excludeJob)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if len(blockers) > 0 {
-			if !forceClose {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"error":    "cannot close task with open blockers; pass force=true and closeReason to override",
-					"blockers": blockers,
-				})
-				return
-			}
-			if by.By != "user" && closeReason == "" {
-				writeErr(w, http.StatusBadRequest, "closeReason is required when forcing close with open blockers")
-				return
-			}
-		}
-	}
+	// Close guard is evaluated atomically inside UpdateTaskWithOpts for all
+	// callers transitioning an open task into a terminal state.
+	_ = checkBlockers
+	excludeJob := a.store.TurnJobID(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 	if closeReason != "" {
 		fields["close_reason"] = closeReason
 	}
-	t, channel, err := a.store.UpdateTaskWithOpts(ownerWriteContext(r), id, by.By, fields, labelIDs, store.UpdateTaskOpts{ExpectedVersion: expectedVersion})
+	t, channel, err := a.store.UpdateTaskWithOpts(ownerWriteContext(r), id, by.By, fields, labelIDs, store.UpdateTaskOpts{
+		ExpectedVersion:    expectedVersion,
+		CheckCloseBlockers: true,
+		ForceClose:         forceClose,
+		CloseReason:        closeReason,
+		ExcludeJobID:       excludeJob,
+	})
 	if channel != "" {
 		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})
 	}
@@ -383,6 +365,14 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error":          vce.Error(),
 				"currentVersion": vce.CurrentVersion,
+			})
+			return
+		}
+		var cbe *store.CloseBlockersError
+		if errors.As(err, &cbe) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    cbe.Error(),
+				"blockers": cbe.Blockers,
 			})
 			return
 		}

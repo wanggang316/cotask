@@ -221,8 +221,9 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 }
 
 // IsTrustedGitHubLogin reports whether login is explicitly listed in the
-// project's trusted_github_logins or matches a team member's name/email prefix.
-func (s *Store) IsTrustedGitHubLogin(ctx context.Context, teamID, projectID, login string) (bool, error) {
+// project's trusted_github_logins allowlist. Display-name and email-prefix
+// heuristics are never used because GitHub handles do not prove team identity.
+func (s *Store) IsTrustedGitHubLogin(ctx context.Context, _, projectID, login string) (bool, error) {
 	login = strings.TrimPrefix(strings.TrimSpace(login), "@")
 	if login == "" {
 		return false, nil
@@ -232,31 +233,11 @@ func (s *Store) IsTrustedGitHubLogin(ctx context.Context, teamID, projectID, log
 		return false, err
 	}
 	for _, allowed := range ch.TrustedGitHubLogins {
-		if strings.EqualFold(allowed, login) {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(allowed), "@"), login) {
 			return true, nil
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT u.name, u.email
-		  FROM members m JOIN users u ON u.id = m.user_id
-		 WHERE m.team_id = ?`, teamID)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, email string
-		if err := rows.Scan(&name, &email); err != nil {
-			return false, err
-		}
-		if strings.EqualFold(strings.TrimSpace(name), login) {
-			return true, nil
-		}
-		if local, _, ok := strings.Cut(email, "@"); ok && strings.EqualFold(local, login) {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	return false, nil
 }
 
 func bumpMemoryVersion(ctx context.Context, q dbtx, projectID string) error {
