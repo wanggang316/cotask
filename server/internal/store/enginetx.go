@@ -43,12 +43,12 @@ func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error
 	var projectID, key, name, parent sql.NullString
 	err := e.tx.QueryRowContext(ctx,
 		`SELECT t.id, t.identifier, t.title, t.description, COALESCE(ps.name, ''), t.status, t.priority,
-		        t.project_id, p.key, p.name, t.parent_id
+		        t.project_id, p.key, p.name, t.parent_id, t.transfer_generation
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
-		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent)
+		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -453,8 +453,8 @@ func (e *engineTx) Settings(ctx context.Context, projectID string) (*engine.Sett
 	var set engine.Settings
 	var owner, since sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT owner_agent_id, owner_may_merge, owner_since FROM projects WHERE id = ?`, projectID).
-		Scan(&owner, &set.OwnerMayMerge, &since)
+		`SELECT owner_agent_id, owner_may_merge, owner_since, owner_generation FROM projects WHERE id = ?`, projectID).
+		Scan(&owner, &set.OwnerMayMerge, &since, &set.OwnerGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &set, nil
 	}
@@ -542,10 +542,22 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 }
 
 func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Event) error {
+	if ev.Type == engine.EventMessage && ev.Payload["by"] == engine.OwnerRole && ev.Payload["status"] != nil {
+		return e.appendOwnerDelivery(ctx, taskID, ev)
+	}
 	return appendRoomEvent(ctx, e.tx, taskID, ev)
 }
 
 func appendRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event) error {
+	// Draft creation and forwarding both copy a channel source into the room.
+	// Bind pending replies in that transaction before the owner can start.
+	if source, ok := ev.Payload["sourceSeq"].(int64); ok && ev.Type == engine.EventMessage {
+		return appendChannelSource(ctx, q, taskID, source, ev)
+	}
+	return insertRoomEvent(ctx, q, taskID, ev)
+}
+
+func insertRoomEvent(ctx context.Context, q dbtx, taskID string, ev engine.Event) error {
 	payload := ev.Payload
 	if payload == nil {
 		payload = map[string]any{}

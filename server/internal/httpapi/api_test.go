@@ -227,3 +227,27 @@ func TestFullFlow(t *testing.T) {
 		t.Fatalf("expected null projectId, got %v", *cleared.ProjectID)
 	}
 }
+
+// restartTestServer closes the HTTP server and reopens its SQLite file.
+func restartTestServer(t *testing.T, srv *httptest.Server, st *store.Store, c *client) (*httptest.Server, *store.Store, *httpapi.API) {
+	t.Helper()
+	var path string
+	if err := st.DB().QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	if err := st.DB().Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	st = store.New(d)
+	api := httpapi.New(st, auth.NewIssuer("test-secret"), config.Config{UploadDir: t.TempDir(), CORSOrigin: "*"})
+	srv = httptest.NewServer(api.Router())
+	t.Cleanup(srv.Close)
+	c.base = srv.URL + "/api"
+	return srv, st, api
+}

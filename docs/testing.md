@@ -138,6 +138,8 @@ The flows below were run by hand on 2026-11-20 with the workflow library (Claude
 | `COTASK_DAEMON_ADDR` | Address of the daemon's health and control server (default `127.0.0.1:19514`) |
 | `COTASK_DAEMON_POLL` | How often the daemon asks for jobs, as a Go duration (default `3s`) |
 
+The HTTP tests in `channel_reply_test.go` cover pending quotes, interleaved issues, duplicate requests, a busy bot, failed publication, reconnect, revoked ownership and project changes. The Web Draft test checks the owner result and key.
+
 ### Channel migration 0035
 
 From `server`, run `go test -count=1 ./internal/db -run TestChannel`. The suite checks a fresh database, restart, bounded copying with legacy inserts, updates and deletes, interruption, and rejection of inconsistent schemas and bindings. A failed marker must leave the 0030 table and synchronized stage intact. Subsequent legacy writes must survive a retry on that same database.

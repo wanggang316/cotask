@@ -89,8 +89,8 @@ People talk to the bot in the channel of the project: the Bot link of a project 
 
 | Event | What the bot does |
 |---|---|
-| A person writes in the channel | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
-| The owner of a task escalates or cannot work | Decides what the person must know, and tells them |
+| A person writes in the channel without a quote | Answers, creates or changes tasks, starts them, or proposes a change of the settings |
+| The owner cannot work or escalates a task without a channel binding in this project | Decides what the person must know, and tells them |
 | A task that the bot created reaches done or canceled | Checks if the goal needs more work, and tells the person who asked |
 | A person applies or dismisses a proposal of the bot | Continues |
 
@@ -111,6 +111,8 @@ For a direct reference or a unique answer to a room question, run `cotask task r
 In the iOS channel, each original message shows its parts in source order. Each routed part shows its issue key and handling state. A committed Draft move refreshes the channel even when the bot is idle. For a pending part, the sender can tap an issue or **New issue**. After a timeout, the client reloads the channel to check whether the selection succeeded. The default channel view includes the latest 500 events plus older sources with pending choices, failed handoffs or recent actions. Explicit page limits and cursors still return only the requested page.
 
 The owner asks questions in Draft. When the scope is clear, the owner saves the description with a nonempty `## Acceptance criteria` section and no `## Open questions` section. The owner moves the issue to Backlog unless the latest human message (the source or a room reply) has `/start` alone on the first line. Only a ready issue with this authorization goes to Todo. A person can also explicitly move ready work to Todo. The bot cannot start it. Both Backlog and Todo require the clarified description. Canceling before the first start keeps these checks in force. A person can reopen the issue in Draft to continue clarification. The issue stays in its project until it starts.
+
+A quoted reply goes to the issue linked to the original channel message. It waits if the handoff is pending. The owner’s questions, blockers and results appear with the original quote and issue key. They do not start a bot turn. If the issue moves to another project after it starts, the new owner’s escalations use the new project’s bot. Earlier replies stay in the original project.
 
 ### Projects without Draft intake
 
