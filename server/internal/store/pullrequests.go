@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -42,17 +44,10 @@ type PullRequestInput struct {
 	Live      bool
 }
 
-// UpsertPullRequest stores a pull request. taskID links a new pull request;
-// a stored one keeps its task. created is true for a new row, and before is
-// the state the pull request had. A pull request that a task of another team
-// than the team of taskID has is ErrConflict; without a taskID, every stored
-// pull request is updated.
-func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
-	tx, err := s.beginTaskWrite(ctx)
-	if err != nil {
-		return nil, "", false, err
-	}
-	defer tx.Rollback()
+// UpsertPullRequestTx stores or updates a pull request inside an existing
+// write transaction and returns the updated row (including its checks), prior
+// state, and whether the row was newly inserted.
+func UpsertPullRequestTx(ctx context.Context, tx *sql.Tx, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
 	cur, err := scanPR(tx.QueryRowContext(ctx, prSelect+` WHERE repo = ? COLLATE NOCASE AND number = ?`, in.Repo, in.Number).Scan)
 	now := nowStr()
 	switch {
@@ -112,11 +107,29 @@ func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullReq
 			return nil, "", false, err
 		}
 	}
+	pr, err = GetPullRequestTx(ctx, tx, cur.ID)
+	return pr, before, created, err
+}
+
+// UpsertPullRequest stores a pull request. taskID links a new pull request;
+// a stored one keeps its task. created is true for a new row, and before is
+// the state the pull request had. A pull request that a task of another team
+// than the team of taskID has is ErrConflict; without a taskID, every stored
+// pull request is updated.
+func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
+	tx, err := s.beginTaskWrite(ctx)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer tx.Rollback()
+	pr, before, created, err = UpsertPullRequestTx(ctx, tx, taskID, in)
+	if err != nil {
+		return nil, "", false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, "", false, err
 	}
-	pr, err = s.GetPullRequest(ctx, cur.ID)
-	return pr, before, created, err
+	return pr, before, created, nil
 }
 
 func intOr(p *int, fallback int) int {
@@ -124,6 +137,19 @@ func intOr(p *int, fallback int) int {
 		return fallback
 	}
 	return *p
+}
+
+// PullRequestTeamTx returns the team of the task of a stored pull request
+// inside tx, or "" when no task owns the pull request.
+func PullRequestTeamTx(ctx context.Context, tx *sql.Tx, repo string, number int) (string, error) {
+	var team string
+	err := tx.QueryRowContext(ctx,
+		`SELECT t.team_id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
+		  WHERE pr.repo = ? COLLATE NOCASE AND pr.number = ?`, repo, number).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return team, err
 }
 
 // PullRequestTeam returns the team of the task of a stored pull request, or
@@ -139,6 +165,18 @@ func (s *Store) PullRequestTeam(ctx context.Context, repo string, number int) (s
 	return team, err
 }
 
+// GetPullRequestTx loads a pull request and its check aggregate inside tx.
+func GetPullRequestTx(ctx context.Context, tx *sql.Tx, id string) (*models.PullRequest, error) {
+	pr, err := scanPR(tx.QueryRowContext(ctx, prSelect+` WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pr, attachChecksOn(ctx, tx, []*models.PullRequest{pr})
+}
+
 func (s *Store) GetPullRequest(ctx context.Context, id string) (*models.PullRequest, error) {
 	pr, err := scanPR(s.db.QueryRowContext(ctx, prSelect+` WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -147,7 +185,7 @@ func (s *Store) GetPullRequest(ctx context.Context, id string) (*models.PullRequ
 	if err != nil {
 		return nil, err
 	}
-	return pr, s.attachChecks(ctx, []*models.PullRequest{pr})
+	return pr, attachChecksOn(ctx, s.db, []*models.PullRequest{pr})
 }
 
 // ListPullRequests returns the pull requests of a task, newest first.
@@ -203,11 +241,15 @@ func (s *Store) pullRequestsOf(ctx context.Context, taskIDs []string) (map[strin
 // pull request: failure when a check failed, pending when one still runs,
 // success when all passed, "" when there is no check.
 func (s *Store) attachChecks(ctx context.Context, prs []*models.PullRequest) error {
+	return attachChecksOn(ctx, s.db, prs)
+}
+
+func attachChecksOn(ctx context.Context, q dbtx, prs []*models.PullRequest) error {
 	for _, pr := range prs {
 		if pr.HeadSHA == "" {
 			continue
 		}
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`SELECT name, status FROM pull_request_checks WHERE pull_request_id = ? AND sha = ? ORDER BY name`, pr.ID, pr.HeadSHA)
 		if err != nil {
 			return err
@@ -243,11 +285,10 @@ func (s *Store) attachChecks(ctx context.Context, prs []*models.PullRequest) err
 	return nil
 }
 
-// SetCheck records the status of one check of a commit, for every pull
-// request of the team whose head is that commit. It returns those pull
-// requests with the result of their checks before and after.
-func (s *Store) SetCheck(ctx context.Context, teamID, repo, sha, name, status string) (changed []CheckChange, err error) {
-	rows, err := s.db.QueryContext(ctx,
+// SetCheckTx records one check status for every matching team pull request
+// inside tx and returns the before/after aggregate transitions.
+func SetCheckTx(ctx context.Context, tx *sql.Tx, teamID, repo, sha, name, status string) (changed []CheckChange, err error) {
+	rows, err := tx.QueryContext(ctx,
 		`SELECT pr.id FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
 		  WHERE pr.repo = ? COLLATE NOCASE AND pr.head_sha = ? AND t.team_id = ?`, repo, sha, teamID)
 	if err != nil {
@@ -263,23 +304,42 @@ func (s *Store) SetCheck(ctx context.Context, teamID, repo, sha, name, status st
 		ids = append(ids, id)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
-		old, err := s.GetPullRequest(ctx, id)
+		old, err := GetPullRequestTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO pull_request_checks (pull_request_id, sha, name, status) VALUES (?, ?, ?, ?)
 			 ON CONFLICT(pull_request_id, sha, name) DO UPDATE SET status = excluded.status`, id, sha, name, status); err != nil {
 			return nil, err
 		}
-		pr, err := s.GetPullRequest(ctx, id)
+		pr, err := GetPullRequestTx(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
 		changed = append(changed, CheckChange{PR: pr, Before: old.Checks})
 	}
 	return changed, nil
+}
+
+// SetCheck records the status of one check of a commit, for every pull
+// request of the team whose head is that commit. It returns those pull
+// requests with the result of their checks before and after.
+func (s *Store) SetCheck(ctx context.Context, teamID, repo, sha, name, status string) (changed []CheckChange, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	changed, err = SetCheckTx(ctx, tx, teamID, repo, sha, name, status)
+	if err != nil {
+		return nil, err
+	}
+	return changed, tx.Commit()
 }
 
 // CheckChange is a pull request after a check changed, with the result of
@@ -354,6 +414,138 @@ func (s *Store) FirstStateOf(ctx context.Context, projectID string, category mod
 }
 
 // HasActiveTurn reports whether an agent works on the task now.
+// TaskIDForPullRequestTx finds the task ID in teamID referenced by a pull
+// request's branch, title, or body inside tx.
+func TaskIDForPullRequestTx(ctx context.Context, tx *sql.Tx, teamID, headRef, title, body string) (string, error) {
+	lookup := func(identifier string) (string, error) {
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM tasks WHERE team_id = ? AND identifier = ? COLLATE NOCASE`,
+			teamID, identifier).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return id, err
+	}
+	if id, ok := strings.CutPrefix(headRef, workspaceBranch); ok {
+		if taskID, err := lookup(id); err == nil {
+			return taskID, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return "", err
+		}
+	}
+	for _, text := range []string{headRef, title, body} {
+		for _, id := range identifierPattern.FindAllString(text, 20) {
+			taskID, err := lookup(id)
+			if err == nil {
+				return taskID, nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return "", err
+			}
+		}
+	}
+	return "", ErrNotFound
+}
+
+// TaskProjectIDTx returns the project ID of taskID inside tx, or "" when unset.
+func TaskProjectIDTx(ctx context.Context, tx *sql.Tx, taskID string) (string, error) {
+	var pid sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT project_id FROM tasks WHERE id = ?`, taskID).Scan(&pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(pid.String), nil
+}
+
+// FinishMergedTaskTx moves a merged pull request's task to the project's first
+// done state inside tx when no handler turn is active and no other PR is open.
+// It appends the durable state-changed and parent-notification events in the
+// same transaction and returns the parent task ID (if any) for post-commit
+// reconciliation.
+func FinishMergedTaskTx(ctx context.Context, tx *sql.Tx, pr *models.PullRequest) (parentID string, moved bool, err error) {
+	var statusStr, curStateName string
+	var projectID sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT t.status, t.project_id, COALESCE(ps.name, t.status)
+		   FROM tasks t LEFT JOIN project_states ps ON ps.id = t.state_id
+		  WHERE t.id = ?`, pr.TaskID).Scan(&statusStr, &projectID, &curStateName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !projectID.Valid || projectID.String == "" || models.TaskStatus(statusStr).Terminal() {
+		return "", false, nil
+	}
+	var activeTurns int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ? AND kind = 'turn' AND role != 'owner'
+		    AND status IN ('queued', 'dispatched', 'running')`, pr.TaskID).Scan(&activeTurns); err != nil {
+		return "", false, err
+	}
+	if activeTurns > 0 {
+		return "", false, nil
+	}
+	var otherOpen int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pull_requests WHERE task_id = ? AND id != ? AND state = 'open'`,
+		pr.TaskID, pr.ID).Scan(&otherOpen); err != nil {
+		return "", false, err
+	}
+	if otherOpen > 0 {
+		return "", false, nil
+	}
+	doneRef, err := firstStateOf(ctx, tx, projectID.String, models.StatusDone)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var nextStateName string
+	if err := tx.QueryRowContext(ctx, `SELECT name FROM project_states WHERE id = ?`, doneRef.id).Scan(&nextStateName); err != nil {
+		return "", false, err
+	}
+	now := nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE tasks
+		    SET state_id = ?, status = ?, version = version + 1,
+		        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+		        completed_at = COALESCE(completed_at, ?), updated_at = ?
+		  WHERE id = ?`,
+		doneRef.id, string(doneRef.category), now, now, pr.TaskID); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE task_wakeups SET status = 'canceled', fired_at = ?
+		  WHERE task_id = ? AND status = 'pending'`, now, pr.TaskID); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE event_waits SET status = 'cancelled', resolved_at = ?
+		  WHERE task_id = ? AND status = 'active'`, now, pr.TaskID); err != nil {
+		return "", false, err
+	}
+	ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
+		"from": curStateName, "to": nextStateName, "by": "github",
+		"comment": "The pull request #" + strconv.Itoa(pr.Number) + " is merged.",
+	}}
+	if err := appendRoomEvent(ctx, tx, pr.TaskID, ev); err != nil {
+		return "", false, err
+	}
+	parentID, err = noteParent(ctx, tx, pr.TaskID)
+	if err != nil {
+		return "", false, err
+	}
+	return parentID, true, nil
+}
+
+// HasActiveTurn reports whether a non-owner agent turn is active on taskID.
 func (s *Store) HasActiveTurn(ctx context.Context, taskID string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,

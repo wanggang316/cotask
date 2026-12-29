@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -17,6 +18,9 @@ type genericBackend struct {
 }
 
 func (b *genericBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (<-chan Msg, <-chan Result, error) {
+	if opts.ReadOnly {
+		return nil, nil, fmt.Errorf("provider %q does not support read-only scans", b.provider)
+	}
 	var args []string
 	if b.provider == "opencode" {
 		args = []string{"run", prompt}

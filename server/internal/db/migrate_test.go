@@ -685,3 +685,55 @@ func TestReviewR3HardeningMigration(t *testing.T) {
 		t.Fatalf("agent_tasks.deadline_at column count = %d, want 1", colCount)
 	}
 }
+
+func TestReviewR4HardeningMigration(t *testing.T) {
+	d := openAt(t, "0046_review_r3_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, name, status, created_at, updated_at) VALUES ('rt1', 'u1', 'd1', 'cursor', 'mac', 'online', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agents (id, team_id, user_id, runtime_id, name, created_at, updated_at) VALUES ('ag1', 't1', 'u1', 'rt1', 'Bot', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'create_task', 'active', ?, ?)`, now, now)
+
+	// Legacy queued and dispatched prechecks with NULL deadline_at, plus an
+	// ordinary non-precheck exec job with NULL deadline_at.
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-pre-q', 'u1', 'ag1', 'rt1', 'queued', '', 'exec', 'p1', '{"script":"true"}', NULL, ?)`, now)
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-pre-d', 'u1', 'ag1', 'rt1', 'dispatched', '', 'exec', 'p1', '{"script":"true"}', NULL, ?)`, now)
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-exec-ok', 'u1', 'ag1', 'rt1', 'queued', '', 'exec', 'p1', '{"script":"echo ok"}', NULL, ?)`, now)
+
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, precheck_job_id, precheck_deadline_at, created_at) VALUES ('run-pre-q', 's1', 'schedule', 'pending', 'job-pre-q', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, precheck_job_id, precheck_deadline_at, created_at) VALUES ('run-pre-d', 's1', 'schedule', 'pending', 'job-pre-d', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, created_at) VALUES ('run-unlinked', 's1', 'schedule', 'pending', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0046 to 0047: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	checkStatus := func(table, id, want string) {
+		t.Helper()
+		var got string
+		if err := d.QueryRow(`SELECT status FROM `+table+` WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("scan %s.%s: %v", table, id, err)
+		}
+		if got != want {
+			t.Fatalf("%s %s status = %q, want %q", table, id, got, want)
+		}
+	}
+	checkStatus("agent_tasks", "job-pre-q", "cancelled")
+	checkStatus("agent_tasks", "job-pre-d", "cancelled")
+	checkStatus("agent_tasks", "job-exec-ok", "queued")
+	checkStatus("schedule_runs", "run-pre-q", "skipped")
+	checkStatus("schedule_runs", "run-pre-d", "skipped")
+	checkStatus("schedule_runs", "run-unlinked", "skipped")
+
+	var colCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('schedule_runs') WHERE name IN ('expected_revision', 'requires_precheck')`).Scan(&colCount); err != nil {
+		t.Fatalf("check schedule_runs columns: %v", err)
+	}
+	if colCount != 2 {
+		t.Fatalf("schedule_runs new column count = %d, want 2", colCount)
+	}
+}

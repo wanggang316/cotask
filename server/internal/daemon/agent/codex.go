@@ -63,23 +63,53 @@ func setsSandbox(args []string) bool {
 	return false
 }
 
+func filterReadOnlyCodexArgs(customArgs []string) []string {
+	out := make([]string, 0, len(customArgs))
+	for i := 0; i < len(customArgs); i++ {
+		a := customArgs[i]
+		switch a {
+		case "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--yolo":
+			continue
+		case "-s", "--sandbox", "-a", "--ask-for-approval", "--add-dir":
+			if i+1 < len(customArgs) {
+				i++
+			}
+			continue
+		case "-c", "--config":
+			if i+1 < len(customArgs) {
+				val := strings.ToLower(customArgs[i+1])
+				if strings.Contains(val, "sandbox") || strings.Contains(val, "approval") {
+					i++
+					continue
+				}
+			}
+		}
+		lower := strings.ToLower(a)
+		if strings.HasPrefix(lower, "--sandbox=") ||
+			strings.HasPrefix(lower, "--ask-for-approval=") ||
+			strings.HasPrefix(lower, "--add-dir=") ||
+			(strings.HasPrefix(lower, "--config=") && (strings.Contains(lower, "sandbox") || strings.Contains(lower, "approval"))) ||
+			strings.Contains(lower, "sandbox_mode") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 func codexArgs(prompt string, opts ExecOptions) []string {
 	args := []string{"exec"}
 	if opts.PriorSessionID != "" {
 		args = append(args, "resume", opts.PriorSessionID)
 	}
 	args = append(args, "--json", "--skip-git-repo-check")
-	if !setsSandbox(opts.CustomArgs) {
-		if opts.ReadOnly {
-			args = append(args, "-c", `sandbox_mode="read-only"`)
-		} else {
-			args = append(args,
-				"-c", `sandbox_mode="workspace-write"`,
-				"-c", "sandbox_workspace_write.network_access=true")
-			if len(opts.WritableDirs) > 0 {
-				roots, _ := json.Marshal(opts.WritableDirs)
-				args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
-			}
+	if !opts.ReadOnly && !setsSandbox(opts.CustomArgs) {
+		args = append(args,
+			"-c", `sandbox_mode="workspace-write"`,
+			"-c", "sandbox_workspace_write.network_access=true")
+		if len(opts.WritableDirs) > 0 {
+			roots, _ := json.Marshal(opts.WritableDirs)
+			args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
 		}
 	}
 	if opts.Model != "" {
@@ -88,7 +118,14 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 	if opts.ThinkingLevel != "" {
 		args = append(args, "-c", `model_reasoning_effort="`+opts.ThinkingLevel+`"`)
 	}
-	args = append(args, opts.CustomArgs...)
+	if opts.ReadOnly {
+		args = append(args, filterReadOnlyCodexArgs(opts.CustomArgs)...)
+		// Enforce read-only sandbox after user custom arguments so custom flags
+		// cannot override sandbox or approval restrictions.
+		args = append(args, "--sandbox", "read-only", "-c", `sandbox_mode="read-only"`)
+	} else {
+		args = append(args, opts.CustomArgs...)
+	}
 	// codex has no flag for a system prompt, so the agent's instructions lead
 	// the prompt of a new session. A resumed session already has them.
 	if strings.TrimSpace(opts.Instructions) != "" && opts.PriorSessionID == "" {

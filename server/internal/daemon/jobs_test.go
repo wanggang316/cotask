@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -439,6 +440,25 @@ func TestReviewR3_03_ExecAbortsOnRejectedStartAndLockWaitDeadline(t *testing.T) 
 	if _, err := os.Stat(markerLock); !os.IsNotExist(err) {
 		t.Fatal("command executed after expiring during directory lock wait")
 	}
+
+	// 3) Precheck job missing absolute DeadlineAt must fail closed before Start
+	//    without falling back to relative TimeoutSec.
+	markerMissingDL := filepath.Join(markerDir, "ran-without-deadline")
+	d.runExec(t.Context(), &models.ClaimedTask{
+		ID:         "exec-precheck-no-deadline",
+		Kind:       "exec",
+		IsPrecheck: true,
+		Scratch:    true,
+		TimeoutSec: 30,
+		DeadlineAt: "",
+		Script:     "touch " + markerMissingDL,
+	})
+	if _, err := os.Stat(markerMissingDL); !os.IsNotExist(err) {
+		t.Fatal("precheck job without absolute DeadlineAt must not execute")
+	}
+	if completions != 0 {
+		t.Fatalf("expected 0 complete/fail calls for precheck missing deadline, got %d", completions)
+	}
 }
 
 func TestReviewR3_06_DelegateAndDirectScansFailClosedOnUnusablePaths(t *testing.T) {
@@ -474,6 +494,7 @@ func TestReviewR3_06_DelegateAndDirectScansFailClosedOnUnusablePaths(t *testing.
 		ID:       "scan-delegate-bad-base",
 		Kind:     "turn",
 		ReadOnly: true,
+		ScanMode: "delegate",
 		WorkDir:  "",
 		Prompt:   "scan",
 	})
@@ -491,6 +512,7 @@ func TestReviewR3_06_DelegateAndDirectScansFailClosedOnUnusablePaths(t *testing.
 		ID:       "scan-direct-missing-root",
 		Kind:     "turn",
 		ReadOnly: true,
+		ScanMode: "direct",
 		WorkDir:  filepath.Join(tmp, "does-not-exist"),
 		Prompt:   "scan",
 	})
@@ -562,5 +584,326 @@ func TestRunExecEnforcesTimeoutAndScratchIsolation(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("exec timeout took too long: %s", took)
+	}
+}
+
+func TestReviewR4_01_ScanHardening_ChainedLinksRootSwapHardlinkAndCleanupFailure(t *testing.T) {
+	// 1) Chained relative symlinks (live and dangling) must be rejected cleanly.
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, repo string)
+	}{
+		{
+			name: "chained_two_hop_escape_live",
+			setup: func(t *testing.T, repo string) {
+				if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("..", filepath.Join(repo, "sub", "up")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("up/..", filepath.Join(repo, "sub", "escape")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "chained_escape_dangling",
+			setup: func(t *testing.T, repo string) {
+				if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("..", filepath.Join(repo, "sub", "up")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("up/../nonexistent-parent-target", filepath.Join(repo, "sub", "dangling")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "chained_dir_alias_escape",
+			setup: func(t *testing.T, repo string) {
+				if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("sub", filepath.Join(repo, "a")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../..", filepath.Join(repo, "sub", "b")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo")
+			if err := os.MkdirAll(repo, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run(t, repo, "git", "init", "-q", "-b", "main")
+			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, repo)
+			run(t, repo, "git", "add", "-A")
+			run(t, repo, "git", "commit", "-q", "-m", "add chained symlinks")
+
+			if _, _, err := prepareReadOnlyScanDir(context.Background(), "scan-chain", repo); err == nil {
+				t.Fatalf("expected chained symlink escape %s to be rejected", tc.name)
+			}
+		})
+	}
+
+	// 2) Replaced snapshot root before cleanup must fail cleanup and leave the
+	// external 0500 directory untouched.
+	t.Run("root_swap_preserves_external_dir", func(t *testing.T) {
+		tmp := t.TempDir()
+		repo := filepath.Join(tmp, "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "add", "a.txt")
+		run(t, repo, "git", "commit", "-q", "-m", "init")
+
+		extDir := filepath.Join(tmp, "external-0500")
+		if err := os.MkdirAll(extDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(extDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(extDir, 0o700)
+
+		scanDir, cleanup, err := prepareReadOnlyScanDir(context.Background(), "scan-swap", repo)
+		if err != nil {
+			t.Fatalf("prepareReadOnlyScanDir: %v", err)
+		}
+		moved := scanDir + ".moved"
+		if err := os.Rename(scanDir, moved); err != nil {
+			t.Fatalf("rename snapshot: %v", err)
+		}
+		defer func() {
+			_ = os.Chmod(moved, 0o700)
+			_ = os.RemoveAll(moved)
+		}()
+		if err := os.Symlink(extDir, scanDir); err != nil {
+			t.Fatalf("symlink swapped root: %v", err)
+		}
+		defer os.RemoveAll(filepath.Dir(scanDir))
+
+		if err := cleanup(); err == nil {
+			t.Fatal("expected cleanup to fail when snapshot root was swapped")
+		}
+		fi, serr := os.Lstat(extDir)
+		if serr != nil {
+			t.Fatalf("stat external dir: %v", serr)
+		}
+		if got := fi.Mode().Perm(); got != 0o500 {
+			t.Fatalf("external dir mode changed: got %04o, want 0500", got)
+		}
+	})
+
+	// 3) Hardlink to an external 0600 file introduced inside the snapshot before
+	// cleanup must not have its permissions altered.
+	t.Run("hardlink_preserves_external_file_mode", func(t *testing.T) {
+		tmp := t.TempDir()
+		repo := filepath.Join(tmp, "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "add", "a.txt")
+		run(t, repo, "git", "commit", "-q", "-m", "init")
+
+		extFile := filepath.Join(tmp, "ext-0600.txt")
+		if err := os.WriteFile(extFile, []byte("secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(extFile, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		scanDir, cleanup, err := prepareReadOnlyScanDir(context.Background(), "scan-hardlink", repo)
+		if err != nil {
+			t.Fatalf("prepareReadOnlyScanDir: %v", err)
+		}
+		// Simulate an owning-UID process making the snapshot dir writable and
+		// planting a hardlink to an external 0600 file.
+		if err := os.Chmod(scanDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(extFile, filepath.Join(scanDir, "linked.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanup(); err != nil {
+			t.Fatalf("cleanup with hardlink: %v", err)
+		}
+		fi, serr := os.Lstat(extFile)
+		if serr != nil {
+			t.Fatalf("stat external file: %v", serr)
+		}
+		if got := fi.Mode().Perm(); got != 0o600 {
+			t.Fatalf("external hardlink target mode changed: got %04o, want 0600", got)
+		}
+	})
+
+	// 4) Cleanup failure during daemonRun.runTask must fail the scan job.
+	t.Run("daemon_fails_job_on_cleanup_error", func(t *testing.T) {
+		tmp := t.TempDir()
+		repo := filepath.Join(tmp, "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "add", "a.txt")
+		run(t, repo, "git", "commit", "-q", "-m", "init")
+
+		extDir := filepath.Join(tmp, "ext-protected")
+		if err := os.MkdirAll(extDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(extDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(extDir, 0o700)
+
+		// Fake streaming CLI that swaps its own snapshot workdir to a symlink
+		// pointing to extDir before reporting a normal completion.
+		script := filepath.Join(tmp, "fake-agent.sh")
+		body := fmt.Sprintf(`#!/bin/sh
+wd="$(pwd)"
+mv "$wd" "${wd}.moved"
+ln -s %q "$wd"
+echo '{"type":"turn.completed","usage":{}}'
+`, extDir)
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		completed := make(chan models.CompleteRequest, 1)
+		failed := make(chan models.FailRequest, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/complete"):
+				var req models.CompleteRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				completed <- req
+			case strings.HasSuffix(r.URL.Path, "/fail"):
+				var req models.FailRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				failed <- req
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv.Close()
+
+		d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+		// Use the streaming JSON-lines provider adapter that accepts read-only scans.
+		rt := managedRuntime{provider: "codex", execPath: script}
+		d.runTask(t.Context(), rt, &models.ClaimedTask{
+			ID:       "scan-cleanup-fail",
+			Kind:     "turn",
+			ReadOnly: true,
+			ScanMode: "direct",
+			WorkDir:  repo,
+			Prompt:   "scan",
+		})
+		select {
+		case c := <-completed:
+			t.Fatalf("expected scan job to fail on cleanup error, but it completed: %+v", c)
+		case f := <-failed:
+			if !strings.Contains(f.Error, "cleanup scan workspace") {
+				t.Fatalf("expected cleanup error in fail payload, got %+v", f)
+			}
+			// Clean up the moved snapshot directory created by the test script.
+			if f.WorkDir != "" {
+				_ = os.Chmod(f.WorkDir+".moved", 0o700)
+				_ = os.RemoveAll(filepath.Dir(f.WorkDir))
+			}
+		default:
+			t.Fatal("expected fail callback for scan cleanup error")
+		}
+		fi, serr := os.Lstat(extDir)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		if got := fi.Mode().Perm(); got != 0o500 {
+			t.Fatalf("external dir mode changed during daemon cleanup: got %04o, want 0500", got)
+		}
+	})
+}
+
+func TestReviewR4_06_DaemonRejectsDirectScanWithoutWorkDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+
+	failedCh := make(chan models.FailRequest, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/fail") {
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedCh <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	sentinel := filepath.Join(tmp, "should-not-run")
+	bin := filepath.Join(tmp, "fake-bin")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+sentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "opencode", execPath: bin}
+
+	// Explicit direct scan with empty WorkDir must fail closed.
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:       "scan-direct-empty",
+		Kind:     "turn",
+		ReadOnly: true,
+		ScanMode: "direct",
+		WorkDir:  "",
+		Prompt:   "scan",
+	})
+	select {
+	case f := <-failedCh:
+		if !strings.Contains(f.Error, "direct scan requires a repository root") {
+			t.Fatalf("unexpected error: %+v", f)
+		}
+	default:
+		t.Fatal("expected direct scan with empty WorkDir to fail closed")
+	}
+
+	// Read-only scan with empty ScanMode and empty WorkDir must also fail closed.
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:       "scan-unspecified-empty",
+		Kind:     "turn",
+		ReadOnly: true,
+		ScanMode: "",
+		WorkDir:  "",
+		Prompt:   "scan",
+	})
+	select {
+	case f := <-failedCh:
+		if !strings.Contains(f.Error, "explicit scanMode") {
+			t.Fatalf("unexpected error: %+v", f)
+		}
+	default:
+		t.Fatal("expected read-only scan with empty scanMode to fail closed")
+	}
+
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("executor must not run when scanMode/workDir validation fails")
 	}
 }

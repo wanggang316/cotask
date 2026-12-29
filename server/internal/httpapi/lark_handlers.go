@@ -124,7 +124,7 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "a binding for that appId already exists")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	binding.WebhookURL = a.larkWebhookURL()
@@ -183,11 +183,6 @@ func (a *API) validateLarkProjectAgent(w http.ResponseWriter, r *http.Request, p
 func (a *API) handleUpdateLarkBinding(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	teamID := teamIDFrom(r.Context())
-	cur, err := a.store.GetLarkBinding(r.Context(), teamID, id)
-	if err != nil {
-		writeStoreErr(w, err)
-		return
-	}
 	var raw map[string]json.RawMessage
 	if err := decode(r, &raw); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -224,22 +219,6 @@ func (a *API) handleUpdateLarkBinding(w http.ResponseWriter, r *http.Request) {
 			projectPatch = &s
 		default:
 			writeErr(w, http.StatusBadRequest, "unknown field "+k)
-			return
-		}
-	}
-	effAgent := cur.AgentID
-	if agentPatch != nil {
-		effAgent = *agentPatch
-		if effAgent != nil && !a.mayAnswerLarkWith(w, r, *effAgent) {
-			return
-		}
-	}
-	effProject := cur.ProjectID
-	if projectPatch != nil {
-		effProject = *projectPatch
-	}
-	if effProject != nil {
-		if !a.validateLarkProjectAgent(w, r, *effProject, effAgent) {
 			return
 		}
 	}
@@ -387,54 +366,29 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	if threadID == "" {
 		threadID = msg.Message.RootID
 	}
-	if msg.Message.ChatID != "" {
-		projectID, ambiguous, stalePin, err := a.store.ResolveLarkProject(ctx, row.TeamID, *row.AgentID, row.ProjectID)
-		if err != nil {
-			slog.Warn("lark: resolve project for mute check", "err", err)
-			return
-		}
-		if stalePin {
-			// Pinned project is archived or no longer served by this agent;
-			// fail closed without mutating mutes or delivering messages.
-			slog.Warn("lark: pinned project no longer matches binding agent", "binding", row.ID)
-			return
-		}
-		if ambiguous {
-			// Multiple projects share this agent without a pinned binding project;
-			// fail closed when any sharing project muted this thread and refuse
-			// destructive cross-project unmuting.
-			if muted, merr := a.store.AnySharedAgentProjectMuted(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID); merr != nil || muted {
-				return
-			}
-		} else {
-			muted, merr := a.store.IsLarkThreadMutedForProject(ctx, row.TeamID, projectID, msg.Message.ChatID, threadID)
-			if merr != nil {
-				slog.Warn("lark: check thread mute", "err", merr)
-				return
-			}
-			if muted {
-				mentionedBot := false
-				if strings.TrimSpace(row.BotOpenID) != "" {
-					for _, m := range msg.Message.Mentions {
-						if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
-							mentionedBot = true
-							break
-						}
-					}
-				}
-				if !mentionedBot {
-					return
-				}
-				_ = a.store.UnmuteLarkThreadForProject(ctx, row.TeamID, projectID, msg.Message.ChatID, threadID)
+	mentionedBot := false
+	if strings.TrimSpace(row.BotOpenID) != "" {
+		for _, m := range msg.Message.Mentions {
+			if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
+				mentionedBot = true
+				break
 			}
 		}
 	}
-	sessionID, err := a.store.FindOrCreateAgentSession(ctx, row.UserID, *row.AgentID, "Lark")
+	ownerUserID, agentID, allowed, err := a.store.ConsumeLarkInboundMute(ctx, row.ID, msg.Message.ChatID, threadID, mentionedBot)
+	if err != nil {
+		slog.Warn("lark: validate binding or consume mute", "binding", row.ID, "err", err)
+		return
+	}
+	if !allowed {
+		return
+	}
+	sessionID, err := a.store.FindOrCreateAgentSession(ctx, ownerUserID, agentID, "Lark")
 	if err != nil {
 		slog.Error("lark: find/create session", "err", err)
 		return
 	}
-	if _, err := a.store.SendChatMessage(ctx, row.UserID, sessionID, text); err != nil {
+	if _, err := a.store.SendChatMessage(ctx, ownerUserID, sessionID, text); err != nil {
 		slog.Error("lark: enqueue chat turn", "err", err)
 	}
 }

@@ -86,14 +86,18 @@ func TestReviewR3_02_RevokedApprovalStaleEnqueueExistingLinkAndRevisionPatch(t *
 	}
 	owner.mustJSON(data, &updated)
 
-	job1, err := st.EnqueuePrecheckForRun(t.Context(), sc.ID, run.ID, updated.Revision, "", "UTC", sc.NextRunAt, ownerID, time.Now().UTC())
+	run2, created2, err := st.BeginRun(t.Context(), sc.ID, nil, "schedule", sc.NextRunAt, nil)
+	if err != nil || !created2 {
+		t.Fatalf("BeginRun run2: created=%v err=%v", created2, err)
+	}
+	job1, err := st.EnqueuePrecheckForRun(t.Context(), sc.ID, run2.ID, updated.Revision, "", "UTC", sc.NextRunAt, ownerID, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("first enqueue: %v", err)
 	}
-	if _, err := st.EnqueuePrecheckForRun(t.Context(), sc.ID, run.ID, updated.Revision, "", "UTC", sc.NextRunAt, ownerID, time.Now().UTC()); !errors.Is(err, store.ErrConflict) {
+	if _, err := st.EnqueuePrecheckForRun(t.Context(), sc.ID, run2.ID, updated.Revision, "", "UTC", sc.NextRunAt, ownerID, time.Now().UTC()); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("expected ErrConflict overwriting existing precheck_job_id, got %v", err)
 	}
-	gotRun, err := st.GetScheduleRun(t.Context(), run.ID)
+	gotRun, err := st.GetScheduleRun(t.Context(), run2.ID)
 	if err != nil || gotRun.PrecheckJobID == nil || *gotRun.PrecheckJobID != job1 {
 		t.Fatalf("existing precheck_job_id was altered: %+v (err=%v)", gotRun, err)
 	}

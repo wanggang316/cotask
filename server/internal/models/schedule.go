@@ -98,6 +98,8 @@ type ScheduleRun struct {
 	TaskIdentifier string     `json:"taskIdentifier"`
 	Reason         string     `json:"reason"`
 	StartedBy        *string    `json:"startedBy"`
+	ExpectedRevision int        `json:"-"`
+	RequiresPrecheck bool       `json:"-"`
 	PrecheckJobID    *string    `json:"-"`
 	PrecheckDeadline *time.Time `json:"-"`
 	PrecheckSnapshot string     `json:"-"`

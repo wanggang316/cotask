@@ -117,12 +117,32 @@ func TestReadOnlySandboxArgs(t *testing.T) {
 	args := codexArgs("Scan repo.", ExecOptions{
 		ReadOnly:     true,
 		WritableDirs: []string{"/repo/.git"},
+		CustomArgs: []string{
+			"--dangerously-bypass-approvals-and-sandbox",
+			"--full-auto",
+			"--yolo",
+			"--sandbox", "danger-full-access",
+			"-s", "workspace-write",
+			"-a", "never",
+			"--add-dir", "/tmp",
+			"-c", `sandbox_mode="danger-full-access"`,
+			"-c", `approval_policy="never"`,
+			"--color", "never",
+		},
 	})
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, `sandbox_mode="read-only"`) {
-		t.Fatalf("expected read-only sandbox_mode, got %s", joined)
+	for _, want := range []string{"--sandbox read-only", `sandbox_mode="read-only"`, "--color never"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args, got %s", want, joined)
+		}
 	}
-	if strings.Contains(joined, "workspace-write") || strings.Contains(joined, "writable_roots") {
-		t.Fatalf("read-only mode must not include write flags, got %s", joined)
+	for _, forbidden := range []string{
+		"workspace-write", "writable_roots", "danger-full-access",
+		"--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--yolo",
+		"--add-dir", "approval_policy",
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("read-only mode must strip %q, got %s", forbidden, joined)
+		}
 	}
 }

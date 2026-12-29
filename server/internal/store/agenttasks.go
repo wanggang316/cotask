@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
@@ -33,7 +34,21 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		   WHERE id = (
 		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
 		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
-		        AND (t.deadline_at IS NULL OR t.deadline_at > ?)
+		        AND (
+		          (NOT EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = t.id)
+		            AND (t.deadline_at IS NULL OR t.deadline_at > ?))
+		          OR (EXISTS (
+		                SELECT 1 FROM schedule_runs sr
+		                 WHERE sr.precheck_job_id = t.id
+		                   AND sr.status = 'pending'
+		                   AND sr.precheck_deadline_at IS NOT NULL
+		                   AND TRIM(sr.precheck_deadline_at) != ''
+		                   AND sr.precheck_deadline_at > ?
+		              )
+		              AND t.deadline_at IS NOT NULL
+		              AND TRIM(t.deadline_at) != ''
+		              AND t.deadline_at > ?)
+		        )
 		        AND (COALESCE(t.role, '') != 'owner' OR (
 		          SELECT COUNT(*) FROM agent_tasks r
 		          JOIN tasks issue ON issue.id = r.room_task_id
@@ -57,7 +72,7 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
 		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
 		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role, deadline_at`,
-		now, runtimeID, userID, nowLink, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role, &deadlineAt)
+		now, runtimeID, userID, nowLink, nowLink, nowLink, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -80,8 +95,10 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 			Script        string              `json:"script"`
 			TimeoutSec    int                 `json:"timeoutSec"`
 			DeadlineAt    string              `json:"deadlineAt"`
+			IsPrecheck    bool                `json:"isPrecheck"`
 			Scratch       bool                `json:"scratch"`
 			ReadOnly      bool                `json:"readOnly"`
+			ScanMode      string              `json:"scanMode"`
 			Workspace     *models.WorkspaceOp `json:"workspace"`
 			Model         string              `json:"model"`
 			ThinkingLevel string              `json:"thinkingLevel"`
@@ -89,7 +106,8 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		if err := json.Unmarshal([]byte(payload), &p); err != nil {
 			return nil, err
 		}
-		ct.Env, ct.Script, ct.TimeoutSec, ct.Scratch, ct.ReadOnly, ct.Workspace = p.Env, p.Script, p.TimeoutSec, p.Scratch, p.ReadOnly, p.Workspace
+		ct.Env, ct.Script, ct.TimeoutSec, ct.IsPrecheck, ct.Scratch, ct.ReadOnly, ct.ScanMode, ct.Workspace =
+			p.Env, p.Script, p.TimeoutSec, p.IsPrecheck, p.Scratch, p.ReadOnly, p.ScanMode, p.Workspace
 		if ct.DeadlineAt == "" && p.DeadlineAt != "" {
 			ct.DeadlineAt = p.DeadlineAt
 		}
@@ -98,6 +116,20 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		}
 		if p.ThinkingLevel != "" {
 			ct.ThinkingLevel = p.ThinkingLevel
+		}
+	}
+	var linkedPrecheck int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM schedule_runs WHERE precheck_job_id = ?`, taskID).Scan(&linkedPrecheck); err != nil {
+		return nil, err
+	}
+	if linkedPrecheck > 0 {
+		ct.IsPrecheck = true
+	}
+	if ct.IsPrecheck {
+		dl, perr := parseStrictTime(ct.DeadlineAt)
+		if perr != nil || !dl.After(time.Now().UTC()) {
+			return nil, s.failClaimed(ctx, taskID, "precheck job missing valid unexpired deadline")
 		}
 	}
 	var customArgs, customEnv, agentModel, agentThinking string
@@ -202,6 +234,8 @@ func (s *Store) TaskStatus(ctx context.Context, userID, taskID string) (string, 
 
 // StartTask transitions a claimed non-expired task to running. It rejects
 // queued, cancelled, completed, failed, or past-deadline tasks atomically.
+// Precheck jobs additionally require a non-empty unexpired deadline and a live
+// pending schedule_runs row with an unexpired precheck deadline.
 func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	now := nowStr()
 	nowLink := linkTime(time.Now().UTC())
@@ -209,25 +243,47 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 		`UPDATE agent_tasks SET status = 'running', started_at = COALESCE(started_at, ?)
 		   WHERE id = ? AND user_id = ?
 		     AND status IN ('dispatched', 'running')
-		     AND (deadline_at IS NULL OR deadline_at > ?)`,
-		now, taskID, userID, nowLink)
+		     AND (
+		       (NOT EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = agent_tasks.id)
+		         AND (deadline_at IS NULL OR deadline_at > ?))
+		       OR (EXISTS (
+		             SELECT 1 FROM schedule_runs sr
+		              WHERE sr.precheck_job_id = agent_tasks.id
+		                AND sr.status = 'pending'
+		                AND sr.precheck_deadline_at IS NOT NULL
+		                AND TRIM(sr.precheck_deadline_at) != ''
+		                AND sr.precheck_deadline_at > ?
+		           )
+		           AND deadline_at IS NOT NULL
+		           AND TRIM(deadline_at) != ''
+		           AND deadline_at > ?)
+		     )`,
+		now, taskID, userID, nowLink, nowLink, nowLink)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		var status string
 		var deadline sql.NullString
+		var isPrecheck int
 		qerr := s.db.QueryRowContext(ctx,
-			`SELECT status, deadline_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-			taskID, userID).Scan(&status, &deadline)
+			`SELECT status, deadline_at,
+			        EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = agent_tasks.id)
+			   FROM agent_tasks WHERE id = ? AND user_id = ?`,
+			taskID, userID).Scan(&status, &deadline, &isPrecheck)
 		if errors.Is(qerr, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if qerr != nil {
 			return qerr
 		}
-		if deadline.Valid && deadline.String <= nowLink {
-			return ErrConflict
+		if status == "dispatched" || status == "running" {
+			if isPrecheck != 0 {
+				return ErrConflict
+			}
+			if deadline.Valid && strings.TrimSpace(deadline.String) != "" && deadline.String <= nowLink {
+				return ErrConflict
+			}
 		}
 		return ErrNotFound
 	}

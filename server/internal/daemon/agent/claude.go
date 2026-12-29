@@ -24,16 +24,49 @@ type claudeBackend struct {
 	execPath string
 }
 
-func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (<-chan Msg, <-chan Result, error) {
+func filterReadOnlyClaudeArgs(customArgs []string) []string {
+	out := make([]string, 0, len(customArgs))
+	skipNext := false
+	for _, a := range customArgs {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		switch a {
+		case "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--strict-mcp-config":
+			continue
+		case "--permission-mode", "--tools", "--allowedTools", "--allowed-tools",
+			"--disallowedTools", "--disallowed-tools", "--add-dir", "--settings",
+			"--mcp-config", "--permission-prompt-tool":
+			skipNext = true
+			continue
+		}
+		if strings.HasPrefix(a, "--permission-mode=") ||
+			strings.HasPrefix(a, "--tools=") ||
+			strings.HasPrefix(a, "--allowedTools=") ||
+			strings.HasPrefix(a, "--allowed-tools=") ||
+			strings.HasPrefix(a, "--disallowedTools=") ||
+			strings.HasPrefix(a, "--disallowed-tools=") ||
+			strings.HasPrefix(a, "--add-dir=") ||
+			strings.HasPrefix(a, "--settings=") ||
+			strings.HasPrefix(a, "--mcp-config=") ||
+			strings.HasPrefix(a, "--permission-prompt-tool=") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func claudeArgs(opts ExecOptions) []string {
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--verbose",
-		"--permission-mode", "bypassPermissions",
 	}
-	if opts.ReadOnly {
-		args = append(args, "--disallowedTools", "Edit,Write,NotebookEdit")
+	if !opts.ReadOnly {
+		args = append(args, "--permission-mode", "bypassPermissions")
 	}
 	if opts.Input != nil {
 		args = append(args, "--replay-user-messages")
@@ -50,7 +83,24 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	if strings.TrimSpace(opts.Instructions) != "" {
 		args = append(args, "--append-system-prompt", opts.Instructions)
 	}
-	args = append(args, opts.CustomArgs...)
+	if opts.ReadOnly {
+		args = append(args, filterReadOnlyClaudeArgs(opts.CustomArgs)...)
+		// Enforce read-only tool restrictions after user custom arguments so
+		// custom flags cannot re-enable shell or file-mutating tools.
+		args = append(args,
+			"--permission-mode", "default",
+			"--tools", "Read,Glob,Grep",
+			"--allowedTools", "Read,Glob,Grep",
+			"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit",
+		)
+	} else {
+		args = append(args, opts.CustomArgs...)
+	}
+	return args
+}
+
+func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (<-chan Msg, <-chan Result, error) {
+	args := claudeArgs(opts)
 
 	cmd := exec.CommandContext(ctx, b.execPath, args...)
 	if opts.WorkDir != "" {
@@ -171,7 +221,7 @@ scanLoop:
 				break scanLoop
 			}
 		case "control_request":
-			in.write(buildControlResponse(env))
+			in.write(buildControlResponse(env, opts.ReadOnly))
 		}
 	}
 
@@ -446,16 +496,31 @@ type controlResponse struct {
 	} `json:"response"`
 }
 
-// buildControlResponse auto-approves a tool-permission control request.
-func buildControlResponse(env streamEnvelope) controlResponse {
+// buildControlResponse answers a tool-permission control request. In read-only
+// mode only Read, Glob, and Grep are permitted; all other tools are denied.
+func buildControlResponse(env streamEnvelope, readOnly bool) controlResponse {
 	inner := map[string]any{"behavior": "allow"}
+	var rq struct {
+		ToolName string          `json:"tool_name"`
+		Input    json.RawMessage `json:"input"`
+	}
 	if len(env.Request) > 0 {
-		var rq struct {
-			Input json.RawMessage `json:"input"`
+		_ = json.Unmarshal(env.Request, &rq)
+	}
+	if readOnly {
+		switch rq.ToolName {
+		case "Read", "Glob", "Grep":
+			if len(rq.Input) > 0 {
+				inner["updatedInput"] = rq.Input
+			}
+		default:
+			inner = map[string]any{
+				"behavior": "deny",
+				"message":  "read-only scan denies non-read tools",
+			}
 		}
-		if json.Unmarshal(env.Request, &rq) == nil && len(rq.Input) > 0 {
-			inner["updatedInput"] = rq.Input
-		}
+	} else if len(rq.Input) > 0 {
+		inner["updatedInput"] = rq.Input
 	}
 	var cr controlResponse
 	cr.Type = "control_response"

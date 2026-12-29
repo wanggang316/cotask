@@ -300,9 +300,28 @@ func (a *API) maybePauseAfterFailureStreak(ctx context.Context, sc *models.Sched
 	return err
 }
 
+func (a *API) completeUnlinkedPendingRun(ctx context.Context, sc *models.Schedule, runID, status string, taskID *string, reason string) (*models.ScheduleRun, error) {
+	updated, streak, err := a.store.FinishUnlinkedPendingRun(ctx, runID, status, taskID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if updated {
+		if err := a.maybePauseAfterFailureStreak(ctx, sc, status, streak, reason); err != nil {
+			return nil, err
+		}
+		if taskID != nil {
+			if err := a.engine.Reconcile(ctx, *taskID); err != nil {
+				slog.Warn("reconcile", "task", *taskID, "err", err)
+			}
+		}
+	}
+	return a.store.GetScheduleRun(ctx, runID)
+}
+
 // reconcileUnlinkedPendingRuns retries recent schedule-triggered runs that
 // rolled back before linking a precheck job (for example after a transient DB
-// fault), preserving single-execution recovery without losing the occurrence.
+// fault), skipping any run whose schedule was paused, modified, or had its
+// shell gate altered without executing the body.
 func (a *API) reconcileUnlinkedPendingRuns(ctx context.Context, now time.Time) error {
 	runs, err := a.store.PendingUnlinkedRuns(ctx, now)
 	if err != nil {
@@ -310,25 +329,45 @@ func (a *API) reconcileUnlinkedPendingRuns(ctx context.Context, now time.Time) e
 	}
 	var first error
 	for i := range runs {
-		r := runs[i]
-		sc, err := a.store.GetScheduleByID(ctx, r.ScheduleID)
+		liveRun, err := a.store.GetScheduleRun(ctx, runs[i].ID)
 		if err != nil {
+			if first == nil && !errors.Is(err, store.ErrNotFound) {
+				first = err
+			}
+			continue
+		}
+		if liveRun.Status != models.RunPending || (liveRun.PrecheckJobID != nil && strings.TrimSpace(*liveRun.PrecheckJobID) != "") {
+			continue
+		}
+		sc, err := a.store.GetScheduleByID(ctx, liveRun.ScheduleID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				_, _, _ = a.store.FinishUnlinkedPendingRun(ctx, liveRun.ID, models.RunSkipped, nil, "schedule no longer exists")
+				continue
+			}
 			if first == nil {
 				first = err
 			}
 			continue
 		}
+		liveHasShell := strings.TrimSpace(sc.PrecheckCmd) != "" && !strings.HasPrefix(strings.TrimSpace(sc.PrecheckCmd), "builtin:")
+		if sc.Status != models.ScheduleActive || liveRun.ExpectedRevision <= 0 || sc.Revision != liveRun.ExpectedRevision || liveHasShell != liveRun.RequiresPrecheck {
+			if _, serr := a.completeUnlinkedPendingRun(ctx, sc, liveRun.ID, models.RunSkipped, nil, "schedule changed or paused before run started"); serr != nil && first == nil {
+				first = serr
+			}
+			continue
+		}
 		var tr *models.ScheduleTrigger
-		if r.TriggerID != nil {
+		if liveRun.TriggerID != nil {
 			for j := range sc.Triggers {
-				if sc.Triggers[j].ID == *r.TriggerID {
+				if sc.Triggers[j].ID == *liveRun.TriggerID {
 					tCopy := sc.Triggers[j]
 					tr = &tCopy
 					break
 				}
 			}
 		}
-		if _, rerr := a.runScheduleAttempt(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, now); rerr != nil && first == nil {
+		if _, rerr := a.runScheduleAttempt(ctx, sc, liveRun, tr, liveRun.PlannedAt, liveRun.StartedBy, now); rerr != nil && first == nil {
 			first = rerr
 		}
 	}
@@ -371,7 +410,7 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 		switch jobStatus {
 		case "completed":
 			if completedAt == nil {
-				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: missing completion timestamp"); cerr != nil && first == nil {
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: missing or invalid completion timestamp"); cerr != nil && first == nil {
 					first = cerr
 				}
 				continue
@@ -440,36 +479,44 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 // configured, or atomically executes the schedule body and finishes the run.
 func (a *API) runScheduleAttempt(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (*models.ScheduleRun, error) {
 	if sc.Mode != models.ScheduleCreateTask && sc.Mode != models.ScheduleRunOnly {
-		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "the mode "+sc.Mode+" is not available")
+		return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunFailed, nil, "the mode "+sc.Mode+" is not available")
 	}
 	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
-		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
+		return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
 	} else if archived {
-		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the project is archived")
+		return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "the project is archived")
 	}
 	actor := sc.CreatedBy
 	if startedBy != nil {
 		actor = startedBy
 	}
 	if actor == nil {
-		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
+		return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
 	}
 	if _, err := a.store.MemberRole(ctx, sc.TeamID, *actor); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team")
+			return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team")
 		}
-		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
+		return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
+	}
+	// Scheduled runs must match the revision and shell-precheck gate recorded
+	// at run creation; a gated run must never fall through to an ungated body.
+	if startedBy == nil && run.Source == "schedule" {
+		liveHasShell := strings.TrimSpace(sc.PrecheckCmd) != "" && !strings.HasPrefix(strings.TrimSpace(sc.PrecheckCmd), "builtin:")
+		if sc.Status != models.ScheduleActive || run.ExpectedRevision <= 0 || sc.Revision != run.ExpectedRevision || liveHasShell != run.RequiresPrecheck {
+			return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "schedule changed or paused before run started")
+		}
 	}
 	// Precheck gate runs on scheduled ticks and is bypassed on manual runs.
-	if startedBy == nil && strings.TrimSpace(sc.PrecheckCmd) != "" {
+	if startedBy == nil && (strings.TrimSpace(sc.PrecheckCmd) != "" || run.RequiresPrecheck) {
 		cmd := strings.TrimSpace(sc.PrecheckCmd)
-		if strings.HasPrefix(cmd, "builtin:") {
+		if !run.RequiresPrecheck && strings.HasPrefix(cmd, "builtin:") {
 			ok, why, err := a.store.EvalBuiltinPrecheck(ctx, sc.TeamID, sc.ProjectID, cmd, now)
 			if err != nil {
-				return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
+				return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
 			}
 			if !ok {
-				return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+why)
+				return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+why)
 			}
 		} else {
 			triggerID, triggerTZ := "", "UTC"
@@ -478,14 +525,25 @@ func (a *API) runScheduleAttempt(ctx context.Context, sc *models.Schedule, run *
 			} else if len(sc.Triggers) > 0 {
 				triggerTZ = sc.Triggers[0].Timezone
 			}
-			if _, err := a.store.EnqueuePrecheckForRun(ctx, sc.ID, run.ID, sc.Revision, triggerID, triggerTZ, planned, *actor, now); err != nil {
+			if _, err := a.store.EnqueuePrecheckForRun(ctx, sc.ID, run.ID, run.ExpectedRevision, triggerID, triggerTZ, planned, *actor, now); err != nil {
 				switch {
+				case errors.Is(err, store.ErrInvalidScheduleAgent):
+					return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: schedule agent is missing or archived")
 				case errors.Is(err, store.ErrNoOnlineRuntime):
-					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: no online runtime for shell precheck")
-				case errors.Is(err, store.ErrForbidden), errors.Is(err, store.ErrConflict):
-					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
+					return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: no online runtime for shell precheck")
+				case errors.Is(err, store.ErrConflict):
+					// Re-read the run: if another reconciler already linked or
+					// settled this run, preserve the winner instead of skipping.
+					if cur, gerr := a.store.GetScheduleRun(ctx, run.ID); gerr == nil {
+						if cur.Status != models.RunPending || (cur.PrecheckJobID != nil && strings.TrimSpace(*cur.PrecheckJobID) != "") {
+							return cur, nil
+						}
+					}
+					return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
+				case errors.Is(err, store.ErrForbidden):
+					return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
 				case errors.Is(err, store.ErrPrecheckBusy):
-					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: runtime concurrency limit reached")
+					return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: runtime concurrency limit reached")
 				default:
 					// Unexpected database/storage failure: keep the pending run
 					// unlinked and propagate the error so retry recovers cleanly.
@@ -517,33 +575,35 @@ func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule
 		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, what)
 	}
 
-	at := now
-	if planned != nil {
-		at = *planned
-	}
-	zone := "UTC"
-	if tr != nil {
-		zone = tr.Timezone
-	} else if len(sc.Triggers) > 0 {
-		zone = sc.Triggers[0].Timezone
-	}
-	loc, err := schedule.Location(zone)
-	if err != nil {
-		loc = time.UTC
-	}
-	local := at.In(loc)
-	in := store.TaskInput{
-		Title:       taskTitle(sc, local),
-		Description: taskDescription(sc, local, startedBy != nil),
-		Status:      models.StatusTodo,
-		StateID:     sc.InitialStateID,
-		ProjectID:   &sc.ProjectID,
-		CreatedBy:   actor,
-	}
-	taskID, _, err := a.store.CompleteScheduleRunWithTask(ctx, sc, run.ID, in, verifyPrecheck)
+	taskID, _, err := a.store.CompleteScheduleRunWithTask(ctx, sc.ID, run.ID, verifyPrecheck, func(liveSc *models.Schedule, runCtx *store.VerifiedRunContext) store.TaskInput {
+		at := now
+		if runCtx.PlannedAt != nil {
+			at = *runCtx.PlannedAt
+		}
+		zone := runCtx.TriggerTimezone
+		if zone == "" {
+			zone = "UTC"
+		}
+		loc, lerr := schedule.Location(zone)
+		if lerr != nil {
+			loc = time.UTC
+		}
+		local := at.In(loc)
+		return store.TaskInput{
+			Title:       taskTitle(liveSc, local),
+			Description: taskDescription(liveSc, local, runCtx.Manual),
+			Status:      models.StatusTodo,
+			StateID:     liveSc.InitialStateID,
+			ProjectID:   &liveSc.ProjectID,
+			CreatedBy:   runCtx.Actor,
+		}
+	})
 	if err != nil {
 		var inv *store.PrecheckInvalidatedError
 		if errors.As(err, &inv) {
+			if !verifyPrecheck {
+				return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, inv.Reason)
+			}
 			return nil, err
 		}
 		if errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid) {
@@ -568,22 +628,38 @@ func (a *API) wakeBotAtomic(ctx context.Context, sc *models.Schedule, run *model
 	if p.BotAgentID == nil {
 		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "the project has no bot")
 	}
-	text := strings.TrimSpace(sc.Instructions)
-	if text == "" {
-		text = "Run the schedule " + sc.Name + "."
-	}
-	ev := engine.Event{Type: engine.ChannelSchedule, Payload: map[string]any{
-		"text": text, "scheduleId": sc.ID, "scheduleName": sc.Name, "runId": run.ID, "userId": actor,
-		"runsIn": sc.RunsIn, "resultsTo": sc.ResultsTo,
-	}}
-	createTopicChat := sc.RunsIn == "new_chat" || sc.RunsIn == "new"
-	chatResultsTo := "none"
-	if sc.ResultsTo == "channel" {
-		chatResultsTo = "channel"
-	}
-	topicTitle := fmt.Sprintf("%s · %s", sc.Name, now.UTC().Format("2006-01-02 15:04"))
-	chatID, err := a.store.CompleteScheduleRunWithBotWake(ctx, sc, run.ID, actor, topicTitle, ev, createTopicChat, chatResultsTo, verifyPrecheck)
+	chatID, err := a.store.CompleteScheduleRunWithBotWake(ctx, sc.ID, run.ID, verifyPrecheck, func(liveSc *models.Schedule, runCtx *store.VerifiedRunContext) (string, engine.Event, bool, string) {
+		text := strings.TrimSpace(liveSc.Instructions)
+		if text == "" {
+			text = "Run the schedule " + liveSc.Name + "."
+		}
+		ev := engine.Event{Type: engine.ChannelSchedule, Payload: map[string]any{
+			"text": text, "scheduleId": liveSc.ID, "scheduleName": liveSc.Name, "runId": runCtx.RunID, "userId": runCtx.Actor,
+			"runsIn": liveSc.RunsIn, "resultsTo": liveSc.ResultsTo,
+		}}
+		createTopicChat := liveSc.RunsIn == "new_chat" || liveSc.RunsIn == "new"
+		chatResultsTo := "none"
+		if liveSc.ResultsTo == "channel" {
+			chatResultsTo = "channel"
+		}
+		at := now
+		if runCtx.PlannedAt != nil {
+			at = *runCtx.PlannedAt
+		}
+		topicTitle := fmt.Sprintf("%s · %s", liveSc.Name, at.UTC().Format("2006-01-02 15:04"))
+		return topicTitle, ev, createTopicChat, chatResultsTo
+	})
 	if err != nil {
+		var inv *store.PrecheckInvalidatedError
+		if errors.As(err, &inv) {
+			if !verifyPrecheck {
+				return a.completeUnlinkedPendingRun(ctx, sc, run.ID, models.RunSkipped, nil, inv.Reason)
+			}
+			return nil, err
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
+		}
 		return nil, err
 	}
 	if err := a.engine.ReconcileBotChat(ctx, sc.ProjectID, chatID); err != nil {

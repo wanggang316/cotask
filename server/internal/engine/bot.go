@@ -237,6 +237,7 @@ type BotJobSpec struct {
 	PriorSessionID string
 	WorkDir        string
 	ReadOnly       bool
+	ScanMode       string // "direct" | "delegate"
 	Model          string
 	ThinkingLevel  string
 	Token          string
@@ -1479,17 +1480,26 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 		// them (private scratch directory in delegate mode, read-only export
 		// in direct mode) and enforces read-only executor flags.
 		readOnly := true
-		codeWorkMode := "delegate"
-		if settings, serr := tx.BotSettings(ctx, p.ID); serr == nil && settings != nil {
+		scanMode := "delegate"
+		settings, serr := tx.BotSettings(ctx, p.ID)
+		if serr != nil {
+			return serr
+		}
+		if settings != nil {
 			modelOverride = settings.DefaultModel
 			thinkingOverride = settings.DefaultThinkingLevel
 			if settings.CodeWorkMode == "direct" {
-				codeWorkMode = "direct"
+				scanMode = "direct"
 			}
 		}
-		if codeWorkMode == "direct" {
-			if root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID); rerr == nil && strings.TrimSpace(root) != "" {
-				workDir = strings.TrimSpace(root)
+		if scanMode == "direct" {
+			root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID)
+			if rerr != nil {
+				return rerr
+			}
+			workDir = strings.TrimSpace(root)
+			if workDir == "" {
+				return fmt.Errorf("%w: direct look-around scan requires a configured repository root", ErrInvalidAction)
 			}
 		}
 		env := map[string]string{
@@ -1504,6 +1514,7 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 			Prompt:        prompt,
 			WorkDir:       workDir,
 			ReadOnly:      readOnly,
+			ScanMode:      scanMode,
 			Model:         modelOverride,
 			ThinkingLevel: thinkingOverride,
 			Token:         token,

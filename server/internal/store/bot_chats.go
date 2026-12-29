@@ -479,6 +479,177 @@ func (s *Store) UnmuteLarkThreadForProject(ctx context.Context, teamID, projectI
 	return err
 }
 
+// ConsumeLarkInboundMute atomically validates the live Lark binding, stored
+// owner/agent accessibility, live project-bot assignment, and thread mute state
+// inside one write transaction. When muted and mentionedBot is true for an
+// unambiguous, active, non-stale target, it removes the matching mute in the
+// same transaction. Ambiguous shared-agent bindings never mutate mute rows.
+func (s *Store) ConsumeLarkInboundMute(
+	ctx context.Context,
+	bindingID, externalChatID, threadID string,
+	mentionedBot bool,
+) (ownerUserID, agentID string, allowed bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer tx.Rollback()
+
+	var status, teamID string
+	var agentNull, projectNull sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT status, COALESCE(team_id, ''), user_id, agent_id, project_id
+		   FROM lark_bindings WHERE id = ?`, bindingID).
+		Scan(&status, &teamID, &ownerUserID, &agentNull, &projectNull)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	agentID = strings.TrimSpace(agentNull.String)
+	if status != "active" || teamID == "" || agentID == "" {
+		return "", "", false, nil
+	}
+
+	// Verify the bound agent is active in teamID and owned by the binding's
+	// stored user_id (matching store/chat.go session creation rules).
+	var agentCount int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agents
+		  WHERE id = ? AND team_id = ? AND user_id = ? AND archived_at IS NULL`,
+		agentID, teamID, ownerUserID).Scan(&agentCount); err != nil {
+		return "", "", false, err
+	}
+	if agentCount == 0 {
+		return "", "", false, fmt.Errorf("%w: bound agent is not accessible to binding owner", ErrForbidden)
+	}
+
+	if externalChatID == "" {
+		if err := tx.Commit(); err != nil {
+			return "", "", false, err
+		}
+		return ownerUserID, agentID, true, nil
+	}
+
+	// Resolve live project inside the same transaction.
+	var resolvedProjectID string
+	boundProjectID := strings.TrimSpace(projectNull.String)
+	if boundProjectID != "" {
+		var count int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM projects
+			  WHERE id = ? AND team_id = ? AND status = 'active' AND bot_agent_id = ?`,
+			boundProjectID, teamID, agentID).Scan(&count); err != nil {
+			return "", "", false, err
+		}
+		if count == 0 {
+			// Pinned project is archived or reassigned to another bot; fail closed.
+			return "", "", false, nil
+		}
+		resolvedProjectID = boundProjectID
+	} else {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id FROM projects WHERE team_id = ? AND status = 'active' AND bot_agent_id = ? ORDER BY id ASC LIMIT 2`,
+			teamID, agentID)
+		if err != nil {
+			return "", "", false, err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return "", "", false, err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return "", "", false, err
+		}
+		if len(ids) > 1 {
+			// Ambiguous shared agent: check whether any sharing project muted
+			// this thread and never mutate mute rows.
+			var mutedCount int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM muted_threads mt
+				 WHERE mt.team_id = ? AND mt.source = 'lark' AND mt.external_chat_id = ?
+				   AND (mt.thread_id = ? OR mt.thread_id = '')
+				   AND (mt.project_id IS NULL OR mt.project_id IN (
+				       SELECT id FROM projects WHERE team_id = ? AND status = 'active' AND bot_agent_id = ?
+				   ))`,
+				teamID, externalChatID, threadID, teamID, agentID).Scan(&mutedCount); err != nil {
+				return "", "", false, err
+			}
+			if mutedCount > 0 {
+				return "", "", false, nil
+			}
+			if err := tx.Commit(); err != nil {
+				return "", "", false, err
+			}
+			return ownerUserID, agentID, true, nil
+		}
+		if len(ids) == 1 {
+			resolvedProjectID = ids[0]
+		}
+	}
+
+	var mutedCount int
+	if resolvedProjectID != "" {
+		err = tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM muted_threads
+			 WHERE team_id = ? AND project_id = ? AND source = 'lark' AND external_chat_id = ?
+			   AND (thread_id = ? OR thread_id = '')`,
+			teamID, resolvedProjectID, externalChatID, threadID).Scan(&mutedCount)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM muted_threads
+			 WHERE team_id = ? AND project_id IS NULL AND source = 'lark' AND external_chat_id = ?
+			   AND (thread_id = ? OR thread_id = '')`,
+			teamID, externalChatID, threadID).Scan(&mutedCount)
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if mutedCount > 0 {
+		if !mentionedBot {
+			return "", "", false, nil
+		}
+		if resolvedProjectID != "" {
+			_, err = tx.ExecContext(ctx, `
+				DELETE FROM muted_threads
+				 WHERE team_id = ? AND project_id = ? AND source = 'lark' AND external_chat_id = ?
+				   AND (thread_id = ? OR thread_id = '')
+				   AND EXISTS (
+				     SELECT 1 FROM lark_bindings lb
+				      JOIN projects p ON p.id = ? AND p.team_id = lb.team_id
+				      WHERE lb.id = ? AND lb.status = 'active' AND lb.agent_id = ?
+				        AND p.status = 'active' AND p.bot_agent_id = lb.agent_id
+				   )`,
+				teamID, resolvedProjectID, externalChatID, threadID,
+				resolvedProjectID, bindingID, agentID)
+		} else {
+			_, err = tx.ExecContext(ctx, `
+				DELETE FROM muted_threads
+				 WHERE team_id = ? AND project_id IS NULL AND source = 'lark' AND external_chat_id = ?
+				   AND (thread_id = ? OR thread_id = '')
+				   AND EXISTS (
+				     SELECT 1 FROM lark_bindings lb
+				      WHERE lb.id = ? AND lb.status = 'active' AND lb.agent_id = ?
+				   )`,
+				teamID, externalChatID, threadID, bindingID, agentID)
+		}
+		if err != nil {
+			return "", "", false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", false, err
+	}
+	return ownerUserID, agentID, true, nil
+}
+
 // AnySharedAgentProjectMuted reports whether any project sharing agentID has
 // muted this Lark thread (used to fail closed without destructive cross-project
 // unmuting when a shared agent has no pinned project_id).

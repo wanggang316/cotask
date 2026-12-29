@@ -538,74 +538,92 @@ func (a *API) onPullRequest(r *http.Request, team, deliveryID, claimToken string
 		Draft: &p.Draft, HeadRef: p.Head.Ref, BaseRef: p.Base.Ref, HeadSHA: p.Head.SHA,
 		Additions: &p.Additions, Deletions: &p.Deletions, Live: true,
 	}
-	// A pull request that is already linked keeps its task. A new one
-	// belongs to the task of its branch, or to a task that it names, in the
-	// team of the installation.
-	prTeam, err := a.store.PullRequestTeam(ctx, in.Repo, in.Number)
-	if err != nil {
-		return false, err
-	}
-	if prTeam != "" && prTeam != team {
-		return false, nil // the pull request is of a task of another team
-	}
-	taskID := ""
-	if task, err := a.store.TaskForPullRequest(ctx, team, p.Head.Ref, p.Title, p.Body); err == nil {
-		taskID = task.ID
-	}
-	pr, before, created, err := a.store.UpsertPullRequest(ctx, taskID, in)
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
-		return false, nil // the pull request belongs to no task of the team
-	}
-	if err != nil {
-		slog.Error("store a pull request", "repo", in.Repo, "number", in.Number, "err", err)
-		return false, err
-	}
-	switch {
-	case created:
-		a.emitPR(r, pr, "opened")
-	case before != pr.State && pr.State == "merged":
-		a.emitPR(r, pr, "merged")
-		a.finishMergedTask(r, pr)
-	case before != pr.State && pr.State == "closed":
-		a.emitPR(r, pr, "closed")
-	case before != pr.State && pr.State == "open":
-		a.emitPR(r, pr, "reopened")
-	default:
-		a.reconcile(r, pr.TaskID)
-	}
-
-	task, terr := a.store.GetTask(ctx, pr.TaskID)
-	if errors.Is(terr, store.ErrNotFound) {
-		return false, nil
-	}
-	if terr != nil {
-		return false, terr
-	}
-	if task.ProjectID == nil || *task.ProjectID == "" {
-		return false, nil
-	}
-	attrs := map[string]string{
-		"repo":     pr.Repo,
-		"prNumber": strconv.Itoa(pr.Number),
-		"state":    pr.State,
-		"action":   ev.Action,
-	}
-	var waitEvent, waitSummary string
-	if pr.State == "merged" {
-		waitEvent, waitSummary = "pr.merged", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title
-	} else if pr.State == "closed" && before != "closed" {
-		waitEvent, waitSummary = "pr.closed", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title
-	} else if strings.EqualFold(p.MergeableState, "dirty") {
-		waitEvent, waitSummary = "pr.conflicted", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title
-	} else if ev.Action == "synchronize" {
-		waitEvent, waitSummary = "pr.synchronized", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")"
-	}
-	if waitEvent == "" {
-		return false, nil
-	}
 	pc := &waitPostCommit{}
 	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
-		return a.dispatchEventWaitsTx(ctx, tx, pc, *task.ProjectID, pr.TaskID, waitEvent, attrs, waitSummary, "", true)
+		prTeam, err := store.PullRequestTeamTx(ctx, tx, in.Repo, in.Number)
+		if err != nil {
+			return err
+		}
+		if prTeam != "" && prTeam != team {
+			return nil
+		}
+		taskID, err := store.TaskIDForPullRequestTx(ctx, tx, team, p.Head.Ref, p.Title, p.Body)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		pr, before, created, err := store.UpsertPullRequestTx(ctx, tx, taskID, in)
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
+			return nil
+		}
+		if err != nil {
+			slog.Error("store a pull request", "repo", in.Repo, "number", in.Number, "err", err)
+			return err
+		}
+		pc.reconcileTasks = append(pc.reconcileTasks, pr.TaskID)
+		pc.publishRooms = append(pc.publishRooms, pr.TaskID)
+
+		var prAction string
+		switch {
+		case created:
+			prAction = "opened"
+		case before != pr.State && pr.State == "merged":
+			prAction = "merged"
+		case before != pr.State && pr.State == "closed":
+			prAction = "closed"
+		case before != pr.State && pr.State == "open":
+			prAction = "reopened"
+		}
+		if prAction != "" {
+			if err := store.AppendRoomEventTx(ctx, tx, pr.TaskID, engine.Event{
+				Type: engine.EventPullRequest,
+				Payload: map[string]any{
+					"action": prAction, "number": pr.Number, "url": pr.URL, "title": pr.Title, "repo": pr.Repo,
+					"failedChecks": pr.FailedChecks,
+				},
+			}); err != nil {
+				return err
+			}
+		}
+
+		projectID, terr := store.TaskProjectIDTx(ctx, tx, pr.TaskID)
+		if terr != nil && !errors.Is(terr, store.ErrNotFound) {
+			return terr
+		}
+		if projectID != "" {
+			attrs := map[string]string{
+				"repo":     pr.Repo,
+				"prNumber": strconv.Itoa(pr.Number),
+				"state":    pr.State,
+				"action":   ev.Action,
+			}
+			var waitEvent, waitSummary string
+			if pr.State == "merged" {
+				waitEvent, waitSummary = "pr.merged", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title
+			} else if pr.State == "closed" && before != "closed" {
+				waitEvent, waitSummary = "pr.closed", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title
+			} else if strings.EqualFold(p.MergeableState, "dirty") {
+				waitEvent, waitSummary = "pr.conflicted", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title
+			} else if ev.Action == "synchronize" {
+				waitEvent, waitSummary = "pr.synchronized", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")"
+			}
+			if waitEvent != "" {
+				if err := a.dispatchEventWaitsTx(ctx, tx, pc, projectID, pr.TaskID, waitEvent, attrs, waitSummary, "", true); err != nil {
+					return err
+				}
+			}
+		}
+
+		if prAction == "merged" {
+			parentID, _, merr := store.FinishMergedTaskTx(ctx, tx, pr)
+			if merr != nil {
+				return merr
+			}
+			if parentID != "" {
+				pc.reconcileTasks = append(pc.reconcileTasks, parentID)
+				pc.publishRooms = append(pc.publishRooms, parentID)
+			}
+		}
+		return nil
 	}); err != nil {
 		return false, err
 	}
@@ -745,107 +763,64 @@ func (a *API) onWorkflowRun(r *http.Request, team, deliveryID, claimToken string
 	return deliveryID != "", nil
 }
 
-// finishMergedTask moves the task of a merged pull request to the first done
-// state. It leaves the task alone while an agent works on it: the handler
-// that merged the pull request delivers its result, and that moves the task.
-func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
-	ctx := r.Context()
-	task, err := a.store.GetTask(ctx, pr.TaskID)
-	if err != nil || task.ProjectID == nil || task.Status.Terminal() {
-		return
-	}
-	if busy, err := a.store.HasActiveTurn(ctx, task.ID); err != nil || busy {
-		return
-	}
-	// Another open pull request of the task still needs work.
-	for _, other := range task.PullRequests {
-		if other.ID != pr.ID && other.State == "open" {
-			return
-		}
-	}
-	stateID, err := a.store.FirstStateOf(ctx, *task.ProjectID, models.StatusDone)
-	if err != nil {
-		return
-	}
-	updated, _, err := a.store.UpdateTask(ctx, task.ID, "github", map[string]any{"state_id": stateID}, nil)
-	if err != nil {
-		slog.Warn("finish the task of a merged pull request", "task", task.ID, "err", err)
-		return
-	}
-	ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
-		"from": task.State, "to": updated.State, "by": "github", "comment": "The pull request #" + strconv.Itoa(pr.Number) + " is merged.",
-	}}
-	if err := a.engine.Emit(ctx, task.ID, ev); err != nil {
-		slog.Warn("reconcile", "task", task.ID, "err", err)
-	}
-	if parent, err := a.store.NoteParent(ctx, task.ID); err == nil && parent != "" {
-		a.reconcile(r, parent)
-	}
-}
-
 func (a *API) onCheck(r *http.Request, team, deliveryID, claimToken, repo, sha, name, status string) (bool, error) {
 	if repo == "" || sha == "" || name == "" {
 		return false, nil
 	}
 	ctx := r.Context()
-	changes, err := a.store.SetCheck(ctx, team, repo, sha, name, status)
-	if err != nil {
-		slog.Error("store a check", "repo", repo, "sha", sha, "err", err)
-		return false, err
-	}
-	type ciDispatch struct {
-		projectID string
-		taskID    string
-		summary   string
-		attrs     map[string]string
-	}
-	var dispatches []ciDispatch
-	for _, c := range changes {
-		switch {
-		case c.PR.State != "open" || c.Before == c.PR.Checks:
-			a.reconcile(r, c.PR.TaskID)
-		case c.PR.Checks == "failure":
-			a.emitPR(r, c.PR, "checks_failed")
-		case c.PR.Checks == "success":
-			a.emitPR(r, c.PR, "checks_passed")
-		default:
-			a.reconcile(r, c.PR.TaskID)
-		}
-		if c.PR.State == "open" && (c.PR.Checks == "success" || c.PR.Checks == "failure") && c.Before != c.PR.Checks {
-			task, terr := a.store.GetTask(ctx, c.PR.TaskID)
-			if errors.Is(terr, store.ErrNotFound) {
-				continue
-			}
-			if terr != nil {
-				return false, terr
-			}
-			if task.ProjectID != nil && *task.ProjectID != "" {
-				summary := "CI finished (" + c.PR.Checks + ") on " + c.PR.Repo + "#" + strconv.Itoa(c.PR.Number)
-				if len(c.PR.FailedChecks) > 0 {
-					summary += " failed: " + strings.Join(c.PR.FailedChecks, ", ")
-				}
-				dispatches = append(dispatches, ciDispatch{
-					projectID: *task.ProjectID,
-					taskID:    c.PR.TaskID,
-					summary:   summary,
-					attrs: map[string]string{
-						"repo":       c.PR.Repo,
-						"prNumber":   strconv.Itoa(c.PR.Number),
-						"checks":     c.PR.Checks,
-						"conclusion": c.PR.Checks,
-					},
-				})
-			}
-		}
-	}
-	if len(dispatches) == 0 {
-		return false, nil
-	}
 	pc := &waitPostCommit{}
 	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
-		for _, d := range dispatches {
-			if err := a.dispatchEventWaitsTx(ctx, tx, pc, d.projectID, d.taskID, "pr.ci_finished", d.attrs, d.summary, "", true); err != nil {
-				return err
+		changes, err := store.SetCheckTx(ctx, tx, team, repo, sha, name, status)
+		if err != nil {
+			slog.Error("store a check", "repo", repo, "sha", sha, "err", err)
+			return err
+		}
+		for _, c := range changes {
+			pc.reconcileTasks = append(pc.reconcileTasks, c.PR.TaskID)
+			pc.publishRooms = append(pc.publishRooms, c.PR.TaskID)
+			if c.PR.State == "open" && c.Before != c.PR.Checks {
+				var action string
+				switch c.PR.Checks {
+				case "failure":
+					action = "checks_failed"
+				case "success":
+					action = "checks_passed"
+				}
+				if action != "" {
+					if err := store.AppendRoomEventTx(ctx, tx, c.PR.TaskID, engine.Event{
+						Type: engine.EventPullRequest,
+						Payload: map[string]any{
+							"action": action, "number": c.PR.Number, "url": c.PR.URL, "title": c.PR.Title, "repo": c.PR.Repo,
+							"failedChecks": c.PR.FailedChecks,
+						},
+					}); err != nil {
+						return err
+					}
+				}
+				if c.PR.Checks == "success" || c.PR.Checks == "failure" {
+					projectID, terr := store.TaskProjectIDTx(ctx, tx, c.PR.TaskID)
+					if errors.Is(terr, store.ErrNotFound) {
+						continue
+					}
+					if terr != nil {
+						return terr
+					}
+					if projectID != "" {
+						summary := "CI finished (" + c.PR.Checks + ") on " + c.PR.Repo + "#" + strconv.Itoa(c.PR.Number)
+						if len(c.PR.FailedChecks) > 0 {
+							summary += " failed: " + strings.Join(c.PR.FailedChecks, ", ")
+						}
+						attrs := map[string]string{
+							"repo":       c.PR.Repo,
+							"prNumber":   strconv.Itoa(c.PR.Number),
+							"checks":     c.PR.Checks,
+							"conclusion": c.PR.Checks,
+						}
+						if err := a.dispatchEventWaitsTx(ctx, tx, pc, projectID, c.PR.TaskID, "pr.ci_finished", attrs, summary, "", true); err != nil {
+							return err
+						}
+					}
+				}
 			}
 		}
 		return nil

@@ -28,13 +28,31 @@ var ErrPrecheckBusy = errors.New("precheck runtime concurrency limit reached")
 // a shell precheck command.
 var ErrNoOnlineRuntime = errors.New("no online runtime for shell precheck")
 
-// PrecheckInvalidatedError reports that a completed precheck run failed
-// fail-closed verification inside the effect transaction and must be skipped.
+// ErrInvalidScheduleAgent reports that the bound schedule agent is missing or
+// archived rather than having an offline runtime.
+var ErrInvalidScheduleAgent = errors.New("schedule agent is missing or archived")
+
+// PrecheckInvalidatedError reports that a pending run failed fail-closed
+// verification inside the effect transaction and must be skipped.
 type PrecheckInvalidatedError struct {
 	Reason string
 }
 
 func (e *PrecheckInvalidatedError) Error() string { return e.Reason }
+
+// VerifiedRunContext carries live run and trigger metadata verified inside the
+// effect transaction so callers never build task or bot wake bodies from stale
+// reads.
+type VerifiedRunContext struct {
+	RunID           string
+	ScheduleID      string
+	Source          string
+	TriggerID       string
+	TriggerTimezone string
+	PlannedAt       *time.Time
+	Actor           string
+	Manual          bool
+}
 
 // PrecheckSnapshot freezes every schedule, trigger, and runtime approval field
 // that determines what a run will execute when its async precheck finishes.
@@ -577,18 +595,22 @@ func (s *Store) AdvanceTrigger(ctx context.Context, triggerID string, next, fire
 }
 
 const runSelect = `SELECT r.id, r.schedule_id, r.trigger_id, r.source, r.planned_at, r.status, r.task_id,
-	COALESCE(t.identifier, ''), r.reason, r.started_by, r.precheck_job_id, r.precheck_deadline_at, r.precheck_snapshot, r.created_at, r.completed_at
+	COALESCE(t.identifier, ''), r.reason, r.started_by, r.expected_revision, r.requires_precheck,
+	r.precheck_job_id, r.precheck_deadline_at, r.precheck_snapshot, r.created_at, r.completed_at
 	FROM schedule_runs r LEFT JOIN tasks t ON t.id = r.task_id`
 
 func scanRun(row interface{ Scan(...any) error }) (*models.ScheduleRun, error) {
 	var r models.ScheduleRun
 	var trigger, planned, task, startedBy, precheckJob, precheckDeadline, completed sql.NullString
+	var requiresPrecheck int
 	var created string
 	if err := row.Scan(&r.ID, &r.ScheduleID, &trigger, &r.Source, &planned, &r.Status, &task,
-		&r.TaskIdentifier, &r.Reason, &startedBy, &precheckJob, &precheckDeadline, &r.PrecheckSnapshot, &created, &completed); err != nil {
+		&r.TaskIdentifier, &r.Reason, &startedBy, &r.ExpectedRevision, &requiresPrecheck,
+		&precheckJob, &precheckDeadline, &r.PrecheckSnapshot, &created, &completed); err != nil {
 		return nil, err
 	}
 	r.TriggerID, r.TaskID, r.StartedBy = strPtr(trigger), strPtr(task), strPtr(startedBy)
+	r.RequiresPrecheck = requiresPrecheck != 0
 	r.PrecheckJobID = strPtr(precheckJob)
 	r.PrecheckDeadline = parseTimePtr(precheckDeadline)
 	r.PlannedAt, r.CompletedAt = parseTimePtr(planned), parseTimePtr(completed)
@@ -596,25 +618,54 @@ func scanRun(row interface{ Scan(...any) error }) (*models.ScheduleRun, error) {
 	return &r, nil
 }
 
-// BeginRun records a pending run. A run of a trigger is unique by its run
-// time: when the run exists, BeginRun returns it with created false.
+// BeginRun records a pending run, capturing the schedule's current revision
+// and shell-precheck gate requirement atomically. A run of a trigger is unique
+// by its run time: when the run exists, BeginRun returns it with created false.
 func (s *Store) BeginRun(ctx context.Context, scheduleID string, triggerID *string, source string, plannedAt *time.Time, startedBy *string) (*models.ScheduleRun, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
+	var rev int
+	var precheckCmd string
+	if err := tx.QueryRowContext(ctx, `SELECT revision, precheck_cmd FROM schedules WHERE id = ?`, scheduleID).Scan(&rev, &precheckCmd); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, ErrNotFound
+		}
+		return nil, false, err
+	}
+	requiresPrecheck := 0
+	if source == "schedule" && isShellPrecheckCmd(precheckCmd) {
+		requiresPrecheck = 1
+	}
+
 	id := newID()
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO schedule_runs (id, schedule_id, trigger_id, source, planned_at, status, started_by, created_at)
-		 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO schedule_runs (id, schedule_id, trigger_id, source, planned_at, status, started_by, expected_revision, requires_precheck, created_at)
+		 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
 		 ON CONFLICT DO NOTHING`,
-		id, scheduleID, nullStr(triggerID), source, nullTime(plannedAt), nullStr(startedBy), linkTime(time.Now()))
+		id, scheduleID, nullStr(triggerID), source, nullTime(plannedAt), nullStr(startedBy), rev, requiresPrecheck, linkTime(time.Now()))
 	if err != nil {
 		return nil, false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		r, err := scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.trigger_id = ? AND r.planned_at = ?`,
+		r, err := scanRun(tx.QueryRowContext(ctx, runSelect+` WHERE r.trigger_id = ? AND r.planned_at = ?`,
 			nullStr(triggerID), nullTime(plannedAt)))
-		return r, false, err
+		if err != nil {
+			return nil, false, err
+		}
+		return r, false, tx.Commit()
 	}
-	r, err := s.GetScheduleRun(ctx, id)
-	return r, true, err
+	r, err := scanRun(tx.QueryRowContext(ctx, runSelect+` WHERE r.id = ?`, id))
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return r, true, nil
 }
 
 // GetScheduleRun returns a run by id.
@@ -663,6 +714,52 @@ func (s *Store) FinishRun(ctx context.Context, runID, status string, taskID *str
 		return 0, err
 	}
 	return streak, tx.Commit()
+}
+
+// FinishUnlinkedPendingRun settles a run only if it is still pending and has
+// no linked precheck job, preventing a concurrent reconciler that lost a link
+// race from overwriting the winner's run or incrementing failure streaks.
+func (s *Store) FinishUnlinkedPendingRun(ctx context.Context, runID, status string, taskID *string, reason string) (updated bool, streak int, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	var scheduleID string
+	if err := tx.QueryRowContext(ctx, `SELECT schedule_id FROM schedule_runs WHERE id = ?`, runID).Scan(&scheduleID); err != nil {
+		return false, 0, err
+	}
+	now := linkTime(time.Now())
+	var completed any
+	if status != models.RunRunning {
+		completed = now
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE schedule_runs
+		    SET status = ?, task_id = ?, reason = ?, completed_at = ?
+		  WHERE id = ? AND status = 'pending' AND (precheck_job_id IS NULL OR TRIM(precheck_job_id) = '')`,
+		status, nullStr(taskID), reason, completed, runID)
+	if err != nil {
+		return false, 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, 0, tx.Commit()
+	}
+	switch status {
+	case models.RunFailed:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET failure_streak = failure_streak + 1, last_run_at = ? WHERE id = ?`, now, scheduleID)
+	case models.RunRunning:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET failure_streak = 0, last_run_at = ? WHERE id = ?`, now, scheduleID)
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET last_run_at = ? WHERE id = ?`, now, scheduleID)
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT failure_streak FROM schedules WHERE id = ?`, scheduleID).Scan(&streak); err != nil {
+		return false, 0, err
+	}
+	return true, streak, tx.Commit()
 }
 
 // SetRunPrecheckJob records the async daemon precheck job ID and deadline on a
@@ -920,11 +1017,15 @@ func (s *Store) EnqueuePrecheckForRun(
 		return "", fmt.Errorf("%w: schedule revision changed since read", ErrConflict)
 	}
 
-	var runScheduleID, runStatus string
-	var runJob sql.NullString
+	var runScheduleID, runStatus, runSource string
+	var runExpectedRevision, runRequiresPrecheck int
+	var runJob, runTriggerID, runPlanned, runStartedBy sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT schedule_id, status, precheck_job_id FROM schedule_runs WHERE id = ?`, runID).
-		Scan(&runScheduleID, &runStatus, &runJob)
+		`SELECT schedule_id, status, source, expected_revision, requires_precheck,
+		        precheck_job_id, trigger_id, planned_at, started_by
+		   FROM schedule_runs WHERE id = ?`, runID).
+		Scan(&runScheduleID, &runStatus, &runSource, &runExpectedRevision, &runRequiresPrecheck,
+			&runJob, &runTriggerID, &runPlanned, &runStartedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -939,6 +1040,51 @@ func (s *Store) EnqueuePrecheckForRun(
 	}
 	if strings.TrimSpace(runJob.String) != "" {
 		return "", fmt.Errorf("%w: run already has a linked precheck job", ErrConflict)
+	}
+	if runExpectedRevision <= 0 || liveSc.Revision != runExpectedRevision {
+		return "", fmt.Errorf("%w: schedule revision changed since run was created", ErrConflict)
+	}
+	if runSource == "schedule" && runRequiresPrecheck == 0 {
+		return "", fmt.Errorf("%w: run was not created with a shell precheck gate", ErrConflict)
+	}
+	// Resolve live actor, trigger, and planned time from the run and schedule rows.
+	liveActor := ""
+	if runStartedBy.Valid && strings.TrimSpace(runStartedBy.String) != "" {
+		liveActor = strings.TrimSpace(runStartedBy.String)
+	} else if liveSc.CreatedBy != nil {
+		liveActor = strings.TrimSpace(*liveSc.CreatedBy)
+	}
+	if liveActor == "" {
+		return "", fmt.Errorf("%w: schedule actor no longer exists", ErrForbidden)
+	}
+	actor = liveActor
+	if runTriggerID.Valid && strings.TrimSpace(runTriggerID.String) != "" {
+		triggerID = strings.TrimSpace(runTriggerID.String)
+		var tz string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT timezone FROM schedule_triggers WHERE id = ? AND schedule_id = ?`,
+			triggerID, liveSc.ID).Scan(&tz); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", fmt.Errorf("%w: schedule trigger no longer exists", ErrConflict)
+			}
+			return "", err
+		}
+		triggerTZ = tz
+	} else {
+		triggerID = ""
+		if triggerTZ == "" {
+			triggerTZ = "UTC"
+		}
+	}
+	livePlannedStr := ""
+	if runPlanned.Valid && strings.TrimSpace(runPlanned.String) != "" {
+		pt, perr := parseStrictTime(runPlanned.String)
+		if perr != nil {
+			return "", fmt.Errorf("%w: invalid run planned timestamp", ErrConflict)
+		}
+		livePlannedStr = linkTime(pt)
+	} else if plannedAt != nil && !plannedAt.IsZero() {
+		livePlannedStr = linkTime(*plannedAt)
 	}
 
 	var projStatus string
@@ -978,17 +1124,24 @@ func (s *Store) EnqueuePrecheckForRun(
 		return "", fmt.Errorf("%w: shell precheck working directory policy is invalid", ErrForbidden)
 	}
 
-	var agentID, runtimeID, userID, rtStatus, daemonID string
+	var agentID, userID string
+	var runtimeIDNull, rtStatusNull, daemonIDNull sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT a.id, a.runtime_id, a.user_id, r.status, r.daemon_id
-		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
+		`SELECT a.id, a.user_id, a.runtime_id, r.status, r.daemon_id
+		   FROM agents a LEFT JOIN runtimes r ON r.id = a.runtime_id
 		  WHERE a.id = ? AND a.team_id = ? AND a.archived_at IS NULL`, approvedAgent, liveSc.TeamID).
-		Scan(&agentID, &runtimeID, &userID, &rtStatus, &daemonID)
+		Scan(&agentID, &userID, &runtimeIDNull, &rtStatusNull, &daemonIDNull)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNoOnlineRuntime
+		return "", ErrInvalidScheduleAgent
 	}
 	if err != nil {
 		return "", err
+	}
+	runtimeID := strings.TrimSpace(runtimeIDNull.String)
+	daemonID := strings.TrimSpace(daemonIDNull.String)
+	rtStatus := strings.TrimSpace(rtStatusNull.String)
+	if runtimeID == "" || daemonID == "" {
+		return "", ErrNoOnlineRuntime
 	}
 	if runtimeID != strings.TrimSpace(liveSc.PrecheckRuntimeID) || daemonID != strings.TrimSpace(liveSc.PrecheckDaemonID) || userID != strings.TrimSpace(liveSc.PrecheckOwnerID) {
 		return "", fmt.Errorf("%w: shell precheck runtime or daemon changed since approval", ErrForbidden)
@@ -1040,10 +1193,6 @@ func (s *Store) EnqueuePrecheckForRun(
 	if liveSc.InitialStateID != nil {
 		initState = strings.TrimSpace(*liveSc.InitialStateID)
 	}
-	plannedStr := ""
-	if plannedAt != nil && !plannedAt.IsZero() {
-		plannedStr = linkTime(*plannedAt)
-	}
 	snap := PrecheckSnapshot{
 		ScheduleID:       liveSc.ID,
 		ScheduleRevision: liveSc.Revision,
@@ -1056,7 +1205,7 @@ func (s *Store) EnqueuePrecheckForRun(
 		ResultsTo:        liveSc.ResultsTo,
 		TriggerID:        triggerID,
 		TriggerTimezone:  triggerTZ,
-		PlannedAt:        plannedStr,
+		PlannedAt:        livePlannedStr,
 		Actor:            actor,
 		PrecheckCmd:      liveCmd,
 		AgentID:          approvedAgent,
@@ -1076,6 +1225,7 @@ func (s *Store) EnqueuePrecheckForRun(
 		Script:     liveCmd,
 		TimeoutSec: timeoutSec,
 		DeadlineAt: deadlineStr,
+		IsPrecheck: true,
 		Scratch:    scratch,
 	})
 	if err != nil {
@@ -1091,7 +1241,7 @@ func (s *Store) EnqueuePrecheckForRun(
 	res, err := tx.ExecContext(ctx,
 		`UPDATE schedule_runs
 		    SET precheck_job_id = ?, precheck_deadline_at = ?, precheck_snapshot = ?
-		  WHERE id = ? AND schedule_id = ? AND status = 'pending' AND (precheck_job_id IS NULL OR precheck_job_id = '')`,
+		  WHERE id = ? AND schedule_id = ? AND status = 'pending' AND (precheck_job_id IS NULL OR TRIM(precheck_job_id) = '')`,
 		jobID, deadlineStr, string(snapBytes), runID, liveSc.ID)
 	if err != nil {
 		return "", err
@@ -1107,94 +1257,139 @@ func (s *Store) EnqueuePrecheckForRun(
 
 // verifyPrecheckInTx performs fail-closed verification of a precheck-gated run
 // inside the exact write transaction that commits the schedule body. Any
-// missing/malformed snapshot, missing timestamp, late completion, or live
-// schedule/project/member/runtime/trigger drift returns *PrecheckInvalidatedError.
-func verifyPrecheckInTx(ctx context.Context, tx *sql.Tx, scheduleID, runID string) (*models.Schedule, *PrecheckSnapshot, error) {
-	var runScheduleID, runStatus, snapRaw string
-	var jobIDNull, deadlineNull sql.NullString
+// missing/malformed snapshot, invalid/zero timestamp, mismatched job/run
+// deadline, run context drift, late completion, or live schedule/project/member/
+// runtime/trigger drift returns *PrecheckInvalidatedError.
+func verifyPrecheckInTx(ctx context.Context, tx *sql.Tx, scheduleID, runID string) (*models.Schedule, *PrecheckSnapshot, *VerifiedRunContext, error) {
+	var runScheduleID, runStatus, runSource, snapRaw string
+	var runExpectedRev, runRequiresPrecheck int
+	var jobIDNull, deadlineNull, triggerIDNull, plannedNull, startedByNull sql.NullString
 	err := tx.QueryRowContext(ctx,
-		`SELECT schedule_id, status, precheck_job_id, precheck_deadline_at, precheck_snapshot
+		`SELECT schedule_id, status, source, trigger_id, planned_at, started_by,
+		        expected_revision, requires_precheck,
+		        precheck_job_id, precheck_deadline_at, precheck_snapshot
 		   FROM schedule_runs WHERE id = ?`, runID).
-		Scan(&runScheduleID, &runStatus, &jobIDNull, &deadlineNull, &snapRaw)
+		Scan(&runScheduleID, &runStatus, &runSource, &triggerIDNull, &plannedNull, &startedByNull,
+			&runExpectedRev, &runRequiresPrecheck,
+			&jobIDNull, &deadlineNull, &snapRaw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
+		return nil, nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if runScheduleID != scheduleID || runStatus != models.RunPending {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run is no longer pending"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run is no longer pending"}
+	}
+	if runExpectedRev <= 0 || (runSource == "schedule" && runRequiresPrecheck == 0) {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run metadata is incomplete"}
 	}
 	jobID := strings.TrimSpace(jobIDNull.String)
 	if jobID == "" {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing precheck job"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing precheck job"}
 	}
 	if strings.TrimSpace(snapRaw) == "" {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing execution snapshot"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing execution snapshot"}
 	}
 	var snap PrecheckSnapshot
 	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: invalid execution snapshot"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: invalid execution snapshot"}
 	}
 	if snap.ScheduleID != scheduleID || snap.ScheduleRevision <= 0 || snap.Actor == "" ||
 		snap.PrecheckCmd == "" || snap.AgentID == "" || snap.RuntimeID == "" ||
 		snap.DaemonID == "" || snap.OwnerID == "" || snap.WorkdirPolicy == "" || snap.DeadlineAt == "" {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: incomplete execution snapshot"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: incomplete execution snapshot"}
 	}
-	deadlineAt := parseTimePtr(deadlineNull)
-	snapDeadline := parseTimePtr(sql.NullString{String: snap.DeadlineAt, Valid: true})
-	if deadlineAt == nil || snapDeadline == nil || !deadlineAt.Equal(*snapDeadline) {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing or invalid deadline"}
+	runDeadline, derr := parseStrictTime(deadlineNull.String)
+	snapDeadline, sderr := parseStrictTime(snap.DeadlineAt)
+	if derr != nil || sderr != nil || !runDeadline.Equal(snapDeadline) {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing or invalid deadline"}
 	}
 
 	var jobStatus string
-	var completedNull sql.NullString
+	var completedNull, jobDeadlineNull sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT status, completed_at FROM agent_tasks WHERE id = ?`, jobID).
-		Scan(&jobStatus, &completedNull)
+		`SELECT status, completed_at, deadline_at FROM agent_tasks WHERE id = ?`, jobID).
+		Scan(&jobStatus, &completedNull, &jobDeadlineNull)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: precheck job not found"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: precheck job not found"}
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if jobStatus != "completed" {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: job is not completed"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: job is not completed"}
 	}
-	completedAt := parseTimePtr(completedNull)
-	if completedAt == nil {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing completion timestamp"}
+	jobDeadline, jderr := parseStrictTime(jobDeadlineNull.String)
+	if jderr != nil || !jobDeadline.Equal(runDeadline) {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing or mismatched job deadline"}
 	}
-	if completedAt.After(*deadlineAt) {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: timed out (completed after deadline)"}
+	completedAt, cerr := parseStrictTime(completedNull.String)
+	if cerr != nil {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing or invalid completion timestamp"}
+	}
+	if completedAt.After(snapDeadline) {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: timed out (completed after deadline)"}
 	}
 
 	liveSc, err := scanSchedule(tx.QueryRowContext(ctx, scheduleSelect+` WHERE id = ?`, scheduleID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: schedule not found"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: schedule not found"}
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if liveSc.Status != models.ScheduleActive {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "schedule is no longer active"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "schedule is no longer active"}
 	}
 	var projStatus string
 	if err := tx.QueryRowContext(ctx, `SELECT status FROM projects WHERE id = ?`, liveSc.ProjectID).Scan(&projStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
+			return nil, nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if projStatus == string(models.ProjectArchived) {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
+	}
+
+	// Verify run trigger, planned time, and live actor against the snapshot.
+	liveTriggerID := strings.TrimSpace(triggerIDNull.String)
+	if liveTriggerID != snap.TriggerID {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run trigger changed while precheck was running"}
+	}
+	var verifiedPlanned *time.Time
+	hasRunPlanned := plannedNull.Valid && strings.TrimSpace(plannedNull.String) != ""
+	hasSnapPlanned := strings.TrimSpace(snap.PlannedAt) != ""
+	if runSource == "schedule" && (!hasRunPlanned || !hasSnapPlanned) {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: missing planned time"}
+	}
+	if hasRunPlanned || hasSnapPlanned {
+		rp, rperr := parseStrictTime(plannedNull.String)
+		sp, sperr := parseStrictTime(snap.PlannedAt)
+		if rperr != nil || sperr != nil || !rp.Equal(sp) {
+			return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run planned time changed while precheck was running"}
+		}
+		verifiedPlanned = &rp
+	}
+
+	liveActor := ""
+	manual := false
+	if startedByNull.Valid && strings.TrimSpace(startedByNull.String) != "" {
+		liveActor = strings.TrimSpace(startedByNull.String)
+		manual = true
+	} else if liveSc.CreatedBy != nil {
+		liveActor = strings.TrimSpace(*liveSc.CreatedBy)
+	}
+	if liveActor == "" || liveActor != snap.Actor {
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: run actor changed while precheck was running"}
 	}
 	var role string
-	if err := tx.QueryRowContext(ctx, `SELECT role FROM members WHERE team_id = ? AND user_id = ?`, liveSc.TeamID, snap.Actor).Scan(&role); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM members WHERE team_id = ? AND user_id = ?`, liveSc.TeamID, liveActor).Scan(&role); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, &PrecheckInvalidatedError{Reason: "the creator of the schedule is no longer a member of the team"}
+			return nil, nil, nil, &PrecheckInvalidatedError{Reason: "the creator of the schedule is no longer a member of the team"}
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	curAgent := ""
@@ -1205,7 +1400,8 @@ func verifyPrecheckInTx(ctx context.Context, tx *sql.Tx, scheduleID, runID strin
 	if liveSc.InitialStateID != nil {
 		curInitState = strings.TrimSpace(*liveSc.InitialStateID)
 	}
-	if liveSc.Revision != snap.ScheduleRevision ||
+	if liveSc.Revision != runExpectedRev ||
+		liveSc.Revision != snap.ScheduleRevision ||
 		liveSc.Name != snap.Name ||
 		liveSc.Mode != snap.Mode ||
 		liveSc.Instructions != snap.Instructions ||
@@ -1221,54 +1417,186 @@ func verifyPrecheckInTx(ctx context.Context, tx *sql.Tx, scheduleID, runID strin
 		strings.TrimSpace(liveSc.PrecheckOwnerID) != snap.OwnerID ||
 		strings.TrimSpace(liveSc.PrecheckRepo) != snap.Repo ||
 		strings.TrimSpace(liveSc.PrecheckWorkdirPolicy) != snap.WorkdirPolicy {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: schedule or runtime approval changed while precheck was running"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: schedule or runtime approval changed while precheck was running"}
 	}
 
 	rtID, daemonID, ownerID, repoRoot, policy, berr := agentRuntimeBindingTx(ctx, tx, liveSc.TeamID, liveSc.ProjectID, snap.AgentID)
 	if berr != nil {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: approved runtime is no longer available"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: approved runtime is no longer available"}
 	}
 	if rtID != snap.RuntimeID || daemonID != snap.DaemonID || ownerID != snap.OwnerID || repoRoot != snap.Repo || policy != snap.WorkdirPolicy {
-		return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: runtime binding changed while precheck was running"}
+		return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: runtime binding changed while precheck was running"}
 	}
 
+	tz := snap.TriggerTimezone
+	if tz == "" {
+		tz = "UTC"
+	}
 	if snap.TriggerID != "" {
-		var tz string
+		var liveTZ string
 		if err := tx.QueryRowContext(ctx,
 			`SELECT timezone FROM schedule_triggers WHERE id = ? AND schedule_id = ?`,
-			snap.TriggerID, scheduleID).Scan(&tz); err != nil {
+			snap.TriggerID, scheduleID).Scan(&liveTZ); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: trigger changed while precheck was running"}
+				return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: trigger changed while precheck was running"}
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		if tz != snap.TriggerTimezone {
-			return nil, nil, &PrecheckInvalidatedError{Reason: "precheck: trigger timezone changed while precheck was running"}
+		if liveTZ != snap.TriggerTimezone {
+			return nil, nil, nil, &PrecheckInvalidatedError{Reason: "precheck: trigger timezone changed while precheck was running"}
+		}
+		tz = liveTZ
+	}
+	runCtx := &VerifiedRunContext{
+		RunID:           runID,
+		ScheduleID:      scheduleID,
+		Source:          runSource,
+		TriggerID:       liveTriggerID,
+		TriggerTimezone: tz,
+		PlannedAt:       verifiedPlanned,
+		Actor:           liveActor,
+		Manual:          manual,
+	}
+	return liveSc, &snap, runCtx, nil
+}
+
+// verifyUnlinkedRunInTx verifies a non-precheck run inside the effect
+// transaction, refusing shell-gated runs or schedule-triggered runs whose
+// schedule was paused, modified, or linked by a concurrent reconciler.
+func verifyUnlinkedRunInTx(ctx context.Context, tx *sql.Tx, scheduleID, runID string) (*models.Schedule, *VerifiedRunContext, error) {
+	var runScheduleID, runStatus, runSource string
+	var runExpectedRev, runRequiresPrecheck int
+	var jobIDNull, triggerIDNull, plannedNull, startedByNull sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT schedule_id, status, source, trigger_id, planned_at, started_by,
+		        expected_revision, requires_precheck, precheck_job_id
+		   FROM schedule_runs WHERE id = ?`, runID).
+		Scan(&runScheduleID, &runStatus, &runSource, &triggerIDNull, &plannedNull, &startedByNull,
+			&runExpectedRev, &runRequiresPrecheck, &jobIDNull)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if runScheduleID != scheduleID || runStatus != models.RunPending {
+		return nil, nil, &PrecheckInvalidatedError{Reason: "schedule run is no longer pending"}
+	}
+	if strings.TrimSpace(jobIDNull.String) != "" {
+		return nil, nil, &PrecheckInvalidatedError{Reason: "schedule run already linked a precheck job"}
+	}
+	liveSc, err := scanSchedule(tx.QueryRowContext(ctx, scheduleSelect+` WHERE id = ?`, scheduleID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, &PrecheckInvalidatedError{Reason: "schedule not found"}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if runSource == "schedule" {
+		if runRequiresPrecheck != 0 || isShellPrecheckCmd(liveSc.PrecheckCmd) {
+			return nil, nil, &PrecheckInvalidatedError{Reason: "schedule run requires a shell precheck"}
+		}
+		if liveSc.Status != models.ScheduleActive {
+			return nil, nil, &PrecheckInvalidatedError{Reason: "schedule is no longer active"}
+		}
+		if runExpectedRev <= 0 || liveSc.Revision != runExpectedRev {
+			return nil, nil, &PrecheckInvalidatedError{Reason: "schedule changed before run started"}
 		}
 	}
-	return liveSc, &snap, nil
+	var projStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM projects WHERE id = ?`, liveSc.ProjectID).Scan(&projStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
+		}
+		return nil, nil, err
+	}
+	if projStatus == string(models.ProjectArchived) {
+		return nil, nil, &PrecheckInvalidatedError{Reason: "the project is archived"}
+	}
+	liveActor := ""
+	manual := false
+	if startedByNull.Valid && strings.TrimSpace(startedByNull.String) != "" {
+		liveActor = strings.TrimSpace(startedByNull.String)
+		manual = true
+	} else if liveSc.CreatedBy != nil {
+		liveActor = strings.TrimSpace(*liveSc.CreatedBy)
+	}
+	if liveActor == "" {
+		return nil, nil, &PrecheckInvalidatedError{Reason: "the creator of the schedule no longer exists"}
+	}
+	var role string
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM members WHERE team_id = ? AND user_id = ?`, liveSc.TeamID, liveActor).Scan(&role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, &PrecheckInvalidatedError{Reason: "the creator of the schedule is no longer a member of the team"}
+		}
+		return nil, nil, err
+	}
+	tz := "UTC"
+	liveTriggerID := strings.TrimSpace(triggerIDNull.String)
+	if liveTriggerID != "" {
+		var liveTZ string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT timezone FROM schedule_triggers WHERE id = ? AND schedule_id = ?`,
+			liveTriggerID, scheduleID).Scan(&liveTZ); err == nil && liveTZ != "" {
+			tz = liveTZ
+		}
+	} else {
+		var firstTZ string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT timezone FROM schedule_triggers WHERE schedule_id = ? ORDER BY created_at LIMIT 1`,
+			scheduleID).Scan(&firstTZ); err == nil && firstTZ != "" {
+			tz = firstTZ
+		}
+	}
+	var verifiedPlanned *time.Time
+	if plannedNull.Valid && strings.TrimSpace(plannedNull.String) != "" {
+		if pt, perr := parseStrictTime(plannedNull.String); perr == nil {
+			verifiedPlanned = &pt
+		}
+	}
+	return liveSc, &VerifiedRunContext{
+		RunID:           runID,
+		ScheduleID:      scheduleID,
+		Source:          runSource,
+		TriggerID:       liveTriggerID,
+		TriggerTimezone: tz,
+		PlannedAt:       verifiedPlanned,
+		Actor:           liveActor,
+		Manual:          manual,
+	}, nil
 }
 
 // CompleteScheduleRunWithTask creates the run's task (idempotently keyed by
 // schedule_run_id) and marks the schedule_runs row running inside a single
-// atomic write transaction. When verifyPrecheck is true, the precheck snapshot,
-// deadline, completion timestamp, and live schedule/runtime approval are
-// verified inside this same transaction before writing any task.
-func (s *Store) CompleteScheduleRunWithTask(ctx context.Context, sc *models.Schedule, runID string, in TaskInput, verifyPrecheck bool) (taskID string, streak int, err error) {
+// atomic write transaction. Both precheck-gated and unlinked runs are verified
+// inside this transaction, and task fields are constructed strictly from the
+// verified live rows.
+func (s *Store) CompleteScheduleRunWithTask(
+	ctx context.Context,
+	scheduleID, runID string,
+	verifyPrecheck bool,
+	buildInput func(sc *models.Schedule, runCtx *VerifiedRunContext) TaskInput,
+) (taskID string, streak int, err error) {
 	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 	defer tx.Rollback()
 
+	var sc *models.Schedule
+	var runCtx *VerifiedRunContext
 	if verifyPrecheck {
-		liveSc, _, verr := verifyPrecheckInTx(ctx, tx, sc.ID, runID)
-		if verr != nil {
-			return "", 0, verr
-		}
-		sc = liveSc
-		in.StateID = liveSc.InitialStateID
+		sc, _, runCtx, err = verifyPrecheckInTx(ctx, tx, scheduleID, runID)
+	} else {
+		sc, runCtx, err = verifyUnlinkedRunInTx(ctx, tx, scheduleID, runID)
 	}
+	if err != nil {
+		return "", 0, err
+	}
+	in := buildInput(sc, runCtx)
+	in.StateID = sc.InitialStateID
+	in.ProjectID = &sc.ProjectID
+	in.CreatedBy = runCtx.Actor
 
 	// Idempotent check: if this run already created a task before a retry, reuse it.
 	err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE schedule_run_id = ?`, runID).Scan(&taskID)
@@ -1339,17 +1667,14 @@ func (s *Store) CompleteScheduleRunWithTask(ctx context.Context, sc *models.Sche
 
 // CompleteScheduleRunWithBotWake inserts the schedule event (and optional new
 // topic chat) idempotently keyed by schedule_run_id and marks the schedule_runs
-// row completed inside a single atomic write transaction. When verifyPrecheck
-// is true, the precheck snapshot, deadline, completion timestamp, and live
-// approval are verified inside this same transaction before emitting any event.
+// row completed inside a single atomic write transaction. Both precheck-gated
+// and unlinked runs are verified inside this transaction, and wake payloads
+// are built strictly from the verified live rows.
 func (s *Store) CompleteScheduleRunWithBotWake(
 	ctx context.Context,
-	sc *models.Schedule,
-	runID, actor, topicTitle string,
-	ev engine.Event,
-	createTopicChat bool,
-	chatResultsTo string,
+	scheduleID, runID string,
 	verifyPrecheck bool,
+	buildWake func(sc *models.Schedule, runCtx *VerifiedRunContext) (topicTitle string, ev engine.Event, createTopicChat bool, chatResultsTo string),
 ) (chatID string, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1357,13 +1682,25 @@ func (s *Store) CompleteScheduleRunWithBotWake(
 	}
 	defer tx.Rollback()
 
+	var sc *models.Schedule
+	var runCtx *VerifiedRunContext
 	if verifyPrecheck {
-		liveSc, _, verr := verifyPrecheckInTx(ctx, tx, sc.ID, runID)
-		if verr != nil {
-			return "", verr
-		}
-		sc = liveSc
+		sc, _, runCtx, err = verifyPrecheckInTx(ctx, tx, scheduleID, runID)
+	} else {
+		sc, runCtx, err = verifyUnlinkedRunInTx(ctx, tx, scheduleID, runID)
 	}
+	if err != nil {
+		return "", err
+	}
+	var botAgent sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT bot_agent_id FROM projects WHERE id = ?`, sc.ProjectID).Scan(&botAgent); err != nil {
+		return "", err
+	}
+	if !botAgent.Valid || strings.TrimSpace(botAgent.String) == "" {
+		return "", fmt.Errorf("%w: the project has no bot", ErrInvalid)
+	}
+	topicTitle, ev, createTopicChat, chatResultsTo := buildWake(sc, runCtx)
+	actor := runCtx.Actor
 
 	// Idempotent check: if this run already emitted its schedule event, skip re-inserting.
 	var existingChat sql.NullString

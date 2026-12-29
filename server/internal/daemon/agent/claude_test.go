@@ -223,3 +223,52 @@ func TestClaudeTakesMoreInputWhileItAnswersAFollowUp(t *testing.T) {
 		t.Fatalf("result %q, accepted %v", res.Output, accepted(all))
 	}
 }
+
+func TestReadOnlyToolPolicyAndControlDenial(t *testing.T) {
+	args := claudeArgs(ExecOptions{
+		ReadOnly: true,
+		CustomArgs: []string{
+			"--dangerously-skip-permissions",
+			"--permission-mode", "bypassPermissions",
+			"--tools", "Bash,Edit,Write",
+			"--allowedTools", "Bash",
+			"--disallowedTools", "",
+			"--add-dir", "/etc",
+			"--max-turns", "4",
+		},
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--permission-mode default",
+		"--tools Read,Glob,Grep",
+		"--allowedTools Read,Glob,Grep",
+		"--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit",
+		"--max-turns 4",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args, got %s", want, joined)
+		}
+	}
+	for _, forbidden := range []string{
+		"bypassPermissions", "--dangerously-skip-permissions", "--add-dir",
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("read-only mode must strip %q, got %s", forbidden, joined)
+		}
+	}
+
+	denyBash := buildControlResponse(streamEnvelope{
+		RequestID: "r1",
+		Request:   json.RawMessage(`{"tool_name":"Bash","input":{"command":"rm -rf /"}}`),
+	}, true)
+	if denyBash.Response.Response["behavior"] != "deny" {
+		t.Fatalf("expected Bash control request to be denied in read-only mode, got %+v", denyBash.Response.Response)
+	}
+	allowRead := buildControlResponse(streamEnvelope{
+		RequestID: "r2",
+		Request:   json.RawMessage(`{"tool_name":"Read","input":{"file_path":"README.md"}}`),
+	}, true)
+	if allowRead.Response.Response["behavior"] != "allow" {
+		t.Fatalf("expected Read control request to be allowed in read-only mode, got %+v", allowRead.Response.Response)
+	}
+}
