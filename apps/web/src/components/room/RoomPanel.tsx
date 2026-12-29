@@ -273,9 +273,9 @@ export function RoomPanel({
                       </div>
                     </div>
                   )}
-                  {r && r.hygieneWarnings.length > 0 && (
+                  {r && (r.hygieneWarnings?.length ?? 0) > 0 && (
                     <div className="flex flex-col gap-1 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-2 text-[12px]">
-                      {r.hygieneWarnings.map((w, i) => (
+                      {(r.hygieneWarnings ?? []).map((w, i) => (
                         <div key={i} className="flex items-start gap-1.5 text-[var(--color-fg)]">
                           <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--color-warm)]" />
                           <span>{w}</span>

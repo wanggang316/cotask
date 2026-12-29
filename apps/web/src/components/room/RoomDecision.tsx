@@ -63,28 +63,30 @@ export function RoomDecision({
   );
 
   const ask = room.owner?.ask ?? null;
+  const askQuestions = ask?.questions ?? [];
+  const askOptions = ask?.options ?? [];
   const askTitle = ask?.status === "escalate" ? "The owner needs your decision" : "The owner asks you";
   const ownerCard = ask && (
     <Card
       title={askTitle}
       text={ask.text}
-      note={ask.questions.length === 0 && ask.options.length === 0 ? "Reply in the box below." : undefined}
+      note={askQuestions.length === 0 && askOptions.length === 0 ? "Reply in the box below." : undefined}
       error={answerOwner.error ?? postReply.error}
     >
-      {ask.questions.length > 0 ? (
+      {askQuestions.length > 0 ? (
         <StructuredAskCard
           title="Answer to continue"
-          questions={ask.questions}
+          questions={askQuestions}
           enabled={!answerOwner.isPending}
           submitting={answerOwner.isPending}
           onSubmit={(answers) => answerOwner.mutate(answers)}
           error={answerOwner.error?.message}
         />
-      ) : ask.options.length > 0 ? (
+      ) : askOptions.length > 0 ? (
         <ChoiceCard
           title="Choose an option"
-          options={ask.options}
-          recommended={ask.recommended}
+          options={askOptions}
+          recommended={ask.recommended ?? -1}
           chosen={undefined}
           enabled={!postReply.isPending}
           onChoose={(o) => postReply.mutate(o)}
