@@ -34,6 +34,9 @@ final class StubURLProtocol: URLProtocol {
     nonisolated(unsafe) private static var verbs: [String] = []
     static var methods: [String] { lock.withLock { verbs } }
 
+    private let stateLock = NSLock()
+    private var stopped = false
+
     /// Sets the script. The stream answers 401 when its replies are used up,
     /// so that a loop that retries ends.
     static func script(stream: [Reply], projects: Reply, replies: [String: Reply] = [:],
@@ -83,20 +86,38 @@ final class StubURLProtocol: URLProtocol {
         }
     }
 
+    private func isStopped() -> Bool {
+        stateLock.withLock { stopped }
+    }
+
     private func deliver(_ reply: Reply) {
         if reply.delay > 0 { Thread.sleep(forTimeInterval: reply.delay) }
+        guard !isStopped() else { return }
         if let error = reply.error {
             client?.urlProtocol(self, didFailWithError: URLError(error))
             return
         }
+        // Provide Content-Type so CFNetwork does not hold the response for
+        // MIME sniffing when a held stream stays open with fewer than 512 bytes.
+        let contentType = request.value(forHTTPHeaderField: "Accept") == "text/event-stream" || reply.hold
+            ? "text/event-stream"
+            : "application/json"
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil
+            url: request.url!,
+            statusCode: reply.status,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": contentType]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !reply.body.isEmpty { client?.urlProtocol(self, didLoad: Data(reply.body.utf8)) }
-        if reply.hold { return }
+        if !reply.body.isEmpty {
+            guard !isStopped() else { return }
+            client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+        }
+        if reply.hold || isStopped() { return }
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stateLock.withLock { stopped = true }
+    }
 }
