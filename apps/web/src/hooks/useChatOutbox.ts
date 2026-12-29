@@ -20,6 +20,7 @@ export function useChatOutbox(sessionId: string | undefined, messages: readonly 
     verify: (res, item) => res.messageId === item.id,
     onAccepted: (res) => {
       if (!sessionId) return;
+      void qc.cancelQueries({ queryKey: chatKeys.pending(sessionId) });
       qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), {
         taskId: res.taskId,
         status: "running",

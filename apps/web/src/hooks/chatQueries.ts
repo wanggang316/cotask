@@ -124,6 +124,7 @@ export function useCancelTask(sessionId: string | undefined) {
     mutationFn: (taskId: string) => api.chat.cancelTask(taskId),
     onSuccess: () => {
       if (sessionId) {
+        void qc.cancelQueries({ queryKey: chatKeys.pending(sessionId) });
         qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), {
           taskId: null,
           status: null,
