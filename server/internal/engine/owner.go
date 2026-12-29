@@ -215,6 +215,10 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 	for _, ev := range events {
 		switch ev.Type {
 		case EventMessage:
+			// Direct handler steer messages target the running handler, not the task owner.
+			if steer, _ := ev.Payload["steer"].(bool); steer {
+				continue
+			}
 			switch str(ev, "by") {
 			case OwnerRole:
 			case "agent":
