@@ -68,7 +68,22 @@ func (a *API) handleDaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDaemonClaim(w http.ResponseWriter, r *http.Request) {
-	task, err := a.store.ClaimTask(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	task, quarantined, err := a.store.ClaimTaskWithQuarantine(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	for _, q := range quarantined {
+		slog.Warn("claim: quarantined malformed job", "task", q.TaskID, "err", q.Error)
+		a.hub.Publish(q.TaskID, "error", map[string]any{
+			"taskId":        q.TaskID,
+			"failureReason": q.FailureReason,
+			"error":         q.Error,
+			"messageId":     q.MessageID,
+		})
+		a.reconcile(r, q.RoomTaskID)
+		if q.BotProjectID != "" {
+			if rerr := a.engine.ReconcileBotChat(r.Context(), q.BotProjectID, q.BotChatID); rerr != nil && !errors.Is(rerr, engine.ErrNotFound) {
+				slog.Warn("reconcile bot", "project", q.BotProjectID, "chat", q.BotChatID, "err", rerr)
+			}
+		}
+	}
 	var failed *store.JobFailedError
 	if errors.As(err, &failed) {
 		// The job could not run and is failed; its run tells why.
