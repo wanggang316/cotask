@@ -24,113 +24,173 @@ const runtimeExecLimit = 2
 // machine, not the agent, so it never waits for a turn. Owner and bot turns
 // bypass that limit. Count only outstanding owner turns in the
 // same project. A reply frees capacity before the daemon finishes cleanup.
-func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
-	now := nowStr()
-	nowLink := linkTime(time.Now().UTC())
-	var taskID, agentID, prompt, kind, payload string
-	var prior, workDir, role, deadlineAt sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
-		   WHERE id = (
-		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
-		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
-		        AND (
-		          (NOT EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = t.id)
-		            AND (t.deadline_at IS NULL OR t.deadline_at > ?))
-		          OR (EXISTS (
-		                SELECT 1 FROM schedule_runs sr
-		                 WHERE sr.precheck_job_id = t.id
-		                   AND sr.status = 'pending'
-		                   AND sr.precheck_deadline_at IS NOT NULL
-		                   AND TRIM(sr.precheck_deadline_at) != ''
-		                   AND sr.precheck_deadline_at > ?
-		              )
-		              AND t.deadline_at IS NOT NULL
-		              AND TRIM(t.deadline_at) != ''
-		              AND t.deadline_at > ?)
-		        )
-		        AND (COALESCE(t.role, '') != 'owner' OR (
-		          SELECT COUNT(*) FROM agent_tasks r
-		          JOIN tasks issue ON issue.id = r.room_task_id
-		          JOIN task_contexts c ON c.task_id = issue.id
-		          WHERE r.role = 'owner' AND r.status IN ('dispatched','running')
-		            AND issue.project_id = (SELECT project_id FROM tasks WHERE id = t.room_task_id)
-		            AND json_extract(c.state,'$.owner.jobId') = r.id
-		            AND json_extract(c.state,'$.owner.replied') IS NOT TRUE
-		        ) < ?)
-		        AND (t.kind != 'exec' OR (
-		              SELECT COUNT(*) FROM agent_tasks r
-		               WHERE r.runtime_id = t.runtime_id AND r.kind = 'exec'
-		                 AND r.status IN ('dispatched', 'running')
-		            ) < ?)
-		        AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
-		              SELECT COUNT(*) FROM agent_tasks r
-		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
-		                 AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
-		                 AND r.status IN ('dispatched', 'running')
-		            ) < MAX(a.max_concurrent_tasks, 1))
-		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
-		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
-		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role, deadline_at`,
-		now, runtimeID, userID, nowLink, nowLink, nowLink, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role, &deadlineAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+type taskPayloadJSON struct {
+	Env           map[string]string   `json:"env"`
+	Script        string              `json:"script"`
+	TimeoutSec    int                 `json:"timeoutSec"`
+	DeadlineAt    string              `json:"deadlineAt"`
+	IsPrecheck    bool                `json:"isPrecheck"`
+	Scratch       bool                `json:"scratch"`
+	ReadOnly      bool                `json:"readOnly"`
+	ScanMode      string              `json:"scanMode"`
+	Workspace     *models.WorkspaceOp `json:"workspace"`
+	Model         string              `json:"model"`
+	ThinkingLevel string              `json:"thinkingLevel"`
+}
+
+// validatePrecheckDeadlines parses both job and run deadlines strictly in Go
+// (avoiding SQLite lexical text comparison pitfalls on malformed strings or
+// non-UTC offsets) and verifies they represent the same unexpired instant on a
+// pending schedule run.
+func validatePrecheckDeadlines(now time.Time, jobDeadlineRaw, runStatus, runDeadlineRaw string) bool {
+	if runStatus != models.RunPending {
+		return false
 	}
+	jobDL, err1 := parseStrictTime(jobDeadlineRaw)
+	runDL, err2 := parseStrictTime(runDeadlineRaw)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return jobDL.Equal(runDL) && jobDL.After(now)
+}
+
+func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
+	nowUTC := time.Now().UTC()
+	now := nowUTC.Format(rfc3339)
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
 
+	rows, err := tx.QueryContext(ctx,
+		`SELECT t.id, t.agent_id, t.prompt, t.prior_session_id, t.work_dir, t.kind, t.payload, t.role, t.deadline_at,
+		        sr.id, sr.status, sr.precheck_deadline_at
+		   FROM agent_tasks t
+		   JOIN agents a ON a.id = t.agent_id
+		   LEFT JOIN schedule_runs sr ON sr.precheck_job_id = t.id
+		  WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
+		    AND (COALESCE(t.role, '') != 'owner' OR (
+		      SELECT COUNT(*) FROM agent_tasks r
+		      JOIN tasks issue ON issue.id = r.room_task_id
+		      JOIN task_contexts c ON c.task_id = issue.id
+		      WHERE r.role = 'owner' AND r.status IN ('dispatched','running')
+		        AND issue.project_id = (SELECT project_id FROM tasks WHERE id = t.room_task_id)
+		        AND json_extract(c.state,'$.owner.jobId') = r.id
+		        AND json_extract(c.state,'$.owner.replied') IS NOT TRUE
+		    ) < ?)
+		    AND (t.kind != 'exec' OR (
+		          SELECT COUNT(*) FROM agent_tasks r
+		           WHERE r.runtime_id = t.runtime_id AND r.kind = 'exec'
+		             AND r.status IN ('dispatched', 'running')
+		        ) < ?)
+		    AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
+		          SELECT COUNT(*) FROM agent_tasks r
+		           WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
+		             AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
+		             AND r.status IN ('dispatched', 'running')
+		        ) < MAX(a.max_concurrent_tasks, 1))
+		  -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
+		  ORDER BY rtrim(t.created_at, 'Z'), t.id`,
+		runtimeID, userID, projectOwnerLimit, runtimeExecLimit)
+	if err != nil {
+		return nil, err
+	}
+	type claimCandidate struct {
+		id, agentID, prompt, kind, payload string
+		prior, workDir, role, deadlineAt   sql.NullString
+		runID, runStatus, runDeadline      sql.NullString
+	}
+	var cands []claimCandidate
+	seen := map[string]bool{}
+	for rows.Next() {
+		var c claimCandidate
+		if err := rows.Scan(&c.id, &c.agentID, &c.prompt, &c.prior, &c.workDir, &c.kind, &c.payload, &c.role, &c.deadlineAt,
+			&c.runID, &c.runStatus, &c.runDeadline); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if seen[c.id] {
+			continue
+		}
+		seen[c.id] = true
+		cands = append(cands, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var picked *claimCandidate
+	var pickedPayload taskPayloadJSON
+	var pickedPrecheck bool
+	for i := range cands {
+		c := &cands[i]
+		var p taskPayloadJSON
+		if c.payload != "" {
+			if err := json.Unmarshal([]byte(c.payload), &p); err != nil {
+				return nil, err
+			}
+		}
+		isPrecheck := c.runID.Valid || p.IsPrecheck
+		if isPrecheck {
+			if !c.runID.Valid || !validatePrecheckDeadlines(nowUTC, c.deadlineAt.String, c.runStatus.String, c.runDeadline.String) {
+				continue
+			}
+		} else if c.deadlineAt.Valid && strings.TrimSpace(c.deadlineAt.String) != "" {
+			dl, perr := parseStrictTime(c.deadlineAt.String)
+			if perr != nil || !dl.After(nowUTC) {
+				continue
+			}
+		}
+		res, uerr := tx.ExecContext(ctx,
+			`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
+			  WHERE id = ? AND status = 'queued'`,
+			now, c.id)
+		if uerr != nil {
+			return nil, uerr
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			picked = c
+			pickedPayload = p
+			pickedPrecheck = isPrecheck
+			break
+		}
+	}
+	if picked == nil {
+		return nil, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	taskID, agentID, kind, role := picked.id, picked.agentID, picked.kind, picked.role
 	ct := &models.ClaimedTask{
 		ID:             taskID,
 		AgentID:        agentID,
-		Prompt:         prompt,
-		PriorSessionID: prior.String,
-		WorkDir:        workDir.String,
+		Prompt:         picked.prompt,
+		PriorSessionID: picked.prior.String,
+		WorkDir:        picked.workDir.String,
 		Kind:           kind,
-		DeadlineAt:     deadlineAt.String,
+		DeadlineAt:     picked.deadlineAt.String,
+		Env:            pickedPayload.Env,
+		Script:         pickedPayload.Script,
+		TimeoutSec:     pickedPayload.TimeoutSec,
+		IsPrecheck:     pickedPrecheck,
+		Scratch:        pickedPayload.Scratch,
+		ReadOnly:       pickedPayload.ReadOnly,
+		ScanMode:       pickedPayload.ScanMode,
+		Workspace:      pickedPayload.Workspace,
 	}
-	if payload != "" {
-		var p struct {
-			Env           map[string]string   `json:"env"`
-			Script        string              `json:"script"`
-			TimeoutSec    int                 `json:"timeoutSec"`
-			DeadlineAt    string              `json:"deadlineAt"`
-			IsPrecheck    bool                `json:"isPrecheck"`
-			Scratch       bool                `json:"scratch"`
-			ReadOnly      bool                `json:"readOnly"`
-			ScanMode      string              `json:"scanMode"`
-			Workspace     *models.WorkspaceOp `json:"workspace"`
-			Model         string              `json:"model"`
-			ThinkingLevel string              `json:"thinkingLevel"`
-		}
-		if err := json.Unmarshal([]byte(payload), &p); err != nil {
-			return nil, err
-		}
-		ct.Env, ct.Script, ct.TimeoutSec, ct.IsPrecheck, ct.Scratch, ct.ReadOnly, ct.ScanMode, ct.Workspace =
-			p.Env, p.Script, p.TimeoutSec, p.IsPrecheck, p.Scratch, p.ReadOnly, p.ScanMode, p.Workspace
-		if ct.DeadlineAt == "" && p.DeadlineAt != "" {
-			ct.DeadlineAt = p.DeadlineAt
-		}
-		if p.Model != "" {
-			ct.Model = p.Model
-		}
-		if p.ThinkingLevel != "" {
-			ct.ThinkingLevel = p.ThinkingLevel
-		}
+	if ct.DeadlineAt == "" && pickedPayload.DeadlineAt != "" {
+		ct.DeadlineAt = pickedPayload.DeadlineAt
 	}
-	var linkedPrecheck int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM schedule_runs WHERE precheck_job_id = ?`, taskID).Scan(&linkedPrecheck); err != nil {
-		return nil, err
+	if pickedPayload.Model != "" {
+		ct.Model = pickedPayload.Model
 	}
-	if linkedPrecheck > 0 {
-		ct.IsPrecheck = true
-	}
-	if ct.IsPrecheck {
-		dl, perr := parseStrictTime(ct.DeadlineAt)
-		if perr != nil || !dl.After(time.Now().UTC()) {
-			return nil, s.failClaimed(ctx, taskID, "precheck job missing valid unexpired deadline")
-		}
+	if pickedPayload.ThinkingLevel != "" {
+		ct.ThinkingLevel = pickedPayload.ThinkingLevel
 	}
 	var customArgs, customEnv, agentModel, agentThinking string
 	err = s.db.QueryRowContext(ctx,
@@ -190,7 +250,7 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		ct.Env["COTASK_TEAM"] = team.String
 	}
 	ct.CustomArgs = []string{}
-	if customArgs != "" {
+	if !ct.ReadOnly && customArgs != "" {
 		_ = json.Unmarshal([]byte(customArgs), &ct.CustomArgs)
 		if ct.CustomArgs == nil {
 			ct.CustomArgs = []string{}
@@ -234,60 +294,64 @@ func (s *Store) TaskStatus(ctx context.Context, userID, taskID string) (string, 
 
 // StartTask transitions a claimed non-expired task to running. It rejects
 // queued, cancelled, completed, failed, or past-deadline tasks atomically.
-// Precheck jobs additionally require a non-empty unexpired deadline and a live
-// pending schedule_runs row with an unexpired precheck deadline.
+// Precheck jobs additionally require strictly parsed, matching, unexpired job
+// and pending-run deadlines evaluated as time.Time instants inside the write
+// transaction.
 func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
-	now := nowStr()
-	nowLink := linkTime(time.Now().UTC())
-	res, err := s.db.ExecContext(ctx,
+	nowUTC := time.Now().UTC()
+	now := nowUTC.Format(rfc3339)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var status, payload string
+	var deadline, runID, runStatus, runDeadline sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT t.status, t.payload, t.deadline_at, sr.id, sr.status, sr.precheck_deadline_at
+		   FROM agent_tasks t
+		   LEFT JOIN schedule_runs sr ON sr.precheck_job_id = t.id
+		  WHERE t.id = ? AND t.user_id = ?`,
+		taskID, userID).Scan(&status, &payload, &deadline, &runID, &runStatus, &runDeadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != "dispatched" && status != "running" {
+		return ErrNotFound
+	}
+
+	var p taskPayloadJSON
+	if payload != "" {
+		_ = json.Unmarshal([]byte(payload), &p)
+	}
+	isPrecheck := runID.Valid || p.IsPrecheck
+	if isPrecheck {
+		if !runID.Valid || !validatePrecheckDeadlines(nowUTC, deadline.String, runStatus.String, runDeadline.String) {
+			return ErrConflict
+		}
+	} else if deadline.Valid && strings.TrimSpace(deadline.String) != "" {
+		dl, perr := parseStrictTime(deadline.String)
+		if perr != nil || !dl.After(nowUTC) {
+			return ErrConflict
+		}
+	}
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE agent_tasks SET status = 'running', started_at = COALESCE(started_at, ?)
-		   WHERE id = ? AND user_id = ?
-		     AND status IN ('dispatched', 'running')
-		     AND (
-		       (NOT EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = agent_tasks.id)
-		         AND (deadline_at IS NULL OR deadline_at > ?))
-		       OR (EXISTS (
-		             SELECT 1 FROM schedule_runs sr
-		              WHERE sr.precheck_job_id = agent_tasks.id
-		                AND sr.status = 'pending'
-		                AND sr.precheck_deadline_at IS NOT NULL
-		                AND TRIM(sr.precheck_deadline_at) != ''
-		                AND sr.precheck_deadline_at > ?
-		           )
-		           AND deadline_at IS NOT NULL
-		           AND TRIM(deadline_at) != ''
-		           AND deadline_at > ?)
-		     )`,
-		now, taskID, userID, nowLink, nowLink, nowLink)
+		  WHERE id = ? AND user_id = ? AND status IN ('dispatched', 'running')`,
+		now, taskID, userID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var status string
-		var deadline sql.NullString
-		var isPrecheck int
-		qerr := s.db.QueryRowContext(ctx,
-			`SELECT status, deadline_at,
-			        EXISTS (SELECT 1 FROM schedule_runs sr WHERE sr.precheck_job_id = agent_tasks.id)
-			   FROM agent_tasks WHERE id = ? AND user_id = ?`,
-			taskID, userID).Scan(&status, &deadline, &isPrecheck)
-		if errors.Is(qerr, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if qerr != nil {
-			return qerr
-		}
-		if status == "dispatched" || status == "running" {
-			if isPrecheck != 0 {
-				return ErrConflict
-			}
-			if deadline.Valid && strings.TrimSpace(deadline.String) != "" && deadline.String <= nowLink {
-				return ErrConflict
-			}
-		}
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // SetTaskSession records the agent session of a job. For a chat turn it also

@@ -228,6 +228,8 @@ func TestReadOnlyToolPolicyAndControlDenial(t *testing.T) {
 	args := claudeArgs(ExecOptions{
 		ReadOnly: true,
 		CustomArgs: []string{
+			"--cd", "/real/repo",
+			"--output-last-message", "/tmp/leak.txt",
 			"--dangerously-skip-permissions",
 			"--permission-mode", "bypassPermissions",
 			"--tools", "Bash,Edit,Write",
@@ -235,6 +237,8 @@ func TestReadOnlyToolPolicyAndControlDenial(t *testing.T) {
 			"--disallowedTools", "",
 			"--add-dir", "/etc",
 			"--max-turns", "4",
+			"--",
+			"--dangerously-skip-permissions",
 		},
 	})
 	joined := strings.Join(args, " ")
@@ -243,17 +247,17 @@ func TestReadOnlyToolPolicyAndControlDenial(t *testing.T) {
 		"--tools Read,Glob,Grep",
 		"--allowedTools Read,Glob,Grep",
 		"--disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit",
-		"--max-turns 4",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in args, got %s", want, joined)
 		}
 	}
 	for _, forbidden := range []string{
-		"bypassPermissions", "--dangerously-skip-permissions", "--add-dir",
+		"--cd", "/real/repo", "--output-last-message", "/tmp/leak.txt",
+		"bypassPermissions", "--dangerously-skip-permissions", "--add-dir", "--max-turns", " -- ",
 	} {
 		if strings.Contains(joined, forbidden) {
-			t.Fatalf("read-only mode must strip %q, got %s", forbidden, joined)
+			t.Fatalf("read-only mode must omit %q, got %s", forbidden, joined)
 		}
 	}
 

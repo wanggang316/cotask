@@ -118,6 +118,9 @@ func TestReadOnlySandboxArgs(t *testing.T) {
 		ReadOnly:     true,
 		WritableDirs: []string{"/repo/.git"},
 		CustomArgs: []string{
+			"--cd", "/real/repo",
+			"-C", "/real/repo",
+			"--output-last-message", "/tmp/leak.txt",
 			"--dangerously-bypass-approvals-and-sandbox",
 			"--full-auto",
 			"--yolo",
@@ -128,21 +131,36 @@ func TestReadOnlySandboxArgs(t *testing.T) {
 			"-c", `sandbox_mode="danger-full-access"`,
 			"-c", `approval_policy="never"`,
 			"--color", "never",
+			"--",
+			"--dangerously-skip-permissions",
 		},
 	})
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--sandbox read-only", `sandbox_mode="read-only"`, "--color never"} {
+	for _, want := range []string{"--sandbox read-only", `sandbox_mode="read-only"`} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in args, got %s", want, joined)
 		}
 	}
 	for _, forbidden := range []string{
+		"--cd", "-C", "/real/repo", "--output-last-message", "/tmp/leak.txt",
 		"workspace-write", "writable_roots", "danger-full-access",
-		"--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--yolo",
-		"--add-dir", "approval_policy",
+		"--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
+		"--full-auto", "--yolo", "--add-dir", "approval_policy", "--color",
 	} {
 		if strings.Contains(joined, forbidden) {
-			t.Fatalf("read-only mode must strip %q, got %s", forbidden, joined)
+			t.Fatalf("read-only mode must omit %q, got %s", forbidden, joined)
 		}
+	}
+	termIdx, sandboxIdx := -1, -1
+	for i, a := range args {
+		if a == "--" && termIdx == -1 {
+			termIdx = i
+		}
+		if a == "--sandbox" && sandboxIdx == -1 {
+			sandboxIdx = i
+		}
+	}
+	if sandboxIdx == -1 || termIdx == -1 || sandboxIdx >= termIdx {
+		t.Fatalf("mandatory --sandbox must appear before -- terminator, got %v", args)
 	}
 }

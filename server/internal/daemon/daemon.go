@@ -419,6 +419,10 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		scanMode := strings.TrimSpace(t.ScanMode)
 		switch scanMode {
 		case "delegate":
+			if workDir != "" {
+				d.failTask(t.ID, "", "", "prepare delegate scan workspace: delegate scan must not specify a repository workDir")
+				return
+			}
 			scratchDir, cleanup, err := prepareDelegateScanDir(t.ID)
 			if err != nil {
 				d.failTask(t.ID, "", "", fmt.Sprintf("prepare delegate scan workspace: %v", err))
@@ -439,17 +443,8 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 			scanCleanup = cleanup
 			workDir = roDir
 		default:
-			if workDir == "" {
-				d.failTask(t.ID, "", "", "prepare read-only scan workspace: read-only scan requires an explicit scanMode")
-				return
-			}
-			roDir, cleanup, err := prepareReadOnlyScanDir(ctx, t.ID, workDir)
-			if err != nil {
-				d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: %v", err))
-				return
-			}
-			scanCleanup = cleanup
-			workDir = roDir
+			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: unsupported scanMode %q", scanMode))
+			return
 		}
 	} else {
 		if workDir == "" {
@@ -497,12 +492,17 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		}
 	}
 
+	customArgs := t.CustomArgs
+	if t.ReadOnly {
+		// Omit user custom arguments on read-only scans as defense in depth.
+		customArgs = nil
+	}
 	b := agent.New(rt.provider, rt.execPath)
 	msgs, doneCh, err := b.Execute(execCtx, prompt, agent.ExecOptions{
 		Input:          inputCh,
 		Model:          t.Model,
 		ThinkingLevel:  t.ThinkingLevel,
-		CustomArgs:     t.CustomArgs,
+		CustomArgs:     customArgs,
 		Instructions:   t.Instructions,
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,

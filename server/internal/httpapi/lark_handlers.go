@@ -362,9 +362,14 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	if text == "" {
 		return
 	}
-	threadID := msg.Message.ThreadID
+	chatID := strings.TrimSpace(msg.Message.ChatID)
+	if chatID == "" {
+		slog.Warn("lark: inbound message missing chat_id", "binding", row.ID)
+		return
+	}
+	threadID := strings.TrimSpace(msg.Message.ThreadID)
 	if threadID == "" {
-		threadID = msg.Message.RootID
+		threadID = strings.TrimSpace(msg.Message.RootID)
 	}
 	mentionedBot := false
 	if strings.TrimSpace(row.BotOpenID) != "" {
@@ -375,7 +380,7 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 			}
 		}
 	}
-	ownerUserID, agentID, allowed, err := a.store.ConsumeLarkInboundMute(ctx, row.ID, msg.Message.ChatID, threadID, mentionedBot)
+	ownerUserID, agentID, allowed, err := a.store.ConsumeLarkInboundMute(ctx, row.ID, chatID, threadID, mentionedBot)
 	if err != nil {
 		slog.Warn("lark: validate binding or consume mute", "binding", row.ID, "err", err)
 		return

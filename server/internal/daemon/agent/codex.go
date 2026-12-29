@@ -63,40 +63,6 @@ func setsSandbox(args []string) bool {
 	return false
 }
 
-func filterReadOnlyCodexArgs(customArgs []string) []string {
-	out := make([]string, 0, len(customArgs))
-	for i := 0; i < len(customArgs); i++ {
-		a := customArgs[i]
-		switch a {
-		case "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--yolo":
-			continue
-		case "-s", "--sandbox", "-a", "--ask-for-approval", "--add-dir":
-			if i+1 < len(customArgs) {
-				i++
-			}
-			continue
-		case "-c", "--config":
-			if i+1 < len(customArgs) {
-				val := strings.ToLower(customArgs[i+1])
-				if strings.Contains(val, "sandbox") || strings.Contains(val, "approval") {
-					i++
-					continue
-				}
-			}
-		}
-		lower := strings.ToLower(a)
-		if strings.HasPrefix(lower, "--sandbox=") ||
-			strings.HasPrefix(lower, "--ask-for-approval=") ||
-			strings.HasPrefix(lower, "--add-dir=") ||
-			(strings.HasPrefix(lower, "--config=") && (strings.Contains(lower, "sandbox") || strings.Contains(lower, "approval"))) ||
-			strings.Contains(lower, "sandbox_mode") {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
-}
-
 func codexArgs(prompt string, opts ExecOptions) []string {
 	args := []string{"exec"}
 	if opts.PriorSessionID != "" {
@@ -119,9 +85,9 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 		args = append(args, "-c", `model_reasoning_effort="`+opts.ThinkingLevel+`"`)
 	}
 	if opts.ReadOnly {
-		args = append(args, filterReadOnlyCodexArgs(opts.CustomArgs)...)
-		// Enforce read-only sandbox after user custom arguments so custom flags
-		// cannot override sandbox or approval restrictions.
+		// Omit all user custom arguments on read-only scans so directory,
+		// output, configuration, and option-terminator flags cannot redirect
+		// or weaken the scan sandbox.
 		args = append(args, "--sandbox", "read-only", "-c", `sandbox_mode="read-only"`)
 	} else {
 		args = append(args, opts.CustomArgs...)
@@ -130,6 +96,9 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 	// the prompt of a new session. A resumed session already has them.
 	if strings.TrimSpace(opts.Instructions) != "" && opts.PriorSessionID == "" {
 		prompt = strings.TrimSpace(opts.Instructions) + "\n\n" + prompt
+	}
+	if opts.ReadOnly {
+		return append(args, "--", prompt)
 	}
 	return append(args, prompt)
 }

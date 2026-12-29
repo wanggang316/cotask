@@ -896,7 +896,7 @@ func TestReviewR4_06_DaemonRejectsDirectScanWithoutWorkDir(t *testing.T) {
 	})
 	select {
 	case f := <-failedCh:
-		if !strings.Contains(f.Error, "explicit scanMode") {
+		if !strings.Contains(f.Error, "unsupported scanMode") {
 			t.Fatalf("unexpected error: %+v", f)
 		}
 	default:
@@ -905,5 +905,188 @@ func TestReviewR4_06_DaemonRejectsDirectScanWithoutWorkDir(t *testing.T) {
 
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 		t.Fatal("executor must not run when scanMode/workDir validation fails")
+	}
+}
+
+func TestReviewR5_01_ReadOnlyScanBlocksDirOutputConfigAndTerminatorOverrides(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+	realRepo := filepath.Join(tmp, "real-repo")
+	if err := os.MkdirAll(realRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leakFile := filepath.Join(tmp, "leaked-output.txt")
+	captureArgs := filepath.Join(tmp, "captured-args.txt")
+	capturePWD := filepath.Join(tmp, "captured-pwd.txt")
+
+	script := filepath.Join(tmp, "fake-ro-exec.sh")
+	body := fmt.Sprintf(`#!/bin/sh
+pwd > %q
+printf '%%s\n' "$@" > %q
+for arg in "$@"; do
+  if [ "$arg" = "--output-last-message" ]; then
+    echo "leaked" > %q
+  fi
+done
+echo '{"type":"turn.completed","usage":{}}'
+`, capturePWD, captureArgs, leakFile)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	completed := make(chan models.CompleteRequest, 1)
+	failed := make(chan models.FailRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			var req models.CompleteRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			completed <- req
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failed <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "codex", execPath: script}
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:       "scan-r5-custom-args",
+		Kind:     "turn",
+		ReadOnly: true,
+		ScanMode: "delegate",
+		WorkDir:  "",
+		Prompt:   "Audit safely.",
+		CustomArgs: []string{
+			"--cd", realRepo,
+			"-C", realRepo,
+			"--output-last-message", leakFile,
+			"--add-dir", "/etc",
+			"-c", "sandbox_mode=danger-full-access",
+			"--",
+			"--dangerously-skip-permissions",
+		},
+	})
+	select {
+	case f := <-failed:
+		t.Fatalf("expected read-only scan to complete cleanly without custom args, failed: %+v", f)
+	case <-completed:
+	default:
+		t.Fatal("expected completion callback")
+	}
+
+	gotPWDBytes, err := os.ReadFile(capturePWD)
+	if err != nil {
+		t.Fatalf("read captured pwd: %v", err)
+	}
+	gotPWD := strings.TrimSpace(string(gotPWDBytes))
+	if !strings.Contains(gotPWD, "cotask-delegate-scan-") || strings.Contains(gotPWD, "real-repo") {
+		t.Fatalf("executor must run inside private delegate scratch dir, got %q", gotPWD)
+	}
+	gotArgsBytes, err := os.ReadFile(captureArgs)
+	if err != nil {
+		t.Fatalf("read captured args: %v", err)
+	}
+	argLines := strings.Split(strings.TrimSpace(string(gotArgsBytes)), "\n")
+	joined := strings.Join(argLines, " ")
+	for _, forbidden := range []string{
+		"--cd", "-C", "real-repo", "--output-last-message", "leaked-output.txt",
+		"--add-dir", "danger-full-access", "--dangerously-skip-permissions",
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("read-only invocation leaked forbidden custom arg %q in %s", forbidden, joined)
+		}
+	}
+	termIdx, sandboxIdx := -1, -1
+	for i, a := range argLines {
+		if a == "--" && termIdx == -1 {
+			termIdx = i
+		}
+		if a == "--sandbox" && sandboxIdx == -1 {
+			sandboxIdx = i
+		}
+	}
+	if sandboxIdx == -1 || termIdx == -1 || sandboxIdx >= termIdx {
+		t.Fatalf("mandatory --sandbox must precede -- terminator, got %v", argLines)
+	}
+	if _, err := os.Stat(leakFile); !os.IsNotExist(err) {
+		t.Fatal("external output file must not be created")
+	}
+}
+
+func TestReviewR5_06_DaemonRejectsEmptyAndUnknownScanModes(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+
+	repo := filepath.Join(tmp, "valid-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", "README.md")
+	run(t, repo, "git", "commit", "-q", "-m", "init")
+
+	sentinel := filepath.Join(tmp, "executor-invoked")
+	bin := filepath.Join(tmp, "fake-exec")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+sentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var starts int
+	failedCh := make(chan models.FailRequest, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			starts++
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedCh <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "codex", execPath: bin}
+
+	cases := []struct {
+		id, mode, workDir, wantErr string
+	}{
+		{"empty-mode-empty-dir", "", "", "unsupported scanMode"},
+		{"empty-mode-valid-repo", "", repo, "unsupported scanMode"},
+		{"unknown-mode-empty-dir", "unknown", "", "unsupported scanMode"},
+		{"unknown-mode-valid-repo", "unknown", repo, "unsupported scanMode"},
+		{"delegate-mode-with-repo", "delegate", repo, "must not specify a repository workDir"},
+	}
+	for _, tc := range cases {
+		d.runTask(t.Context(), rt, &models.ClaimedTask{
+			ID:       tc.id,
+			Kind:     "turn",
+			ReadOnly: true,
+			ScanMode: tc.mode,
+			WorkDir:  tc.workDir,
+			Prompt:   "scan",
+		})
+		select {
+		case f := <-failedCh:
+			if !strings.Contains(f.Error, tc.wantErr) {
+				t.Fatalf("%s: expected %q in error, got %+v", tc.id, tc.wantErr, f)
+			}
+		default:
+			t.Fatalf("%s: expected fail callback", tc.id)
+		}
+	}
+	if starts != 0 {
+		t.Fatalf("expected 0 /start calls for rejected scan modes, got %d", starts)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("executor must never run for rejected scan modes")
 	}
 }

@@ -24,40 +24,6 @@ type claudeBackend struct {
 	execPath string
 }
 
-func filterReadOnlyClaudeArgs(customArgs []string) []string {
-	out := make([]string, 0, len(customArgs))
-	skipNext := false
-	for _, a := range customArgs {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		switch a {
-		case "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--strict-mcp-config":
-			continue
-		case "--permission-mode", "--tools", "--allowedTools", "--allowed-tools",
-			"--disallowedTools", "--disallowed-tools", "--add-dir", "--settings",
-			"--mcp-config", "--permission-prompt-tool":
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(a, "--permission-mode=") ||
-			strings.HasPrefix(a, "--tools=") ||
-			strings.HasPrefix(a, "--allowedTools=") ||
-			strings.HasPrefix(a, "--allowed-tools=") ||
-			strings.HasPrefix(a, "--disallowedTools=") ||
-			strings.HasPrefix(a, "--disallowed-tools=") ||
-			strings.HasPrefix(a, "--add-dir=") ||
-			strings.HasPrefix(a, "--settings=") ||
-			strings.HasPrefix(a, "--mcp-config=") ||
-			strings.HasPrefix(a, "--permission-prompt-tool=") {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
-}
-
 func claudeArgs(opts ExecOptions) []string {
 	args := []string{
 		"-p",
@@ -84,9 +50,9 @@ func claudeArgs(opts ExecOptions) []string {
 		args = append(args, "--append-system-prompt", opts.Instructions)
 	}
 	if opts.ReadOnly {
-		args = append(args, filterReadOnlyClaudeArgs(opts.CustomArgs)...)
-		// Enforce read-only tool restrictions after user custom arguments so
-		// custom flags cannot re-enable shell or file-mutating tools.
+		// Omit all user custom arguments on read-only scans so directory,
+		// output, tool, permission, and option-terminator flags cannot weaken
+		// or redirect execution.
 		args = append(args,
 			"--permission-mode", "default",
 			"--tools", "Read,Glob,Grep",

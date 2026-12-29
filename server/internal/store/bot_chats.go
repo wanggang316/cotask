@@ -525,11 +525,9 @@ func (s *Store) ConsumeLarkInboundMute(
 		return "", "", false, fmt.Errorf("%w: bound agent is not accessible to binding owner", ErrForbidden)
 	}
 
+	externalChatID = strings.TrimSpace(externalChatID)
 	if externalChatID == "" {
-		if err := tx.Commit(); err != nil {
-			return "", "", false, err
-		}
-		return ownerUserID, agentID, true, nil
+		return "", "", false, fmt.Errorf("%w: lark message missing chat_id", ErrInvalid)
 	}
 
 	// Resolve live project inside the same transaction.
