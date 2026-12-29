@@ -649,3 +649,39 @@ func TestReviewR2HardeningMigration(t *testing.T) {
 		t.Fatal("duplicate schedule_run_id on project_events should violate uq_project_events_schedule_run")
 	}
 }
+
+func TestReviewR3HardeningMigration(t *testing.T) {
+	d := openAt(t, "0045_review_r2_hardening.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'run_only', 'active', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, status, received_at) VALUES ('d1', 'pull_request', 'processed', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0045 to 0046: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var rev int
+	if err := d.QueryRow(`SELECT revision FROM schedules WHERE id = 's1'`).Scan(&rev); err != nil {
+		t.Fatalf("scan schedule revision: %v", err)
+	}
+	if rev != 1 {
+		t.Fatalf("default schedule revision = %d, want 1", rev)
+	}
+	var claimToken, leaseUntil sql.NullString
+	if err := d.QueryRow(`SELECT claim_token, lease_until FROM github_deliveries WHERE delivery_id = 'd1'`).Scan(&claimToken, &leaseUntil); err != nil {
+		t.Fatalf("scan delivery lease columns: %v", err)
+	}
+	if claimToken.Valid || leaseUntil.Valid {
+		t.Fatalf("expected NULL lease columns on existing delivery, got %v %v", claimToken, leaseUntil)
+	}
+	var colCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('agent_tasks') WHERE name = 'deadline_at'`).Scan(&colCount); err != nil {
+		t.Fatalf("check agent_tasks.deadline_at: %v", err)
+	}
+	if colCount != 1 {
+		t.Fatalf("agent_tasks.deadline_at column count = %d, want 1", colCount)
+	}
+}

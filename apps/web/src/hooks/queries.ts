@@ -11,6 +11,7 @@ import type {
   AgentUsage,
   CreateLabelInput,
   CreateLarkBindingInput,
+  UpdateLarkBindingInput,
   CreateProjectInput,
   CreateTaskInput,
   Label,
@@ -357,6 +358,15 @@ export function useCreateLarkBinding() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: CreateLarkBindingInput) => api.lark.create(input),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.larkBindings }),
+  });
+}
+
+export function useUpdateLarkBinding() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: UpdateLarkBindingInput }) =>
+      api.lark.update(id, input),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.larkBindings }),
   });
 }

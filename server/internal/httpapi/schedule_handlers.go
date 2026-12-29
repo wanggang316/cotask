@@ -376,6 +376,13 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			status = v
+		case "expectedRevision":
+			var v int
+			if err := json.Unmarshal(msg, &v); err != nil || v < 1 {
+				bad("expectedRevision must be a positive integer")
+				return
+			}
+			p.ExpectedRevision = &v
 		case "triggers":
 			if err := json.Unmarshal(msg, &triggers); err != nil {
 				bad("triggers must be a list of {cron, timezone, enabled}")
@@ -392,53 +399,6 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if sc.Status == models.ScheduleArchived {
 		writeErr(w, http.StatusConflict, "the schedule is archived")
 		return
-	}
-	effCmd := sc.PrecheckCmd
-	if p.PrecheckCmd != nil {
-		effCmd = *p.PrecheckCmd
-	}
-	effAgent := sc.AgentID
-	if p.AgentID != nil {
-		effAgent = *p.AgentID
-	} else if p.PrecheckCmd != nil && !isShellPrecheck(effCmd) && sc.Mode == models.ScheduleRunOnly && sc.AgentID != nil {
-		// Clearing or switching a run_only shell precheck to a builtin gate
-		// releases the runtime agent binding in the same request.
-		var nilAgent *string
-		p.AgentID = &nilAgent
-		effAgent = nil
-	}
-	if p.AgentID != nil || p.PrecheckCmd != nil {
-		if err := checkMode(sc.Mode, effAgent, effCmd); err != nil {
-			bad(err.Error())
-			return
-		}
-		if isShellPrecheck(effCmd) {
-			approval, errStatus, errMsg := a.authorizeShellPrecheck(r, sc.ProjectID, effAgent, effCmd)
-			if errStatus != 0 {
-				writeErr(w, errStatus, errMsg)
-				return
-			}
-			p.PrecheckAgentID = &approval.AgentID
-			p.PrecheckRuntimeID = &approval.RuntimeID
-			p.PrecheckDaemonID = &approval.DaemonID
-			p.PrecheckOwnerID = &approval.OwnerID
-			p.PrecheckRepo = &approval.Repo
-			p.PrecheckWorkdirPolicy = &approval.WorkdirPolicy
-		} else {
-			empty := ""
-			p.PrecheckAgentID = &empty
-			p.PrecheckRuntimeID = &empty
-			p.PrecheckDaemonID = &empty
-			p.PrecheckOwnerID = &empty
-			p.PrecheckRepo = &empty
-			p.PrecheckWorkdirPolicy = &empty
-		}
-		if p.AgentID != nil {
-			if err := a.checkScheduleAgent(r, *p.AgentID); err != nil {
-				bad(err.Error())
-				return
-			}
-		}
 	}
 	now := time.Now()
 	active := status == models.ScheduleActive
@@ -469,7 +429,15 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			p.Next[tr.ID] = next
 		}
 	}
-	out, err := a.store.UpdateSchedule(r.Context(), teamIDFrom(r.Context()), sc.ID, p)
+	by := a.actor(r)
+	out, err := a.store.UpdateScheduleWithAuth(r.Context(), teamIDFrom(r.Context()), sc.ID, p, store.ScheduleAuthOpts{
+		Enforce:      true,
+		CallerUserID: userIDFrom(r.Context()),
+		CallerRole:   by.By,
+		CanBindAgent: func(ownerID, visibility string) bool {
+			return canBindAgent(r.Context(), &models.Agent{OwnerID: ownerID, Visibility: visibility})
+		},
+	})
 	if err != nil {
 		writeStoreErr(w, err)
 		return

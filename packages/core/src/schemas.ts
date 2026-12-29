@@ -745,6 +745,11 @@ export const larkBindingSchema = z.object({
   defaultChatId: z.string().optional().transform((v) => v ?? ""),
   region: z.enum(["feishu", "lark"]),
   agentId: z.string().nullable(),
+  projectId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   status: z.enum(["active", "revoked"]),
   webhookUrl: z.string().optional().transform((v) => v ?? ""),
   createdAt: z.string(),

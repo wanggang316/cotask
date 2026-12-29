@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,10 +82,43 @@ func (d *daemonRun) finishJob(taskID, workDir, output string, err error) {
 	d.logger.Printf("task %s completed", taskID)
 }
 
+func parseExecDeadline(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid deadlineAt %q", raw)
+}
+
 // runExec executes the shell command of a run step or schedule precheck. The
 // command writes its result as one JSON object to $STEP_OUT; a non-zero exit
-// or timeout fails the job.
+// or timeout fails the job. Deadline budgets cover lock waits, Start, and
+// execution, and a rejected Start aborts before launching any command.
 func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
+	var execCtx context.Context
+	var cancel context.CancelFunc
+	if strings.TrimSpace(t.DeadlineAt) != "" {
+		dl, err := parseExecDeadline(t.DeadlineAt)
+		if err != nil {
+			d.finishJob(t.ID, "", "", err)
+			return
+		}
+		execCtx, cancel = context.WithDeadline(ctx, dl)
+	} else if t.TimeoutSec > 0 {
+		execCtx, cancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
+	} else {
+		execCtx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+
+	if execCtx.Err() != nil {
+		d.logger.Printf("task %s expired or cancelled before setup", t.ID)
+		return
+	}
+
 	workDir := strings.TrimSpace(t.WorkDir)
 	if t.Scratch || workDir == "" {
 		scratchDir, err := os.MkdirTemp("", "cotask-exec-*")
@@ -93,9 +129,22 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 		defer os.RemoveAll(scratchDir)
 		workDir = scratchDir
 	}
-	defer d.lockDir(workDir)()
-	if err := d.client.Start(ctx, t.ID); err != nil {
-		d.logger.Printf("task %s: start: %v", t.ID, err)
+
+	unlock, lerr := d.lockDirCtx(execCtx, workDir)
+	if lerr != nil {
+		d.logger.Printf("task %s expired or cancelled while waiting for directory lock", t.ID)
+		return
+	}
+	defer unlock()
+
+	if execCtx.Err() != nil {
+		d.logger.Printf("task %s expired or cancelled before start", t.ID)
+		return
+	}
+
+	if err := d.client.Start(execCtx, t.ID); err != nil {
+		d.logger.Printf("task %s: start rejected: %v", t.ID, err)
+		return
 	}
 	out, err := os.CreateTemp("", "cotask-step-*.json")
 	if err != nil {
@@ -105,14 +154,6 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 	out.Close()
 	defer os.Remove(out.Name())
 
-	var execCtx context.Context
-	var cancel context.CancelFunc
-	if t.TimeoutSec > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
-	} else {
-		execCtx, cancel = context.WithCancel(ctx)
-	}
-	defer cancel()
 	go d.watchCancel(execCtx, cancel, t.ID)
 
 	cmd := exec.CommandContext(execCtx, "bash", "-c", t.Script)
@@ -128,7 +169,11 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 	runErr := cmd.Run()
 
 	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
-		d.finishJob(t.ID, workDir, "", fmt.Errorf("timed out after %ds", t.TimeoutSec))
+		msg := "timed out"
+		if t.TimeoutSec > 0 {
+			msg = fmt.Sprintf("timed out after %ds", t.TimeoutSec)
+		}
+		d.finishJob(t.ID, workDir, "", errors.New(msg))
 		return
 	}
 	if execCtx.Err() != nil && ctx.Err() == nil {
@@ -147,76 +192,403 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 	d.finishJob(t.ID, workDir, strings.TrimSpace(string(body)), nil)
 }
 
-// prepareReadOnlyScanDir creates a disposable detached git worktree (or file
-// copy for non-git directories) and strips write permissions recursively so
-// read-only scans cannot modify the primary repository checkout.
-func prepareReadOnlyScanDir(ctx context.Context, taskID, repoRoot string) (string, func(), error) {
-	if _, err := os.Stat(repoRoot); err != nil {
-		return "", nil, err
+// prepareDelegateScanDir allocates a unique private 0700 scratch directory
+// under the workspace base for delegate scans. Setup fails closed if the base
+// path is unavailable so scans never fall back to the daemon working directory.
+func prepareDelegateScanDir(taskID string) (string, func() error, error) {
+	base, err := workspaceBase()
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve workspace base: %w", err)
 	}
-	tmpParent, err := os.MkdirTemp("", "cotask-scan-"+taskID+"-")
+	if fi, serr := os.Stat(base); errors.Is(serr, os.ErrNotExist) {
+		if merr := os.MkdirAll(base, 0o700); merr != nil {
+			return "", nil, fmt.Errorf("create workspace base: %w", merr)
+		}
+	} else if serr != nil {
+		return "", nil, fmt.Errorf("stat workspace base: %w", serr)
+	} else if !fi.IsDir() {
+		return "", nil, fmt.Errorf("workspace base %s is not a directory", base)
+	}
+	dir, err := os.MkdirTemp(base, "cotask-delegate-scan-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create delegate scan dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("chmod delegate scan dir: %w", err)
+	}
+	cleanup := func() error {
+		return os.RemoveAll(dir)
+	}
+	return dir, cleanup, nil
+}
+
+// prepareReadOnlyScanDir exports an isolated snapshot without .git metadata
+// into a unique 0700 temp directory, rejects escaping symlinks, and strips
+// write bits using no-follow os.Root operations. Permission bits alone do not
+// restrict a process running as the owning UID, so snapshot isolation without
+// shared Git metadata and executor read-only flags provide defense in depth.
+func prepareReadOnlyScanDir(ctx context.Context, taskID, repoRoot string) (string, func() error, error) {
+	fi, err := os.Stat(repoRoot)
 	if err != nil {
 		return "", nil, err
 	}
+	if !fi.IsDir() {
+		return "", nil, fmt.Errorf("%s is not a directory", repoRoot)
+	}
+	tmpParent, err := os.MkdirTemp("", "cotask-scan-*")
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.Chmod(tmpParent, 0o700); err != nil {
+		_ = os.RemoveAll(tmpParent)
+		return "", nil, err
+	}
 	target := filepath.Join(tmpParent, "snapshot")
-	isGit := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree").Run() == nil
-	if isGit {
-		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "worktree", "add", "--detach", target, "HEAD")
-		if out, werr := cmd.CombinedOutput(); werr != nil {
-			_ = os.RemoveAll(tmpParent)
-			return "", nil, fmt.Errorf("git worktree add: %v: %s", werr, strings.TrimSpace(string(out)))
+	if err := os.Mkdir(target, 0o700); err != nil {
+		_ = os.RemoveAll(tmpParent)
+		return "", nil, err
+	}
+	abort := func(cause error) (string, func() error, error) {
+		_ = setTreeWritableNoFollow(target, true)
+		_ = os.RemoveAll(tmpParent)
+		return "", nil, cause
+	}
+
+	hasGitHead := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--verify", "--quiet", "HEAD").Run() == nil
+	if hasGitHead {
+		if err := exportGitArchiveNoEscape(ctx, repoRoot, target); err != nil {
+			return abort(err)
 		}
 	} else {
-		if err := os.CopyFS(target, os.DirFS(repoRoot)); err != nil {
-			_ = os.RemoveAll(tmpParent)
-			return "", nil, err
+		if err := copyDirNoEscape(repoRoot, target); err != nil {
+			return abort(err)
 		}
 	}
-	_ = setTreeWritable(target, false)
-	cleanup := func() {
-		_ = setTreeWritable(target, true)
-		if isGit {
-			_ = exec.Command("git", "-C", repoRoot, "worktree", "remove", "--force", target).Run()
-		}
-		_ = os.RemoveAll(tmpParent)
+	if err := setTreeWritableNoFollow(target, false); err != nil {
+		return abort(err)
+	}
+	cleanup := func() error {
+		werr := setTreeWritableNoFollow(target, true)
+		rerr := os.RemoveAll(tmpParent)
+		return errors.Join(werr, rerr)
 	}
 	return target, cleanup, nil
 }
 
-func setTreeWritable(root string, writable bool) error {
-	var dirs []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+func validateContainedRelPath(name string) (string, error) {
+	clean := filepath.Clean(strings.TrimPrefix(name, "./"))
+	if clean == "." || clean == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes snapshot root", name)
+	}
+	if clean == ".git" || strings.HasPrefix(clean, ".git"+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q references git metadata", name)
+	}
+	return clean, nil
+}
+
+func validateSymlinkInSnapshot(relPath, linkTarget string) error {
+	if linkTarget == "" {
+		return fmt.Errorf("symlink %q has empty target", relPath)
+	}
+	if filepath.IsAbs(linkTarget) {
+		return fmt.Errorf("symlink %q points to absolute path %q outside snapshot", relPath, linkTarget)
+	}
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(relPath), linkTarget))
+	if filepath.IsAbs(resolved) || resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("symlink %q -> %q escapes snapshot root", relPath, linkTarget)
+	}
+	return nil
+}
+
+func exportGitArchiveNoEscape(ctx context.Context, repoRoot, target string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "archive", "--format=tar", "HEAD")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(target)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
+	defer root.Close()
+
+	tr := tar.NewReader(stdout)
+	for {
+		hdr, rerr := tr.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("read git archive: %w", rerr)
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		rel, verr := validateContainedRelPath(hdr.Name)
+		if verr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return verr
+		}
+		if rel == "" {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(rel, 0o700); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeReg:
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			mode := fs.FileMode(hdr.Mode).Perm()
+			if mode == 0 {
+				mode = 0o600
+			}
+			f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			if err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if _, err := io.Copy(f, tr); err != nil {
+				f.Close()
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if err := root.Chmod(rel, mode&^0o222); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := validateSymlinkInSnapshot(rel, hdr.Linkname); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			if err := root.Symlink(hdr.Linkname, rel); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeLink:
+			linkRel, lerr := validateContainedRelPath(hdr.Linkname)
+			if lerr != nil || linkRel == "" {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return fmt.Errorf("hardlink %q -> %q escapes snapshot root", rel, hdr.Linkname)
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			if err := root.Link(linkRel, rel); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		default:
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("unsupported archive entry type %q for %q", hdr.Typeflag, rel)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("git archive: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func copyDirNoEscape(srcRoot, target string) error {
+	root, err := os.OpenRoot(target)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == srcRoot {
 			return nil
 		}
-		info, ierr := d.Info()
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		linfo, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case linfo.Mode()&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := validateSymlinkInSnapshot(rel, linkTarget); err != nil {
+				return err
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					return err
+				}
+			}
+			return root.Symlink(linkTarget, rel)
+		case linfo.IsDir():
+			return root.MkdirAll(rel, 0o700)
+		case linfo.Mode().IsRegular():
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					return err
+				}
+			}
+			in, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer in.Close()
+			mode := linfo.Mode().Perm()
+			out, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, in); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+			return root.Chmod(rel, mode&^0o222)
+		default:
+			return fmt.Errorf("unsupported file type for %q", rel)
+		}
+	})
+}
+
+// setTreeWritableNoFollow updates write bits strictly inside rootDir using
+// os.Root and os.Lstat, never calling Chmod on symlinks and propagating every
+// walk or permission error.
+func setTreeWritableNoFollow(rootDir string, writable bool) error {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	if writable {
+		if info, serr := os.Lstat(rootDir); serr != nil {
+			return serr
+		} else if err := os.Chmod(rootDir, info.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+	}
+
+	var dirs []string
+	walkErr := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == rootDir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, rerr := filepath.Rel(rootDir, path)
+		if rerr != nil {
+			return rerr
+		}
+		info, ierr := root.Lstat(rel)
 		if ierr != nil {
+			return ierr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
 		mode := info.Mode().Perm()
-		if d.IsDir() {
+		if info.IsDir() {
 			if writable {
-				_ = os.Chmod(path, mode|0o200)
+				if cerr := root.Chmod(rel, mode|0o700); cerr != nil {
+					return cerr
+				}
 			} else {
-				dirs = append(dirs, path)
+				dirs = append(dirs, rel)
 			}
 			return nil
 		}
 		if writable {
-			_ = os.Chmod(path, mode|0o200)
-		} else {
-			_ = os.Chmod(path, mode&^0o222)
+			return root.Chmod(rel, mode|0o200)
 		}
-		return nil
+		return root.Chmod(rel, mode&^0o222)
 	})
+	if walkErr != nil {
+		return walkErr
+	}
 	if !writable {
 		for i := len(dirs) - 1; i >= 0; i-- {
-			if info, ierr := os.Stat(dirs[i]); ierr == nil {
-				_ = os.Chmod(dirs[i], info.Mode().Perm()&^0o222)
+			info, ierr := root.Lstat(dirs[i])
+			if ierr != nil {
+				return ierr
+			}
+			if cerr := root.Chmod(dirs[i], info.Mode().Perm()&^0o222); cerr != nil {
+				return cerr
 			}
 		}
+		info, serr := os.Lstat(rootDir)
+		if serr != nil {
+			return serr
+		}
+		if cerr := os.Chmod(rootDir, info.Mode().Perm()&^0o222); cerr != nil {
+			return cerr
+		}
 	}
-	return err
+	return nil
 }
 
 // watchCancel stops a job when the server reports it as ended.

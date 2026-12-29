@@ -112,3 +112,17 @@ func TestCodexFailureReportsTheError(t *testing.T) {
 		t.Fatalf("result: %+v", res)
 	}
 }
+
+func TestReadOnlySandboxArgs(t *testing.T) {
+	args := codexArgs("Scan repo.", ExecOptions{
+		ReadOnly:     true,
+		WritableDirs: []string{"/repo/.git"},
+	})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, `sandbox_mode="read-only"`) {
+		t.Fatalf("expected read-only sandbox_mode, got %s", joined)
+	}
+	if strings.Contains(joined, "workspace-write") || strings.Contains(joined, "writable_roots") {
+		t.Fatalf("read-only mode must not include write flags, got %s", joined)
+	}
+}

@@ -182,6 +182,38 @@ func (s *Store) DeleteLarkBinding(ctx context.Context, teamID, id string) error 
 	return nil
 }
 
+// UpdateLarkBinding updates mutable fields (name, agentId, projectId) of a
+// team's Lark binding.
+func (s *Store) UpdateLarkBinding(ctx context.Context, teamID, id string, name *string, agentID **string, projectID **string) (*models.LarkBinding, error) {
+	cur, err := s.GetLarkBinding(ctx, teamID, id)
+	if err != nil {
+		return nil, err
+	}
+	nextName := cur.Name
+	if name != nil {
+		nextName = *name
+	}
+	nextAgent := cur.AgentID
+	if agentID != nil {
+		nextAgent = *agentID
+	}
+	nextProject := cur.ProjectID
+	if projectID != nil {
+		nextProject = *projectID
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE lark_bindings SET name = ?, agent_id = ?, project_id = ?, updated_at = ?
+		  WHERE id = ? AND team_id = ?`,
+		nextName, nullStr(nextAgent), nullStr(nextProject), nowStr(), id, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetLarkBinding(ctx, teamID, id)
+}
+
 // DedupLarkInbound records an inbound event id, reporting whether it is new.
 // Duplicates (already seen) report false so callers can ack-and-skip.
 func (s *Store) DedupLarkInbound(ctx context.Context, appID, eventID string) (bool, error) {

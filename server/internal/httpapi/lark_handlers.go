@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/lark"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/secretbox"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -68,22 +69,25 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "region must be feishu or lark")
 		return
 	}
-	if req.AgentID != nil && *req.AgentID == "" {
+	if req.AgentID != nil && strings.TrimSpace(*req.AgentID) == "" {
 		req.AgentID = nil
 	}
 	if req.ProjectID != nil && strings.TrimSpace(*req.ProjectID) == "" {
 		req.ProjectID = nil
 	}
-	if req.ProjectID != nil {
-		if _, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), strings.TrimSpace(*req.ProjectID)); err != nil {
-			writeErr(w, http.StatusBadRequest, "the project does not exist in this team")
+	if req.AgentID != nil {
+		trimmed := strings.TrimSpace(*req.AgentID)
+		req.AgentID = &trimmed
+		if !a.mayAnswerLarkWith(w, r, trimmed) {
 			return
 		}
+	}
+	if req.ProjectID != nil {
 		trimmed := strings.TrimSpace(*req.ProjectID)
 		req.ProjectID = &trimmed
-	}
-	if req.AgentID != nil && !a.mayAnswerLarkWith(w, r, *req.AgentID) {
-		return
+		if !a.validateLarkProjectAgent(w, r, trimmed, req.AgentID) {
+			return
+		}
 	}
 	if a.larkKey == nil {
 		writeErr(w, http.StatusInternalServerError, "lark secret key is not configured")
@@ -147,6 +151,105 @@ func (a *API) mayAnswerLarkWith(w http.ResponseWriter, r *http.Request, agentID 
 		return false
 	}
 	return true
+}
+
+// validateLarkProjectAgent confirms that projectID is an active project in the
+// team whose configured bot agent matches agentID.
+func (a *API) validateLarkProjectAgent(w http.ResponseWriter, r *http.Request, projectID string, agentID *string) bool {
+	if agentID == nil || strings.TrimSpace(*agentID) == "" {
+		writeErr(w, http.StatusBadRequest, "a pinned project requires an agentId")
+		return false
+	}
+	p, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), projectID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusBadRequest, "the project does not exist in this team")
+		return false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if p.Status != models.ProjectActive {
+		writeErr(w, http.StatusBadRequest, "the project is archived")
+		return false
+	}
+	if p.BotAgentID == nil || *p.BotAgentID != *agentID {
+		writeErr(w, http.StatusBadRequest, "the selected agent is not the bot of this project")
+		return false
+	}
+	return true
+}
+
+func (a *API) handleUpdateLarkBinding(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	teamID := teamIDFrom(r.Context())
+	cur, err := a.store.GetLarkBinding(r.Context(), teamID, id)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := decode(r, &raw); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var namePtr *string
+	var agentPatch **string
+	var projectPatch **string
+	for k, v := range raw {
+		switch k {
+		case "name":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "name must be a string")
+				return
+			}
+			s = strings.TrimSpace(s)
+			namePtr = &s
+		case "agentId":
+			var s *string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "agentId must be a string or null")
+				return
+			}
+			s = emptyToNil(s)
+			agentPatch = &s
+		case "projectId":
+			var s *string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "projectId must be a string or null")
+				return
+			}
+			s = emptyToNil(s)
+			projectPatch = &s
+		default:
+			writeErr(w, http.StatusBadRequest, "unknown field "+k)
+			return
+		}
+	}
+	effAgent := cur.AgentID
+	if agentPatch != nil {
+		effAgent = *agentPatch
+		if effAgent != nil && !a.mayAnswerLarkWith(w, r, *effAgent) {
+			return
+		}
+	}
+	effProject := cur.ProjectID
+	if projectPatch != nil {
+		effProject = *projectPatch
+	}
+	if effProject != nil {
+		if !a.validateLarkProjectAgent(w, r, *effProject, effAgent) {
+			return
+		}
+	}
+	updated, err := a.store.UpdateLarkBinding(r.Context(), teamID, id, namePtr, agentPatch, projectPatch)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	updated.WebhookURL = a.larkWebhookURL()
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (a *API) handleDeleteLarkBinding(w http.ResponseWriter, r *http.Request) {
@@ -285,9 +388,15 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 		threadID = msg.Message.RootID
 	}
 	if msg.Message.ChatID != "" {
-		projectID, ambiguous, err := a.store.ResolveLarkProject(ctx, row.TeamID, *row.AgentID, row.ProjectID)
+		projectID, ambiguous, stalePin, err := a.store.ResolveLarkProject(ctx, row.TeamID, *row.AgentID, row.ProjectID)
 		if err != nil {
 			slog.Warn("lark: resolve project for mute check", "err", err)
+			return
+		}
+		if stalePin {
+			// Pinned project is archived or no longer served by this agent;
+			// fail closed without mutating mutes or delivering messages.
+			slog.Warn("lark: pinned project no longer matches binding agent", "binding", row.ID)
 			return
 		}
 		if ambiguous {

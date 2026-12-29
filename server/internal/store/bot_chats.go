@@ -392,39 +392,52 @@ func (s *Store) UnmuteThread(ctx context.Context, teamID, projectID, source, ext
 }
 
 // ResolveLarkProject resolves a single deterministic project for an inbound
-// Lark event. When the binding pins a project_id, that project is returned.
-// Otherwise, if exactly one active project in teamID uses agentID as its bot,
-// that project is returned. When multiple projects share the same agent,
-// ambiguous is true so callers refuse destructive cross-project unmute writes.
-func (s *Store) ResolveLarkProject(ctx context.Context, teamID, agentID string, boundProjectID *string) (projectID string, ambiguous bool, err error) {
+// Lark event. When the binding pins a project_id, it verifies the project is
+// still active and still served by agentID (returning stalePin = true on drift
+// so callers fail closed). Otherwise, if exactly one active project in teamID
+// uses agentID as its bot, that project is returned; if multiple projects share
+// agentID, ambiguous is true so callers fail closed without clearing mutes.
+func (s *Store) ResolveLarkProject(ctx context.Context, teamID, agentID string, boundProjectID *string) (projectID string, ambiguous bool, stalePin bool, err error) {
 	if boundProjectID != nil && strings.TrimSpace(*boundProjectID) != "" {
-		return strings.TrimSpace(*boundProjectID), false, nil
+		pid := strings.TrimSpace(*boundProjectID)
+		var count int
+		err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM projects
+			  WHERE id = ? AND team_id = ? AND status = 'active' AND bot_agent_id = ?`,
+			pid, teamID, agentID).Scan(&count)
+		if err != nil {
+			return "", false, false, err
+		}
+		if count == 0 {
+			return "", false, true, nil
+		}
+		return pid, false, false, nil
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id FROM projects WHERE team_id = ? AND status = 'active' AND bot_agent_id = ? ORDER BY id ASC LIMIT 2`,
 		teamID, agentID)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if len(ids) == 1 {
-		return ids[0], false, nil
+		return ids[0], false, false, nil
 	}
 	if len(ids) > 1 {
-		return "", true, nil
+		return "", true, false, nil
 	}
-	return "", false, nil
+	return "", false, false, nil
 }
 
 // IsLarkThreadMutedForProject reports whether a Lark thread is muted for one

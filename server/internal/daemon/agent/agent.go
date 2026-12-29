@@ -73,6 +73,8 @@ type ExecOptions struct {
 	// able to write, for a backend that runs in a sandbox. For a git
 	// worktree it is the repository that owns the worktree.
 	WritableDirs []string
+	// ReadOnly restricts the executor to read-only access where supported.
+	ReadOnly bool
 	// Input carries messages for the running turn. Only a backend for which
 	// AcceptsInput is true reads it.
 	Input <-chan Input

@@ -188,7 +188,8 @@ func TestReviewR2_02_ScanWorkspaceRespectsDelegateModeAndReadOnlyDirect(t *testi
 		t.Fatalf("set repo: %d %s", resp.StatusCode, data)
 	}
 
-	// Default delegate mode: look-around scan must use private non-repo scratch workDir.
+	// Default delegate mode: look-around scan must use private non-repo scratch workDir
+	// and explicitly mark ReadOnly so the daemon isolates it in a 0700 scratch dir.
 	resp, data = owner.do(http.MethodPost, "/projects/"+f.projectID+"/bot/look-around/run", map[string]any{
 		"focus": "stale issues",
 	})
@@ -199,11 +200,8 @@ func TestReviewR2_02_ScanWorkspaceRespectsDelegateModeAndReadOnlyDirect(t *testi
 	if job == nil {
 		t.Fatal("expected bot_scan job in delegate mode")
 	}
-	if job.WorkDir != "" {
-		t.Fatalf("delegate look-around must not receive repo checkout workDir, got %q", job.WorkDir)
-	}
-	if job.ReadOnly {
-		t.Fatal("delegate scratch look-around should not set ReadOnly")
+	if job.WorkDir != "" || !job.ReadOnly {
+		t.Fatalf("delegate look-around must use empty workDir with ReadOnly=true, got WorkDir=%q ReadOnly=%v", job.WorkDir, job.ReadOnly)
 	}
 	f.complete(job, "", "")
 

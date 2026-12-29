@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
@@ -24,13 +25,15 @@ const runtimeExecLimit = 2
 // same project. A reply frees capacity before the daemon finishes cleanup.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
+	nowLink := linkTime(time.Now().UTC())
 	var taskID, agentID, prompt, kind, payload string
-	var prior, workDir, role sql.NullString
+	var prior, workDir, role, deadlineAt sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
 		   WHERE id = (
 		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
 		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
+		        AND (t.deadline_at IS NULL OR t.deadline_at > ?)
 		        AND (COALESCE(t.role, '') != 'owner' OR (
 		          SELECT COUNT(*) FROM agent_tasks r
 		          JOIN tasks issue ON issue.id = r.room_task_id
@@ -53,8 +56,8 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		            ) < MAX(a.max_concurrent_tasks, 1))
 		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
 		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
-		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role`,
-		now, runtimeID, userID, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
+		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role, deadline_at`,
+		now, runtimeID, userID, nowLink, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -69,12 +72,14 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		PriorSessionID: prior.String,
 		WorkDir:        workDir.String,
 		Kind:           kind,
+		DeadlineAt:     deadlineAt.String,
 	}
 	if payload != "" {
 		var p struct {
 			Env           map[string]string   `json:"env"`
 			Script        string              `json:"script"`
 			TimeoutSec    int                 `json:"timeoutSec"`
+			DeadlineAt    string              `json:"deadlineAt"`
 			Scratch       bool                `json:"scratch"`
 			ReadOnly      bool                `json:"readOnly"`
 			Workspace     *models.WorkspaceOp `json:"workspace"`
@@ -85,6 +90,9 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 			return nil, err
 		}
 		ct.Env, ct.Script, ct.TimeoutSec, ct.Scratch, ct.ReadOnly, ct.Workspace = p.Env, p.Script, p.TimeoutSec, p.Scratch, p.ReadOnly, p.Workspace
+		if ct.DeadlineAt == "" && p.DeadlineAt != "" {
+			ct.DeadlineAt = p.DeadlineAt
+		}
 		if p.Model != "" {
 			ct.Model = p.Model
 		}
@@ -192,17 +200,35 @@ func (s *Store) TaskStatus(ctx context.Context, userID, taskID string) (string, 
 	return status, err
 }
 
-// StartTask transitions a non-terminal task to running.
+// StartTask transitions a claimed non-expired task to running. It rejects
+// queued, cancelled, completed, failed, or past-deadline tasks atomically.
 func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	now := nowStr()
+	nowLink := linkTime(time.Now().UTC())
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE agent_tasks SET status = 'running', started_at = COALESCE(started_at, ?)
-		   WHERE id = ? AND user_id = ? AND status NOT IN ('completed','failed','cancelled')`,
-		now, taskID, userID)
+		   WHERE id = ? AND user_id = ?
+		     AND status IN ('dispatched', 'running')
+		     AND (deadline_at IS NULL OR deadline_at > ?)`,
+		now, taskID, userID, nowLink)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var status string
+		var deadline sql.NullString
+		qerr := s.db.QueryRowContext(ctx,
+			`SELECT status, deadline_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
+			taskID, userID).Scan(&status, &deadline)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if qerr != nil {
+			return qerr
+		}
+		if deadline.Valid && deadline.String <= nowLink {
+			return ErrConflict
+		}
 		return ErrNotFound
 	}
 	return nil

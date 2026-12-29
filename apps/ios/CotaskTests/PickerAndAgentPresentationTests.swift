@@ -272,4 +272,33 @@ final class RoomTimelineAndCloseGuardTests: XCTestCase {
         let obj2 = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(cleared)) as? [String: Any]
         XCTAssertTrue(obj2?["agentId"] is NSNull)
     }
+
+    func testLarkBindingDecodesAndEncodesProjectId() throws {
+        let json = """
+        {"id":"lb1","name":"Eng Bot","appId":"cli_1","region":"feishu","agentId":"ag1","projectId":"p1","status":"active","webhookUrl":"https://example.com/api/lark/events"}
+        """
+        let binding = try JSONDecoder().decode(LarkBinding.self, from: Data(json.utf8))
+        XCTAssertEqual(binding.projectId, "p1")
+        XCTAssertEqual(binding.agentId, "ag1")
+
+        let input = LarkBindingInput(
+            name: "Eng Bot",
+            appId: "cli_1",
+            appSecret: "sec",
+            verificationToken: "vt",
+            encryptKey: nil,
+            defaultChatId: nil,
+            region: "feishu",
+            agentId: "ag1",
+            projectId: "p1"
+        )
+        let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(input)) as? [String: Any]
+        XCTAssertEqual(encoded?["projectId"] as? String, "p1")
+
+        let pinPatch = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(LarkBindingPatch(projectId: "p2"))) as? [String: Any]
+        XCTAssertEqual(pinPatch?["projectId"] as? String, "p2")
+
+        let clearPatch = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(LarkBindingPatch(projectId: nil))) as? [String: Any]
+        XCTAssertTrue(clearPatch?["projectId"] is NSNull)
+    }
 }

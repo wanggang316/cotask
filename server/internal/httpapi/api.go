@@ -359,6 +359,7 @@ func (a *API) buildRouter() http.Handler {
 					// Lark / Feishu bindings
 					r.Get("/integrations/lark/bindings", a.handleListLarkBindings)
 					r.With(admin).Post("/integrations/lark/bindings", a.handleCreateLarkBinding)
+					r.With(admin).Patch("/integrations/lark/bindings/{id}", a.handleUpdateLarkBinding)
 					r.With(admin).Delete("/integrations/lark/bindings/{id}", a.handleDeleteLarkBinding)
 				})
 

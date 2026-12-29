@@ -144,6 +144,13 @@ export interface CreateLarkBindingInput {
   defaultChatId?: string;
   region?: "feishu" | "lark";
   agentId?: string | null;
+  projectId?: string | null;
+}
+
+export interface UpdateLarkBindingInput {
+  name?: string;
+  agentId?: string | null;
+  projectId?: string | null;
 }
 
 const roomReceiptSchema = z.object({
@@ -1391,6 +1398,8 @@ export class ApiClient {
       this.request("GET", "/integrations/lark/bindings", z.array(larkBindingSchema)),
     create: (input: CreateLarkBindingInput): Promise<LarkBinding> =>
       this.request("POST", "/integrations/lark/bindings", larkBindingSchema, input),
+    update: (id: string, input: UpdateLarkBindingInput): Promise<LarkBinding> =>
+      this.request("PATCH", `/integrations/lark/bindings/${encodeURIComponent(id)}`, larkBindingSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/integrations/lark/bindings/${encodeURIComponent(id)}`, null),
   };

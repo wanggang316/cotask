@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,24 +13,6 @@ import (
 	"github.com/gump/cotask/server/internal/schedule"
 	"github.com/gump/cotask/server/internal/store"
 )
-
-// precheckSnapshot freezes the approved schedule and runtime metadata at the
-// moment a shell precheck is dispatched so mid-flight edits or revocations
-// prevent stale execution when the precheck finishes.
-type precheckSnapshot struct {
-	PrecheckCmd   string `json:"precheckCmd"`
-	Mode          string `json:"mode"`
-	Instructions  string `json:"instructions"`
-	RunsIn        string `json:"runsIn"`
-	ResultsTo     string `json:"resultsTo"`
-	Actor         string `json:"actor"`
-	AgentID       string `json:"agentId"`
-	RuntimeID     string `json:"runtimeId"`
-	DaemonID      string `json:"daemonId"`
-	OwnerID       string `json:"ownerId"`
-	Repo          string `json:"repo"`
-	WorkdirPolicy string `json:"workdirPolicy"`
-}
 
 // maxFailures is how many runs of a schedule can fail in a row before the
 // server pauses it.
@@ -67,6 +48,9 @@ func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
 	}
 	var first error
 	if err := a.reconcilePrecheckRuns(ctx, now); err != nil && first == nil {
+		first = err
+	}
+	if err := a.reconcileUnlinkedPendingRuns(ctx, now); err != nil && first == nil {
 		first = err
 	}
 	if err := a.store.UnsnoozeDueSuggestions(ctx, now); err != nil && first == nil {
@@ -316,6 +300,41 @@ func (a *API) maybePauseAfterFailureStreak(ctx context.Context, sc *models.Sched
 	return err
 }
 
+// reconcileUnlinkedPendingRuns retries recent schedule-triggered runs that
+// rolled back before linking a precheck job (for example after a transient DB
+// fault), preserving single-execution recovery without losing the occurrence.
+func (a *API) reconcileUnlinkedPendingRuns(ctx context.Context, now time.Time) error {
+	runs, err := a.store.PendingUnlinkedRuns(ctx, now)
+	if err != nil {
+		return err
+	}
+	var first error
+	for i := range runs {
+		r := runs[i]
+		sc, err := a.store.GetScheduleByID(ctx, r.ScheduleID)
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		var tr *models.ScheduleTrigger
+		if r.TriggerID != nil {
+			for j := range sc.Triggers {
+				if sc.Triggers[j].ID == *r.TriggerID {
+					tCopy := sc.Triggers[j]
+					tr = &tCopy
+					break
+				}
+			}
+		}
+		if _, rerr := a.runScheduleAttempt(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, now); rerr != nil && first == nil {
+			first = rerr
+		}
+	}
+	return first
+}
+
 // reconcilePrecheckRuns settles pending schedule runs whose async shell
 // precheck job has finished or timed out, without blocking TickSchedules.
 func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
@@ -336,6 +355,14 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 			}
 			continue
 		}
+		// Fail closed immediately on unverifiable legacy or malformed snapshots.
+		if strings.TrimSpace(r.PrecheckSnapshot) == "" || r.PrecheckDeadline == nil {
+			_ = a.store.CancelAgentTask(ctx, *r.PrecheckJobID, "precheck snapshot missing or invalid")
+			if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: missing execution snapshot or deadline"); cerr != nil && first == nil {
+				first = cerr
+			}
+			continue
+		}
 		jobStatus, _, errText, completedAt, err := a.store.GetAgentTaskOutcome(ctx, *r.PrecheckJobID)
 		if err != nil {
 			_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: "+err.Error())
@@ -343,14 +370,14 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 		}
 		switch jobStatus {
 		case "completed":
-			if r.PrecheckDeadline != nil && completedAt != nil && completedAt.After(*r.PrecheckDeadline) {
-				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: timed out (completed after deadline)"); cerr != nil && first == nil {
+			if completedAt == nil {
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: missing completion timestamp"); cerr != nil && first == nil {
 					first = cerr
 				}
 				continue
 			}
-			if reason := a.validatePrecheckPostCompletion(ctx, sc, &r); reason != "" {
-				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, reason); cerr != nil && first == nil {
+			if completedAt.After(*r.PrecheckDeadline) {
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: timed out (completed after deadline)"); cerr != nil && first == nil {
 					first = cerr
 				}
 				continue
@@ -373,8 +400,17 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 				_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
 				continue
 			}
-			if _, cerr := a.executeAndCompleteRunBody(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, *actor, now); cerr != nil && first == nil {
-				first = cerr
+			if _, cerr := a.executeAndCompleteRunBody(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, *actor, now, true); cerr != nil {
+				var inv *store.PrecheckInvalidatedError
+				if errors.As(cerr, &inv) {
+					if _, serr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, inv.Reason); serr != nil && first == nil {
+						first = serr
+					}
+					continue
+				}
+				if first == nil {
+					first = cerr
+				}
 			}
 		case "failed", "cancelled":
 			msg := strings.TrimSpace(errText)
@@ -385,7 +421,7 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 				first = cerr
 			}
 		default:
-			if r.PrecheckDeadline != nil && !now.Before(*r.PrecheckDeadline) {
+			if !now.Before(*r.PrecheckDeadline) {
 				_ = a.store.CancelAgentTask(ctx, *r.PrecheckJobID, "precheck timed out")
 				secs := sc.PrecheckTimeoutSec
 				if secs <= 0 {
@@ -398,66 +434,6 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 		}
 	}
 	return first
-}
-
-// validatePrecheckPostCompletion revalidates schedule status, project state,
-// actor membership, and the approved runtime/snapshot before executing a
-// schedule body after an async shell precheck finishes.
-func (a *API) validatePrecheckPostCompletion(ctx context.Context, sc *models.Schedule, r *models.ScheduleRun) string {
-	if sc.Status != models.ScheduleActive {
-		return "schedule is no longer active"
-	}
-	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
-		return "cannot verify project status: " + err.Error()
-	} else if archived {
-		return "the project is archived"
-	}
-	actor := sc.CreatedBy
-	if r.StartedBy != nil {
-		actor = r.StartedBy
-	}
-	if actor == nil {
-		return "the creator of the schedule no longer exists"
-	}
-	if _, err := a.store.MemberRole(ctx, sc.TeamID, *actor); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return "the creator of the schedule is no longer a member of the team"
-		}
-		return "cannot verify actor membership: " + err.Error()
-	}
-	if strings.TrimSpace(r.PrecheckSnapshot) != "" {
-		var snap precheckSnapshot
-		if err := json.Unmarshal([]byte(r.PrecheckSnapshot), &snap); err != nil {
-			return "precheck: invalid approval snapshot"
-		}
-		curAgent := ""
-		if sc.AgentID != nil {
-			curAgent = strings.TrimSpace(*sc.AgentID)
-		}
-		if strings.TrimSpace(sc.PrecheckCmd) != snap.PrecheckCmd ||
-			sc.Mode != snap.Mode ||
-			sc.Instructions != snap.Instructions ||
-			sc.RunsIn != snap.RunsIn ||
-			sc.ResultsTo != snap.ResultsTo ||
-			*actor != snap.Actor ||
-			curAgent != snap.AgentID ||
-			strings.TrimSpace(sc.PrecheckAgentID) != snap.AgentID ||
-			strings.TrimSpace(sc.PrecheckRuntimeID) != snap.RuntimeID ||
-			strings.TrimSpace(sc.PrecheckDaemonID) != snap.DaemonID ||
-			strings.TrimSpace(sc.PrecheckOwnerID) != snap.OwnerID ||
-			strings.TrimSpace(sc.PrecheckRepo) != snap.Repo ||
-			strings.TrimSpace(sc.PrecheckWorkdirPolicy) != snap.WorkdirPolicy {
-			return "precheck: schedule or runtime approval changed while precheck was running"
-		}
-		rtID, daemonID, ownerID, repoRoot, policy, err := a.store.AgentRuntimeBinding(ctx, sc.TeamID, sc.ProjectID, snap.AgentID)
-		if err != nil {
-			return "precheck: approved runtime is no longer available"
-		}
-		if rtID != snap.RuntimeID || daemonID != snap.DaemonID || ownerID != snap.OwnerID || repoRoot != snap.Repo || policy != snap.WorkdirPolicy {
-			return "precheck: runtime binding changed while precheck was running"
-		}
-	}
-	return ""
 }
 
 // runScheduleAttempt validates gates, enqueues async shell prechecks when
@@ -496,53 +472,38 @@ func (a *API) runScheduleAttempt(ctx context.Context, sc *models.Schedule, run *
 				return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+why)
 			}
 		} else {
-			timeoutSec := sc.PrecheckTimeoutSec
-			if timeoutSec <= 0 {
-				timeoutSec = 30
+			triggerID, triggerTZ := "", "UTC"
+			if tr != nil {
+				triggerID, triggerTZ = tr.ID, tr.Timezone
+			} else if len(sc.Triggers) > 0 {
+				triggerTZ = sc.Triggers[0].Timezone
 			}
-			agentID := ""
-			if sc.AgentID != nil {
-				agentID = strings.TrimSpace(*sc.AgentID)
-			}
-			snapBytes, err := json.Marshal(precheckSnapshot{
-				PrecheckCmd:   cmd,
-				Mode:          sc.Mode,
-				Instructions:  sc.Instructions,
-				RunsIn:        sc.RunsIn,
-				ResultsTo:     sc.ResultsTo,
-				Actor:         *actor,
-				AgentID:       agentID,
-				RuntimeID:     strings.TrimSpace(sc.PrecheckRuntimeID),
-				DaemonID:      strings.TrimSpace(sc.PrecheckDaemonID),
-				OwnerID:       strings.TrimSpace(sc.PrecheckOwnerID),
-				Repo:          strings.TrimSpace(sc.PrecheckRepo),
-				WorkdirPolicy: strings.TrimSpace(sc.PrecheckWorkdirPolicy),
-			})
-			if err != nil {
-				return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "cannot encode precheck snapshot: "+err.Error())
-			}
-			if _, err := a.store.EnqueuePrecheckForRun(ctx, sc, run.ID, cmd, timeoutSec, now.Add(time.Duration(timeoutSec)*time.Second), string(snapBytes)); err != nil {
+			if _, err := a.store.EnqueuePrecheckForRun(ctx, sc.ID, run.ID, sc.Revision, triggerID, triggerTZ, planned, *actor, now); err != nil {
 				switch {
-				case errors.Is(err, store.ErrForbidden):
+				case errors.Is(err, store.ErrNoOnlineRuntime):
+					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: no online runtime for shell precheck")
+				case errors.Is(err, store.ErrForbidden), errors.Is(err, store.ErrConflict):
 					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
 				case errors.Is(err, store.ErrPrecheckBusy):
 					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: runtime concurrency limit reached")
 				default:
-					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: no online runtime for shell precheck")
+					// Unexpected database/storage failure: keep the pending run
+					// unlinked and propagate the error so retry recovers cleanly.
+					return nil, err
 				}
 			}
 			return a.store.GetScheduleRun(ctx, run.ID)
 		}
 	}
-	return a.executeAndCompleteRunBody(ctx, sc, run, tr, planned, startedBy, *actor, now)
+	return a.executeAndCompleteRunBody(ctx, sc, run, tr, planned, startedBy, *actor, now, false)
 }
 
 // executeAndCompleteRunBody commits the schedule body side effect and the
 // schedule_runs completion in a single atomic SQLite transaction so interrupted
 // commits never produce duplicate tasks or schedule events.
-func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, actor string, now time.Time) (*models.ScheduleRun, error) {
+func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, actor string, now time.Time, verifyPrecheck bool) (*models.ScheduleRun, error) {
 	if sc.Mode == models.ScheduleRunOnly {
-		return a.wakeBotAtomic(ctx, sc, run, actor, now)
+		return a.wakeBotAtomic(ctx, sc, run, actor, now, verifyPrecheck)
 	}
 	open, err := a.store.OpenRun(ctx, sc.ID, run.ID)
 	if err != nil {
@@ -579,8 +540,12 @@ func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule
 		ProjectID:   &sc.ProjectID,
 		CreatedBy:   actor,
 	}
-	taskID, _, err := a.store.CompleteScheduleRunWithTask(ctx, sc, run.ID, in)
+	taskID, _, err := a.store.CompleteScheduleRunWithTask(ctx, sc, run.ID, in, verifyPrecheck)
 	if err != nil {
+		var inv *store.PrecheckInvalidatedError
+		if errors.As(err, &inv) {
+			return nil, err
+		}
 		if errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid) {
 			return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "cannot create the task: "+err.Error())
 		}
@@ -595,7 +560,7 @@ func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule
 // wakeBotAtomic commits the run_only schedule event (and topic chat when
 // runs_in is new_chat) together with schedule_runs completion in one atomic
 // transaction, then wakes the project bot after commit.
-func (a *API) wakeBotAtomic(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string, now time.Time) (*models.ScheduleRun, error) {
+func (a *API) wakeBotAtomic(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string, now time.Time, verifyPrecheck bool) (*models.ScheduleRun, error) {
 	p, err := a.store.GetProject(ctx, sc.TeamID, sc.ProjectID)
 	if err != nil {
 		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
@@ -617,7 +582,7 @@ func (a *API) wakeBotAtomic(ctx context.Context, sc *models.Schedule, run *model
 		chatResultsTo = "channel"
 	}
 	topicTitle := fmt.Sprintf("%s · %s", sc.Name, now.UTC().Format("2006-01-02 15:04"))
-	chatID, err := a.store.CompleteScheduleRunWithBotWake(ctx, sc, run.ID, actor, topicTitle, ev, createTopicChat, chatResultsTo)
+	chatID, err := a.store.CompleteScheduleRunWithBotWake(ctx, sc, run.ID, actor, topicTitle, ev, createTopicChat, chatResultsTo, verifyPrecheck)
 	if err != nil {
 		return nil, err
 	}

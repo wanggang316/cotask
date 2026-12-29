@@ -174,7 +174,7 @@ func (s *Store) UpdateAgent(ctx context.Context, teamID, id string, in AgentInpu
 	if in.RuntimeID != nil && *in.RuntimeID != cur.RuntimeID {
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE schedules
-			    SET precheck_runtime_id = '', precheck_daemon_id = '', updated_at = ?
+			    SET precheck_runtime_id = '', precheck_daemon_id = '', revision = revision + 1, updated_at = ?
 			  WHERE team_id = ? AND precheck_agent_id = ?`,
 			nowStr(), teamID, id); err != nil {
 			return nil, err

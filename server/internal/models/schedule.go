@@ -57,7 +57,8 @@ type Schedule struct {
 	PrecheckWorkdirPolicy string `json:"-"`
 	RunsIn                string `json:"runsIn"`    // channel | new
 	ResultsTo             string `json:"resultsTo"` // channel | quiet
-	Status             string `json:"status"`
+	Revision              int    `json:"revision"`
+	Status                string `json:"status"`
 	// PausedReason says why the server paused the schedule; empty when a
 	// person paused it.
 	PausedReason  string            `json:"pausedReason"`

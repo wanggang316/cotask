@@ -234,7 +234,27 @@ func (s *Store) MatchAndConsumeEventWaits(
 		return nil, err
 	}
 	defer tx.Rollback()
+	matches, err := MatchAndConsumeEventWaitsTx(ctx, tx, projectID, taskID, eventType, attrs, summary, trustedRequester)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return matches, nil
+}
 
+// MatchAndConsumeEventWaitsTx runs event-wait matching and consumption inside
+// an existing SQLite write transaction so wait updates, durable wake events,
+// and webhook delivery finalization commit atomically together.
+func MatchAndConsumeEventWaitsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID, taskID, eventType string,
+	attrs map[string]string,
+	summary string,
+	trustedRequester bool,
+) ([]EventWaitMatch, error) {
 	nowUTC := time.Now().UTC()
 	cutoff := linkTime(nowUTC)
 	rows, err := tx.QueryContext(ctx,
@@ -326,10 +346,6 @@ func (s *Store) MatchAndConsumeEventWaits(
 		w.AttemptCount = nextAttempts
 		w.LastEventSummary = summary
 		matches = append(matches, EventWaitMatch{Wait: w, Action: action})
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, err
 	}
 	return matches, nil
 }
@@ -423,52 +439,152 @@ func (s *Store) FindPullRequestByRepoNumber(ctx context.Context, teamID, repo st
 	return pr, projectID.String, nil
 }
 
-// BeginGitHubDelivery claims a webhook delivery ID in status='pending' so
-// duplicate processed deliveries are suppressed while failed deliveries can be
-// aborted and retried cleanly by GitHub.
-// Returns "acquired", "duplicate", or "in_progress".
-func (s *Store) BeginGitHubDelivery(ctx context.Context, deliveryID, event string) (string, error) {
+// WebhookLeaseTTL bounds how long an in-flight webhook delivery claim blocks
+// retries if a server process crashes before finalizing or aborting.
+const WebhookLeaseTTL = 60 * time.Second
+
+// BeginGitHubDelivery claims a webhook delivery ID with a bounded lease and
+// unique claim token. Processed deliveries return "duplicate". Active live
+// leases return "in_progress". Expired or legacy NULL leases are atomically
+// taken over with a fresh claim token.
+func (s *Store) BeginGitHubDelivery(ctx context.Context, deliveryID, event string) (state, claimToken string, err error) {
+	return s.BeginGitHubDeliveryAt(ctx, deliveryID, event, time.Now().UTC())
+}
+
+// BeginGitHubDeliveryAt claims a webhook delivery ID at an explicit timestamp.
+func (s *Store) BeginGitHubDeliveryAt(ctx context.Context, deliveryID, event string, now time.Time) (state, claimToken string, err error) {
 	deliveryID = strings.TrimSpace(deliveryID)
 	if deliveryID == "" {
-		return "acquired", nil
+		return "acquired", "", nil
 	}
-	res, err := s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO github_deliveries (delivery_id, event, status, received_at) VALUES (?, ?, 'pending', ?)`,
-		deliveryID, strings.TrimSpace(event), nowStr())
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	defer tx.Rollback()
+
+	token := newID()
+	nowLink := linkTime(now.UTC())
+	leaseUntil := linkTime(now.UTC().Add(WebhookLeaseTTL))
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO github_deliveries (delivery_id, event, status, claim_token, lease_until, received_at)
+		 VALUES (?, ?, 'pending', ?, ?, ?)`,
+		deliveryID, strings.TrimSpace(event), token, leaseUntil, nowLink)
+	if err != nil {
+		return "", "", err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		return "acquired", nil
+		if err := tx.Commit(); err != nil {
+			return "", "", err
+		}
+		return "acquired", token, nil
 	}
+
 	var status string
-	if err := s.db.QueryRowContext(ctx, `SELECT status FROM github_deliveries WHERE delivery_id = ?`, deliveryID).Scan(&status); err != nil {
-		return "", err
+	var existingLease sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status, lease_until FROM github_deliveries WHERE delivery_id = ?`, deliveryID).
+		Scan(&status, &existingLease); err != nil {
+		return "", "", err
 	}
 	if status == "processed" {
-		return "duplicate", nil
+		if err := tx.Commit(); err != nil {
+			return "", "", err
+		}
+		return "duplicate", "", nil
 	}
-	return "in_progress", nil
+	if !existingLease.Valid || existingLease.String <= nowLink {
+		takeRes, err := tx.ExecContext(ctx,
+			`UPDATE github_deliveries
+			    SET event = ?, status = 'pending', claim_token = ?, lease_until = ?, received_at = ?
+			  WHERE delivery_id = ? AND status = 'pending' AND (lease_until IS NULL OR lease_until <= ?)`,
+			strings.TrimSpace(event), token, leaseUntil, nowLink, deliveryID, nowLink)
+		if err != nil {
+			return "", "", err
+		}
+		if n, _ := takeRes.RowsAffected(); n == 1 {
+			if err := tx.Commit(); err != nil {
+				return "", "", err
+			}
+			return "acquired", token, nil
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", err
+	}
+	return "in_progress", "", nil
+}
+
+// FinishGitHubDeliveryTx marks a claimed webhook delivery as processed inside
+// tx, verifying the caller still holds the active claim_token.
+func FinishGitHubDeliveryTx(ctx context.Context, tx *sql.Tx, deliveryID, claimToken string) error {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE github_deliveries
+		    SET status = 'processed', lease_until = NULL
+		  WHERE delivery_id = ? AND status = 'pending' AND claim_token = ?`,
+		deliveryID, claimToken)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("%w: webhook delivery claim %s is no longer active", ErrConflict, deliveryID)
+	}
+	return nil
 }
 
 // FinishGitHubDelivery marks a claimed webhook delivery as processed.
-func (s *Store) FinishGitHubDelivery(ctx context.Context, deliveryID string) error {
+func (s *Store) FinishGitHubDelivery(ctx context.Context, deliveryID, claimToken string) error {
 	deliveryID = strings.TrimSpace(deliveryID)
 	if deliveryID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE github_deliveries SET status = 'processed' WHERE delivery_id = ?`, deliveryID)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := FinishGitHubDeliveryTx(ctx, tx, deliveryID, claimToken); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// AbortGitHubDelivery removes a pending delivery record after a retryable error
-// so GitHub can deliver the event again cleanly.
-func (s *Store) AbortGitHubDelivery(ctx context.Context, deliveryID string) error {
+// ProcessGitHubDeliveryAtomic executes durable webhook effects and transitions
+// the claimed delivery to processed inside one atomic SQLite write transaction.
+func (s *Store) ProcessGitHubDeliveryAtomic(ctx context.Context, deliveryID, claimToken string, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if fn != nil {
+		if err := fn(tx); err != nil {
+			return err
+		}
+	}
+	if deliveryID != "" {
+		if err := FinishGitHubDeliveryTx(ctx, tx, deliveryID, claimToken); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AbortGitHubDelivery removes a pending delivery record owned by claimToken
+// after a retryable error so GitHub can deliver the event again cleanly.
+func (s *Store) AbortGitHubDelivery(ctx context.Context, deliveryID, claimToken string) error {
 	deliveryID = strings.TrimSpace(deliveryID)
 	if deliveryID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM github_deliveries WHERE delivery_id = ? AND status = 'pending'`, deliveryID)
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM github_deliveries WHERE delivery_id = ? AND status = 'pending' AND claim_token = ?`,
+		deliveryID, claimToken)
 	return err
 }
 

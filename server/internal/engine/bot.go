@@ -1475,7 +1475,10 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 		}
 		var modelOverride, thinkingOverride string
 		var workDir string
-		readOnly := false
+		// Mark all look-around scans read-only so the daemon always isolates
+		// them (private scratch directory in delegate mode, read-only export
+		// in direct mode) and enforces read-only executor flags.
+		readOnly := true
 		codeWorkMode := "delegate"
 		if settings, serr := tx.BotSettings(ctx, p.ID); serr == nil && settings != nil {
 			modelOverride = settings.DefaultModel
@@ -1484,14 +1487,9 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 				codeWorkMode = "direct"
 			}
 		}
-		// Respect code_work_mode on proactive scans: delegate mode always runs
-		// in an isolated private scratch directory; direct mode inspects a
-		// read-only snapshot of the configured repository rather than the
-		// mutable primary checkout.
 		if codeWorkMode == "direct" {
 			if root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID); rerr == nil && strings.TrimSpace(root) != "" {
 				workDir = strings.TrimSpace(root)
-				readOnly = true
 			}
 		}
 		env := map[string]string{

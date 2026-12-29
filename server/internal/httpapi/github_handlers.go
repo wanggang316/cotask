@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/engine"
@@ -227,8 +230,9 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	event := r.Header.Get("X-GitHub-Event")
 	deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery"))
+	var claimToken string
 	if deliveryID != "" {
-		claim, derr := a.store.BeginGitHubDelivery(r.Context(), deliveryID, event)
+		claim, token, derr := a.store.BeginGitHubDelivery(r.Context(), deliveryID, event)
 		if derr != nil {
 			slog.Error("begin github delivery", "delivery", deliveryID, "err", derr)
 			writeErr(w, http.StatusInternalServerError, "cannot record webhook delivery")
@@ -242,7 +246,19 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusServiceUnavailable, "webhook delivery is already in progress")
 			return
 		}
+		claimToken = token
 	}
+	abortDelivery := func() {
+		if deliveryID == "" {
+			return
+		}
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if aerr := a.store.AbortGitHubDelivery(abortCtx, deliveryID, claimToken); aerr != nil {
+			slog.Error("abort github delivery", "delivery", deliveryID, "err", aerr)
+		}
+	}
+	var finalized bool
 	var handlerErr error
 	switch event {
 	case "installation", "installation_repositories":
@@ -263,33 +279,31 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case event == "pull_request":
-			handlerErr = a.onPullRequest(r, team, &ev)
+			finalized, handlerErr = a.onPullRequest(r, team, deliveryID, claimToken, &ev)
 		case event == "check_run" && ev.CheckRun != nil:
 			c := ev.CheckRun
-			handlerErr = a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
+			finalized, handlerErr = a.onCheck(r, team, deliveryID, claimToken, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
 		case event == "status":
-			handlerErr = a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
+			finalized, handlerErr = a.onCheck(r, team, deliveryID, claimToken, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
 		case event == "pull_request_review" && ev.Action == "submitted" && ev.PullRequest != nil && ev.Review != nil:
-			handlerErr = a.onPullRequestReview(r, team, &ev)
+			finalized, handlerErr = a.onPullRequestReview(r, team, deliveryID, claimToken, &ev)
 		case event == "pull_request_review_comment" && ev.Action == "created" && ev.PullRequest != nil && ev.Comment != nil:
-			handlerErr = a.onPullRequestComment(r, team, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
+			finalized, handlerErr = a.onPullRequestComment(r, team, deliveryID, claimToken, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
 		case event == "issue_comment" && ev.Action == "created" && ev.Issue != nil && ev.Issue.PullRequest != nil && ev.Comment != nil:
-			handlerErr = a.onPullRequestComment(r, team, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
+			finalized, handlerErr = a.onPullRequestComment(r, team, deliveryID, claimToken, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
 		case event == "workflow_run" && ev.Action == "completed" && ev.WorkflowRun != nil:
-			handlerErr = a.onWorkflowRun(r, team, &ev)
+			finalized, handlerErr = a.onWorkflowRun(r, team, deliveryID, claimToken, &ev)
 		}
 	}
 	if handlerErr != nil {
-		if deliveryID != "" {
-			_ = a.store.AbortGitHubDelivery(r.Context(), deliveryID)
-		}
+		abortDelivery()
 		slog.Error("process github webhook", "event", event, "delivery", deliveryID, "err", handlerErr)
 		writeErr(w, http.StatusInternalServerError, "failed to process webhook event")
 		return
 	}
-	if deliveryID != "" {
-		if ferr := a.store.FinishGitHubDelivery(r.Context(), deliveryID); ferr != nil {
-			_ = a.store.AbortGitHubDelivery(r.Context(), deliveryID)
+	if deliveryID != "" && !finalized {
+		if ferr := a.store.FinishGitHubDelivery(r.Context(), deliveryID, claimToken); ferr != nil {
+			abortDelivery()
 			slog.Error("finish github delivery", "delivery", deliveryID, "err", ferr)
 			writeErr(w, http.StatusInternalServerError, "failed to finalize webhook delivery")
 			return
@@ -509,10 +523,10 @@ func statusState(state string) string {
 	}
 }
 
-func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error {
+func (a *API) onPullRequest(r *http.Request, team, deliveryID, claimToken string, ev *githubEvent) (bool, error) {
 	p := ev.PullRequest
 	if p == nil || ev.Repository.FullName == "" {
-		return nil
+		return false, nil
 	}
 	ctx := r.Context()
 	state := p.State
@@ -529,10 +543,10 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error
 	// team of the installation.
 	prTeam, err := a.store.PullRequestTeam(ctx, in.Repo, in.Number)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if prTeam != "" && prTeam != team {
-		return nil // the pull request is of a task of another team
+		return false, nil // the pull request is of a task of another team
 	}
 	taskID := ""
 	if task, err := a.store.TaskForPullRequest(ctx, team, p.Head.Ref, p.Title, p.Body); err == nil {
@@ -540,11 +554,11 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error
 	}
 	pr, before, created, err := a.store.UpsertPullRequest(ctx, taskID, in)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
-		return nil // the pull request belongs to no task of the team
+		return false, nil // the pull request belongs to no task of the team
 	}
 	if err != nil {
 		slog.Error("store a pull request", "repo", in.Repo, "number", in.Number, "err", err)
-		return err
+		return false, err
 	}
 	switch {
 	case created:
@@ -562,13 +576,13 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error
 
 	task, terr := a.store.GetTask(ctx, pr.TaskID)
 	if errors.Is(terr, store.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if terr != nil {
-		return terr
+		return false, terr
 	}
 	if task.ProjectID == nil || *task.ProjectID == "" {
-		return nil
+		return false, nil
 	}
 	attrs := map[string]string{
 		"repo":     pr.Repo,
@@ -576,46 +590,51 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error
 		"state":    pr.State,
 		"action":   ev.Action,
 	}
+	var waitEvent, waitSummary string
 	if pr.State == "merged" {
-		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.merged", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title, "")
+		waitEvent, waitSummary = "pr.merged", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title
 	} else if pr.State == "closed" && before != "closed" {
-		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.closed", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title, "")
+		waitEvent, waitSummary = "pr.closed", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title
 	} else if strings.EqualFold(p.MergeableState, "dirty") {
-		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.conflicted", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title, "")
+		waitEvent, waitSummary = "pr.conflicted", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title
 	} else if ev.Action == "synchronize" {
-		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.synchronized", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")", "")
+		waitEvent, waitSummary = "pr.synchronized", "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")"
 	}
-	return nil
+	if waitEvent == "" {
+		return false, nil
+	}
+	pc := &waitPostCommit{}
+	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
+		return a.dispatchEventWaitsTx(ctx, tx, pc, *task.ProjectID, pr.TaskID, waitEvent, attrs, waitSummary, "", true)
+	}); err != nil {
+		return false, err
+	}
+	pc.apply(ctx, a)
+	return deliveryID != "", nil
 }
 
-func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent) error {
+func (a *API) onPullRequestReview(r *http.Request, team, deliveryID, claimToken string, ev *githubEvent) (bool, error) {
 	ctx := r.Context()
 	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, ev.Repository.FullName, ev.PullRequest.Number)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if projectID == "" {
-		return nil
+		return false, nil
 	}
 	author := ev.Review.User.Login
+	trusted, err := a.resolveTrustedRequester(ctx, team, projectID, "pr.review", author)
+	if err != nil {
+		return false, err
+	}
 	state := strings.ToLower(strings.TrimSpace(ev.Review.State))
 	summary := "Review (" + state + ") by @" + author + " on " + pr.Repo + "#" + strconv.Itoa(pr.Number)
 	if body := strings.TrimSpace(ev.Review.Body); body != "" {
 		summary += ":\n" + body
 	}
-	if err := a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
-		Type: engine.EventPullRequest,
-		Payload: map[string]any{
-			"action": "review_" + state, "number": pr.Number, "url": ev.Review.HTMLURL,
-			"repo": pr.Repo, "author": author, "body": engine.Fence(ev.Review.Body),
-		},
-	}); err != nil {
-		return err
-	}
-	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
 	attrs := map[string]string{
 		"repo":         pr.Repo,
 		"prNumber":     strconv.Itoa(pr.Number),
@@ -623,20 +642,40 @@ func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent)
 		"author":       author,
 		"body":         ev.Review.Body,
 	}
-	return a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.review", attrs, summary, author)
+	pc := &waitPostCommit{publishRooms: []string{pr.TaskID}}
+	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
+		if err := store.AppendRoomEventTx(ctx, tx, pr.TaskID, engine.Event{
+			Type: engine.EventPullRequest,
+			Payload: map[string]any{
+				"action": "review_" + state, "number": pr.Number, "url": ev.Review.HTMLURL,
+				"repo": pr.Repo, "author": author, "body": engine.Fence(ev.Review.Body),
+			},
+		}); err != nil {
+			return err
+		}
+		return a.dispatchEventWaitsTx(ctx, tx, pc, projectID, pr.TaskID, "pr.review", attrs, summary, author, trusted)
+	}); err != nil {
+		return false, err
+	}
+	pc.apply(ctx, a)
+	return deliveryID != "", nil
 }
 
-func (a *API) onPullRequestComment(r *http.Request, team, repo string, number int, author, body, path, htmlURL string) error {
+func (a *API) onPullRequestComment(r *http.Request, team, deliveryID, claimToken, repo string, number int, author, body, path, htmlURL string) (bool, error) {
 	ctx := r.Context()
 	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, repo, number)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if projectID == "" {
-		return nil
+		return false, nil
+	}
+	trusted, err := a.resolveTrustedRequester(ctx, team, projectID, "pr.comment", author)
+	if err != nil {
+		return false, err
 	}
 	summary := "Comment by @" + author + " on " + pr.Repo + "#" + strconv.Itoa(pr.Number)
 	if path != "" {
@@ -645,34 +684,40 @@ func (a *API) onPullRequestComment(r *http.Request, team, repo string, number in
 	if b := strings.TrimSpace(body); b != "" {
 		summary += ":\n" + b
 	}
-	if err := a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
-		Type: engine.EventPullRequest,
-		Payload: map[string]any{
-			"action": "comment", "number": pr.Number, "url": htmlURL,
-			"repo": pr.Repo, "author": author, "path": path, "body": engine.Fence(body),
-		},
-	}); err != nil {
-		return err
-	}
-	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
 	attrs := map[string]string{
 		"repo":     pr.Repo,
 		"prNumber": strconv.Itoa(pr.Number),
 		"author":   author,
 	}
-	return a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.comment", attrs, summary, author)
+	pc := &waitPostCommit{publishRooms: []string{pr.TaskID}}
+	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
+		if err := store.AppendRoomEventTx(ctx, tx, pr.TaskID, engine.Event{
+			Type: engine.EventPullRequest,
+			Payload: map[string]any{
+				"action": "comment", "number": pr.Number, "url": htmlURL,
+				"repo": pr.Repo, "author": author, "path": path, "body": engine.Fence(body),
+			},
+		}); err != nil {
+			return err
+		}
+		return a.dispatchEventWaitsTx(ctx, tx, pc, projectID, pr.TaskID, "pr.comment", attrs, summary, author, trusted)
+	}); err != nil {
+		return false, err
+	}
+	pc.apply(ctx, a)
+	return deliveryID != "", nil
 }
 
-func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) error {
+func (a *API) onWorkflowRun(r *http.Request, team, deliveryID, claimToken string, ev *githubEvent) (bool, error) {
 	ctx := r.Context()
 	wr := ev.WorkflowRun
 	repo := ev.Repository.FullName
 	if repo == "" || wr == nil {
-		return nil
+		return false, nil
 	}
 	projects, err := a.store.ProjectsForRepo(ctx, team, repo)
 	if err != nil {
-		return err
+		return false, err
 	}
 	summary := "Workflow " + wr.Name + " finished (" + wr.Conclusion + ") on " + repo + "@" + wr.HeadBranch
 	if wr.HTMLURL != "" {
@@ -685,12 +730,19 @@ func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) error
 		"conclusion": wr.Conclusion,
 		"sha":        wr.HeadSHA,
 	}
-	for _, projectID := range projects {
-		if err := a.dispatchEventWaits(ctx, team, projectID, "", "workflow.finished", attrs, summary, ""); err != nil {
-			return err
+	pc := &waitPostCommit{}
+	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
+		for _, projectID := range projects {
+			if err := a.dispatchEventWaitsTx(ctx, tx, pc, projectID, "", "workflow.finished", attrs, summary, "", true); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return false, err
 	}
-	return nil
+	pc.apply(ctx, a)
+	return deliveryID != "", nil
 }
 
 // finishMergedTask moves the task of a merged pull request to the first done
@@ -731,15 +783,23 @@ func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
 	}
 }
 
-func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) error {
+func (a *API) onCheck(r *http.Request, team, deliveryID, claimToken, repo, sha, name, status string) (bool, error) {
 	if repo == "" || sha == "" || name == "" {
-		return nil
+		return false, nil
 	}
-	changes, err := a.store.SetCheck(r.Context(), team, repo, sha, name, status)
+	ctx := r.Context()
+	changes, err := a.store.SetCheck(ctx, team, repo, sha, name, status)
 	if err != nil {
 		slog.Error("store a check", "repo", repo, "sha", sha, "err", err)
-		return err
+		return false, err
 	}
+	type ciDispatch struct {
+		projectID string
+		taskID    string
+		summary   string
+		attrs     map[string]string
+	}
+	var dispatches []ciDispatch
 	for _, c := range changes {
 		switch {
 		case c.PR.State != "open" || c.Before == c.PR.Checks:
@@ -752,29 +812,46 @@ func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) err
 			a.reconcile(r, c.PR.TaskID)
 		}
 		if c.PR.State == "open" && (c.PR.Checks == "success" || c.PR.Checks == "failure") && c.Before != c.PR.Checks {
-			task, terr := a.store.GetTask(r.Context(), c.PR.TaskID)
+			task, terr := a.store.GetTask(ctx, c.PR.TaskID)
 			if errors.Is(terr, store.ErrNotFound) {
 				continue
 			}
 			if terr != nil {
-				return terr
+				return false, terr
 			}
 			if task.ProjectID != nil && *task.ProjectID != "" {
 				summary := "CI finished (" + c.PR.Checks + ") on " + c.PR.Repo + "#" + strconv.Itoa(c.PR.Number)
 				if len(c.PR.FailedChecks) > 0 {
 					summary += " failed: " + strings.Join(c.PR.FailedChecks, ", ")
 				}
-				attrs := map[string]string{
-					"repo":       c.PR.Repo,
-					"prNumber":   strconv.Itoa(c.PR.Number),
-					"checks":     c.PR.Checks,
-					"conclusion": c.PR.Checks,
-				}
-				if err := a.dispatchEventWaits(r.Context(), team, *task.ProjectID, c.PR.TaskID, "pr.ci_finished", attrs, summary, ""); err != nil {
-					return err
-				}
+				dispatches = append(dispatches, ciDispatch{
+					projectID: *task.ProjectID,
+					taskID:    c.PR.TaskID,
+					summary:   summary,
+					attrs: map[string]string{
+						"repo":       c.PR.Repo,
+						"prNumber":   strconv.Itoa(c.PR.Number),
+						"checks":     c.PR.Checks,
+						"conclusion": c.PR.Checks,
+					},
+				})
 			}
 		}
 	}
-	return nil
+	if len(dispatches) == 0 {
+		return false, nil
+	}
+	pc := &waitPostCommit{}
+	if err := a.store.ProcessGitHubDeliveryAtomic(ctx, deliveryID, claimToken, func(tx *sql.Tx) error {
+		for _, d := range dispatches {
+			if err := a.dispatchEventWaitsTx(ctx, tx, pc, d.projectID, d.taskID, "pr.ci_finished", d.attrs, d.summary, "", true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	pc.apply(ctx, a)
+	return deliveryID != "", nil
 }

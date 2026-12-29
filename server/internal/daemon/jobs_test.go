@@ -302,13 +302,208 @@ func TestPrepareReadOnlyScanDirIsolatesAndProtectsRepo(t *testing.T) {
 			t.Fatal("expected creating file in read-only scan dir to fail")
 		}
 	}
-	cleanup()
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup scan dir: %v", err)
+	}
 	if _, err := os.Stat(scanDir); !os.IsNotExist(err) {
 		t.Fatalf("expected scan dir to be removed on cleanup, stat err=%v", err)
 	}
 	orig, err := os.ReadFile(filepath.Join(repo, "README.md"))
 	if err != nil || string(orig) != "hello\n" {
 		t.Fatalf("original repo must remain untouched: %q %v", orig, err)
+	}
+}
+
+func TestReviewR3_01_ScanRejectsEscapingSymlinkAndPreservesExternalMode(t *testing.T) {
+	tmp := t.TempDir()
+	secretPath := filepath.Join(tmp, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(secretPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Git repo with an escaping symlink committed to HEAD.
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "ok.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(repo, "leak")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", "ok.txt", "leak")
+	run(t, repo, "git", "commit", "-q", "-m", "add escaping symlink")
+
+	_, _, err := prepareReadOnlyScanDir(context.Background(), "scan-leak", repo)
+	if err == nil {
+		t.Fatal("expected prepareReadOnlyScanDir to reject escaping symlink")
+	}
+	info, serr := os.Lstat(secretPath)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("external file permissions changed: got %04o, want 0600", got)
+	}
+	// Verify no git worktrees were registered on the source repository.
+	if wt := run(t, repo, "git", "worktree", "list", "--porcelain"); strings.Count(wt, "worktree ") != 1 {
+		t.Fatalf("expected zero extra worktree registrations, got:\n%s", wt)
+	}
+
+	// 2) Clean git repo with an internal symlink: succeeds, has no .git metadata,
+	// and never touches external permissions or mutates the repo.
+	cleanRepo := filepath.Join(tmp, "clean-repo")
+	if err := os.MkdirAll(cleanRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, cleanRepo, "git", "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(cleanRepo, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.txt", filepath.Join(cleanRepo, "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, cleanRepo, "git", "add", "a.txt", "alias.txt")
+	run(t, cleanRepo, "git", "commit", "-q", "-m", "init")
+
+	scanDir, cleanup, err := prepareReadOnlyScanDir(context.Background(), "scan-clean", cleanRepo)
+	if err != nil {
+		t.Fatalf("prepareReadOnlyScanDir clean repo: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(scanDir, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("isolated scan snapshot must not contain .git metadata (err=%v)", err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup clean scan: %v", err)
+	}
+	if _, err := os.Stat(scanDir); !os.IsNotExist(err) {
+		t.Fatalf("scan dir still exists after cleanup")
+	}
+}
+
+func TestReviewR3_03_ExecAbortsOnRejectedStartAndLockWaitDeadline(t *testing.T) {
+	markerDir := t.TempDir()
+	markerStart := filepath.Join(markerDir, "ran-on-404")
+	markerLock := filepath.Join(markerDir, "ran-after-deadline")
+
+	var completions int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		case strings.HasSuffix(r.URL.Path, "/complete"), strings.HasSuffix(r.URL.Path, "/fail"):
+			completions++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+
+	// 1) Rejected Start (404): command must not execute and no completion posted.
+	d.runExec(t.Context(), &models.ClaimedTask{
+		ID:         "exec-404",
+		Kind:       "exec",
+		Scratch:    true,
+		DeadlineAt: time.Now().UTC().Add(10 * time.Second).Format(time.RFC3339Nano),
+		Script:     "touch " + markerStart,
+	})
+	if _, err := os.Stat(markerStart); !os.IsNotExist(err) {
+		t.Fatal("command executed despite 404 Start response")
+	}
+	if completions != 0 {
+		t.Fatalf("expected 0 complete/fail calls after rejected Start, got %d", completions)
+	}
+
+	// 2) Directory lock held past absolute deadline: command must never execute.
+	lockedDir := t.TempDir()
+	unlock := d.lockDir(lockedDir)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		unlock()
+	}()
+	d.runExec(t.Context(), &models.ClaimedTask{
+		ID:         "exec-lock-expired",
+		Kind:       "exec",
+		WorkDir:    lockedDir,
+		DeadlineAt: time.Now().UTC().Add(120 * time.Millisecond).Format(time.RFC3339Nano),
+		Script:     "touch " + markerLock,
+	})
+	if _, err := os.Stat(markerLock); !os.IsNotExist(err) {
+		t.Fatal("command executed after expiring during directory lock wait")
+	}
+}
+
+func TestReviewR3_06_DelegateAndDirectScansFailClosedOnUnusablePaths(t *testing.T) {
+	tmp := t.TempDir()
+	notADir := filepath.Join(tmp, "regular-file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COTASK_WORKSPACES", notADir)
+
+	failedCh := make(chan models.FailRequest, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/fail") {
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedCh <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	// Executor stub that would create a sentinel if invoked.
+	sentinel := filepath.Join(tmp, "executor-ran")
+	bin := filepath.Join(tmp, "opencode")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+sentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "opencode", execPath: bin}
+
+	// 1) Delegate scan with unusable workspace base must fail closed without executing.
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:       "scan-delegate-bad-base",
+		Kind:     "turn",
+		ReadOnly: true,
+		WorkDir:  "",
+		Prompt:   "scan",
+	})
+	select {
+	case f := <-failedCh:
+		if !strings.Contains(f.Error, "delegate scan workspace") {
+			t.Fatalf("unexpected delegate scan error: %+v", f)
+		}
+	default:
+		t.Fatal("expected delegate scan to fail closed")
+	}
+
+	// 2) Direct scan with missing repository root must fail closed without executing.
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:       "scan-direct-missing-root",
+		Kind:     "turn",
+		ReadOnly: true,
+		WorkDir:  filepath.Join(tmp, "does-not-exist"),
+		Prompt:   "scan",
+	})
+	select {
+	case f := <-failedCh:
+		if !strings.Contains(f.Error, "read-only scan workspace") {
+			t.Fatalf("unexpected direct scan error: %+v", f)
+		}
+	default:
+		t.Fatal("expected direct scan to fail closed")
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("executor must not run when scan workspace setup fails")
 	}
 }
 

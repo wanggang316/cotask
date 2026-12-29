@@ -70,12 +70,16 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 	}
 	args = append(args, "--json", "--skip-git-repo-check")
 	if !setsSandbox(opts.CustomArgs) {
-		args = append(args,
-			"-c", `sandbox_mode="workspace-write"`,
-			"-c", "sandbox_workspace_write.network_access=true")
-		if len(opts.WritableDirs) > 0 {
-			roots, _ := json.Marshal(opts.WritableDirs)
-			args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
+		if opts.ReadOnly {
+			args = append(args, "-c", `sandbox_mode="read-only"`)
+		} else {
+			args = append(args,
+				"-c", `sandbox_mode="workspace-write"`,
+				"-c", "sandbox_workspace_write.network_access=true")
+			if len(opts.WritableDirs) > 0 {
+				roots, _ := json.Marshal(opts.WritableDirs)
+				args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
+			}
 		}
 	}
 	if opts.Model != "" {

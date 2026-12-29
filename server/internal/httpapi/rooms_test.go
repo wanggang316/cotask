@@ -96,11 +96,11 @@ func (f *roomFixture) task(id string) taskView {
 }
 
 type claimedJob struct {
-	ID, Kind, Prompt, WorkDir, PriorSessionID, Script string
-	AcceptsInput, ReadOnly, Scratch                   bool
-	TimeoutSec                                        int
-	Env                                               map[string]string
-	Workspace                                         *struct{ Op, Name, Root, URL, Base, Path, Branch string }
+	ID, Kind, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt string
+	AcceptsInput, ReadOnly, Scratch                               bool
+	TimeoutSec                                                    int
+	Env                                                           map[string]string
+	Workspace                                                     *struct{ Op, Name, Root, URL, Base, Path, Branch string }
 }
 
 // claim takes the next job as the daemon does. It returns nil when the queue

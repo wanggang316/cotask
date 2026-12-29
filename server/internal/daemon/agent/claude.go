@@ -32,6 +32,9 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		"--verbose",
 		"--permission-mode", "bypassPermissions",
 	}
+	if opts.ReadOnly {
+		args = append(args, "--disallowedTools", "Edit,Write,NotebookEdit")
+	}
 	if opts.Input != nil {
 		args = append(args, "--replay-user-messages")
 	}
