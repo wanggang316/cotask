@@ -46,7 +46,8 @@ func (a *API) reconcileBot(r *http.Request, projectID string) {
 func (a *API) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	events, err := a.store.ListChannelEvents(r.Context(), chi.URLParam(r, "id"), after, limit)
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	events, err := a.store.ListChannelEventsForChat(r.Context(), chi.URLParam(r, "id"), chatID, after, limit)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -72,7 +73,8 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	st, err := a.store.GetBotState(r.Context(), p.ID)
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	st, err := a.store.GetBotStateForChat(r.Context(), p.ID, chatID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -131,6 +133,7 @@ func engineQuestionsFromModel(qs []models.StructuredQuestion) []engine.Structure
 }
 
 type answerAskRequest struct {
+	ChatID  string                  `json:"chatId"`
 	Answers []models.QuestionAnswer `json:"answers"`
 }
 
@@ -153,7 +156,11 @@ func (a *API) handleAnswerBotAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID := chi.URLParam(r, "id")
-	allAnswered, err := a.engine.AnswerBotAsk(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), toEngineAnswers(req.Answers))
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	allAnswered, err := a.engine.AnswerBotAskChat(r.Context(), projectID, chatID, engine.Person(userIDFrom(r.Context())), toEngineAnswers(req.Answers))
 	if err != nil {
 		writeEngineErr(w, err)
 		return
@@ -162,6 +169,7 @@ func (a *API) handleAnswerBotAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 type channelMessageRequest struct {
+	ChatID  string `json:"chatId"`
 	ReplyTo *struct {
 		ProjectID string `json:"projectId"`
 		Seq       int64  `json:"seq"`
@@ -175,13 +183,18 @@ type channelMessageRequest struct {
 
 func (a *API) handleStopBot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		JobID string `json:"jobId"`
+		JobID  string `json:"jobId"`
+		ChatID string `json:"chatId"`
 	}
 	if err := decode(r, &req); err != nil || req.JobID == "" {
 		writeErr(w, http.StatusBadRequest, "jobId is required")
 		return
 	}
-	if err := a.engine.StopBot(r.Context(), chi.URLParam(r, "id"), req.JobID); err != nil {
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	if err := a.engine.StopBotChat(r.Context(), chi.URLParam(r, "id"), chatID, req.JobID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -215,7 +228,11 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
-	if ref := req.ReplyTo; ref != nil {
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	if ref := req.ReplyTo; ref != nil && chatID == "" {
 		if ref.ProjectID != projectID || ref.Seq <= 0 {
 			writeErr(w, http.StatusBadRequest, "invalid channel reference")
 			return
@@ -228,19 +245,26 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		a.engine.OnBotChange(projectID, false)
 		a.reconcile(r, task)
-	} else if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
+	} else if err := a.engine.PostChannelChat(r.Context(), projectID, chatID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
 	if clientID != "" {
-		a.handleChannelReceipt(w, r)
+		event, err := a.store.ChannelReceiptForChat(r.Context(), projectID, chatID, userIDFrom(r.Context()), clientID)
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"accepted": event != nil, "event": event})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *API) handleChannelReceipt(w http.ResponseWriter, r *http.Request) {
-	event, err := a.store.ChannelReceipt(r.Context(), chi.URLParam(r, "id"), userIDFrom(r.Context()), chi.URLParam(r, "clientId"))
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	event, err := a.store.ChannelReceiptForChat(r.Context(), chi.URLParam(r, "id"), chatID, userIDFrom(r.Context()), chi.URLParam(r, "clientId"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -413,6 +437,7 @@ var (
 	reBotMemFact  = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
 	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
 	reBotWait     = regexp.MustCompile(`^/bot/waits/[^/]+$`)
+	reBotChatOp   = regexp.MustCompile(`^/bot/chats/[^/]+/(open|close)$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
@@ -432,7 +457,7 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 	if match := reTask.FindStringSubmatch(path); match != nil {
 		// Only task routes that pass through teamTask can check the room.
 		switch match[2] {
-		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups", "/waits", "/watch-pr":
+		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/room/steer", "/room/reply-worker", "/pull-requests", "/wakeups", "/waits", "/watch-pr":
 			return true
 		}
 		return reWakeup.MatchString(match[2]) || reTaskWait.MatchString(match[2])
@@ -604,6 +629,47 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				return
 			}
 			action = "memory_topic"
+		case r.Method == http.MethodPatch && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/settings":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			// Structural operating mode changes by a bot without a human requester become proposals.
+			if bt.RequesterID == "" {
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": "update project bot operating mode settings", "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			action = "settings"
+		case r.Method == http.MethodPost && reProject.MatchString(path) &&
+			(reProject.FindStringSubmatch(path)[2] == "/bot/chats" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/new-chat" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/work/forget" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/muted-threads" ||
+				reBotChatOp.MatchString(reProject.FindStringSubmatch(path)[2])):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "bot_chat"
+		case r.Method == http.MethodPost && reTask.MatchString(path) &&
+			(reTask.FindStringSubmatch(path)[2] == "/room/steer" || reTask.FindStringSubmatch(path)[2] == "/room/reply-worker"):
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "steer"
 		case r.Method == http.MethodPost && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/waits",
 			r.Method == http.MethodDelete && reProject.MatchString(path) && reBotWait.MatchString(reProject.FindStringSubmatch(path)[2]):
 			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {

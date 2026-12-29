@@ -286,7 +286,7 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 		}
 	}
 	if sc.Mode == models.ScheduleRunOnly {
-		return a.wakeBot(ctx, sc, run, *actor)
+		return a.wakeBot(ctx, sc, run, *actor, now)
 	}
 	// One open run at a time: work does not pile up when it is slower than
 	// the schedule.
@@ -336,7 +336,7 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 // channel of the project, which gives the bot of the project a turn. The run
 // is complete once the bot has the event; the turn of the bot is in the
 // channel.
-func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string) (status string, taskID *string, reason string) {
+func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string, now time.Time) (status string, taskID *string, reason string) {
 	p, err := a.store.GetProject(ctx, sc.TeamID, sc.ProjectID)
 	if err != nil {
 		return models.RunFailed, nil, err.Error()
@@ -352,6 +352,25 @@ func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.Sche
 		"text": text, "scheduleId": sc.ID, "scheduleName": sc.Name, "runId": run.ID, "userId": actor,
 		"runsIn": sc.RunsIn, "resultsTo": sc.ResultsTo,
 	}}
+	// When runs_in is new_chat (or new), create an isolated topic chat and run
+	// the scheduled turn there; results_to == "channel" mirrors handled output
+	// back to Home Channel on completion.
+	if sc.RunsIn == "new_chat" || sc.RunsIn == "new" {
+		resultsTo := "none"
+		if sc.ResultsTo == "channel" {
+			resultsTo = "channel"
+		}
+		title := fmt.Sprintf("%s · %s", sc.Name, now.UTC().Format("2006-01-02 15:04"))
+		chat, err := a.store.CreateBotChat(ctx, sc.ProjectID, title, resultsTo, actor)
+		if err != nil {
+			return models.RunFailed, nil, "cannot create topic chat: " + err.Error()
+		}
+		ev.Payload["chatId"] = chat.ID
+		if err := a.engine.AppendChannelEventChat(ctx, sc.ProjectID, chat.ID, ev); err != nil {
+			return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
+		}
+		return models.RunCompleted, nil, ""
+	}
 	if err := a.engine.AppendChannelEvent(ctx, sc.ProjectID, ev); err != nil {
 		return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
 	}

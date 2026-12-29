@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gump/cotask/server/internal/workflow"
@@ -54,6 +55,27 @@ func (e *Engine) DeliverWithAsk(ctx context.Context, token, verdict, body string
 		}
 		if strings.TrimSpace(body) == "" {
 			return &IncompleteError{Problems: []string{"the body is empty"}}
+		}
+		// Built-in worker question mediation: park the handler cursor in
+		// WaitWorkerAnswer and wake the task owner before escalating to a person.
+		// Workflows that explicitly declare "question" in Expect.Verdicts keep
+		// their own branching behavior.
+		if strings.EqualFold(strings.TrimSpace(verdict), "question") && !slices.Contains(step.Expect.Verdicts, "question") {
+			o.tc.PendingWorkerQuestion = &WorkerQuestion{
+				StepID:   step.ID,
+				Role:     ref.Role,
+				JobID:    ref.JobID,
+				Question: strings.TrimSpace(body),
+				AskedAt:  e.Now(),
+			}
+			c.Wait = &Wait{Kind: WaitWorkerAnswer, Role: ref.Role, Since: e.Now()}
+			if err := o.event(EventDelivery, map[string]any{
+				"role": ref.Role, "name": step.Expect.Delivery, "verdict": "question", "body": body,
+				"stepId": step.ID,
+			}); err != nil {
+				return err
+			}
+			return o.finishOp()
 		}
 		problems := checkDelivery(step.Expect, verdict, body)
 		if len(problems) > 0 && step.Expect.Strict {
@@ -402,4 +424,204 @@ func (o *op) checkOwnerDelivery(ref *JobRef, verdict, body string) (bool, error)
 		}
 	}
 	return false, ErrNotExpecting
+}
+
+// SteerRoom sends a live mid-turn steer message to a running workflow handler,
+// optionally interrupting and restarting the turn in its saved session, or
+// reopens a parked/idle role session without creating a duplicate task.
+func (e *Engine) SteerRoom(ctx context.Context, taskID string, by Actor, text, role string, interrupt, reopen bool) (mode string, err error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", &IncompleteError{Problems: []string{"steer message cannot be empty"}}
+	}
+	role = strings.TrimSpace(role)
+	err = e.store.EngineTx(ctx, func(tx Tx) error {
+		o, err := e.load(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if o.tc == nil {
+			o.tc = &Context{TaskID: taskID, Roles: map[string]*RoleState{}, Deliveries: map[string]Delivery{}}
+		}
+		payload := by.Stamp(map[string]any{"text": text, "steer": true})
+		if role != "" {
+			payload["role"] = role
+		}
+		if err := tx.AppendEvent(ctx, taskID, Event{Type: EventMessage, Payload: payload}); err != nil {
+			return err
+		}
+		evs, err := tx.EventsAfter(ctx, taskID, 0)
+		if err != nil {
+			return err
+		}
+		var steerSeq int64
+		if len(evs) > 0 {
+			steerSeq = evs[len(evs)-1].Seq
+		}
+
+		// Locate active handler cursor if a run is active.
+		var targetCursor *Cursor
+		if o.run != nil {
+			for i := range o.run.State.Cursors {
+				c := &o.run.State.Cursors[i]
+				if c.Wait == nil || c.Wait.Kind != WaitTurn {
+					continue
+				}
+				if role == "" || strings.EqualFold(c.Wait.Role, role) {
+					targetCursor = c
+					break
+				}
+			}
+		}
+
+		switch {
+		case targetCursor != nil && interrupt:
+			if targetCursor.Wait.JobID != "" {
+				if job, jerr := tx.Job(ctx, targetCursor.Wait.JobID); jerr == nil {
+					absorb(o.role(targetCursor.Wait.Role), job)
+				}
+				if err := tx.CancelJob(ctx, targetCursor.Wait.JobID); err != nil {
+					return err
+				}
+			}
+			targetCursor.Wait = nil
+			o.tc.PendingSteers = nil
+			mode = "interrupted"
+			return o.finishOp()
+		case targetCursor != nil:
+			o.tc.PendingSteers = append(o.tc.PendingSteers, PendingSteer{
+				Seq:   steerSeq,
+				JobID: targetCursor.Wait.JobID,
+				Role:  targetCursor.Wait.Role,
+				Text:  text,
+			})
+			mode = "steered"
+			return tx.SaveContext(ctx, o.tc)
+		case reopen || o.tc.ParkedState != "":
+			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+			mode = "reopened"
+			return o.finishOp()
+		default:
+			mode = "queued"
+			return o.finishOp()
+		}
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return mode, err
+}
+
+// RoomSteerInputs returns unacknowledged live steer messages for a running
+// handler job on taskID.
+func (e *Engine) RoomSteerInputs(ctx context.Context, taskID, jobID string) ([]BotInput, error) {
+	var out []BotInput
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		tc, err := tx.Context(ctx, taskID)
+		if err != nil || tc == nil {
+			return err
+		}
+		for _, s := range tc.PendingSteers {
+			if s.JobID == jobID && !s.Acked {
+				out = append(out, BotInput{
+					Seq:  s.Seq,
+					Text: "Live steer message:\n" + fence(s.Text),
+				})
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// AcceptRoomSteerInputs acknowledges live steer messages delivered to jobID.
+func (e *Engine) AcceptRoomSteerInputs(ctx context.Context, taskID, jobID string, seqs []int64) error {
+	changed := false
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		tc, err := tx.Context(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if tc == nil {
+			return ErrNotExpecting
+		}
+		hasAnyForJob := false
+		bySeq := map[int64]int{}
+		for i, s := range tc.PendingSteers {
+			if s.JobID == jobID {
+				hasAnyForJob = true
+				bySeq[s.Seq] = i
+			}
+		}
+		if !hasAnyForJob {
+			return ErrNotExpecting
+		}
+		var problems []string
+		for _, seq := range seqs {
+			idx, ok := bySeq[seq]
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%d is not a pending steer for this turn", seq))
+				continue
+			}
+			if !tc.PendingSteers[idx].Acked {
+				tc.PendingSteers[idx].Acked = true
+				changed = true
+			}
+		}
+		if len(problems) > 0 {
+			return &IncompleteError{Problems: problems}
+		}
+		if !changed {
+			return nil
+		}
+		return tx.SaveContext(ctx, tc)
+	})
+	if err == nil && changed {
+		e.changed(taskID)
+	}
+	return err
+}
+
+// ReplyWorker delivers an answer from the task owner (or a person) to a
+// workflow handler parked in WaitWorkerAnswer, resuming the worker's saved
+// session immediately.
+func (e *Engine) ReplyWorker(ctx context.Context, taskID string, by Actor, answer string) error {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return &IncompleteError{Problems: []string{"answer cannot be empty"}}
+	}
+	err := e.store.EngineTx(ctx, func(tx Tx) error {
+		o, err := e.load(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if o.run == nil || o.tc == nil || o.tc.PendingWorkerQuestion == nil {
+			return ErrNotExpecting
+		}
+		wq := o.tc.PendingWorkerQuestion
+		payload := by.Stamp(map[string]any{
+			"text":        answer,
+			"workerReply": true,
+			"role":        wq.Role,
+		})
+		if err := tx.AppendEvent(ctx, taskID, Event{Type: EventMessage, Payload: payload}); err != nil {
+			return err
+		}
+		o.tc.PendingWorkerQuestion = nil
+		if o.tc.Owner != nil {
+			o.tc.Owner.Ask = nil
+		}
+		for i := range o.run.State.Cursors {
+			c := &o.run.State.Cursors[i]
+			if c.StepID == wq.StepID && c.Wait != nil && c.Wait.Kind == WaitWorkerAnswer {
+				c.Wait = nil
+				break
+			}
+		}
+		return o.finishOp()
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return err
 }

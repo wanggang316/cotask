@@ -55,6 +55,7 @@ private struct ChannelMessageBody: Encodable {
     let replyTo: Reference?
     let text: String
     let fileIds: [String]?
+    let chatId: String?
 }
 
 /// Centralized async networking against the cotask REST API.
@@ -445,30 +446,46 @@ actor APIClient: Observable {
         _ = try await send(.POST, "/tasks/\(taskId)/room/answer", body: Body(answers: answers), as: Resp.self)
     }
 
-    func answerBotAsk(projectId: String, answers: [QuestionAnswerInput]) async throws {
-        struct Body: Encodable { let answers: [QuestionAnswerInput] }
+    func answerBotAsk(projectId: String, answers: [QuestionAnswerInput], chatId: String? = nil) async throws {
+        struct Body: Encodable { let answers: [QuestionAnswerInput]; let chatId: String? }
         struct Resp: Decodable { let allAnswered: Bool }
-        _ = try await send(.POST, "/projects/\(projectId)/channel/answer", body: Body(answers: answers), as: Resp.self)
+        _ = try await send(.POST, "/projects/\(projectId)/channel/answer", body: Body(answers: answers, chatId: chatId), as: Resp.self)
+    }
+
+    func steerRoom(taskId: String, text: String, interrupt: Bool = false, role: String? = nil, reopen: Bool = false) async throws {
+        struct Body: Encodable { let text: String; let interrupt: Bool; let role: String?; let reopen: Bool }
+        struct Resp: Decodable { let status: String }
+        _ = try await send(.POST, "/tasks/\(taskId)/room/steer", body: Body(text: text, interrupt: interrupt, role: role, reopen: reopen), as: Resp.self)
+    }
+
+    func replyWorker(taskId: String, answer: String) async throws {
+        struct Body: Encodable { let answer: String }
+        struct Resp: Decodable { let status: String }
+        _ = try await send(.POST, "/tasks/\(taskId)/room/reply-worker", body: Body(answer: answer), as: Resp.self)
     }
 
     // MARK: - The bot and the channel of a project
 
-    func projectBot(projectId: String) async throws -> ProjectBot {
-        try await send(.GET, "/projects/\(projectId)/bot", as: ProjectBot.self)
+    func projectBot(projectId: String, chatId: String? = nil) async throws -> ProjectBot {
+        let query = chatId.flatMap { $0.isEmpty ? nil : [URLQueryItem(name: "chatId", value: $0)] }
+        return try await send(.GET, "/projects/\(projectId)/bot", query: query, as: ProjectBot.self)
     }
 
     /// The output of the running turn of the bot so far, for the loading bubble.
-    func botOutput(projectId: String) async throws -> BotOutput {
-        try await send(.GET, "/projects/\(projectId)/bot/output", as: BotOutput.self)
+    func botOutput(projectId: String, chatId: String? = nil) async throws -> BotOutput {
+        let query = chatId.flatMap { $0.isEmpty ? nil : [URLQueryItem(name: "chatId", value: $0)] }
+        return try await send(.GET, "/projects/\(projectId)/bot/output", query: query, as: BotOutput.self)
     }
 
-    func stopBot(projectId: String, jobId: String) async throws {
-        try await sendNoContent(.POST, "/projects/\(projectId)/bot/stop", body: ["jobId": jobId])
+    func stopBot(projectId: String, jobId: String, chatId: String? = nil) async throws {
+        struct Body: Encodable { let jobId: String; let chatId: String? }
+        try await sendNoContent(.POST, "/projects/\(projectId)/bot/stop", body: Body(jobId: jobId, chatId: chatId))
     }
 
     /// The newest events of the channel of a project, oldest first.
-    func channelEvents(projectId: String) async throws -> [ChannelEvent] {
-        try await send(.GET, "/projects/\(projectId)/channel", as: [ChannelEvent].self)
+    func channelEvents(projectId: String, chatId: String? = nil) async throws -> [ChannelEvent] {
+        let query = chatId.flatMap { $0.isEmpty ? nil : [URLQueryItem(name: "chatId", value: $0)] }
+        return try await send(.GET, "/projects/\(projectId)/channel", query: query, as: [ChannelEvent].self)
     }
 
     private struct Receipt: Decodable {
@@ -476,18 +493,19 @@ actor APIClient: Observable {
         let event: ChannelEvent?
     }
 
-    func channelReceipt(projectId: String, id: UUID, sessionID: UUID) async throws -> ChannelEvent? {
-        let receipt = try await send(.GET, "/projects/\(projectId)/channel/messages/\(id)", sessionID: sessionID, as: Receipt.self)
+    func channelReceipt(projectId: String, id: UUID, chatId: String? = nil, sessionID: UUID) async throws -> ChannelEvent? {
+        let query = chatId.flatMap { $0.isEmpty ? nil : [URLQueryItem(name: "chatId", value: $0)] }
+        let receipt = try await send(.GET, "/projects/\(projectId)/channel/messages/\(id)", query: query, sessionID: sessionID, as: Receipt.self)
         guard receipt.accepted == (receipt.event != nil) else { throw APIError.unknown }
         return receipt.event
     }
 
-    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], replyTo: Int?, replyPart: Int?, sessionID: UUID) async throws -> ChannelEvent {
+    func postChannelMessage(projectId: String, id: UUID, text: String, fileIds: [String], replyTo: Int?, replyPart: Int?, chatId: String? = nil, sessionID: UUID) async throws -> ChannelEvent {
         let receipt = try await send(
             .POST, "/projects/\(projectId)/channel/messages/\(id)",
             body: ChannelMessageBody(
                 replyTo: replyTo.map { .init(projectId: projectId, seq: $0, part: replyPart) },
-                text: text, fileIds: fileIds.isEmpty ? nil : fileIds
+                text: text, fileIds: fileIds.isEmpty ? nil : fileIds, chatId: chatId
             ),
             sessionID: sessionID, as: Receipt.self
         )
@@ -544,6 +562,66 @@ actor APIClient: Observable {
 
     func botMemoryTopic(projectId: String, slug: String) async throws -> BotMemoryTopic {
         try await send(.GET, "/projects/\(projectId)/bot/memory/topics/\(slug)", as: BotMemoryTopic.self)
+    }
+
+    func botSettings(projectId: String) async throws -> BotSettings {
+        try await send(.GET, "/projects/\(projectId)/bot/settings", as: BotSettings.self)
+    }
+
+    func updateBotSettings(
+        projectId: String,
+        codeWorkMode: String,
+        askMode: String,
+        defaultModel: String,
+        defaultThinkingLevel: String
+    ) async throws -> BotSettings {
+        struct Body: Encodable {
+            let codeWorkMode: String
+            let askMode: String
+            let defaultModel: String
+            let defaultThinkingLevel: String
+        }
+        return try await send(
+            .PATCH, "/projects/\(projectId)/bot/settings",
+            body: Body(
+                codeWorkMode: codeWorkMode,
+                askMode: askMode,
+                defaultModel: defaultModel,
+                defaultThinkingLevel: defaultThinkingLevel
+            ),
+            as: BotSettings.self
+        )
+    }
+
+    func botWork(projectId: String, includeAll: Bool = false) async throws -> [BotWorkItem] {
+        let query = includeAll ? [URLQueryItem(name: "all", value: "true")] : nil
+        return try await send(.GET, "/projects/\(projectId)/bot/work", query: query, as: [BotWorkItem].self)
+    }
+
+    func forgetBotWork(projectId: String, chatId: String? = nil) async throws {
+        struct Body: Encodable { let chatId: String? }
+        try await sendNoContent(.POST, "/projects/\(projectId)/bot/work/forget", body: Body(chatId: chatId))
+    }
+
+    func botChats(projectId: String, status: String = "all") async throws -> [BotChat] {
+        try await send(.GET, "/projects/\(projectId)/bot/chats", query: [URLQueryItem(name: "status", value: status)], as: [BotChat].self)
+    }
+
+    func createBotChat(projectId: String, title: String) async throws -> BotChat {
+        try await send(.POST, "/projects/\(projectId)/bot/chats", body: ["title": title], as: BotChat.self)
+    }
+
+    func closeBotChat(projectId: String, chatId: String) async throws -> BotChat {
+        try await send(.POST, "/projects/\(projectId)/bot/chats/\(chatId)/close", as: BotChat.self)
+    }
+
+    func openBotChat(projectId: String, chatId: String) async throws -> BotChat {
+        try await send(.POST, "/projects/\(projectId)/bot/chats/\(chatId)/open", as: BotChat.self)
+    }
+
+    func newBotChat(projectId: String, chatId: String? = nil) async throws {
+        struct Body: Encodable { let chatId: String? }
+        try await sendNoContent(.POST, "/projects/\(projectId)/bot/new-chat", body: Body(chatId: chatId))
     }
 
     /// Opens a stream on the session of the client, so a test can answer it.

@@ -9,11 +9,18 @@ struct ChannelView: View {
     @Environment(AppStore.self) private var app
     let project: Project
     var opensProject = false
+    @State private var selectedChatId: String? = nil
 
     var body: some View {
         if case .authenticated(let user) = app.phase {
-            ChannelScreen(project: project, opensProject: opensProject, userId: user.id)
-                .id(user.id)
+            ChannelScreen(
+                project: project,
+                opensProject: opensProject,
+                userId: user.id,
+                chatId: selectedChatId,
+                onSelectChat: { selectedChatId = $0 }
+            )
+            .id("\(user.id)/\(selectedChatId ?? "home")")
         }
     }
 }
@@ -26,11 +33,16 @@ private struct ChannelScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store: ChannelStore
     let project: Project
+    let chatId: String?
+    let onSelectChat: (String?) -> Void
     /// Whether the header button opens the page of the project (its issues
     /// and schedules). False: the issues are the page below, and the button
     /// goes back to them.
     var opensProject: Bool
 
+    @State private var chats: [BotChat] = []
+    @State private var showCreateChat = false
+    @State private var newChatTitle = ""
     @State private var showProject = false
     @State private var showProfile = false
     @State private var showActivityLog = false
@@ -43,10 +55,12 @@ private struct ChannelScreen: View {
     /// The end of the channel is on screen.
     @State private var end = ScrollEndState()
 
-    init(project: Project, opensProject: Bool, userId: String) {
+    init(project: Project, opensProject: Bool, userId: String, chatId: String?, onSelectChat: @escaping (String?) -> Void) {
         self.project = project
         self.opensProject = opensProject
-        _store = State(initialValue: ChannelStore.open(projectId: project.id, userId: userId))
+        self.chatId = chatId
+        self.onSelectChat = onSelectChat
+        _store = State(initialValue: ChannelStore.open(projectId: project.id, userId: userId, chatId: chatId))
     }
 
     private var meId: String? {
@@ -84,6 +98,7 @@ private struct ChannelScreen: View {
                     timeline
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { chatSwitcherBar }
             .safeAreaInset(edge: .bottom) { footer }
             .simultaneousGesture(projectSwipe(width: bounds.size.width))
         }
@@ -111,7 +126,7 @@ private struct ChannelScreen: View {
                     Button {
                         showProfile = true
                     } label: {
-                        SwiftUI.Label("Charter & Memory", systemImage: "book")
+                        SwiftUI.Label("Charter, Memory & Modes", systemImage: "book")
                     }
                     Button {
                         showActivityLog.toggle()
@@ -120,6 +135,33 @@ private struct ChannelScreen: View {
                             showActivityLog ? "Hide Activity Log" : "Show Activity Log",
                             systemImage: showActivityLog ? "eye.slash" : "clock.arrow.circlepath"
                         )
+                    }
+                    Divider()
+                    Button {
+                        showCreateChat = true
+                    } label: {
+                        SwiftUI.Label("New Topic Chat", systemImage: "plus.bubble")
+                    }
+                    Button {
+                        _Concurrency.Task { await store.startFreshSession() }
+                    } label: {
+                        SwiftUI.Label("Fresh Session", systemImage: "arrow.counterclockwise")
+                    }
+                    Button {
+                        _Concurrency.Task { await store.forgetWork() }
+                    } label: {
+                        SwiftUI.Label("Forget Active Work", systemImage: "eraser")
+                    }
+                    if let activeChatId = chatId {
+                        Button(role: .destructive) {
+                            _Concurrency.Task {
+                                _ = try? await APIClient.shared.closeBotChat(projectId: project.id, chatId: activeChatId)
+                                await loadChats()
+                                onSelectChat(nil)
+                            }
+                        } label: {
+                            SwiftUI.Label("Close Topic", systemImage: "archivebox")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -130,6 +172,21 @@ private struct ChannelScreen: View {
                 }
                 .accessibilityLabel(opensProject ? "Project \(project.name)" : "Issues of \(project.name)")
             }
+        }
+        .alert("New topic chat", isPresented: $showCreateChat) {
+            TextField("Topic title", text: $newChatTitle)
+            Button("Create") {
+                let title = newChatTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                newChatTitle = ""
+                guard !title.isEmpty else { return }
+                _Concurrency.Task {
+                    if let created = try? await APIClient.shared.createBotChat(projectId: project.id, title: title) {
+                        await loadChats()
+                        onSelectChat(created.id)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { newChatTitle = "" }
         }
         .sheet(isPresented: $showProfile) {
             BotProfileSheet(projectId: project.id, canEditCharter: app.canManageTeam)
@@ -142,11 +199,98 @@ private struct ChannelScreen: View {
             ImageViewer(sources: gallery.sources, start: gallery.start)
         }
         .task { await store.load() }
+        .task { await loadChats() }
         .task { await store.listen() }
         .task { await store.watchOwnerWork() }
-        .refreshable { await store.load() }
+        .refreshable {
+            await store.load()
+            await loadChats()
+        }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
+        }
+    }
+
+    private func loadChats() async {
+        if let list = try? await APIClient.shared.botChats(projectId: project.id, status: "all") {
+            chats = list
+        }
+    }
+
+    @ViewBuilder
+    private var chatSwitcherBar: some View {
+        let openChats = chats.filter { $0.status == "open" }
+        let closedChats = chats.filter { $0.status == "closed" }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    onSelectChat(nil)
+                } label: {
+                    Text("Home")
+                        .font(.caption.weight(chatId == nil ? .semibold : .regular))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(chatId == nil ? Theme.accent.opacity(0.18) : Theme.softCard, in: Capsule())
+                        .foregroundStyle(chatId == nil ? Theme.accent : Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(openChats) { c in
+                    let active = chatId == c.id
+                    Button {
+                        onSelectChat(c.id)
+                    } label: {
+                        Text(c.title)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? Theme.accent.opacity(0.18) : Theme.softCard, in: Capsule())
+                            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showCreateChat = true
+                } label: {
+                    SwiftUI.Label("New topic", systemImage: "plus")
+                        .font(.caption)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Theme.softCard, in: Capsule())
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                if !closedChats.isEmpty {
+                    Menu {
+                        ForEach(closedChats) { c in
+                            Button("Reopen \(c.title)") {
+                                _Concurrency.Task {
+                                    if let reopened = try? await APIClient.shared.openBotChat(projectId: project.id, chatId: c.id) {
+                                        await loadChats()
+                                        onSelectChat(reopened.id)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        SwiftUI.Label("Archived (\(closedChats.count))", systemImage: "archivebox")
+                            .font(.caption)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.softCard, in: Capsule())
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Theme.background)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(Theme.border)
         }
     }
 
@@ -309,6 +453,15 @@ private struct ChannelScreen: View {
             }
         case "proposal":
             ProposalCard(event: event, botName: botName, provider: botProvider, canDecide: app.canManageTeam, store: store)
+        case "fresh_session":
+            HStack(spacing: 8) {
+                Rectangle().fill(Theme.border).frame(height: 1)
+                Text(p.str("text").isEmpty ? "Fresh session" : p.str("text"))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSecondary)
+                Rectangle().fill(Theme.border).frame(height: 1)
+            }
+            .padding(.vertical, 4)
         default:
             EmptyView()
         }
@@ -997,6 +1150,10 @@ private struct BotProfileSheet: View {
     @State private var howIWork = ""
     @State private var neverRules = ""
     @State private var charterVersion = 1
+    @State private var codeWorkMode = "delegate"
+    @State private var askMode = "structured"
+    @State private var defaultModel = ""
+    @State private var defaultThinkingLevel = ""
     @State private var facts: [BotMemoryFact] = []
     @State private var topics: [BotMemoryTopicSummary] = []
     @State private var newFact = ""
@@ -1010,6 +1167,7 @@ private struct BotProfileSheet: View {
                 Picker("Section", selection: $tab) {
                     Text("Charter").tag(0)
                     Text("Memory").tag(1)
+                    Text("Modes").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .padding()
@@ -1034,6 +1192,40 @@ private struct BotProfileSheet: View {
                             Section {
                                 Button(isSaving ? "Saving…" : "Save Charter (v\(charterVersion))") {
                                     _Concurrency.Task { await saveCharter() }
+                                }
+                                .disabled(isSaving)
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                } else if tab == 2 {
+                    Form {
+                        Section("Operating modes") {
+                            Picker("Code work", selection: $codeWorkMode) {
+                                Text("Delegate to workers").tag("delegate")
+                                Text("Direct in workspace").tag("direct")
+                            }
+                            .disabled(!canEditCharter)
+                            Picker("Questions", selection: $askMode) {
+                                Text("Structured Needs you").tag("structured")
+                                Text("Plain chat").tag("chat")
+                            }
+                            .disabled(!canEditCharter)
+                        }
+                        Section("Model defaults") {
+                            TextField("Default model override", text: $defaultModel)
+                                .textInputAutocapitalization(.never)
+                                .disabled(!canEditCharter)
+                            TextField("Thinking level (e.g. medium, high)", text: $defaultThinkingLevel)
+                                .textInputAutocapitalization(.never)
+                                .disabled(!canEditCharter)
+                        }
+                        if canEditCharter {
+                            Section {
+                                Button(isSaving ? "Saving…" : "Save Modes") {
+                                    _Concurrency.Task { await saveSettings() }
                                 }
                                 .disabled(isSaving)
                             }
@@ -1124,14 +1316,41 @@ private struct BotProfileSheet: View {
         do {
             async let ch = APIClient.shared.botCharter(projectId: projectId)
             async let mem = APIClient.shared.botMemory(projectId: projectId)
+            async let cfg = APIClient.shared.botSettings(projectId: projectId)
             let charter = try await ch
             let memory = try await mem
+            let settings = try await cfg
             purpose = charter.purpose
             howIWork = charter.howIWork
             neverRules = charter.neverRules
             charterVersion = charter.version
             facts = memory.facts
             topics = memory.topics
+            codeWorkMode = settings.codeWorkMode
+            askMode = settings.askMode
+            defaultModel = settings.defaultModel
+            defaultThinkingLevel = settings.defaultThinkingLevel
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveSettings() async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let saved = try await APIClient.shared.updateBotSettings(
+                projectId: projectId,
+                codeWorkMode: codeWorkMode,
+                askMode: askMode,
+                defaultModel: defaultModel,
+                defaultThinkingLevel: defaultThinkingLevel
+            )
+            codeWorkMode = saved.codeWorkMode
+            askMode = saved.askMode
+            defaultModel = saved.defaultModel
+            defaultThinkingLevel = saved.defaultThinkingLevel
+            errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -1,0 +1,430 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/models"
+)
+
+// BotSettingsPatch updates per-project operating mode and model defaults.
+type BotSettingsPatch struct {
+	CodeWorkMode         *string
+	AskMode              *string
+	DefaultModel         *string
+	DefaultThinkingLevel *string
+}
+
+func getBotSettings(ctx context.Context, q dbtx, projectID string) (*models.BotSettings, error) {
+	s := &models.BotSettings{
+		ProjectID:    projectID,
+		CodeWorkMode: "delegate",
+		AskMode:      "structured",
+	}
+	var updatedAt sql.NullString
+	err := q.QueryRowContext(ctx,
+		`SELECT code_work_mode, ask_mode, default_model, default_thinking_level, updated_at
+		   FROM project_bot_settings WHERE project_id = ?`, projectID).
+		Scan(&s.CodeWorkMode, &s.AskMode, &s.DefaultModel, &s.DefaultThinkingLevel, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.UpdatedAt = parseTimePtr(updatedAt)
+	return s, nil
+}
+
+// GetBotSettings returns operating mode settings for a project bot.
+func (s *Store) GetBotSettings(ctx context.Context, projectID string) (*models.BotSettings, error) {
+	return getBotSettings(ctx, s.db, projectID)
+}
+
+// UpdateBotSettings persists operating mode and model/thinking defaults.
+func (s *Store) UpdateBotSettings(ctx context.Context, projectID string, patch BotSettingsPatch) (*models.BotSettings, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := ensureBotSettings(ctx, tx, projectID); err != nil {
+		return nil, err
+	}
+	cur, err := getBotSettings(ctx, tx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	codeMode, askMode := cur.CodeWorkMode, cur.AskMode
+	model, thinking := cur.DefaultModel, cur.DefaultThinkingLevel
+	if patch.CodeWorkMode != nil {
+		v := strings.TrimSpace(*patch.CodeWorkMode)
+		if v != "delegate" && v != "direct" {
+			return nil, fmt.Errorf("%w: codeWorkMode must be delegate or direct", ErrInvalid)
+		}
+		codeMode = v
+	}
+	if patch.AskMode != nil {
+		v := strings.TrimSpace(*patch.AskMode)
+		if v != "structured" && v != "chat" {
+			return nil, fmt.Errorf("%w: askMode must be structured or chat", ErrInvalid)
+		}
+		askMode = v
+	}
+	if patch.DefaultModel != nil {
+		model = strings.TrimSpace(*patch.DefaultModel)
+	}
+	if patch.DefaultThinkingLevel != nil {
+		thinking = strings.TrimSpace(*patch.DefaultThinkingLevel)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE project_bot_settings
+		    SET code_work_mode = ?, ask_mode = ?, default_model = ?, default_thinking_level = ?, updated_at = ?
+		  WHERE project_id = ?`,
+		codeMode, askMode, model, thinking, nowStr(), projectID); err != nil {
+		return nil, err
+	}
+	out, err := getBotSettings(ctx, tx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
+}
+
+func (e *engineTx) BotSettings(ctx context.Context, projectID string) (*engine.BotSettingsData, error) {
+	s, err := getBotSettings(ctx, e.tx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return &engine.BotSettingsData{
+		CodeWorkMode:         s.CodeWorkMode,
+		AskMode:              s.AskMode,
+		DefaultModel:         s.DefaultModel,
+		DefaultThinkingLevel: s.DefaultThinkingLevel,
+	}, nil
+}
+
+// ProjectRepoRoot resolves the local repository path configured for the
+// machine of agentID on projectID (used when codeWorkMode == "direct").
+func (e *engineTx) ProjectRepoRoot(ctx context.Context, projectID, agentID string) (string, error) {
+	var root string
+	err := e.tx.QueryRowContext(ctx, `
+		SELECT pr.root
+		  FROM agents a
+		  JOIN runtimes r ON r.id = a.runtime_id
+		  JOIN project_repos pr ON pr.project_id = ? AND pr.user_id = a.user_id AND pr.daemon_id = r.daemon_id
+		 WHERE a.id = ? LIMIT 1`, projectID, agentID).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return root, err
+}
+
+// ListBotWork returns active and recent (7 days, or all when includeAll is true)
+// task dispatches in projectID along with active job, branch, and PR state.
+func (s *Store) ListBotWork(ctx context.Context, projectID string, includeAll bool) ([]models.BotWorkItem, error) {
+	cutoff := linkTime(time.Now().UTC().Add(-7 * 24 * time.Hour))
+	where := `t.project_id = ?`
+	args := []any{projectID}
+	if !includeAll {
+		where += ` AND (t.status NOT IN ('done', 'canceled') OR t.updated_at >= ?)`
+		args = append(args, cutoff)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.identifier, t.title, COALESCE(ps.name, t.status), t.status,
+		       COALESCE(tc.status, 'idle'), COALESCE(tc.state, '{}'), t.updated_at
+		  FROM tasks t
+		  LEFT JOIN project_states ps ON ps.id = t.state_id
+		  LEFT JOIN task_contexts tc ON tc.task_id = t.id
+		 WHERE `+where+`
+		 ORDER BY (t.status IN ('done', 'canceled')) ASC, t.updated_at DESC
+		 LIMIT 100`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []models.BotWorkItem{}
+	for rows.Next() {
+		var it models.BotWorkItem
+		var tcState, updated string
+		if err := rows.Scan(&it.TaskID, &it.Identifier, &it.Title, &it.State, &it.Status, &it.RoomStatus, &tcState, &updated); err != nil {
+			return nil, err
+		}
+		it.UpdatedAt = parseTime(updated)
+		if tcState != "" && tcState != "{}" {
+			var parsed struct {
+				Workspace *struct {
+					Branch string `json:"branch"`
+				} `json:"workspace"`
+			}
+			if json.Unmarshal([]byte(tcState), &parsed) == nil && parsed.Workspace != nil {
+				it.Branch = parsed.Workspace.Branch
+			}
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		var role, jobID, jobStatus, agentID, agentName sql.NullString
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT j.role, j.id, j.status, j.agent_id, a.name
+			  FROM agent_tasks j LEFT JOIN agents a ON a.id = j.agent_id
+			 WHERE j.room_task_id = ?
+			 ORDER BY (j.status IN ('queued', 'dispatched', 'running')) DESC, j.created_at DESC
+			 LIMIT 1`, items[i].TaskID).Scan(&role, &jobID, &jobStatus, &agentID, &agentName)
+		items[i].Role = role.String
+		items[i].JobID = jobID.String
+		items[i].JobStatus = jobStatus.String
+		items[i].AgentID = agentID.String
+		items[i].AgentName = agentName.String
+
+		var prNum int
+		var prURL, prState string
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT number, url, state FROM pull_requests
+			 WHERE task_id = ? ORDER BY (state = 'open') DESC, updated_at DESC LIMIT 1`, items[i].TaskID).
+			Scan(&prNum, &prURL, &prState); err == nil {
+			items[i].PRNumber = prNum
+			items[i].PRURL = prURL
+			items[i].PRState = prState
+		}
+	}
+	return items, nil
+}
+
+// --- Topic chats (project_bot_chats) ---
+
+func scanBotChat(scan func(...any) error) (*models.BotChat, error) {
+	var c models.BotChat
+	var stateStr string
+	var createdBy, closedAt sql.NullString
+	var created, updated string
+	if err := scan(&c.ID, &c.ProjectID, &c.Title, &c.Status, &stateStr, &c.ResultsTo, &createdBy, &created, &updated, &closedAt); err != nil {
+		return nil, err
+	}
+	c.CreatedBy = strPtr(createdBy)
+	c.CreatedAt = parseTime(created)
+	c.UpdatedAt = parseTime(updated)
+	c.ClosedAt = parseTimePtr(closedAt)
+	var st engine.BotState
+	if stateStr != "" && stateStr != "{}" {
+		_ = json.Unmarshal([]byte(stateStr), &st)
+	}
+	c.Working = st.Working()
+	c.BotStatus = st.Status()
+	return &c, nil
+}
+
+// CreateBotChat creates a new open topic chat under projectID.
+func (s *Store) CreateBotChat(ctx context.Context, projectID, title, resultsTo, createdBy string) (*models.BotChat, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "Topic chat"
+	}
+	if resultsTo == "" || resultsTo == "quiet" {
+		resultsTo = "none"
+	}
+	if resultsTo != "none" && resultsTo != "channel" {
+		return nil, fmt.Errorf("%w: resultsTo must be none or channel", ErrInvalid)
+	}
+	id, now := newID(), nowStr()
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO project_bot_chats (id, project_id, title, status, state, results_to, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, 'open', '{}', ?, ?, ?, ?)`,
+		id, projectID, title, resultsTo, nullIfEmpty(createdBy), now, now); err != nil {
+		return nil, err
+	}
+	return s.GetBotChat(ctx, projectID, id)
+}
+
+func (s *Store) GetBotChat(ctx context.Context, projectID, chatID string) (*models.BotChat, error) {
+	c, err := scanBotChat(s.db.QueryRowContext(ctx, `
+		SELECT id, project_id, title, status, state, results_to, created_by, created_at, updated_at, closed_at
+		  FROM project_bot_chats WHERE id = ? AND project_id = ?`, chatID, projectID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.fillChatPreviews(ctx, []*models.BotChat{c})
+	return c, nil
+}
+
+func (s *Store) ListBotChats(ctx context.Context, projectID, statusFilter string) ([]models.BotChat, error) {
+	where := "project_id = ?"
+	args := []any{projectID}
+	switch statusFilter {
+	case "", "open":
+		where += " AND status = 'open'"
+	case "closed":
+		where += " AND status = 'closed'"
+	case "all":
+	default:
+		return nil, fmt.Errorf("%w: status must be open, closed, or all", ErrInvalid)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, project_id, title, status, state, results_to, created_by, created_at, updated_at, closed_at
+		  FROM project_bot_chats WHERE `+where+` ORDER BY updated_at DESC, id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ptrs := []*models.BotChat{}
+	for rows.Next() {
+		c, err := scanBotChat(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		ptrs = append(ptrs, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.fillChatPreviews(ctx, ptrs)
+	out := make([]models.BotChat, len(ptrs))
+	for i, p := range ptrs {
+		out[i] = *p
+	}
+	return out, nil
+}
+
+func (s *Store) fillChatPreviews(ctx context.Context, chats []*models.BotChat) {
+	for _, c := range chats {
+		var askText, botText sql.NullString
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT json_extract(payload, '$.text') FROM project_events
+			 WHERE project_id = ? AND chat_id = ? AND type = 'message' AND json_extract(payload, '$.by') = 'user'
+			 ORDER BY seq DESC LIMIT 1`, c.ProjectID, c.ID).Scan(&askText)
+		_ = s.db.QueryRowContext(ctx, `
+			SELECT json_extract(payload, '$.text') FROM project_events
+			 WHERE project_id = ? AND chat_id = ? AND type = 'message' AND json_extract(payload, '$.by') = 'bot'
+			 ORDER BY seq DESC LIMIT 1`, c.ProjectID, c.ID).Scan(&botText)
+		c.LastAsk = firstLineOf(strings.TrimSpace(askText.String))
+		c.LastSaid = firstLineOf(strings.TrimSpace(botText.String))
+	}
+}
+
+func (s *Store) SetBotChatStatus(ctx context.Context, projectID, chatID, status string) (*models.BotChat, error) {
+	var closedAt any
+	if status == "closed" {
+		closedAt = nowStr()
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE project_bot_chats SET status = ?, closed_at = ?, updated_at = ?
+		 WHERE id = ? AND project_id = ?`, status, closedAt, nowStr(), chatID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetBotChat(ctx, projectID, chatID)
+}
+
+// --- Muted external threads ---
+
+func (s *Store) MuteThread(ctx context.Context, teamID string, projectID *string, source, externalChatID, threadID, reason, role string) (*models.MutedThread, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "lark"
+	}
+	externalChatID = strings.TrimSpace(externalChatID)
+	if externalChatID == "" {
+		return nil, fmt.Errorf("%w: externalChatId is required", ErrInvalid)
+	}
+	threadID = strings.TrimSpace(threadID)
+	if role == "" {
+		role = "bot"
+	}
+	id, now := newID(), nowStr()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(team_id, source, external_chat_id, thread_id)
+		DO UPDATE SET reason = excluded.reason, muted_by_role = excluded.muted_by_role`,
+		id, teamID, nullStr(projectID), source, externalChatID, threadID, strings.TrimSpace(reason), role, now)
+	if err != nil {
+		return nil, err
+	}
+	var m models.MutedThread
+	var pid sql.NullString
+	var created string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at
+		  FROM muted_threads
+		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND thread_id = ?`,
+		teamID, source, externalChatID, threadID).
+		Scan(&m.ID, &m.TeamID, &pid, &m.Source, &m.ExternalChatID, &m.ThreadID, &m.Reason, &m.MutedByRole, &created)
+	if err != nil {
+		return nil, err
+	}
+	m.ProjectID = strPtr(pid)
+	m.CreatedAt = parseTime(created)
+	return &m, nil
+}
+
+func (s *Store) UnmuteThread(ctx context.Context, teamID, source, externalChatID, threadID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM muted_threads
+		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
+		teamID, source, externalChatID, threadID)
+	return err
+}
+
+func (s *Store) DeleteMutedThread(ctx context.Context, teamID, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM muted_threads WHERE id = ? AND team_id = ?`, id, teamID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) IsThreadMuted(ctx context.Context, teamID, source, externalChatID, threadID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM muted_threads
+		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
+		teamID, source, externalChatID, threadID).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) ListMutedThreads(ctx context.Context, teamID, projectID string) ([]models.MutedThread, error) {
+	where := "team_id = ?"
+	args := []any{teamID}
+	if projectID != "" {
+		where += " AND (project_id = ? OR project_id IS NULL)"
+		args = append(args, projectID)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at
+		  FROM muted_threads WHERE `+where+` ORDER BY created_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.MutedThread{}
+	for rows.Next() {
+		var m models.MutedThread
+		var pid sql.NullString
+		var created string
+		if err := rows.Scan(&m.ID, &m.TeamID, &pid, &m.Source, &m.ExternalChatID, &m.ThreadID, &m.Reason, &m.MutedByRole, &created); err != nil {
+			return nil, err
+		}
+		m.ProjectID = strPtr(pid)
+		m.CreatedAt = parseTime(created)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

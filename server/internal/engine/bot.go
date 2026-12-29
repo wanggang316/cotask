@@ -55,8 +55,9 @@ const (
 	ChannelAction   = "action"       // something that the bot did
 	ChannelQuiet    = "quiet"        // a turn that needed nothing
 	ChannelTurn     = "turn_started" // a turn of the bot started
-	ChannelProposal = "proposal"     // a change that the bot proposes
-	ChannelStatus   = "bot_status"   // the bot paused, failed or was limited
+	ChannelProposal     = "proposal"      // a change that the bot proposes
+	ChannelStatus       = "bot_status"    // the bot paused, failed or was limited
+	ChannelFreshSession = "fresh_session" // a person or bot reset the conversation session
 )
 
 // BotProject is what the bot reads of its project.
@@ -132,6 +133,16 @@ type BotState struct {
 	CharterVersion int64     `json:"charterVersion,omitempty"`
 	MemoryVersion  int64     `json:"memoryVersion,omitempty"`
 	MemorySyncedAt time.Time `json:"memorySyncedAt,omitempty"`
+	// WorkFocus tracks optional continuation context cleared by work/forget.
+	WorkFocus string `json:"workFocus,omitempty"`
+}
+
+// BotSettingsData carries operating mode and model overrides for a project bot.
+type BotSettingsData struct {
+	CodeWorkMode         string // delegate | direct
+	AskMode              string // structured | chat
+	DefaultModel         string
+	DefaultThinkingLevel string
 }
 
 // BotCharterData is the per-project charter read into a bot turn.
@@ -210,11 +221,14 @@ type BotTask struct {
 // BotJobSpec describes a turn of the bot to queue.
 type BotJobSpec struct {
 	ProjectID      string
+	ChatID         string
 	AgentID        string
 	RequesterID    string
 	Prompt         string
 	PriorSessionID string
 	WorkDir        string
+	Model          string
+	ThinkingLevel  string
 	Token          string
 	Env            map[string]string
 }
@@ -223,13 +237,20 @@ type BotJobSpec struct {
 // operation in the same transaction.
 type BotTx interface {
 	HasChannelMessage(ctx context.Context, projectID, userID, clientID string) (bool, error)
+	HasChannelMessageForChat(ctx context.Context, projectID, chatID, userID, clientID string) (bool, error)
 	BotProject(ctx context.Context, projectID string) (*BotProject, error)
 	// BotState returns the state of the bot of a project, or nil.
 	BotState(ctx context.Context, projectID string) (*BotState, error)
 	SaveBotState(ctx context.Context, projectID string, s *BotState) error
+	BotStateForChat(ctx context.Context, projectID, chatID string) (*BotState, error)
+	SaveBotStateForChat(ctx context.Context, projectID, chatID string, s *BotState) error
+	BotChatMeta(ctx context.Context, projectID, chatID string) (title, status, resultsTo string, err error)
+	OpenBotChatIDs(ctx context.Context, projectID string) ([]string, error)
 
 	ChannelAfter(ctx context.Context, projectID string, seq int64) ([]ChannelEvent, error)
+	ChannelAfterForChat(ctx context.Context, projectID, chatID string, seq int64) ([]ChannelEvent, error)
 	AppendChannel(ctx context.Context, projectID string, ev Event) error
+	AppendChannelForChat(ctx context.Context, projectID, chatID string, ev Event) error
 	// BotNotices returns the events of the tasks of the project after a
 	// time that the bot must know, as text, and the time of the last one.
 	BotNotices(ctx context.Context, projectID string, since time.Time) (texts []string, until time.Time, err error)
@@ -242,6 +263,8 @@ type BotTx interface {
 	// TeamSkill finds a skill of a team by slug, or ErrNotFound.
 	TeamSkill(ctx context.Context, teamID, slug string) (*Skill, error)
 	BotCharter(ctx context.Context, projectID string) (*BotCharterData, error)
+	BotSettings(ctx context.Context, projectID string) (*BotSettingsData, error)
+	ProjectRepoRoot(ctx context.Context, projectID, agentID string) (string, error)
 	SetBotOnboardingState(ctx context.Context, projectID, state string) error
 	BotMemoryPrompt(ctx context.Context, projectID string, since time.Time) (*BotMemoryPromptData, error)
 
@@ -281,12 +304,16 @@ func (e *Engine) botChanged(projectID string, publishStatus bool) {
 // StopBot cancels only the turn shown to the caller. A final reply wins
 // if it was committed before the stop.
 func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
+	return e.StopBotChat(ctx, projectID, "", jobID)
+}
+
+func (e *Engine) StopBotChat(ctx context.Context, projectID, chatID, jobID string) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
 	}
 	err = bs.BotTx(ctx, func(tx BotTx) error {
-		st, err := tx.BotState(ctx, projectID)
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
 		if err != nil || !st.Working() || st.JobID != jobID || st.Replied {
 			return err
 		}
@@ -301,7 +328,7 @@ func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
 		if err := tx.CancelJob(ctx, jobID); err != nil {
 			return err
 		}
-		if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: map[string]any{
+		if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: map[string]any{
 			"by": BotRole, "status": "stopped", "text": text, "jobId": jobID,
 		}}); err != nil {
 			return err
@@ -314,10 +341,10 @@ func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
 		if job.WorkDir != "" {
 			st.WorkDir = job.WorkDir
 		}
-		if err := tx.SaveBotState(ctx, projectID, st); err != nil {
+		if err := tx.SaveBotStateForChat(ctx, projectID, chatID, st); err != nil {
 			return err
 		}
-		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+		return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
 	})
 	if err == nil {
 		e.botChanged(projectID, true)
@@ -328,15 +355,19 @@ func (e *Engine) StopBot(ctx context.Context, projectID, jobID string) error {
 // ReconcileBot gives the bot of a project its turn when the channel asks for
 // it, and records the end of a turn. It is idempotent.
 func (e *Engine) ReconcileBot(ctx context.Context, projectID string) error {
-	return e.reconcileBot(ctx, projectID, false)
+	return e.reconcileBotChat(ctx, projectID, "", false)
 }
 
-func (e *Engine) reconcileBot(ctx context.Context, projectID string, sweep bool) error {
+func (e *Engine) ReconcileBotChat(ctx context.Context, projectID, chatID string) error {
+	return e.reconcileBotChat(ctx, projectID, chatID, false)
+}
+
+func (e *Engine) reconcileBotChat(ctx context.Context, projectID, chatID string, sweep bool) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
 	}
-	op := &botOp{e: e, ctx: ctx}
+	op := &botOp{e: e, ctx: ctx, chatID: chatID}
 	err = bs.BotTx(ctx, func(tx BotTx) error {
 		op.tx = tx
 		return op.reconcile(projectID)
@@ -350,27 +381,39 @@ func (e *Engine) reconcileBot(ctx context.Context, projectID string, sweep bool)
 	return err
 }
 
-// SweepBots reconciles the bot of every project that has one. It covers what
-// no request triggers: notices from the tasks of the project and the end of
-// the hour or day limit. It tells the clients only of a bot whose status
-// changed or that wrote in the channel: most sweeps change nothing.
+// SweepBots reconciles the bot of every project that has one (both Home
+// Channel and open topic chats).
 func (e *Engine) SweepBots(ctx context.Context) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
 	}
 	var ids []string
+	chatMap := map[string][]string{}
 	if err := bs.BotTx(ctx, func(tx BotTx) error {
 		var err error
 		ids, err = tx.BotProjectIDs(ctx)
-		return err
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if cids, cerr := tx.OpenBotChatIDs(ctx, id); cerr == nil && len(cids) > 0 {
+				chatMap[id] = cids
+			}
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
 	var first error
 	for _, id := range ids {
-		if err := e.reconcileBot(ctx, id, true); err != nil && first == nil {
+		if err := e.reconcileBotChat(ctx, id, "", true); err != nil && first == nil {
 			first = fmt.Errorf("bot of project %s: %w", id, err)
+		}
+		for _, cid := range chatMap[id] {
+			if err := e.reconcileBotChat(ctx, id, cid, true); err != nil && first == nil {
+				first = fmt.Errorf("bot of project %s chat %s: %w", id, cid, err)
+			}
 		}
 	}
 	return first
@@ -379,7 +422,11 @@ func (e *Engine) SweepBots(ctx context.Context) error {
 // PostChannel writes a message of a person in the channel of a project and
 // wakes the bot. files are the files that the person added to the message.
 func (e *Engine) PostChannel(ctx context.Context, projectID string, by Actor, text string, files []File, clientID string) error {
-	return e.AppendChannelEvent(ctx, projectID, ChannelPost(by, text, files, clientID))
+	return e.AppendChannelEventChat(ctx, projectID, "", ChannelPost(by, text, files, clientID))
+}
+
+func (e *Engine) PostChannelChat(ctx context.Context, projectID, chatID string, by Actor, text string, files []File, clientID string) error {
+	return e.AppendChannelEventChat(ctx, projectID, chatID, ChannelPost(by, text, files, clientID))
 }
 
 func ChannelPost(by Actor, text string, files []File, clientID string) Event {
@@ -397,9 +444,13 @@ func ChannelPost(by Actor, text string, files []File, clientID string) Event {
 	return Event{Type: ChannelMessage, Payload: by.Stamp(payload)}
 }
 
-// AppendChannelEvent writes an event in the channel of a project and gives
+// AppendChannelEvent writes an event in the Home Channel of a project and gives
 // the bot its turn when the event asks for one.
 func (e *Engine) AppendChannelEvent(ctx context.Context, projectID string, ev Event) error {
+	return e.AppendChannelEventChat(ctx, projectID, "", ev)
+}
+
+func (e *Engine) AppendChannelEventChat(ctx context.Context, projectID, chatID string, ev Event) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
@@ -408,18 +459,115 @@ func (e *Engine) AppendChannelEvent(ctx context.Context, projectID string, ev Ev
 		if _, err := tx.BotProject(ctx, projectID); err != nil {
 			return err
 		}
+		if chatID != "" {
+			_, status, _, err := tx.BotChatMeta(ctx, projectID, chatID)
+			if err != nil {
+				return err
+			}
+			if status == "closed" {
+				return ErrInvalidAction
+			}
+		}
 		// Check and append in the same transaction. A replay must not wake the bot.
 		if clientID, _ := ev.Payload["clientId"].(string); ev.Type == ChannelMessage && clientID != "" {
 			userID, _ := ev.Payload["userId"].(string)
-			found, err := tx.HasChannelMessage(ctx, projectID, userID, clientID)
+			found, err := tx.HasChannelMessageForChat(ctx, projectID, chatID, userID, clientID)
 			if err != nil || found {
 				return err
 			}
 		}
-		if err := tx.AppendChannel(ctx, projectID, ev); err != nil {
+		if err := tx.AppendChannelForChat(ctx, projectID, chatID, ev); err != nil {
 			return err
 		}
-		return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+		return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
+	})
+	if err == nil {
+		e.botChanged(projectID, true)
+	}
+	return err
+}
+
+// ResetBotChat resets the conversation session and transient state for a
+// project's Home Channel or topic chat while preserving history, charter, and
+// durable memory, appending a fresh_session divider.
+func (e *Engine) ResetBotChat(ctx context.Context, projectID, chatID string, by Actor) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
+		if err != nil {
+			return err
+		}
+		if st == nil {
+			st = &BotState{NoticeSince: e.Now()}
+		}
+		if st.Working() && st.JobID != "" {
+			_ = tx.CancelJob(ctx, st.JobID)
+		}
+		st.SessionID = ""
+		st.WorkDir = ""
+		st.JobID = ""
+		st.Token = ""
+		st.Replied = false
+		st.Attempts = 0
+		st.Ask = nil
+		st.Paused = ""
+		st.Streak = 0
+		st.Failed = ""
+		st.CharterVersion = 0
+		st.MemoryVersion = 0
+		st.MemorySyncedAt = time.Time{}
+		st.WorkFocus = ""
+		st.Steered = nil
+		if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{
+			Type:    ChannelFreshSession,
+			Payload: by.Stamp(map[string]any{"text": "Started a fresh session."}),
+		}); err != nil {
+			return err
+		}
+		evs, err := tx.ChannelAfterForChat(ctx, projectID, chatID, st.ReadSeq)
+		if err == nil && len(evs) > 0 {
+			st.ReadSeq = evs[len(evs)-1].Seq
+		}
+		return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
+	})
+	if err == nil {
+		e.botChanged(projectID, true)
+	}
+	return err
+}
+
+// ForgetBotWork clears active continuation pointers and open asks on the bot's
+// chat state without deleting tasks or durable memory.
+func (e *Engine) ForgetBotWork(ctx context.Context, projectID, chatID string, by Actor) error {
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
+		if err != nil {
+			return err
+		}
+		if st == nil {
+			st = &BotState{NoticeSince: e.Now()}
+		}
+		st.WorkFocus = ""
+		st.Ask = nil
+		st.Paused = ""
+		if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{
+			Type:    ChannelAction,
+			Payload: by.Stamp(map[string]any{"action": "work_forget", "text": "cleared active work continuation pointers"}),
+		}); err != nil {
+			return err
+		}
+		evs, err := tx.ChannelAfterForChat(ctx, projectID, chatID, st.ReadSeq)
+		if err == nil && len(evs) > 0 {
+			st.ReadSeq = evs[len(evs)-1].Seq
+		}
+		return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
 	})
 	if err == nil {
 		e.botChanged(projectID, true)
@@ -577,12 +725,16 @@ func applyStructuredAnswers(questions []StructuredQuestion, answers []QuestionAn
 // AnswerBotAsk records structured answers to an open bot ask, posts the reply
 // in the channel, and wakes the bot once all questions are answered.
 func (e *Engine) AnswerBotAsk(ctx context.Context, projectID string, by Actor, answers []QuestionAnswer) (allAnswered bool, err error) {
+	return e.AnswerBotAskChat(ctx, projectID, "", by, answers)
+}
+
+func (e *Engine) AnswerBotAskChat(ctx context.Context, projectID, chatID string, by Actor, answers []QuestionAnswer) (allAnswered bool, err error) {
 	bs, err := e.botStore()
 	if err != nil {
 		return false, err
 	}
 	err = bs.BotTx(ctx, func(tx BotTx) error {
-		st, err := tx.BotState(ctx, projectID)
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
 		if err != nil {
 			return err
 		}
@@ -595,17 +747,17 @@ func (e *Engine) AnswerBotAsk(ctx context.Context, projectID string, by Actor, a
 		}
 		allAnswered = all
 		payload := by.Stamp(map[string]any{"text": summary, "answers": answers})
-		if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
+		if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
 			return err
 		}
 		if all {
 			st.Ask = nil
 		}
-		if err := tx.SaveBotState(ctx, projectID, st); err != nil {
+		if err := tx.SaveBotStateForChat(ctx, projectID, chatID, st); err != nil {
 			return err
 		}
 		if all {
-			return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+			return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
 		}
 		return nil
 	})
@@ -631,7 +783,8 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 			return ErrNotExpecting
 		}
 		projectID = ref.ProjectID
-		st, err := tx.BotState(ctx, projectID)
+		chatID := ref.ChatID
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
 		if err != nil {
 			return err
 		}
@@ -646,10 +799,27 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		switch d.Verdict {
 		case BotHandled:
 			st.Ask = nil
-			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: map[string]any{
+			if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: map[string]any{
 				"text": body, "by": BotRole, "status": d.Verdict,
 			}}); err != nil {
 				return err
+			}
+			// If a topic chat is configured to publish results to Home Channel,
+			// mirror the handled summary into Home Channel with a chat reference.
+			if chatID != "" {
+				if title, _, resultsTo, cerr := tx.BotChatMeta(ctx, projectID, chatID); cerr == nil && resultsTo == "channel" {
+					summary := body
+					if title != "" {
+						summary = fmt.Sprintf("**[%s]**\n\n%s", title, body)
+					}
+					_ = tx.AppendChannelForChat(ctx, projectID, "", Event{Type: ChannelMessage, Payload: map[string]any{
+						"text":       summary,
+						"by":         BotRole,
+						"status":     d.Verdict,
+						"fromChatId": chatID,
+						"chatTitle":  title,
+					}})
+				}
 			}
 			if ch, err := tx.BotCharter(ctx, projectID); err == nil && ch != nil && ch.OnboardingState != "done" {
 				if err := tx.SetBotOnboardingState(ctx, projectID, "done"); err != nil {
@@ -669,18 +839,18 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 			if len(qs) > 0 {
 				payload["questions"] = qs
 			}
-			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
+			if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
 				return err
 			}
 		case BotQuiet:
-			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelQuiet, Payload: map[string]any{"text": body}}); err != nil {
+			if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelQuiet, Payload: map[string]any{"text": body}}); err != nil {
 				return err
 			}
 		default:
 			return &IncompleteError{Problems: []string{"the verdict is handled, waiting, escalate or quiet"}}
 		}
 		st.Replied = true
-		return tx.SaveBotState(ctx, projectID, st)
+		return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
 	})
 	if err == nil {
 		e.botChanged(projectID, true)
@@ -688,11 +858,13 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 	return projectID, err
 }
 
-// botOp is one operation on the bot of one project.
+// botOp is one operation on the bot of one project (Home Channel or topic chat).
 type botOp struct {
 	e             *Engine
 	ctx           context.Context
 	tx            BotTx
+	chatID        string
+	chatTitle     string
 	p             *BotProject
 	st            *BotState
 	initialStatus string
@@ -701,7 +873,7 @@ type botOp struct {
 }
 
 func (b *botOp) event(typ string, payload map[string]any) error {
-	err := b.tx.AppendChannel(b.ctx, b.p.ID, Event{Type: typ, Payload: payload})
+	err := b.tx.AppendChannelForChat(b.ctx, b.p.ID, b.chatID, Event{Type: typ, Payload: payload})
 	if err == nil {
 		b.wroteEvent = true
 	}
@@ -714,7 +886,17 @@ func (b *botOp) reconcile(projectID string) error {
 		return err
 	}
 	b.p = p
-	if b.st, err = b.tx.BotState(b.ctx, projectID); err != nil {
+	if b.chatID != "" {
+		title, status, _, cerr := b.tx.BotChatMeta(b.ctx, projectID, b.chatID)
+		if cerr != nil {
+			return cerr
+		}
+		b.chatTitle = title
+		if status == "closed" {
+			return nil
+		}
+	}
+	if b.st, err = b.tx.BotStateForChat(b.ctx, projectID, b.chatID); err != nil {
 		return err
 	}
 	b.initialStatus = b.st.Status()
@@ -759,25 +941,27 @@ func (b *botOp) reconcile(projectID string) error {
 			b.st.Failed = ""
 		}
 	}
-	// Events of the tasks of the project become notices of the channel.
-	texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
-	if err != nil {
-		return err
-	}
-	for _, t := range texts {
-		if err := b.event(ChannelNotice, map[string]any{"text": t}); err != nil {
+	// Events of the tasks of the project become notices of the Home Channel only.
+	if b.chatID == "" {
+		texts, until, err := b.tx.BotNotices(b.ctx, p.ID, b.st.NoticeSince)
+		if err != nil {
 			return err
 		}
-	}
-	if until.After(b.st.NoticeSince) {
-		b.st.NoticeSince = until
+		for _, t := range texts {
+			if err := b.event(ChannelNotice, map[string]any{"text": t}); err != nil {
+				return err
+			}
+		}
+		if until.After(b.st.NoticeSince) {
+			b.st.NoticeSince = until
+		}
 	}
 
-	events, err := b.tx.ChannelAfter(b.ctx, p.ID, b.st.ReadSeq)
+	events, err := b.tx.ChannelAfterForChat(b.ctx, p.ID, b.chatID, b.st.ReadSeq)
 	if err != nil {
 		return err
 	}
-	if fresh {
+	if fresh && b.chatID == "" {
 		kept := events[:0]
 		for _, ev := range events {
 			if !ev.At.Before(p.BotSince) {
@@ -1029,14 +1213,30 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 	if err != nil {
 		return err
 	}
+	var modelOverride, thinkingOverride string
+	workDir := st.WorkDir
+	if settings, serr := b.tx.BotSettings(b.ctx, b.p.ID); serr == nil && settings != nil {
+		modelOverride = settings.DefaultModel
+		thinkingOverride = settings.DefaultThinkingLevel
+		if settings.CodeWorkMode == "direct" && workDir == "" {
+			if root, rerr := b.tx.ProjectRepoRoot(b.ctx, b.p.ID, agent.ID); rerr == nil && root != "" {
+				workDir = root
+			}
+		}
+	}
+	env := map[string]string{
+		"COTASK_TURN_TOKEN": token,
+		"COTASK_PROJECT":    b.p.Key,
+		"COTASK_ROLE":       BotRole,
+	}
+	if b.chatID != "" {
+		env["COTASK_CHAT_ID"] = b.chatID
+	}
 	jobID, err := b.tx.EnqueueBot(b.ctx, BotJobSpec{
-		ProjectID: b.p.ID, AgentID: agent.ID, RequesterID: requester,
-		Prompt: prompt, PriorSessionID: st.SessionID, WorkDir: st.WorkDir, Token: token,
-		Env: map[string]string{
-			"COTASK_TURN_TOKEN": token,
-			"COTASK_PROJECT":    b.p.Key,
-			"COTASK_ROLE":       BotRole,
-		},
+		ProjectID: b.p.ID, ChatID: b.chatID, AgentID: agent.ID, RequesterID: requester,
+		Prompt: prompt, PriorSessionID: st.SessionID, WorkDir: workDir,
+		Model: modelOverride, ThinkingLevel: thinkingOverride,
+		Token: token, Env: env,
 	})
 	if err != nil {
 		return err
@@ -1054,7 +1254,7 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 		return err
 	}
 	// The event of the turn is read already.
-	evs, err := b.tx.ChannelAfter(b.ctx, b.p.ID, st.ReadSeq)
+	evs, err := b.tx.ChannelAfterForChat(b.ctx, b.p.ID, b.chatID, st.ReadSeq)
 	if err != nil {
 		return err
 	}
@@ -1065,7 +1265,7 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 }
 
 func (b *botOp) save() error {
-	return b.tx.SaveBotState(b.ctx, b.p.ID, b.st)
+	return b.tx.SaveBotStateForChat(b.ctx, b.p.ID, b.chatID, b.st)
 }
 
 // fence wraps text that people or agents wrote, so that the bot reads it as

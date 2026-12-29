@@ -296,3 +296,97 @@ struct BotMemorySnapshot: Decodable, Hashable {
         topics = ((try? c.decodeIfPresent([BotMemoryTopicSummary].self, forKey: .topics)) ?? nil) ?? []
     }
 }
+
+// MARK: - Bot Settings, Work Dispatches & Topic Chats
+
+struct BotSettings: Decodable, Hashable {
+    let projectId: String
+    let codeWorkMode: String
+    let askMode: String
+    let defaultModel: String
+    let defaultThinkingLevel: String
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, codeWorkMode, askMode, defaultModel, defaultThinkingLevel
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        codeWorkMode = ((try? c.decodeIfPresent(String.self, forKey: .codeWorkMode)) ?? nil) ?? "delegate"
+        askMode = ((try? c.decodeIfPresent(String.self, forKey: .askMode)) ?? nil) ?? "structured"
+        defaultModel = ((try? c.decodeIfPresent(String.self, forKey: .defaultModel)) ?? nil) ?? ""
+        defaultThinkingLevel = ((try? c.decodeIfPresent(String.self, forKey: .defaultThinkingLevel)) ?? nil) ?? ""
+    }
+}
+
+struct BotWorkItem: Decodable, Hashable, Identifiable {
+    let taskId: String
+    let identifier: String
+    let title: String
+    let status: String
+    let state: String
+    let roomStatus: String
+    let role: String
+    let jobStatus: String
+    let agentName: String
+    let prUrl: String
+    let prState: String
+
+    var id: String { taskId }
+
+    enum CodingKeys: String, CodingKey {
+        case taskId, identifier, title, status, state, roomStatus, role, jobStatus, agentName, prUrl, prState
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try c.decode(String.self, forKey: .taskId)
+        identifier = ((try? c.decodeIfPresent(String.self, forKey: .identifier)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? ""
+        state = ((try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil) ?? ""
+        roomStatus = ((try? c.decodeIfPresent(String.self, forKey: .roomStatus)) ?? nil) ?? "idle"
+        role = ((try? c.decodeIfPresent(String.self, forKey: .role)) ?? nil) ?? ""
+        jobStatus = ((try? c.decodeIfPresent(String.self, forKey: .jobStatus)) ?? nil) ?? ""
+        agentName = ((try? c.decodeIfPresent(String.self, forKey: .agentName)) ?? nil) ?? ""
+        prUrl = ((try? c.decodeIfPresent(String.self, forKey: .prUrl)) ?? nil) ?? ""
+        prState = ((try? c.decodeIfPresent(String.self, forKey: .prState)) ?? nil) ?? ""
+    }
+}
+
+struct BotChat: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let title: String
+    let status: String
+    let resultsTo: String
+    let lastAsk: String
+    let lastSaid: String
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, title, status, resultsTo, lastAsk, lastSaid, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "open"
+        resultsTo = ((try? c.decodeIfPresent(String.self, forKey: .resultsTo)) ?? nil) ?? "none"
+        lastAsk = ((try? c.decodeIfPresent(String.self, forKey: .lastAsk)) ?? nil) ?? ""
+        lastSaid = ((try? c.decodeIfPresent(String.self, forKey: .lastSaid)) ?? nil) ?? ""
+        updatedAt = ((try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? nil) ?? ""
+    }
+}
+
+struct MutedThread: Decodable, Hashable, Identifiable {
+    let id: String
+    let source: String
+    let externalChatId: String
+    let threadId: String
+    let reason: String
+    let createdAt: String
+}

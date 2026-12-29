@@ -288,11 +288,11 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, engine.ErrNotFound
 	}
 	var ref engine.JobRef
-	var taskID, projectID, runID, stepID, role sql.NullString
+	var taskID, projectID, chatID, runID, stepID, role sql.NullString
 	var status string
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT id, room_task_id, project_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
-		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role, &status)
+		`SELECT id, room_task_id, project_id, bot_chat_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
+		Scan(&ref.JobID, &taskID, &projectID, &chatID, &runID, &stepID, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -303,15 +303,17 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, engine.ErrNotExpecting
 	}
 	ref.TaskID, ref.RunID, ref.StepID, ref.Role = taskID.String, runID.String, stepID.String, role.String
-	ref.ProjectID = projectID.String
+	ref.ProjectID, ref.ChatID = projectID.String, chatID.String
 	return &ref, nil
 }
 
 // jobPayload is the part of a job that only the daemon reads.
 type jobPayload struct {
-	Env       map[string]string   `json:"env,omitempty"`
-	Script    string              `json:"script,omitempty"`
-	Workspace *engine.WorkspaceOp `json:"workspace,omitempty"`
+	Env           map[string]string   `json:"env,omitempty"`
+	Script        string              `json:"script,omitempty"`
+	Workspace     *engine.WorkspaceOp `json:"workspace,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	ThinkingLevel string              `json:"thinkingLevel,omitempty"`
 }
 
 // Enqueue adds a job to the queue of a runtime on the task's daemon. A turn

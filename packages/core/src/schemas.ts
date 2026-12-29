@@ -1177,6 +1177,7 @@ export const CHANNEL_EVENT_TYPES = [
   "turn_started",
   "proposal",
   "bot_status",
+  "fresh_session",
 ] as const;
 export type ChannelEventType = (typeof CHANNEL_EVENT_TYPES)[number];
 
@@ -1588,3 +1589,63 @@ export const botMemorySnapshotSchema = z.object({
   matches: z.array(botMemoryMatchSchema).optional().transform((v) => v ?? []),
 });
 export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>;
+
+export const botSettingsSchema = z.object({
+  projectId: z.string(),
+  codeWorkMode: z.enum(["delegate", "direct"]).catch("delegate"),
+  askMode: z.enum(["structured", "chat"]).catch("structured"),
+  defaultModel: z.string().optional().transform((v) => v ?? ""),
+  defaultThinkingLevel: z.string().optional().transform((v) => v ?? ""),
+  updatedAt: z.string().nullable().optional().transform((v) => v ?? null),
+});
+export type BotSettings = z.infer<typeof botSettingsSchema>;
+
+export const botWorkItemSchema = z.object({
+  taskId: z.string(),
+  identifier: z.string(),
+  title: z.string(),
+  state: z.string().optional().transform((v) => v ?? ""),
+  status: z.string().optional().transform((v) => v ?? ""),
+  roomStatus: roomStatusSchema,
+  role: z.string().optional().transform((v) => v ?? ""),
+  jobId: z.string().optional().transform((v) => v ?? ""),
+  jobStatus: z.string().optional().transform((v) => v ?? ""),
+  agentId: z.string().optional().transform((v) => v ?? ""),
+  agentName: z.string().optional().transform((v) => v ?? ""),
+  branch: z.string().optional().transform((v) => v ?? ""),
+  prNumber: z.number().int().optional().default(0),
+  prUrl: z.string().optional().transform((v) => v ?? ""),
+  prState: z.string().optional().transform((v) => v ?? ""),
+  updatedAt: z.string(),
+});
+export type BotWorkItem = z.infer<typeof botWorkItemSchema>;
+
+export const botChatSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  status: z.enum(["open", "closed"]).catch("open"),
+  resultsTo: z.enum(["none", "channel"]).catch("none"),
+  working: z.boolean().optional().default(false),
+  botStatus: botStatusSchema.optional().transform((v) => v ?? "idle"),
+  lastAsk: z.string().optional().transform((v) => v ?? ""),
+  lastSaid: z.string().optional().transform((v) => v ?? ""),
+  createdBy: z.string().nullable().optional().transform((v) => v ?? null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  closedAt: z.string().nullable().optional().transform((v) => v ?? null),
+});
+export type BotChat = z.infer<typeof botChatSchema>;
+
+export const mutedThreadSchema = z.object({
+  id: z.string(),
+  teamId: z.string(),
+  projectId: z.string().nullable().optional().transform((v) => v ?? null),
+  source: z.string(),
+  externalChatId: z.string(),
+  threadId: z.string().optional().transform((v) => v ?? ""),
+  reason: z.string().optional().transform((v) => v ?? ""),
+  mutedByRole: z.string().optional().transform((v) => v ?? "bot"),
+  createdAt: z.string(),
+});
+export type MutedThread = z.infer<typeof mutedThreadSchema>;

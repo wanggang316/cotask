@@ -305,6 +305,18 @@ final class RoomStore {
         room?.roles.first { $0.role == key }
     }
 
+    func steer(text: String, interrupt: Bool = false, role: String? = nil, reopen: Bool = false) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var ok = false
+        await run {
+            try await api.steerRoom(taskId: taskId, text: trimmed, interrupt: interrupt, role: role, reopen: reopen)
+            ok = true
+        }
+        if ok { await refresh() }
+        return ok
+    }
+
     // MARK: - Errors
 
     private func run(_ block: () async throws -> Void) async {

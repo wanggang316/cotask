@@ -117,6 +117,9 @@ type Step struct {
 	ResumePrompt    string  `json:"resumePrompt,omitempty"`
 	ResumePromptRef string  `json:"resumePromptRef,omitempty"`
 	Expect          *Expect `json:"expect,omitempty"`
+	// FreshSession forces a clean agent session without reusing prior session
+	// context (useful for blind or cross-agent review steps).
+	FreshSession bool `json:"freshSession,omitempty" yaml:"freshSession,omitempty"`
 	// Skill is the id of the skill that the role follows. The engine then
 	// builds the prompt; the step has no prompt of its own.
 	Skill string `json:"skill,omitempty"`

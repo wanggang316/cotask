@@ -62,17 +62,33 @@ func (e *engineTx) BotProject(ctx context.Context, projectID string) (*engine.Bo
 }
 
 func (e *engineTx) BotState(ctx context.Context, projectID string) (*engine.BotState, error) {
-	return botState(ctx, e.tx, projectID)
+	return botStateForChat(ctx, e.tx, projectID, "")
+}
+
+func (e *engineTx) BotStateForChat(ctx context.Context, projectID, chatID string) (*engine.BotState, error) {
+	return botStateForChat(ctx, e.tx, projectID, chatID)
 }
 
 func botState(ctx context.Context, q dbtx, projectID string) (*engine.BotState, error) {
+	return botStateForChat(ctx, q, projectID, "")
+}
+
+func botStateForChat(ctx context.Context, q dbtx, projectID, chatID string) (*engine.BotState, error) {
 	var state string
-	err := q.QueryRowContext(ctx, `SELECT state FROM project_bots WHERE project_id = ?`, projectID).Scan(&state)
+	var err error
+	if chatID == "" {
+		err = q.QueryRowContext(ctx, `SELECT state FROM project_bots WHERE project_id = ?`, projectID).Scan(&state)
+	} else {
+		err = q.QueryRowContext(ctx, `SELECT state FROM project_bot_chats WHERE id = ? AND project_id = ?`, chatID, projectID).Scan(&state)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if state == "" || state == "{}" {
+		return nil, nil
 	}
 	var st engine.BotState
 	if err := json.Unmarshal([]byte(state), &st); err != nil {
@@ -82,24 +98,76 @@ func botState(ctx context.Context, q dbtx, projectID string) (*engine.BotState, 
 }
 
 func (e *engineTx) SaveBotState(ctx context.Context, projectID string, st *engine.BotState) error {
+	return e.SaveBotStateForChat(ctx, projectID, "", st)
+}
+
+func (e *engineTx) SaveBotStateForChat(ctx context.Context, projectID, chatID string, st *engine.BotState) error {
 	state, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
+	if chatID == "" {
+		_, err = e.tx.ExecContext(ctx,
+			`INSERT INTO project_bots (project_id, state, updated_at) VALUES (?, ?, ?)
+			 ON CONFLICT(project_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
+			projectID, string(state), nowStr())
+		return err
+	}
 	_, err = e.tx.ExecContext(ctx,
-		`INSERT INTO project_bots (project_id, state, updated_at) VALUES (?, ?, ?)
-		 ON CONFLICT(project_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
-		projectID, string(state), nowStr())
+		`UPDATE project_bot_chats SET state = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
+		string(state), nowStr(), chatID, projectID)
 	return err
 }
 
-func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64) ([]engine.ChannelEvent, error) {
+func (e *engineTx) BotChatMeta(ctx context.Context, projectID, chatID string) (title, status, resultsTo string, err error) {
+	err = e.tx.QueryRowContext(ctx,
+		`SELECT title, status, results_to FROM project_bot_chats WHERE id = ? AND project_id = ?`,
+		chatID, projectID).Scan(&title, &status, &resultsTo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", engine.ErrNotFound
+	}
+	return title, status, resultsTo, err
+}
+
+func (e *engineTx) OpenBotChatIDs(ctx context.Context, projectID string) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
-		   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-		  WHERE e.project_id = ? AND e.seq > ?
-            AND NOT (e.type='message' AND json_extract(e.payload,'$.sourceSeq') IS NOT NULL)
-            ORDER BY e.seq`, projectID, seq)
+		`SELECT id FROM project_bot_chats WHERE project_id = ? AND status = 'open'`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64) ([]engine.ChannelEvent, error) {
+	return e.ChannelAfterForChat(ctx, projectID, "", seq)
+}
+
+func (e *engineTx) ChannelAfterForChat(ctx context.Context, projectID, chatID string, seq int64) ([]engine.ChannelEvent, error) {
+	var rows *sql.Rows
+	var err error
+	if chatID == "" {
+		rows, err = e.tx.QueryContext(ctx,
+			`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+			   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+			  WHERE e.project_id = ? AND e.chat_id IS NULL AND e.seq > ?
+	            AND NOT (e.type='message' AND json_extract(e.payload,'$.sourceSeq') IS NOT NULL)
+	            ORDER BY e.seq`, projectID, seq)
+	} else {
+		rows, err = e.tx.QueryContext(ctx,
+			`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+			   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+			  WHERE e.project_id = ? AND e.chat_id = ? AND e.seq > ?
+	            ORDER BY e.seq`, projectID, chatID, seq)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -120,13 +188,15 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		if out[i].Type == engine.ChannelMessage && out[i].Payload["by"] == "user" {
-			routed, err := channelSourceFullyRouted(ctx, e.tx, projectID, out[i])
-			if err != nil {
-				return nil, err
+	if chatID == "" {
+		for i := range out {
+			if out[i].Type == engine.ChannelMessage && out[i].Payload["by"] == "user" {
+				routed, err := channelSourceFullyRouted(ctx, e.tx, projectID, out[i])
+				if err != nil {
+					return nil, err
+				}
+				out[i].HandedOff = routed
 			}
-			out[i].HandedOff = routed
 		}
 	}
 	return out, nil
@@ -178,11 +248,20 @@ func hasWordChar(s string) bool {
 }
 
 func (e *engineTx) AppendChannel(ctx context.Context, projectID string, ev engine.Event) error {
-	_, err := appendChannelEvent(ctx, e.tx, projectID, ev)
+	_, err := appendChannelEventForChat(ctx, e.tx, projectID, "", ev)
+	return err
+}
+
+func (e *engineTx) AppendChannelForChat(ctx context.Context, projectID, chatID string, ev engine.Event) error {
+	_, err := appendChannelEventForChat(ctx, e.tx, projectID, chatID, ev)
 	return err
 }
 
 func appendChannelEvent(ctx context.Context, q dbtx, projectID string, ev engine.Event) (int64, error) {
+	return appendChannelEventForChat(ctx, q, projectID, "", ev)
+}
+
+func appendChannelEventForChat(ctx context.Context, q dbtx, projectID, chatID string, ev engine.Event) (int64, error) {
 	payload := ev.Payload
 	if payload == nil {
 		payload = map[string]any{}
@@ -193,10 +272,13 @@ func appendChannelEvent(ctx context.Context, q dbtx, projectID string, ev engine
 	}
 	var seq int64
 	err = q.QueryRowContext(ctx,
-		`INSERT INTO project_events (project_id, seq, type, payload, created_at)
-		 VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM project_events WHERE project_id = ?), ?, ?, ?)
+		`INSERT INTO project_events (project_id, seq, type, payload, chat_id, created_at)
+		 VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM project_events WHERE project_id = ?), ?, ?, ?, ?)
 		 RETURNING seq`,
-		projectID, projectID, ev.Type, string(body), nowStr()).Scan(&seq)
+		projectID, projectID, ev.Type, string(body), nullIfEmpty(chatID), nowStr()).Scan(&seq)
+	if err == nil && chatID != "" {
+		_, _ = q.ExecContext(ctx, `UPDATE project_bot_chats SET updated_at = ? WHERE id = ?`, nowStr(), chatID)
+	}
 	return seq, err
 }
 
@@ -354,17 +436,21 @@ func (e *engineTx) EnqueueBot(ctx context.Context, spec engine.BotJobSpec) (stri
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(jobPayload{Env: spec.Env})
+	payload, err := json.Marshal(jobPayload{
+		Env:           spec.Env,
+		Model:         spec.Model,
+		ThinkingLevel: spec.ThinkingLevel,
+	})
 	if err != nil {
 		return "", err
 	}
 	id := newID()
 	_, err = e.tx.ExecContext(ctx,
 		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
-		                          kind, project_id, requester_id, role, token, payload, created_at)
-		 VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 'turn', ?, ?, ?, ?, ?, ?)`,
+		                          kind, project_id, bot_chat_id, requester_id, role, token, payload, created_at)
+		 VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 'turn', ?, ?, ?, ?, ?, ?, ?)`,
 		id, userID, spec.AgentID, runtimeID, spec.Prompt, nullIfEmpty(spec.PriorSessionID), nullIfEmpty(spec.WorkDir),
-		spec.ProjectID, nullIfEmpty(spec.RequesterID), engine.BotRole, spec.Token, string(payload), nowStr())
+		spec.ProjectID, nullIfEmpty(spec.ChatID), nullIfEmpty(spec.RequesterID), engine.BotRole, spec.Token, string(payload), nowStr())
 	return id, err
 }
 
@@ -389,23 +475,45 @@ func (e *engineTx) BotProjectIDs(ctx context.Context) ([]string, error) {
 
 // ── Channel, outside the engine ─────────────────────────────────────────────
 
-// ListChannelEvents returns the events of the channel of a project after
-// seq, oldest first.
+// ListChannelEvents returns the events of the Home Channel (chat_id IS NULL)
+// of a project after seq, oldest first.
 func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after int64, limit int) ([]models.ChannelEvent, error) {
+	return s.ListChannelEventsForChat(ctx, projectID, "", after, limit)
+}
+
+// ListChannelEventsForChat returns events scoped either to Home Channel
+// (chatID == "") or to a topic chat (chatID != "").
+func (s *Store) ListChannelEventsForChat(ctx context.Context, projectID, chatID string, after int64, limit int) ([]models.ChannelEvent, error) {
 	wholeChannel := after == 0 && limit == 0
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	// The newest events when the client asks for the whole channel.
-	q := `SELECT seq, type, payload, created_at, author FROM (
-	        SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '') AS author
-	          FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-	         WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq DESC LIMIT ?) ORDER BY seq`
-	// Keep unresolved messages actionable. A recent action also needs its
-	// source so the sender can see the result immediately after selection.
-	if wholeChannel {
-		q = `WITH recent AS (
- SELECT seq,type,payload FROM project_events WHERE project_id=?1 AND seq>?2 ORDER BY seq DESC LIMIT ?3
+	var rows *sql.Rows
+	var err error
+	if chatID != "" {
+		if after > 0 {
+			rows, err = s.db.QueryContext(ctx, `
+				SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+				  FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+				 WHERE e.project_id = ? AND e.chat_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`,
+				projectID, chatID, after, limit)
+		} else {
+			rows, err = s.db.QueryContext(ctx, `
+				SELECT seq, type, payload, created_at, author FROM (
+					SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '') AS author
+					  FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+					 WHERE e.project_id = ? AND e.chat_id = ? AND e.seq > ? ORDER BY e.seq DESC LIMIT ?
+				) ORDER BY seq`,
+				projectID, chatID, after, limit)
+		}
+	} else {
+		q := `SELECT seq, type, payload, created_at, author FROM (
+		        SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '') AS author
+		          FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		         WHERE e.project_id = ? AND e.chat_id IS NULL AND e.seq > ? ORDER BY e.seq DESC LIMIT ?) ORDER BY seq`
+		if wholeChannel {
+			q = `WITH recent AS (
+ SELECT seq,type,payload FROM project_events WHERE project_id=?1 AND chat_id IS NULL AND seq>?2 ORDER BY seq DESC LIMIT ?3
  ), visible AS (
  SELECT seq FROM recent
  UNION SELECT source_seq FROM channel_parts WHERE project_id=?1 AND handling IN ('pending','failed')
@@ -413,13 +521,14 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
  )
  SELECT e.seq,e.type,e.payload,e.created_at,COALESCE(NULLIF(u.name,''),u.email,'')
  FROM project_events e LEFT JOIN users u ON u.id=json_extract(e.payload,'$.userId')
- WHERE e.project_id=?1 AND e.seq IN (SELECT seq FROM visible) ORDER BY e.seq`
-	} else if after > 0 {
-		q = `SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
-	           FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-	          WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`
+ WHERE e.project_id=?1 AND e.chat_id IS NULL AND e.seq IN (SELECT seq FROM visible) ORDER BY e.seq`
+		} else if after > 0 {
+			q = `SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
+		           FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		          WHERE e.project_id = ? AND e.chat_id IS NULL AND e.seq > ? ORDER BY e.seq LIMIT ?`
+		}
+		rows, err = s.db.QueryContext(ctx, q, projectID, after, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, q, projectID, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +547,10 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return out, s.attachChannelParts(ctx, projectID, out)
+	if chatID == "" {
+		return out, s.attachChannelParts(ctx, projectID, out)
+	}
+	return out, nil
 }
 
 // AppendChannelEvent writes an event in the channel of a project without
@@ -500,7 +612,13 @@ func (s *Store) DecideChannelProposal(ctx context.Context, projectID string, seq
 
 // GetBotState returns the state of the bot of a project, or nil.
 func (s *Store) GetBotState(ctx context.Context, projectID string) (*engine.BotState, error) {
-	return botState(ctx, s.db, projectID)
+	return botStateForChat(ctx, s.db, projectID, "")
+}
+
+// GetBotStateForChat returns the state of the bot for Home Channel (chatID=="")
+// or a topic chat (chatID!="").
+func (s *Store) GetBotStateForChat(ctx context.Context, projectID, chatID string) (*engine.BotState, error) {
+	return botStateForChat(ctx, s.db, projectID, chatID)
 }
 
 // botStatus is the status of the bot of a project from the stored state, or
@@ -569,6 +687,34 @@ func (s *Store) BotTurnOf(ctx context.Context, token string) (*BotTurn, error) {
 	return &t, nil
 }
 
+// JobTarget identifies what a daemon job belongs to (project bot chat or task
+// room handler) so live-input polling routes to the right queue.
+type JobTarget struct {
+	ProjectID  string
+	ChatID     string
+	RoomTaskID string
+	Role       string
+}
+
+func (s *Store) GetJobTarget(ctx context.Context, userID, jobID string) (*JobTarget, error) {
+	var project, chatID, roomTaskID, role sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT project_id, bot_chat_id, room_task_id, role FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).
+		Scan(&project, &chatID, &roomTaskID, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &JobTarget{
+		ProjectID:  project.String,
+		ChatID:     chatID.String,
+		RoomTaskID: roomTaskID.String,
+		Role:       role.String,
+	}, nil
+}
+
 // BotJobProject returns the project of a job of the daemon of a user when the
 // job is a turn of a bot, else "". It returns ErrNotFound for a job of
 // another user.
@@ -612,12 +758,19 @@ func (s *Store) StateProject(ctx context.Context, stateID string) (string, error
 }
 
 // Find the original message even after it leaves the latest page of the channel.
-func channelReceipt(ctx context.Context, q dbtx, projectID, userID, clientID string) (*models.ChannelEvent, error) {
+func channelReceipt(ctx context.Context, q dbtx, projectID, chatID, userID, clientID string) (*models.ChannelEvent, error) {
 	var ev models.ChannelEvent
 	var payload, created string
-	err := q.QueryRowContext(ctx, `SELECT seq, type, payload, created_at FROM project_events
-		WHERE project_id = ? AND type = 'message' AND json_extract(payload, '$.userId') = ?
-		AND json_extract(payload, '$.clientId') = ?`, projectID, userID, clientID).Scan(&ev.Seq, &ev.Type, &payload, &created)
+	var err error
+	if chatID == "" {
+		err = q.QueryRowContext(ctx, `SELECT seq, type, payload, created_at FROM project_events
+			WHERE project_id = ? AND chat_id IS NULL AND type = 'message' AND json_extract(payload, '$.userId') = ?
+			AND json_extract(payload, '$.clientId') = ?`, projectID, userID, clientID).Scan(&ev.Seq, &ev.Type, &payload, &created)
+	} else {
+		err = q.QueryRowContext(ctx, `SELECT seq, type, payload, created_at FROM project_events
+			WHERE project_id = ? AND chat_id = ? AND type = 'message' AND json_extract(payload, '$.userId') = ?
+			AND json_extract(payload, '$.clientId') = ?`, projectID, chatID, userID, clientID).Scan(&ev.Seq, &ev.Type, &payload, &created)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -630,10 +783,18 @@ func channelReceipt(ctx context.Context, q dbtx, projectID, userID, clientID str
 }
 
 func (s *Store) ChannelReceipt(ctx context.Context, projectID, userID, clientID string) (*models.ChannelEvent, error) {
-	return channelReceipt(ctx, s.db, projectID, userID, clientID)
+	return channelReceipt(ctx, s.db, projectID, "", userID, clientID)
+}
+
+func (s *Store) ChannelReceiptForChat(ctx context.Context, projectID, chatID, userID, clientID string) (*models.ChannelEvent, error) {
+	return channelReceipt(ctx, s.db, projectID, chatID, userID, clientID)
 }
 
 func (e *engineTx) HasChannelMessage(ctx context.Context, projectID, userID, clientID string) (bool, error) {
-	ev, err := channelReceipt(ctx, e.tx, projectID, userID, clientID)
+	return e.HasChannelMessageForChat(ctx, projectID, "", userID, clientID)
+}
+
+func (e *engineTx) HasChannelMessageForChat(ctx context.Context, projectID, chatID, userID, clientID string) (bool, error) {
+	ev, err := channelReceipt(ctx, e.tx, projectID, chatID, userID, clientID)
 	return ev != nil, err
 }

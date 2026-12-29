@@ -19,9 +19,18 @@ import (
 func newBotCmd(st *appState) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bot",
-		Short: "Manage a project bot's charter, durable memory, and event waits",
+		Short: "Manage a project bot's charter, settings, memory, chats, work, and waits",
 	}
-	cmd.AddCommand(newBotCharterCmd(st), newBotMemoryCmd(st), newBotWaitCmd(st))
+	cmd.AddCommand(
+		newBotCharterCmd(st),
+		newBotSetCmd(st),
+		newBotMemoryCmd(st),
+		newBotWaitCmd(st),
+		newBotWorkCmd(st),
+		newBotChatsCmd(st),
+		newBotNewChatCmd(st),
+		newBotLeaveThreadCmd(st),
+	)
 	return cmd
 }
 
@@ -546,5 +555,326 @@ func newBotWaitCancelCmd(st *appState) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	return cmd
+}
+
+func newBotSetCmd(st *appState) *cobra.Command {
+	var project, codeWork, askMode, model, thinking string
+	cmd := &cobra.Command{
+		Use:   "set",
+		Short: "Configure a project bot's operating modes and model defaults",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("code-work") {
+				body["codeWorkMode"] = codeWork
+			}
+			if cmd.Flags().Changed("ask-mode") {
+				body["askMode"] = askMode
+			}
+			if cmd.Flags().Changed("model") {
+				body["defaultModel"] = model
+			}
+			if cmd.Flags().Changed("thinking") {
+				body["defaultThinkingLevel"] = thinking
+			}
+			if len(body) == 0 {
+				var s models.BotSettings
+				if err := st.client.do(cmd.Context(), http.MethodGet, "/projects/"+pid+"/bot/settings", nil, &s); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Code work: %s\nAsk mode:  %s\nModel:     %s\nThinking:  %s\n",
+					s.CodeWorkMode, s.AskMode, dashIfEmpty(s.DefaultModel), dashIfEmpty(s.DefaultThinkingLevel))
+				return nil
+			}
+			return st.client.change(cmd.Context(), cmd.OutOrStdout(), http.MethodPatch, "/projects/"+pid+"/bot/settings", body,
+				"Updated bot settings.")
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&codeWork, "code-work", "", "delegate or direct")
+	cmd.Flags().StringVar(&askMode, "ask-mode", "", "structured or chat")
+	cmd.Flags().StringVar(&model, "model", "", "default model override")
+	cmd.Flags().StringVar(&thinking, "thinking", "", "default thinking level override")
+	return cmd
+}
+
+func newBotWorkCmd(st *appState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "work",
+		Short: "Inspect active and recent work dispatches or clear continuation pointers",
+	}
+	cmd.AddCommand(newBotWorkListCmd(st), newBotWorkForgetCmd(st))
+	return cmd
+}
+
+func newBotWorkListCmd(st *appState) *cobra.Command {
+	var project string
+	var all, asJSON bool
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List active and recent task dispatches under a project",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			path := "/projects/" + pid + "/bot/work"
+			if all {
+				path += "?all=true"
+			}
+			var items []models.BotWorkItem
+			if err := st.client.do(cmd.Context(), http.MethodGet, path, nil, &items); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(items)
+			}
+			if len(items) == 0 {
+				fmt.Fprintln(out, "No active or recent work.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "TASK\tSTATE\tROOM\tROLE/JOB\tBRANCH\tPR\tTITLE")
+			for _, it := range items {
+				rj := "-"
+				if it.Role != "" || it.JobStatus != "" {
+					rj = strings.Trim(it.Role+"/"+it.JobStatus, "/")
+				}
+				pr := "-"
+				if it.PRNumber > 0 {
+					pr = fmt.Sprintf("#%d(%s)", it.PRNumber, it.PRState)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					it.Identifier, it.State, it.RoomStatus, rj, dashIfEmpty(it.Branch), pr, it.Title)
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().BoolVar(&all, "all", false, "include older closed tasks")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	return cmd
+}
+
+func newBotWorkForgetCmd(st *appState) *cobra.Command {
+	var project, chatID string
+	cmd := &cobra.Command{
+		Use:   "forget",
+		Short: "Clear active work continuation pointers for a project bot chat",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			if chatID == "" {
+				chatID = strings.TrimSpace(os.Getenv("COTASK_CHAT_ID"))
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/work/forget", map[string]any{"chatId": chatID}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Cleared active work pointers.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&chatID, "chat", "", "topic chat id (empty for Home Channel)")
+	return cmd
+}
+
+func newBotChatsCmd(st *appState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "chats",
+		Aliases: []string{"chat"},
+		Short:   "Manage project bot topic chats",
+	}
+	cmd.AddCommand(newBotChatsListCmd(st), newBotChatsCreateCmd(st), newBotChatsStatusCmd(st, "close"), newBotChatsStatusCmd(st, "open"))
+	return cmd
+}
+
+func newBotChatsListCmd(st *appState) *cobra.Command {
+	var project, status string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List topic chats for a project",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if status != "" {
+				q.Set("status", status)
+			}
+			path := "/projects/" + pid + "/bot/chats"
+			if len(q) > 0 {
+				path += "?" + q.Encode()
+			}
+			var chats []models.BotChat
+			if err := st.client.do(cmd.Context(), http.MethodGet, path, nil, &chats); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(chats)
+			}
+			if len(chats) == 0 {
+				fmt.Fprintln(out, "No topic chats.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tSTATUS\tTITLE\tLAST SAID")
+			for _, ch := range chats {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", ch.ID, ch.Status, ch.Title, dashIfEmpty(ch.LastSaid))
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&status, "status", "open", "open, closed, or all")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	return cmd
+}
+
+func newBotChatsCreateCmd(st *appState) *cobra.Command {
+	var project, title, resultsTo string
+	cmd := &cobra.Command{
+		Use:   "create [title]",
+		Short: "Create a new topic chat for a project bot",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			if len(args) == 1 && title == "" {
+				title = args[0]
+			}
+			var ch models.BotChat
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/chats",
+				map[string]any{"title": title, "resultsTo": resultsTo}, &ch); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Created chat %s (%s)\n", ch.ID, ch.Title)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&title, "title", "", "topic chat title")
+	cmd.Flags().StringVar(&resultsTo, "results-to", "none", "none or channel")
+	return cmd
+}
+
+func newBotChatsStatusCmd(st *appState, op string) *cobra.Command {
+	var project string
+	cmd := &cobra.Command{
+		Use:   op + " <chat-id>",
+		Short: fmt.Sprintf("%s a project bot topic chat", strings.ToUpper(op[:1])+op[1:]),
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var ch models.BotChat
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/chats/"+args[0]+"/"+op, nil, &ch); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Chat %s is now %s.\n", ch.ID, ch.Status)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	return cmd
+}
+
+func newBotNewChatCmd(st *appState) *cobra.Command {
+	var project, chatID string
+	cmd := &cobra.Command{
+		Use:   "new-chat",
+		Short: "Start a fresh session in the current channel or topic chat while preserving history and memory",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			if chatID == "" {
+				chatID = strings.TrimSpace(os.Getenv("COTASK_CHAT_ID"))
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/new-chat", map[string]any{"chatId": chatID}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Started a fresh session.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&chatID, "chat", "", "topic chat id (empty for Home Channel)")
+	return cmd
+}
+
+func newBotLeaveThreadCmd(st *appState) *cobra.Command {
+	var project, source, externalChatID, threadID, reason string
+	cmd := &cobra.Command{
+		Use:   "leave-thread",
+		Short: "Mute an external chat or thread until explicitly re-mentioned",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var mt models.MutedThread
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/muted-threads", map[string]any{
+				"source":         source,
+				"externalChatId": externalChatID,
+				"threadId":       threadID,
+				"reason":         reason,
+			}, &mt); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Muted %s thread %s (%s)\n", mt.Source, mt.ExternalChatID, mt.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&source, "source", "lark", "external source (default: lark)")
+	cmd.Flags().StringVar(&externalChatID, "chat", "", "external chat id (required)")
+	cmd.Flags().StringVar(&threadID, "thread", "", "optional external thread id")
+	cmd.Flags().StringVar(&reason, "reason", "", "reason for leaving the thread")
 	return cmd
 }

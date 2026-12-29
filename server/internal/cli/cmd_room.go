@@ -59,7 +59,7 @@ func newRoomCmd(st *appState) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(newRoomSayCmd(st), newRoomResolveCmd(st))
+	cmd.AddCommand(newRoomSayCmd(st), newRoomResolveCmd(st), newRoomSteerCmd(st), newRoomReplyWorkerCmd(st))
 	return cmd
 }
 
@@ -209,6 +209,68 @@ func newRoomResolveCmd(st *appState) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&verdict, "verdict", "", "with accept: the verdict of an incomplete delivery")
 	return cmd
+}
+
+func newRoomSteerCmd(st *appState) *cobra.Command {
+	var role string
+	var interrupt, reopen bool
+	cmd := &cobra.Command{
+		Use:   "steer <identifier|id> <message>",
+		Short: "Send a live steering message to a running worker (or interrupt/reopen its session)",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			t, err := resolveTask(ctx, st.client, args[0])
+			if err != nil {
+				return err
+			}
+			var res struct {
+				Status string `json:"status"`
+			}
+			body := map[string]any{
+				"text":      strings.Join(args[1:], " "),
+				"role":      role,
+				"interrupt": interrupt,
+				"reopen":    reopen,
+			}
+			if err := st.client.do(ctx, http.MethodPost, "/tasks/"+t.ID+"/room/steer", body, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", colorize(ansiBold, t.Identifier), res.Status)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&role, "role", "", "target handler role (defaults to active handler)")
+	cmd.Flags().BoolVar(&interrupt, "interrupt", false, "cancel active turn and immediately restart in saved session")
+	cmd.Flags().BoolVar(&reopen, "reopen", false, "reopen a parked/idle role session")
+	return cmd
+}
+
+func newRoomReplyWorkerCmd(st *appState) *cobra.Command {
+	return &cobra.Command{
+		Use:   "reply-worker <identifier|id> <answer>",
+		Short: "Answer a worker question and resume the waiting workflow step",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			t, err := resolveTask(ctx, st.client, args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]string{"answer": strings.Join(args[1:], " ")}
+			if err := st.client.do(ctx, http.MethodPost, "/tasks/"+t.ID+"/room/reply-worker", body, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Replied to worker on %s\n", colorize(ansiBold, t.Identifier))
+			return nil
+		},
+	}
 }
 
 // newTaskMoveCmd moves a task to a state of its project, by the name of the

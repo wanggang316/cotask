@@ -99,11 +99,19 @@ import {
   botMemoryFactSchema,
   botMemoryTopicSchema,
   botMemorySnapshotSchema,
+  botSettingsSchema,
+  botWorkItemSchema,
+  botChatSchema,
+  mutedThreadSchema,
   eventWaitSchema,
   type BotCharter,
   type BotMemoryFact,
   type BotMemoryTopic,
   type BotMemorySnapshot,
+  type BotSettings,
+  type BotWorkItem,
+  type BotChat,
+  type MutedThread,
   type EventWait,
   type QuestionAnswerInput,
 } from "./schemas";
@@ -785,46 +793,67 @@ export class ApiClient {
 
   // ---- the bot and the channel of a project ----
   readonly channel = {
-    bot: (projectId: string): Promise<ProjectBot> =>
-      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot`, projectBotSchema),
-    /** The output of the running turn of the bot so far, for the loading bubble. */
-    output: (projectId: string): Promise<BotOutput> =>
-      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/output`, botOutputSchema),
-    stop: (projectId: string, jobId: string): Promise<void> =>
-      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/stop`, null, { jobId }),
-    events: (projectId: string, after = 0): Promise<ChannelEvent[]> =>
+    bot: (projectId: string, chatId?: string): Promise<ProjectBot> =>
       this.request(
         "GET",
-        `/projects/${encodeURIComponent(projectId)}/channel?after=${after}`,
-        z.array(channelEventSchema),
+        `/projects/${encodeURIComponent(projectId)}/bot${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
+        projectBotSchema,
       ),
+    /** The output of the running turn of the bot so far, for the loading bubble. */
+    output: (projectId: string, chatId?: string): Promise<BotOutput> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/output${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
+        botOutputSchema,
+      ),
+    stop: (projectId: string, jobId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/stop`, null, {
+        jobId,
+        ...(chatId ? { chatId } : {}),
+      }),
+    events: (projectId: string, after = 0, chatId?: string): Promise<ChannelEvent[]> => {
+      const params = new URLSearchParams();
+      params.set("after", String(after));
+      if (chatId) params.set("chatId", chatId);
+      return this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/channel?${params.toString()}`,
+        z.array(channelEventSchema),
+      );
+    },
     /** Writes a message; fileIds are files uploaded with `uploadFile` for it. */
-    post: (projectId: string, text: string, fileIds: string[] = []): Promise<void> =>
+    post: (projectId: string, text: string, fileIds: string[] = [], chatId?: string): Promise<void> =>
       this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages`,
         null,
-        fileIds.length > 0 ? { text, fileIds } : { text },
+        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
       ),
     /**
      * Writes a message once (ADR 0015): the first message of the user with
      * this client id wins, and a repeat returns the same event.
      */
-    send: async (projectId: string, clientId: string, text: string, fileIds: string[] = []): Promise<ChannelEvent> => {
+    send: async (
+      projectId: string,
+      clientId: string,
+      text: string,
+      fileIds: string[] = [],
+      chatId?: string,
+    ): Promise<ChannelEvent> => {
       const r = await this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
         channelReceiptSchema,
-        fileIds.length > 0 ? { text, fileIds } : { text },
+        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
       );
       if (!r.accepted || !r.event) throw new ApiError(500, "The server did not keep the message.");
       return r.event;
     },
     /** The message of the user with this client id, or null when the server has none. */
-    receipt: async (projectId: string, clientId: string): Promise<ChannelEvent | null> => {
+    receipt: async (projectId: string, clientId: string, chatId?: string): Promise<ChannelEvent | null> => {
       const r = await this.request(
         "GET",
-        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
+        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
         channelReceiptSchema,
       );
       if (r.accepted !== (r.event != null)) throw new ApiError(500, "The receipt of the message is not consistent.");
@@ -846,12 +875,71 @@ export class ApiClient {
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
-    answer: (projectId: string, answers: QuestionAnswerInput[]): Promise<{ allAnswered: boolean }> =>
+    answer: (projectId: string, answers: QuestionAnswerInput[], chatId?: string): Promise<{ allAnswered: boolean }> =>
       this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/answer`,
         z.object({ allAnswered: z.boolean() }),
-        { answers },
+        { answers, ...(chatId ? { chatId } : {}) },
+      ),
+    settings: (projectId: string): Promise<BotSettings> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/settings`, botSettingsSchema),
+    updateSettings: (
+      projectId: string,
+      input: {
+        codeWorkMode?: "delegate" | "direct";
+        askMode?: "structured" | "chat";
+        defaultModel?: string;
+        defaultThinkingLevel?: string;
+      },
+    ): Promise<BotSettings> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/settings`, botSettingsSchema, input),
+    work: (projectId: string, includeAll = false): Promise<BotWorkItem[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/work${includeAll ? "?all=true" : ""}`,
+        z.array(botWorkItemSchema),
+      ),
+    forgetWork: (projectId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/work/forget`, null, {
+        ...(chatId ? { chatId } : {}),
+      }),
+    chats: (projectId: string, status: "open" | "closed" | "all" = "open"): Promise<BotChat[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats?status=${encodeURIComponent(status)}`,
+        z.array(botChatSchema),
+      ),
+    createChat: (projectId: string, input: { title: string; resultsTo?: "none" | "channel" }): Promise<BotChat> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/chats`, botChatSchema, input),
+    closeChat: (projectId: string, chatId: string): Promise<BotChat> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats/${encodeURIComponent(chatId)}/close`,
+        botChatSchema,
+      ),
+    openChat: (projectId: string, chatId: string): Promise<BotChat> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats/${encodeURIComponent(chatId)}/open`,
+        botChatSchema,
+      ),
+    newChat: (projectId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/new-chat`, null, {
+        ...(chatId ? { chatId } : {}),
+      }),
+    mutedThreads: (projectId: string): Promise<MutedThread[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/muted-threads`, z.array(mutedThreadSchema)),
+    muteThread: (
+      projectId: string,
+      input: { source?: string; externalChatId: string; threadId?: string; reason?: string },
+    ): Promise<MutedThread> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/muted-threads`, mutedThreadSchema, input),
+    unmuteThread: (projectId: string, mutedId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/muted-threads/${encodeURIComponent(mutedId)}`,
+        null,
       ),
     charter: (projectId: string): Promise<BotCharter> =>
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
@@ -988,6 +1076,23 @@ export class ApiClient {
       input: { prNumber?: number; repo?: string; maxAttempts?: number; instruction?: string; deadlineAt?: string } = {},
     ): Promise<EventWait> =>
       this.request("POST", `/tasks/${encodeURIComponent(taskId)}/watch-pr`, eventWaitSchema, input),
+    steer: (
+      taskId: string,
+      input: { text: string; role?: string; interrupt?: boolean; reopen?: boolean },
+    ): Promise<{ status: string }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/steer`,
+        z.object({ status: z.string() }),
+        input,
+      ),
+    replyWorker: (taskId: string, answer: string): Promise<{ status: string }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/reply-worker`,
+        z.object({ status: z.string() }),
+        { answer },
+      ),
     /** Follows the changes of a room. */
     stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/tasks/${encodeURIComponent(taskId)}/room/stream`, handlers),

@@ -197,13 +197,12 @@ func TestATurnOfATaskAcceptsNoInput(t *testing.T) {
 	f.newTask("Export", "Todo")
 	f.complete(f.mustClaim("workspace"), `{"path":"/tmp/ws/ENG-1"}`, "")
 	j := f.mustClaim("turn")
-	if j.AcceptsInput {
-		t.Fatalf("only a turn of the bot accepts input: %+v", j)
-	}
+	// Handler turns on streaming providers accept live steering inputs once steered,
+	// and have zero inputs and refuse unknown acks when unsteered.
 	if in := f.inputs(j); len(in) != 0 {
-		t.Fatalf("inputs of a task turn: %+v", in)
+		t.Fatalf("inputs of an unsteered task turn: %+v", in)
 	}
 	if code, _ := f.ackInputs(j, "1"); code != http.StatusConflict {
-		t.Fatalf("an ack for a task turn: %d", code)
+		t.Fatalf("an ack for an unsteered task turn: %d", code)
 	}
 }

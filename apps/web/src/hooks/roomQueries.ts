@@ -211,6 +211,23 @@ export function useAnswerOwnerAsk(taskId: string) {
   });
 }
 
+export function useSteerRoom(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { text: string; interrupt?: boolean; role?: string; reopen?: boolean }) =>
+      api.rooms.steer(taskId, input),
+    onSettled: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useReplyWorker(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answer: string) => api.rooms.replyWorker(taskId, answer),
+    onSettled: () => invalidateRoom(qc, taskId),
+  });
+}
+
 /** The timeline of one turn. It is read again while the turn runs. */
 export function useTurnMessages(
   jobId: string | null,

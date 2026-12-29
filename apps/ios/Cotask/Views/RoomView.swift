@@ -31,6 +31,9 @@ struct RoomView: View {
     @State private var draftDescription = ""
     @State private var showDeleteConfirm = false
     @State private var creatingSubTask = false
+    @State private var showSteerSheet = false
+    @State private var steerDraft = ""
+    @State private var steerInterrupt = false
     @FocusState private var composerFocused: Bool
     /// The end of the activity is on screen.
     @State private var end = ScrollEndState()
@@ -101,6 +104,36 @@ struct RoomView: View {
                 _Concurrency.Task { _ = await store.linkPullRequest(url) }
             }
             Button("Cancel", role: .cancel) { prURL = "" }
+        }
+        .sheet(isPresented: $showSteerSheet) {
+            NavigationStack {
+                Form {
+                    Section("Guidance for running worker") {
+                        TextField("Enter steering instruction…", text: $steerDraft, axis: .vertical)
+                            .lineLimit(3...6)
+                        Toggle("Interrupt and restart turn", isOn: $steerInterrupt)
+                    }
+                }
+                .navigationTitle("Steer Worker")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showSteerSheet = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Send") {
+                            let text = steerDraft
+                            let interrupt = steerInterrupt
+                            showSteerSheet = false
+                            steerDraft = ""
+                            steerInterrupt = false
+                            _Concurrency.Task { _ = await store.steer(text: text, interrupt: interrupt) }
+                        }
+                        .disabled(steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
     }
 
@@ -553,6 +586,22 @@ struct RoomView: View {
         VStack(spacing: 10) {
             if store.room != nil, store.task != nil {
                 RoomDecisionView(store: store)
+            }
+            if store.room?.run?.waitKind == "turn" {
+                Button {
+                    showSteerSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond")
+                        Text("Steer running \(store.room?.run?.role ?? "worker")")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.softCard, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
             PendingMessagesView(outbox: store.outbox)
             composer

@@ -250,6 +250,12 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 				text = "A wakeup of the task fired: " + in
 			}
 			out = append(out, wake{text: text})
+		case EventDelivery:
+			if str(ev, "verdict") == "question" {
+				out = append(out, wake{
+					text: fmt.Sprintf("Worker %s asked a question and is waiting for your reply.", str(ev, "role")),
+				})
+			}
 		case EventRunFinished:
 			if str(ev, "status") == string(RunFailed) && o.run == nil {
 				out = append(out, wake{
@@ -474,6 +480,12 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		return "", err
 	}
 	b.WriteString(files)
+
+	if o.tc != nil && o.tc.PendingWorkerQuestion != nil {
+		wq := o.tc.PendingWorkerQuestion
+		fmt.Fprintf(&b, "\n## Worker question awaiting your reply\n\nRole **%s** asked:\n%s\n\nAnswer directly to resume the worker: `cotask room reply-worker %s \"<answer>\"` — or escalate to a person via `cotask deliver --verdict escalate ...` while keeping the worker waiting.\n",
+			wq.Role, fence(wq.Question), id)
+	}
 
 	b.WriteString("\n## Why you are woken\n\n")
 	for _, w := range wakes {

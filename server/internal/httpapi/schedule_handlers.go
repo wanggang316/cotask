@@ -144,12 +144,12 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.RunsIn != "" && req.RunsIn != "channel" && req.RunsIn != "new" {
-		writeErr(w, http.StatusBadRequest, "runsIn must be channel or new")
+	if req.RunsIn != "" && req.RunsIn != "channel" && req.RunsIn != "new" && req.RunsIn != "new_chat" {
+		writeErr(w, http.StatusBadRequest, "runsIn must be channel or new_chat")
 		return
 	}
-	if req.ResultsTo != "" && req.ResultsTo != "channel" && req.ResultsTo != "quiet" {
-		writeErr(w, http.StatusBadRequest, "resultsTo must be channel or quiet")
+	if req.ResultsTo != "" && req.ResultsTo != "channel" && req.ResultsTo != "none" && req.ResultsTo != "quiet" {
+		writeErr(w, http.StatusBadRequest, "resultsTo must be channel or none")
 		return
 	}
 	ctx := r.Context()
@@ -271,15 +271,15 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			p.PrecheckTimeoutSec = &v
 		case "runsIn":
 			v, ok := str(msg)
-			if !ok || (v != "channel" && v != "new") {
-				bad("runsIn must be channel or new")
+			if !ok || (v != "channel" && v != "new" && v != "new_chat") {
+				bad("runsIn must be channel or new_chat")
 				return
 			}
 			p.RunsIn = &v
 		case "resultsTo":
 			v, ok := str(msg)
-			if !ok || (v != "channel" && v != "quiet") {
-				bad("resultsTo must be channel or quiet")
+			if !ok || (v != "channel" && v != "none" && v != "quiet") {
+				bad("resultsTo must be channel or none")
 				return
 			}
 			p.ResultsTo = &v

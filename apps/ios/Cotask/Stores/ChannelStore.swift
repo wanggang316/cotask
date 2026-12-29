@@ -9,6 +9,7 @@ import Observation
 @Observable
 final class ChannelStore {
     let projectId: String
+    let chatId: String?
 
     var events: [ChannelEvent] = []
     var bot: ProjectBot?
@@ -28,21 +29,24 @@ final class ChannelStore {
     private let directory: URL
 
     // Keep a send in progress when the person leaves and reopens the channel.
+    // Keyed by (userId, projectId, chatId ?? "home") so topic chat outboxes stay isolated.
     private static let openChannels = NSMapTable<NSString, ChannelStore>.strongToWeakObjects()
 
-    static func open(projectId: String, userId: String) -> ChannelStore {
-        let key = "\(userId)/\(projectId)" as NSString
+    static func open(projectId: String, userId: String, chatId: String? = nil) -> ChannelStore {
+        let normalizedChat = (chatId?.isEmpty == false) ? chatId : nil
+        let key = "\(userId)/\(projectId)/\(normalizedChat ?? "home")" as NSString
         if let store = openChannels.object(forKey: key) { return store }
-        let store = ChannelStore(projectId: projectId, userId: userId)
+        let store = ChannelStore(projectId: projectId, userId: userId, chatId: normalizedChat)
         openChannels.setObject(store, forKey: key)
         return store
     }
 
-    init(projectId: String, userId: String, api: APIClient = .shared, root: URL = .applicationSupportDirectory) {
+    init(projectId: String, userId: String, chatId: String? = nil, api: APIClient = .shared, root: URL = .applicationSupportDirectory) {
         self.projectId = projectId
+        self.chatId = (chatId?.isEmpty == false) ? chatId : nil
         self.userId = userId
         self.api = api
-        directory = PendingMessage.directory(root: root, userId: userId, projectId: projectId)
+        directory = PendingMessage.directory(root: root, userId: userId, projectId: projectId, chatId: self.chatId)
         do {
             let restored = try PendingMessage.restore(from: directory)
             pending = restored.messages
@@ -72,7 +76,7 @@ final class ChannelStore {
                 try await _Concurrency.Task.sleep(for: .seconds(4))
                 guard events.contains(where: { $0.payload.str("action") == "handoff" || !$0.parts.isEmpty }) else { continue }
                 let previous = bot
-                let fresh = try await api.projectBot(projectId: projectId)
+                let fresh = try await api.projectBot(projectId: projectId, chatId: chatId)
                 if bot == previous, fresh != previous { bot = fresh }
             } catch APIError.unauthorized {
                 sessionExpired = true
@@ -86,9 +90,10 @@ final class ChannelStore {
     func load() async {
         let api = self.api
         let id = projectId
+        let chat = chatId
         await run {
-            async let bot = api.projectBot(projectId: id)
-            async let events = api.channelEvents(projectId: id)
+            async let bot = api.projectBot(projectId: id, chatId: chat)
+            async let events = api.channelEvents(projectId: id, chatId: chat)
             let loaded = try await bot
             self.bot = loaded
             let next = try await events
@@ -101,7 +106,7 @@ final class ChannelStore {
             if loaded.working {
                 // The bubble is extra: a failed read keeps the channel and
                 // the lines that the stream brings.
-                if let fresh = try? await api.botOutput(projectId: id) {
+                if let fresh = try? await api.botOutput(projectId: id, chatId: chat) {
                     // Lines that the stream brought during the read stay.
                     self.output = self.output?.merging(fresh) ?? fresh
                 }
@@ -195,7 +200,7 @@ final class ChannelStore {
             try await item.save(in: directory)
             guard stillPending(item) else { remove(item); return }
             if checkReceipt {
-                if let event = try await api.channelReceipt(projectId: projectId, id: item.id, sessionID: sessionID) {
+                if let event = try await api.channelReceipt(projectId: projectId, id: item.id, chatId: chatId, sessionID: sessionID) {
                     try accept(event, for: item)
                     return
                 }
@@ -220,7 +225,7 @@ final class ChannelStore {
             let event: ChannelEvent
             do {
                 event = try await api.postChannelMessage(
-                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, replyTo: item.replyTo, replyPart: item.replyPart, sessionID: sessionID
+                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, replyTo: item.replyTo, replyPart: item.replyPart, chatId: chatId, sessionID: sessionID
                 )
             } catch let error as APIError {
                 switch error {
@@ -281,7 +286,7 @@ final class ChannelStore {
         isStopping = true
         defer { isStopping = false }
         errorMessage = nil
-        await run { try await api.stopBot(projectId: projectId, jobId: jobId) }
+        await run { try await api.stopBot(projectId: projectId, jobId: jobId, chatId: chatId) }
         await load()
     }
 
@@ -327,7 +332,29 @@ final class ChannelStore {
         defer { isDeciding = false }
         errorMessage = nil
         await run {
-            try await api.answerBotAsk(projectId: projectId, answers: answers)
+            try await api.answerBotAsk(projectId: projectId, answers: answers, chatId: chatId)
+        }
+        await load()
+    }
+
+    func startFreshSession() async {
+        guard !isDeciding else { return }
+        isDeciding = true
+        defer { isDeciding = false }
+        errorMessage = nil
+        await run {
+            try await api.newBotChat(projectId: projectId, chatId: chatId)
+        }
+        await load()
+    }
+
+    func forgetWork() async {
+        guard !isDeciding else { return }
+        isDeciding = true
+        defer { isDeciding = false }
+        errorMessage = nil
+        await run {
+            try await api.forgetBotWork(projectId: projectId, chatId: chatId)
         }
         await load()
     }

@@ -29,7 +29,7 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 		return "", ErrForbidden
 	}
 	if client, _ := message.Payload["clientId"].(string); client != "" {
-		if prior, err := channelReceipt(ctx, tx, project, user, client); err != nil || prior != nil {
+		if prior, err := channelReceipt(ctx, tx, project, "", user, client); err != nil || prior != nil {
 			return "", err
 		}
 	}
@@ -40,7 +40,7 @@ func (s *Store) ReplyChannel(ctx context.Context, project, user string, target i
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(payload,'$.sourceSeq'),seq),
         COALESCE(NULLIF(json_extract(payload,'$.text'),''),json_extract(payload,'$.files[0].name'),''),
         COALESCE(json_extract(payload,'$.part'),0)
-        FROM project_events WHERE project_id=? AND seq=? AND type='message'
+        FROM project_events WHERE project_id=? AND chat_id IS NULL AND seq=? AND type='message'
         AND json_extract(payload,'$.by') IN ('user','owner')`, project, target).Scan(&source, &quote, &part)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrInvalid

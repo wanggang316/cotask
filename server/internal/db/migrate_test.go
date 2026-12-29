@@ -496,3 +496,39 @@ func TestEventWaitsAndPrechecksMigration(t *testing.T) {
 		t.Fatalf("event_waits after task cascade delete = %d", n)
 	}
 }
+
+func TestBotChatsAndModesMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, created_at) VALUES ('p1', 1, 'message', '{"by":"user","text":"Home msg"}', ?)`, now)
+	exec(t, d, `INSERT INTO channel_parts (project_id, source_seq, part, task_id, handling, source_text) VALUES ('p1', 1, 1, 'task-home', 'backlog', 'Home msg')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate to 0041: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	// Existing Home Channel events keep chat_id IS NULL and channel_parts intact.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 1 AND chat_id IS NULL`); n != 1 {
+		t.Fatalf("existing home event lost chat_id IS NULL")
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM channel_parts WHERE project_id = 'p1' AND source_seq = 1 AND task_id = 'task-home'`); n != 1 {
+		t.Fatalf("existing channel_parts binding lost")
+	}
+	// Topic chat + scoped event + muted thread + cascade delete.
+	exec(t, d, `INSERT INTO project_bot_chats (id, project_id, title, status, state, results_to, created_at, updated_at) VALUES ('c1', 'p1', 'Release prep', 'open', '{}', 'channel', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, chat_id, created_at) VALUES ('p1', 2, 'message', '{"by":"user","text":"Topic msg"}', 'c1', ?)`, now)
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, created_at) VALUES ('mt1', 't1', 'p1', 'lark', 'oc_1', 'omt_1', 'left thread', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, created_at) VALUES ('mt2', 't1', 'p1', 'lark', 'oc_1', 'omt_1', 'dup', ?)`, now); err == nil {
+		t.Fatal("duplicate muted thread should violate unique constraint")
+	}
+	exec(t, d, `DELETE FROM project_bot_chats WHERE id = 'c1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 2`); n != 0 {
+		t.Fatalf("topic event should cascade delete with chat, got %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 1`); n != 1 {
+		t.Fatalf("home event must survive topic chat delete")
+	}
+}

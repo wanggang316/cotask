@@ -13,8 +13,35 @@ final class ChannelSendTests: XCTestCase {
         await api.setToken("first")
     }
 
-    private func store(_ user: String = "u", project: String = "p") -> ChannelStore {
-        return ChannelStore(projectId: project, userId: user, api: api, root: root)
+    private func store(_ user: String = "u", project: String = "p", chatId: String? = nil) -> ChannelStore {
+        return ChannelStore(projectId: project, userId: user, chatId: chatId, api: api, root: root)
+    }
+
+    func testTopicChatOutboxIsIsolatedFromHomeChannel() async throws {
+        script(.init(0, error: .timedOut))
+        let topic1 = store(chatId: "chat-alpha")
+        let send = try XCTUnwrap(topic1.send("Topic note", files: [], id: id))
+        await send.value
+
+        XCTAssertEqual(topic1.pending.count, 1)
+        XCTAssertTrue(store(chatId: nil).pending.isEmpty, "Home channel must not see topic chat pending items")
+        XCTAssertTrue(store(chatId: "chat-beta").pending.isEmpty, "Other topic chat must not see chat-alpha pending items")
+
+        let reopenedTopic1 = store(chatId: "chat-alpha")
+        XCTAssertEqual(reopenedTopic1.pending.map(\.text), ["Topic note"])
+    }
+
+    func testDecodeSlice4Models() throws {
+        let settingsJSON = #"{"projectId":"p1","codeWorkMode":"direct","askMode":"chat","defaultModel":"m1","defaultThinkingLevel":"high"}"#
+        let settings = try JSONDecoder().decode(BotSettings.self, from: Data(settingsJSON.utf8))
+        XCTAssertEqual(settings.codeWorkMode, "direct")
+        XCTAssertEqual(settings.askMode, "chat")
+        XCTAssertEqual(settings.defaultModel, "m1")
+
+        let chatJSON = #"{"id":"c1","projectId":"p1","title":"Release","status":"open","resultsTo":"channel","lastAsk":"ship?","lastSaid":"ready","updatedAt":"2026-04-01T00:00:00Z"}"#
+        let chat = try JSONDecoder().decode(BotChat.self, from: Data(chatJSON.utf8))
+        XCTAssertEqual(chat.title, "Release")
+        XCTAssertEqual(chat.resultsTo, "channel")
     }
 
     private func script(_ response: StubURLProtocol.Reply) {

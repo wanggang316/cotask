@@ -452,6 +452,8 @@ func (o *op) roomStatus() (status, detail string) {
 				return StatusIdle, ""
 			case WaitTurn:
 				return StatusWorking, o.roleName(c.Wait.Role) + " is working"
+			case WaitWorkerAnswer:
+				return StatusWorking, "owner is evaluating a worker question"
 			case WaitBusy:
 				return StatusWorking, o.roleName(c.Wait.Role) + " finishes its last turn"
 			case WaitWorkspace:

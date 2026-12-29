@@ -245,8 +245,16 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	var msg struct {
 		Message struct {
 			ChatID      string `json:"chat_id"`
+			ThreadID    string `json:"thread_id"`
+			RootID      string `json:"root_id"`
 			Content     string `json:"content"`
 			MessageType string `json:"message_type"`
+			Mentions    []struct {
+				Key string `json:"key"`
+				ID  struct {
+					OpenID string `json:"open_id"`
+				} `json:"id"`
+			} `json:"mentions"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
@@ -255,6 +263,19 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	text := extractLarkText(msg.Message.Content, msg.Message.MessageType)
 	if text == "" {
 		return
+	}
+	threadID := msg.Message.ThreadID
+	if threadID == "" {
+		threadID = msg.Message.RootID
+	}
+	if msg.Message.ChatID != "" {
+		if muted, err := a.store.IsThreadMuted(ctx, row.TeamID, "lark", msg.Message.ChatID, threadID); err == nil && muted {
+			mentioned := len(msg.Message.Mentions) > 0 || strings.Contains(text, "@")
+			if !mentioned {
+				return
+			}
+			_ = a.store.UnmuteThread(ctx, row.TeamID, "lark", msg.Message.ChatID, threadID)
+		}
 	}
 	sessionID, err := a.store.FindOrCreateAgentSession(ctx, row.UserID, *row.AgentID, "Lark")
 	if err != nil {

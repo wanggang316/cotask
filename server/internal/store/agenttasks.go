@@ -66,27 +66,42 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 	}
 	if payload != "" {
 		var p struct {
-			Env       map[string]string   `json:"env"`
-			Script    string              `json:"script"`
-			Workspace *models.WorkspaceOp `json:"workspace"`
+			Env           map[string]string   `json:"env"`
+			Script        string              `json:"script"`
+			Workspace     *models.WorkspaceOp `json:"workspace"`
+			Model         string              `json:"model"`
+			ThinkingLevel string              `json:"thinkingLevel"`
 		}
 		if err := json.Unmarshal([]byte(payload), &p); err != nil {
 			return nil, err
 		}
 		ct.Env, ct.Script, ct.Workspace = p.Env, p.Script, p.Workspace
+		if p.Model != "" {
+			ct.Model = p.Model
+		}
+		if p.ThinkingLevel != "" {
+			ct.ThinkingLevel = p.ThinkingLevel
+		}
 	}
-	var customArgs, customEnv string
+	var customArgs, customEnv, agentModel, agentThinking string
 	err = s.db.QueryRowContext(ctx,
 		`SELECT a.instructions, a.model, a.thinking_level, a.custom_args, a.custom_env, r.provider
 		   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
 		  WHERE a.id = ?`, agentID).
-		Scan(&ct.Instructions, &ct.Model, &ct.ThinkingLevel, &customArgs, &customEnv, &ct.Provider)
+		Scan(&ct.Instructions, &agentModel, &agentThinking, &customArgs, &customEnv, &ct.Provider)
 	if err != nil {
 		return nil, err
 	}
-	// A turn of the bot takes the new messages of the channel while it runs,
-	// when its CLI can. Other turns read them in the next turn.
-	ct.AcceptsInput = role.String == engine.BotRole && ct.Provider == "claude"
+	if ct.Model == "" {
+		ct.Model = agentModel
+	}
+	if ct.ThinkingLevel == "" {
+		ct.ThinkingLevel = agentThinking
+	}
+	// Streaming turns of bots and workflow handlers accept live mid-turn input
+	// when their provider supports it.
+	isHandler := kind == "turn" && role.String != "" && role.String != engine.OwnerRole && role.String != engine.BotRole
+	ct.AcceptsInput = (role.String == engine.BotRole || isHandler) && ct.Provider == "claude"
 	// The agent's own variables go to its turns. A variable of the job wins.
 	if kind == "turn" || kind == "" {
 		agentEnv, err := s.openEnv(agentID, customEnv)
@@ -327,6 +342,8 @@ type TaskCompletion struct {
 	RoomTaskID string
 	// BotProjectID is the project of a turn of its bot.
 	BotProjectID string
+	// BotChatID is set when the bot turn belongs to a topic chat.
+	BotChatID string
 }
 
 // CompleteTask finalizes a task: mark completed, write the assistant
@@ -373,12 +390,12 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	}
 	defer tx.Rollback()
 
-	var chatSessionID, roomTaskID, botProjectID sql.NullString
+	var chatSessionID, roomTaskID, botProjectID, botChatID sql.NullString
 	var createdStr, curStatus string
 	var startedStr sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT chat_session_id, room_task_id, project_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &curStatus, &createdStr, &startedStr)
+		`SELECT chat_session_id, room_task_id, project_id, bot_chat_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
+		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &botChatID, &curStatus, &createdStr, &startedStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -396,7 +413,7 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 		elapsed = 0
 	}
 
-	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String, BotProjectID: botProjectID.String}
+	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String, BotProjectID: botProjectID.String, BotChatID: botChatID.String}
 	// A job that the engine already cancelled stays cancelled: the report of
 	// its process arrives late and must not look like a result.
 	if curStatus == "cancelled" {

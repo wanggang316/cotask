@@ -16,6 +16,7 @@ import {
   useRoom,
   useRoomEvents,
   useRoomStream,
+  useSteerRoom,
   useUploadAttachments,
 } from "@/hooks/roomQueries";
 import { useUIStore } from "@/store/useUIStore";
@@ -361,6 +362,7 @@ export function RoomPanel({
                 ))}
               </ol>
             )}
+            {r?.run?.waitKind === "turn" && <LiveSteerBar taskId={taskId} role={r.run.role} />}
             <RoomComposer
               outbox={outbox.box}
               sending={outbox.items.some((i) => i.status === "sending")}
@@ -595,6 +597,54 @@ function RoomComposer({
             : "The next agent turn reads your comment."}
       </div>
     </div>
+  );
+}
+
+function LiveSteerBar({ taskId, role }: { taskId: string; role: string }) {
+  const steer = useSteerRoom(taskId);
+  const [text, setText] = useState("");
+  const [interrupt, setInterrupt] = useState(false);
+
+  return (
+    <form
+      className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2.5 py-1.5 text-[12px]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = text.trim();
+        if (!trimmed || steer.isPending) return;
+        steer.mutate(
+          { text: trimmed, interrupt },
+          {
+            onSuccess: () => {
+              setText("");
+              setInterrupt(false);
+            },
+          },
+        );
+      }}
+    >
+      <input
+        type="text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={`Steer running ${role || "worker"}…`}
+        aria-label="Steer running worker"
+        className="h-7 min-w-0 flex-1 bg-transparent px-1 text-[12px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+      />
+      <label className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--color-muted)]">
+        <input
+          type="checkbox"
+          checked={interrupt}
+          onChange={(e) => setInterrupt(e.target.checked)}
+          className="accent-[var(--color-accent)]"
+        />
+        Interrupt
+      </label>
+      <Button type="submit" size="sm" variant="secondary" disabled={!text.trim() || steer.isPending}>
+        Steer
+      </Button>
+      {steer.error && <span className="w-full text-[11px] text-[var(--color-danger-fg)]">{steer.error.message}</span>}
+    </form>
   );
 }
 

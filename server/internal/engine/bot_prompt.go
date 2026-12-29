@@ -136,10 +136,21 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		fmt.Fprintf(&s, "- `cotask project state %s \"<state>\" --handler <agent|owner|none> --agent <agent id> --skill <slug> --next \"<state>\" --back \"<state>\"`: propose a change of a line of the state table.\n", p.Key)
 		fmt.Fprintf(&s, "- `cotask project set %s --owner <agent id> --owner-may-merge <true|false>`: propose a change of the owner settings.\n", p.Key)
 		fmt.Fprintf(&s, "- `cotask schedule list --project %s`, `cotask schedule show <schedule>`, `cotask schedule runs <schedule>`: the schedules of the project and their runs. `cotask schedule preview --cron \"<cron>\" --tz <zone>`: the next times of a cron.\n", p.Key)
-		fmt.Fprintf(&s, "- `cotask schedule create --project %s --name \"<name>\" --cron \"<cron>\" --tz <zone> --mode <create_task|run_only> --instructions-file -` (or `--trigger hourly|daily|weekdays|weekly --time HH:MM --day mon`, optional `--precheck builtin:has_open_tasks|builtin:has_open_prs|builtin:has_stale_tasks|<cmd> --runs-in channel|new --results-to channel|quiet`): propose a schedule. `cotask schedule update|pause|resume <schedule>`: propose a change. `cotask schedule run <schedule>`: run it now.\n", p.Key)
+		fmt.Fprintf(&s, "- `cotask schedule create --project %s --name \"<name>\" --cron \"<cron>\" --tz <zone> --mode <create_task|run_only> --instructions-file -` (or `--trigger hourly|daily|weekdays|weekly --time HH:MM --day mon`, optional `--precheck builtin:has_open_tasks|builtin:has_open_prs|builtin:has_stale_tasks|<cmd> --runs-in channel|new_chat --results-to channel|none`): propose a schedule. `cotask schedule update|pause|resume <schedule>`: propose a change. `cotask schedule run <schedule>`: run it now.\n", p.Key)
 		s.WriteString("- `cotask task wakeup create --task <id> --at \"<date time>\" --tz <zone> --instruction \"<text>\"` (or `--after 2h`, or `--cron \"<cron>\" --until <date>`): wake the owner of a task later. `cotask task wakeup list --task <id>`, `cotask task wakeup cancel <wakeup id> --task <id>`.\n")
 		s.WriteString("- `cotask task watch-pr <id> [--pr N] [--max-attempts 2] [--by 24h]`: watch a pull request for CI, conflicts, and trusted reviews with bounded remediation (untrusted GitHub users escalate to people). `cotask bot wait create --on <pattern> [--by 2h] --instruction \"<text>\"` (`list`, `cancel`): one-shot event waits.\n")
-		s.WriteString("\nYou work in your own directory. It is not a repository; do not clone one.\n\n")
+		fmt.Fprintf(&s, "- `cotask bot set --project %s --code-work <delegate|direct> --ask-mode <structured|chat>`, `cotask bot work list|forget`, `cotask bot chats list|create|close|open`, `cotask bot new-chat`, `cotask bot leave-thread`: operating modes, work visibility, topic chats, and thread mute.\n", p.Key)
+		s.WriteString("- `cotask room steer <task> \"<msg>\" [--interrupt] [--role <role>]`, `cotask room reply-worker <task> \"<answer>\"`: steer running handlers or answer a worker question.\n")
+		if settings, serr := b.tx.BotSettings(b.ctx, p.ID); serr == nil && settings != nil {
+			fmt.Fprintf(&s, "\n## Operating mode\n\n- Code work: **%s** (`delegate`: coordinate tasks/handlers; `direct`: you have the project repo workspace).\n- Decisions/questions: **%s** (`structured`: use `--ask`/`--option` cards; `chat`: plain conversational replies).\n\n", settings.CodeWorkMode, settings.AskMode)
+			if settings.CodeWorkMode == "direct" {
+				s.WriteString("You are in **direct** code-work mode and run inside the project repository workspace.\n\n")
+			} else {
+				s.WriteString("You work in your own directory. It is not a repository; do not clone one.\n\n")
+			}
+		} else {
+			s.WriteString("\nYou work in your own directory. It is not a repository; do not clone one.\n\n")
+		}
 	} else {
 		if charter != nil && charter.Version > b.st.CharterVersion {
 			fmt.Fprintf(&s, "## Project charter updated externally (v%d)\n\n", charter.Version)
@@ -168,6 +179,9 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		}
 	}
 
+	if b.chatID != "" {
+		fmt.Fprintf(&s, "## Active topic chat\n\nYou are replying inside topic chat **%s** (`%s`), separate from the Home Channel.\n\n", b.chatTitle, b.chatID)
+	}
 	s.WriteString("## The project now\n\n")
 	if d := strings.TrimSpace(p.Description); d != "" {
 		s.WriteString(fence(d) + "\n\n")
