@@ -444,13 +444,17 @@ func (e *engineTx) EnqueueBot(ctx context.Context, spec engine.BotJobSpec) (stri
 	if err != nil {
 		return "", err
 	}
+	role := spec.Role
+	if role == "" {
+		role = engine.BotRole
+	}
 	id := newID()
 	_, err = e.tx.ExecContext(ctx,
 		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
 		                          kind, project_id, bot_chat_id, requester_id, role, token, payload, created_at)
 		 VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, 'turn', ?, ?, ?, ?, ?, ?, ?)`,
 		id, userID, spec.AgentID, runtimeID, spec.Prompt, nullIfEmpty(spec.PriorSessionID), nullIfEmpty(spec.WorkDir),
-		spec.ProjectID, nullIfEmpty(spec.ChatID), nullIfEmpty(spec.RequesterID), engine.BotRole, spec.Token, string(payload), nowStr())
+		spec.ProjectID, nullIfEmpty(spec.ChatID), nullIfEmpty(spec.RequesterID), role, spec.Token, string(payload), nowStr())
 	return id, err
 }
 
@@ -659,11 +663,12 @@ type BotTurn struct {
 	ProjectID   string
 	TeamID      string
 	RequesterID string
+	Role        string
 	Active      bool
 }
 
-// BotTurnOf returns the turn of the bot that a turn token names, or nil when
-// the token is not one of a turn of a bot.
+// BotTurnOf returns the turn of the bot (interactive or read-only look-around
+// scan) that a turn token names, or nil when the token is not a bot turn.
 func (s *Store) BotTurnOf(ctx context.Context, token string) (*BotTurn, error) {
 	if token == "" {
 		return nil, nil
@@ -672,10 +677,10 @@ func (s *Store) BotTurnOf(ctx context.Context, token string) (*BotTurn, error) {
 	var requester sql.NullString
 	var status string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT j.id, j.project_id, p.team_id, j.requester_id, j.status
+		`SELECT j.id, j.project_id, p.team_id, j.requester_id, j.role, j.status
 		   FROM agent_tasks j JOIN projects p ON p.id = j.project_id
-		  WHERE j.token = ? AND j.role = ?`, token, engine.BotRole).
-		Scan(&t.JobID, &t.ProjectID, &t.TeamID, &requester, &status)
+		  WHERE j.token = ? AND j.role IN (?, ?)`, token, engine.BotRole, engine.BotScanRole).
+		Scan(&t.JobID, &t.ProjectID, &t.TeamID, &requester, &t.Role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

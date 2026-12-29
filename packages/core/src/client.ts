@@ -26,9 +26,18 @@ import {
   channelEventSchema,
   projectBotSchema,
   botOutputSchema,
+  lookAroundSettingsSchema,
+  botSuggestionSchema,
+  teamBotSchema,
+  agentMailSchema,
   type ChannelEvent,
   type ProjectBot,
   type BotOutput,
+  type LookAroundSettings,
+  type BotSuggestion,
+  type ProposedTask,
+  type TeamBot,
+  type AgentMail,
   roomSchema,
   runtimeSchema,
   connectCodeSchema,
@@ -941,6 +950,67 @@ export class ApiClient {
         `/projects/${encodeURIComponent(projectId)}/bot/muted-threads/${encodeURIComponent(mutedId)}`,
         null,
       ),
+    lookAround: (projectId: string): Promise<LookAroundSettings> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/look-around`, lookAroundSettingsSchema),
+    updateLookAround: (
+      projectId: string,
+      input: { enabled?: boolean; intervalMin?: number; focus?: string },
+    ): Promise<LookAroundSettings> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/look-around`, lookAroundSettingsSchema, input),
+    runLookAround: (projectId: string, focus?: string): Promise<{ status: string; jobId: string }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/look-around/run`,
+        z.object({ status: z.string(), jobId: z.string() }),
+        focus ? { focus } : {},
+      ),
+    suggestions: (
+      projectId: string,
+      status: "open" | "accepted" | "dismissed" | "snoozed" | "all" = "open",
+    ): Promise<BotSuggestion[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions?status=${encodeURIComponent(status)}`,
+        z.array(botSuggestionSchema),
+      ),
+    addSuggestion: (
+      projectId: string,
+      input: { dedupeKey?: string; title: string; rationale?: string; proposedTask?: Partial<ProposedTask> },
+    ): Promise<{ suggestion?: BotSuggestion; created: boolean; deduped?: boolean; suppressed?: boolean }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions`,
+        z.object({
+          suggestion: botSuggestionSchema.optional(),
+          created: z.boolean(),
+          deduped: z.boolean().optional(),
+          suppressed: z.boolean().optional(),
+        }),
+        input,
+      ),
+    acceptSuggestion: (projectId: string, suggestionId: string): Promise<{ suggestion: BotSuggestion; task: Task }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/accept`,
+        z.object({ suggestion: botSuggestionSchema, task: taskSchema }),
+      ),
+    dismissSuggestion: (projectId: string, suggestionId: string): Promise<BotSuggestion> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/dismiss`,
+        botSuggestionSchema,
+      ),
+    snoozeSuggestion: (
+      projectId: string,
+      suggestionId: string,
+      input: { days?: number; until?: string } = { days: 7 },
+    ): Promise<BotSuggestion> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/snooze`,
+        botSuggestionSchema,
+        input,
+      ),
     charter: (projectId: string): Promise<BotCharter> =>
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
     updateCharter: (
@@ -1277,6 +1347,34 @@ export class ApiClient {
     /** Follows the live stream of a session; a reconnect resumes after the last event. */
     stream: (sessionId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/chat/sessions/${encodeURIComponent(sessionId)}/stream`, handlers),
+  };
+
+  // ---- cross-bot discovery and typed mail ----
+  readonly bots = {
+    list: (): Promise<TeamBot[]> => this.request("GET", "/bots", z.array(teamBotSchema)),
+  };
+
+  readonly mail = {
+    list: (filter: { projectId?: string; taskId?: string; kind?: string; status?: string; limit?: number } = {}): Promise<AgentMail[]> => {
+      const params = new URLSearchParams();
+      if (filter.projectId) params.set("projectId", filter.projectId);
+      if (filter.taskId) params.set("taskId", filter.taskId);
+      if (filter.kind) params.set("kind", filter.kind);
+      if (filter.status) params.set("status", filter.status);
+      if (filter.limit != null) params.set("limit", String(filter.limit));
+      const qs = params.toString();
+      return this.request("GET", `/mail${qs ? `?${qs}` : ""}`, z.array(agentMailSchema));
+    },
+    send: (input: {
+      kind: "handoff" | "question" | "status";
+      toProjectId?: string;
+      toChatId?: string;
+      toTaskId?: string;
+      subject?: string;
+      body: string;
+    }): Promise<AgentMail> => this.request("POST", "/mail", agentMailSchema, input),
+    reply: (mailId: string, body: string): Promise<AgentMail> =>
+      this.request("POST", `/mail/${encodeURIComponent(mailId)}/reply`, agentMailSchema, { body }),
   };
 
   // ---- lark / feishu ----

@@ -68,6 +68,35 @@ func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
 	if err := a.tickStaleWaits(ctx, now); err != nil && first == nil {
 		first = err
 	}
+	if err := a.tickLookAround(ctx, now); err != nil && first == nil {
+		first = err
+	}
+	return first
+}
+
+// tickLookAround triggers read-only proactive look-around scans for projects
+// whose look_around_enabled is true and look_around_next_at <= now.
+func (a *API) tickLookAround(ctx context.Context, now time.Time) error {
+	due, err := a.store.DueLookAroundProjects(ctx, now)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, d := range due {
+		// Advance next_at first so an offline agent does not spin every tick.
+		if err := a.store.AdvanceLookAround(ctx, d.ProjectID, now, d.IntervalMin); err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		if _, err := a.engine.TriggerLookAround(ctx, d.ProjectID, d.Focus); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+			slog.Warn("look-around scan", "project", d.ProjectID, "err", err)
+			if first == nil {
+				first = err
+			}
+		}
+	}
 	return first
 }
 

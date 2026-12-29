@@ -33,7 +33,14 @@ import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useTeamPath } from "@/team/TeamScope";
 import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
 import { BotProfileModal } from "@/components/project/BotProfileModal";
-import { useBotSettings, useBotWork, useUpdateBotSettings } from "@/hooks/botQueries";
+import {
+  useBotSettings,
+  useBotWork,
+  useLookAround,
+  useRunLookAround,
+  useUpdateBotSettings,
+  useUpdateLookAround,
+} from "@/hooks/botQueries";
 import { RepoUrlInput } from "@/components/RepoUrlInput";
 
 const sectionTitle =
@@ -372,11 +379,15 @@ function BotSettings({ project, agents }: { project: Project; agents: Agent[] })
   const update = useUpdateProject();
   const botSettings = useBotSettings(project.id);
   const updateBotSettings = useUpdateBotSettings(project.id);
+  const lookAround = useLookAround(project.id);
+  const updateLookAround = useUpdateLookAround(project.id);
+  const runLookAround = useRunLookAround(project.id);
   const botWork = useBotWork(project.id, false);
   const [profileOpen, setProfileOpen] = useState(false);
   const botId = project.botAgentId ?? "";
   const known = !botId || agents.some((a) => a.id === botId);
   const s = botSettings.data;
+  const la = lookAround.data;
   const workItems = botWork.data ?? [];
   return (
     <section className="flex flex-col gap-2">
@@ -474,6 +485,58 @@ function BotSettings({ project, agents }: { project: Project; agents: Agent[] })
                 }}
               />
             </label>
+          </div>
+        )}
+        {la && (
+          <div className="flex flex-col gap-2.5 px-3 py-3 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-medium text-[var(--color-fg)]">
+                <input
+                  type="checkbox"
+                  checked={la.enabled}
+                  disabled={updateLookAround.isPending}
+                  onChange={(e) => updateLookAround.mutate({ enabled: e.target.checked })}
+                  className="accent-[var(--color-accent)]"
+                />
+                Proactive Look-Around (read-only periodic scan)
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!botId || runLookAround.isPending}
+                onClick={() => runLookAround.mutate(undefined)}
+              >
+                Run scan now
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-[var(--color-muted)]">
+                Interval (minutes, min 30)
+                <Input
+                  type="number"
+                  min={30}
+                  defaultValue={String(la.intervalMin)}
+                  onBlur={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n >= 30 && n !== la.intervalMin) {
+                      updateLookAround.mutate({ intervalMin: n });
+                    }
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[var(--color-muted)]">
+                Scan focus
+                <Input
+                  defaultValue={la.focus}
+                  placeholder="e.g. flaky tests, stale PRs, docs drift"
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v !== la.focus) updateLookAround.mutate({ focus: v });
+                  }}
+                />
+              </label>
+            </div>
           </div>
         )}
         {workItems.length > 0 && (

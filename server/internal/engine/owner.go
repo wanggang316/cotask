@@ -510,6 +510,10 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	if o.task.State == "Draft" && o.task.Category == "backlog" {
 		b.WriteString("\n## Draft clarification\n\nClarify the original request now. Ask focused questions and reply waiting while decisions remain. Save the agreed scope and a nonempty ## Acceptance criteria section. Move ready work to Todo only if the latest message from a person starts with /start on a line by itself. Otherwise move clarified work to Backlog. Never infer permission from readiness.\n")
 	}
+	b.WriteString("\n## Cross-bot and multi-role coordination\n\n")
+	b.WriteString("- Discover active team project bots with `cotask bot list` (`GET /bots`).\n")
+	b.WriteString("- Use `cotask mail send --kind <handoff|question|status> ...` and `cotask mail reply <mail-id> --body <answer>` to coordinate across bots and task owners.\n")
+	b.WriteString("- `status` requires an open `--to-task`, records passively without waking the recipient, and is refused if you owe a reply to an open question/handoff from them.\n")
 	b.WriteString("\n## Where your reply goes\n\nYour final `cotask deliver` message posts in this task room (and relays to the project channel if this task is bound to a channel message). If no person or handler needs a message, end silently with `--verdict quiet` (or output `NO_REPLY`).\n")
 	b.WriteString("\n## Completion\n\nEnd this turn with your reply to the person:\n\n")
 	b.WriteString("```bash\ncotask deliver --verdict <handled|waiting|escalate|quiet> - <<'COTASK_EOF'\n...\nCOTASK_EOF\n```\n\n")
@@ -604,6 +608,14 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventPullRequest:
 			fmt.Fprintf(&b, "- Pull request %s: %s.\n", fence(str(ev, "url")), strings.ReplaceAll(str(ev, "action"), "_", " "))
+		case EventMailStatus:
+			subj := str(ev, "subject")
+			body := str(ev, "body")
+			if subj != "" {
+				fmt.Fprintf(&b, "- Passive status note (%s):\n\n%s\n\n", fence(subj), indent(fence(clip(body))))
+			} else if body != "" {
+				fmt.Fprintf(&b, "- Passive status note:\n\n%s\n\n", indent(fence(clip(body))))
+			}
 		case EventWakeup:
 			by := str(ev, "by")
 			if ev.Author != "" {

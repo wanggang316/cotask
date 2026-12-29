@@ -390,3 +390,102 @@ struct MutedThread: Decodable, Hashable, Identifiable {
     let reason: String
     let createdAt: String
 }
+
+// MARK: - Proactive Look-Around, Suggestions & Cross-Bot Mail
+
+struct LookAroundSettings: Decodable, Hashable {
+    let projectId: String
+    let enabled: Bool
+    let intervalMin: Int
+    let focus: String
+    let lastAt: String?
+    let nextAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, enabled, intervalMin, focus, lastAt, nextAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        enabled = ((try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? nil) ?? false
+        intervalMin = ((try? c.decodeIfPresent(Int.self, forKey: .intervalMin)) ?? nil) ?? 1440
+        focus = ((try? c.decodeIfPresent(String.self, forKey: .focus)) ?? nil) ?? ""
+        lastAt = (try? c.decodeIfPresent(String.self, forKey: .lastAt)) ?? nil
+        nextAt = (try? c.decodeIfPresent(String.self, forKey: .nextAt)) ?? nil
+    }
+}
+
+struct ProposedTask: Decodable, Hashable {
+    let title: String
+    let description: String
+    let priority: Int
+    let doneMeans: String
+
+    enum CodingKeys: String, CodingKey { case title, description, priority, doneMeans }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        description = ((try? c.decodeIfPresent(String.self, forKey: .description)) ?? nil) ?? ""
+        priority = ((try? c.decodeIfPresent(Int.self, forKey: .priority)) ?? nil) ?? 0
+        doneMeans = ((try? c.decodeIfPresent(String.self, forKey: .doneMeans)) ?? nil) ?? ""
+    }
+}
+
+struct BotSuggestion: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let dedupeKey: String
+    let title: String
+    let rationale: String
+    let status: String
+    let taskId: String?
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, dedupeKey, title, rationale, status, taskId, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        dedupeKey = ((try? c.decodeIfPresent(String.self, forKey: .dedupeKey)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        rationale = ((try? c.decodeIfPresent(String.self, forKey: .rationale)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "open"
+        taskId = (try? c.decodeIfPresent(String.self, forKey: .taskId)) ?? nil
+        createdAt = ((try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil) ?? ""
+    }
+}
+
+struct TeamBot: Decodable, Hashable, Identifiable {
+    let projectId: String
+    let projectKey: String
+    let projectName: String
+    let agentId: String
+    let agentName: String
+    let purpose: String
+    let status: String
+
+    var id: String { projectId }
+}
+
+struct MailReply: Decodable, Hashable {
+    let body: String
+    let byRole: String
+    let createdAt: String
+}
+
+struct AgentMail: Decodable, Hashable, Identifiable {
+    let id: String
+    let teamId: String
+    let kind: String
+    let fromRole: String
+    let subject: String
+    let body: String
+    let status: String
+    let replies: [MailReply]
+    let createdAt: String
+}

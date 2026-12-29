@@ -42,6 +42,16 @@ final class ChannelSendTests: XCTestCase {
         let chat = try JSONDecoder().decode(BotChat.self, from: Data(chatJSON.utf8))
         XCTAssertEqual(chat.title, "Release")
         XCTAssertEqual(chat.resultsTo, "channel")
+
+        let sugJSON = #"{"id":"s1","projectId":"p1","dedupeKey":"flaky-ci","title":"Fix flaky CI","rationale":"20% failure","status":"open","createdAt":"2026-04-01T00:00:00Z"}"#
+        let sug = try JSONDecoder().decode(BotSuggestion.self, from: Data(sugJSON.utf8))
+        XCTAssertEqual(sug.dedupeKey, "flaky-ci")
+        XCTAssertEqual(sug.status, "open")
+
+        let mailJSON = #"{"id":"m1","teamId":"t1","kind":"handoff","fromRole":"bot","subject":"API v2","body":"Migrate","status":"open","replies":[],"createdAt":"2026-04-01T00:00:00Z"}"#
+        let mail = try JSONDecoder().decode(AgentMail.self, from: Data(mailJSON.utf8))
+        XCTAssertEqual(mail.kind, "handoff")
+        XCTAssertEqual(mail.subject, "API v2")
     }
 
     private func script(_ response: StubURLProtocol.Reply) {

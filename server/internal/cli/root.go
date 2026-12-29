@@ -59,6 +59,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newTeamCmd(st),
 		newProjectCmd(st),
 		newBotCmd(st),
+		newMailCmd(st),
 		newTaskCmd(st),
 		newLabelCmd(st),
 		newDaemonCmd(st),

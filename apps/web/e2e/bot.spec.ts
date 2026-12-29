@@ -331,3 +331,80 @@ test("an unsent channel message stays across a reload and a retry sends it once"
   await expect(unsent).toHaveCount(0);
   await expect(channel.getByText("Plan the outbox")).toHaveCount(1);
 });
+
+test("bot charter, durable memory, activity log, structured multi-select asks, topic chats, and suggestions", async ({
+  page,
+}) => {
+  const project = await createProject("Bot Alignment", "BOTA");
+  const channel = page.getByRole("log", { name: "Channel" });
+  await openChannel(page, "Bot Alignment");
+
+  // (a) Charter & Durable Memory: edit charter, add & forget a fact, verify Activity log hides quiet turns.
+  await write(page, "Just an unrecognized ping");
+  await expect
+    .poll(async () => (await call<{ type: string }[]>("GET", `/projects/${project.id}/channel`)).some((e) => e.type === "quiet"))
+    .toBe(true);
+  await expect(channel.getByText(/had nothing to do/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Toggle activity log" }).click();
+  await expect(channel.getByText(/had nothing to do/).first()).toBeVisible();
+  await page.getByRole("button", { name: "Toggle activity log" }).click();
+  await expect(channel.getByText(/had nothing to do/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Bot charter and memory" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("tab", { name: "Memory" }).click();
+  await dialog.getByLabel("New memory fact").fill("Deploy window is Tuesday 10:00 UTC");
+  await dialog.getByRole("button", { name: "Remember" }).click();
+  await expect(dialog.getByText("Deploy window is Tuesday 10:00 UTC")).toBeVisible();
+  await dialog.getByRole("button", { name: /Forget fact/ }).first().click();
+  await expect(dialog.getByText("Deploy window is Tuesday 10:00 UTC")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // (b) Multi-question + multi-select structured Needs you ask & answer.
+  await write(page, "Plan multi");
+  const decision = page.getByRole("region", { name: "Structured decision" });
+  await expect(decision).toBeVisible();
+  await expect(decision.getByText("Release target?")).toBeVisible();
+  await expect(decision.getByText("Checks to run?")).toBeVisible();
+  await decision.getByRole("button", { name: /^Web/ }).click();
+  await decision.getByRole("button", { name: /^Unit/ }).click();
+  await decision.getByRole("button", { name: /^E2E/ }).click();
+  await decision.getByRole("button", { name: "Submit answers" }).click();
+  await expect(channel.getByText("Confirmed release plan.")).toBeVisible();
+
+  // (c) Topic chat creation, close/reopen, and Fresh session divider.
+  await page.getByRole("button", { name: "New topic" }).click();
+  await page.getByLabel("New topic title").fill("Release QA");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Release QA", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Fresh session" }).click();
+  await expect(channel.getByText("Fresh session")).toBeVisible();
+  await page.getByRole("button", { name: "Close topic Release QA" }).click();
+  await expect(page.getByRole("button", { name: /Archived \(1\)/ })).toBeVisible();
+  await page.getByRole("button", { name: /Archived \(1\)/ }).click();
+  await page.getByRole("button", { name: /Release QA · Reopen/ }).click();
+  await expect(page.getByRole("button", { name: "Release QA", exact: true })).toBeVisible();
+
+  // (d) Proactive Suggestion tray: accept a suggestion into a tracked issue.
+  await call("POST", `/projects/${project.id}/bot/suggestions`, {
+    dedupeKey: "e2e-suggestion-1",
+    title: "Add smoke test for billing webhook",
+    rationale: "Billing webhook lacks automated retry coverage.",
+    proposedTask: {
+      title: "Add smoke test for billing webhook",
+      doneMeans: "Webhook retry unit test passes",
+    },
+  });
+  const tray = page.getByRole("region", { name: "Suggestions" });
+  await expect(tray).toBeVisible();
+  await expect(tray.getByText("Add smoke test for billing webhook")).toBeVisible();
+  await tray.getByRole("button", { name: "Create issue" }).click();
+  await expect(tray).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      (await call<{ title: string }[]>("GET", `/tasks?projectId=${project.id}`)).map((t) => t.title),
+    )
+    .toContain("Add smoke test for billing webhook");
+});

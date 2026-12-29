@@ -994,6 +994,7 @@ export const ROOM_EVENT_TYPES = [
   "attachment",
   "pull_request",
   "wakeup",
+  "mail_status",
   "field_changed",
 ] as const;
 export type RoomEventType = (typeof ROOM_EVENT_TYPES)[number];
@@ -1649,3 +1650,79 @@ export const mutedThreadSchema = z.object({
   createdAt: z.string(),
 });
 export type MutedThread = z.infer<typeof mutedThreadSchema>;
+
+// ── Proactive Look-Around, Suggestions & Cross-Bot Mail ─────────────────────
+
+export const lookAroundSettingsSchema = z.object({
+  projectId: z.string(),
+  enabled: z.boolean().optional().default(false),
+  intervalMin: z.number().int().optional().default(1440),
+  focus: z.string().optional().transform((v) => v ?? ""),
+  lastAt: z.string().nullable().optional().transform((v) => v ?? null),
+  nextAt: z.string().nullable().optional().transform((v) => v ?? null),
+});
+export type LookAroundSettings = z.infer<typeof lookAroundSettingsSchema>;
+
+export const proposedTaskSchema = z.object({
+  title: z.string().optional().transform((v) => v ?? ""),
+  description: z.string().optional().transform((v) => v ?? ""),
+  priority: z.number().int().optional().default(0),
+  doneMeans: z.string().optional().transform((v) => v ?? ""),
+  stateName: z.string().optional().transform((v) => v ?? ""),
+});
+export type ProposedTask = z.infer<typeof proposedTaskSchema>;
+
+export const botSuggestionSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  dedupeKey: z.string(),
+  title: z.string(),
+  rationale: z.string().optional().transform((v) => v ?? ""),
+  proposedTask: proposedTaskSchema.optional().default({}),
+  status: z.enum(["open", "accepted", "dismissed", "snoozed"]).catch("open"),
+  taskId: z.string().nullable().optional().transform((v) => v ?? null),
+  snoozedUntil: z.string().nullable().optional().transform((v) => v ?? null),
+  decidedBy: z.string().nullable().optional().transform((v) => v ?? null),
+  decidedAt: z.string().nullable().optional().transform((v) => v ?? null),
+  createdAt: z.string(),
+});
+export type BotSuggestion = z.infer<typeof botSuggestionSchema>;
+
+export const teamBotSchema = z.object({
+  projectId: z.string(),
+  projectKey: z.string(),
+  projectName: z.string(),
+  agentId: z.string(),
+  agentName: z.string().optional().transform((v) => v ?? ""),
+  purpose: z.string().optional().transform((v) => v ?? ""),
+  status: z.string().optional().transform((v) => v ?? "idle"),
+});
+export type TeamBot = z.infer<typeof teamBotSchema>;
+
+export const mailReplySchema = z.object({
+  body: z.string(),
+  byRole: z.string(),
+  byUserId: z.string().nullable().optional().transform((v) => v ?? null),
+  createdAt: z.string(),
+});
+export type MailReply = z.infer<typeof mailReplySchema>;
+
+export const agentMailSchema = z.object({
+  id: z.string(),
+  teamId: z.string(),
+  kind: z.enum(["handoff", "question", "status"]),
+  fromRole: z.string(),
+  fromProjectId: z.string().nullable().optional().transform((v) => v ?? null),
+  fromTaskId: z.string().nullable().optional().transform((v) => v ?? null),
+  fromUserId: z.string().nullable().optional().transform((v) => v ?? null),
+  toProjectId: z.string().nullable().optional().transform((v) => v ?? null),
+  toChatId: z.string().nullable().optional().transform((v) => v ?? null),
+  toTaskId: z.string().nullable().optional().transform((v) => v ?? null),
+  subject: z.string().optional().transform((v) => v ?? ""),
+  body: z.string(),
+  status: z.enum(["open", "replied", "closed"]).catch("open"),
+  replies: z.array(mailReplySchema).optional().default([]),
+  createdAt: z.string(),
+  repliedAt: z.string().nullable().optional().transform((v) => v ?? null),
+});
+export type AgentMail = z.infer<typeof agentMailSchema>;

@@ -41,6 +41,8 @@ private struct ChannelScreen: View {
     var opensProject: Bool
 
     @State private var chats: [BotChat] = []
+    @State private var suggestions: [BotSuggestion] = []
+    @State private var showSuggestionsSheet = false
     @State private var showCreateChat = false
     @State private var newChatTitle = ""
     @State private var showProject = false
@@ -191,6 +193,58 @@ private struct ChannelScreen: View {
         .sheet(isPresented: $showProfile) {
             BotProfileSheet(projectId: project.id, canEditCharter: app.canManageTeam)
         }
+        .sheet(isPresented: $showSuggestionsSheet) {
+            NavigationStack {
+                List {
+                    if suggestions.isEmpty {
+                        Text("No open suggestions.").foregroundStyle(Theme.textSecondary)
+                    } else {
+                        ForEach(suggestions) { sug in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(sug.title).font(.subheadline.weight(.semibold))
+                                if !sug.rationale.isEmpty {
+                                    Text(sug.rationale).font(.caption).foregroundStyle(Theme.textSecondary)
+                                }
+                                HStack(spacing: 10) {
+                                    Button("Create issue") {
+                                        _Concurrency.Task {
+                                            try? await APIClient.shared.acceptBotSuggestion(projectId: project.id, suggestionId: sug.id)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    Button("Snooze") {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.snoozeBotSuggestion(projectId: project.id, suggestionId: sug.id, days: 7)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    Button("Dismiss", role: .destructive) {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.dismissBotSuggestion(projectId: project.id, suggestionId: sug.id)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .navigationTitle("Suggestions")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Done") { showSuggestionsSheet = false }
+                    }
+                }
+            }
+        }
         .sheet(item: $editing) { item in
             MessageEditor(item: item, store: store)
         }
@@ -200,11 +254,13 @@ private struct ChannelScreen: View {
         }
         .task { await store.load() }
         .task { await loadChats() }
+        .task { await loadSuggestions() }
         .task { await store.listen() }
         .task { await store.watchOwnerWork() }
         .refreshable {
             await store.load()
             await loadChats()
+            await loadSuggestions()
         }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
@@ -214,6 +270,12 @@ private struct ChannelScreen: View {
     private func loadChats() async {
         if let list = try? await APIClient.shared.botChats(projectId: project.id, status: "all") {
             chats = list
+        }
+    }
+
+    private func loadSuggestions() async {
+        if let list = try? await APIClient.shared.botSuggestions(projectId: project.id, status: "open") {
+            suggestions = list
         }
     }
 
@@ -262,6 +324,20 @@ private struct ChannelScreen: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
                 .buttonStyle(.plain)
+
+                if !suggestions.isEmpty {
+                    Button {
+                        showSuggestionsSheet = true
+                    } label: {
+                        SwiftUI.Label("Suggestions (\(suggestions.count))", systemImage: "lightbulb")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.warmAccent.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Theme.warmAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if !closedChats.isEmpty {
                     Menu {
@@ -526,6 +602,7 @@ private struct ChannelScreen: View {
         let asks = status == "waiting" || status == "escalate"
         let open = isOpenAsk(event)
         let questions = open ? (store.bot?.ask?.questions ?? []) : []
+        let isStructuredAsk = questions.count > 1 || questions.contains { $0.multi || !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.options.isEmpty }
         let label: String? = switch status {
         case "waiting" where options.isEmpty && questions.isEmpty: "\(botName) asks you"
         case "escalate" where options.isEmpty && questions.isEmpty: "\(botName) needs your decision"
@@ -549,7 +626,7 @@ private struct ChannelScreen: View {
                     .foregroundStyle(status == "stopped" ? Theme.textSecondary : Theme.warmAccent)
             }
             MarkdownText(content: p.str("text"), style: ActivityStyle.text)
-            if asks, !questions.isEmpty {
+            if asks, isStructuredAsk {
                 StructuredAskCard(
                     title: status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you",
                     questions: questions,
@@ -1154,6 +1231,9 @@ private struct BotProfileSheet: View {
     @State private var askMode = "structured"
     @State private var defaultModel = ""
     @State private var defaultThinkingLevel = ""
+    @State private var lookAroundEnabled = false
+    @State private var lookAroundIntervalMin = 1440
+    @State private var lookAroundFocus = ""
     @State private var facts: [BotMemoryFact] = []
     @State private var topics: [BotMemoryTopicSummary] = []
     @State private var newFact = ""
@@ -1221,6 +1301,21 @@ private struct BotProfileSheet: View {
                             TextField("Thinking level (e.g. medium, high)", text: $defaultThinkingLevel)
                                 .textInputAutocapitalization(.never)
                                 .disabled(!canEditCharter)
+                        }
+                        Section("Proactive Look-Around") {
+                            Toggle("Periodic read-only scan", isOn: $lookAroundEnabled)
+                                .disabled(!canEditCharter)
+                            Stepper("Every \(lookAroundIntervalMin) min", value: $lookAroundIntervalMin, in: 30...10080, step: 30)
+                                .disabled(!canEditCharter)
+                            TextField("Scan focus (optional)", text: $lookAroundFocus)
+                                .disabled(!canEditCharter)
+                            if canEditCharter {
+                                Button("Run scan now") {
+                                    _Concurrency.Task {
+                                        try? await APIClient.shared.runLookAround(projectId: projectId)
+                                    }
+                                }
+                            }
                         }
                         if canEditCharter {
                             Section {
@@ -1317,9 +1412,11 @@ private struct BotProfileSheet: View {
             async let ch = APIClient.shared.botCharter(projectId: projectId)
             async let mem = APIClient.shared.botMemory(projectId: projectId)
             async let cfg = APIClient.shared.botSettings(projectId: projectId)
+            async let la = APIClient.shared.lookAround(projectId: projectId)
             let charter = try await ch
             let memory = try await mem
             let settings = try await cfg
+            let look = try await la
             purpose = charter.purpose
             howIWork = charter.howIWork
             neverRules = charter.neverRules
@@ -1330,6 +1427,9 @@ private struct BotProfileSheet: View {
             askMode = settings.askMode
             defaultModel = settings.defaultModel
             defaultThinkingLevel = settings.defaultThinkingLevel
+            lookAroundEnabled = look.enabled
+            lookAroundIntervalMin = max(30, look.intervalMin)
+            lookAroundFocus = look.focus
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1350,6 +1450,15 @@ private struct BotProfileSheet: View {
             askMode = saved.askMode
             defaultModel = saved.defaultModel
             defaultThinkingLevel = saved.defaultThinkingLevel
+            let savedLook = try await APIClient.shared.updateLookAround(
+                projectId: projectId,
+                enabled: lookAroundEnabled,
+                intervalMin: lookAroundIntervalMin,
+                focus: lookAroundFocus
+            )
+            lookAroundEnabled = savedLook.enabled
+            lookAroundIntervalMin = max(30, savedLook.intervalMin)
+            lookAroundFocus = savedLook.focus
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

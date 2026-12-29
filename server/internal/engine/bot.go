@@ -19,8 +19,11 @@ import (
 // task. The engine keeps one session of the bot for each project; events of
 // the channel wake it for one turn.
 
-// BotRole is the role of a turn of the bot.
+// BotRole is the role of an interactive turn of the project bot.
 const BotRole = "bot"
+
+// BotScanRole is the strictly read-only role of a proactive look-around scan.
+const BotScanRole = "bot_scan"
 
 const HeartbeatExpired = "the machine heartbeat expired"
 
@@ -222,6 +225,7 @@ type BotTask struct {
 type BotJobSpec struct {
 	ProjectID      string
 	ChatID         string
+	Role           string // defaults to BotRole when empty
 	AgentID        string
 	RequesterID    string
 	Prompt         string
@@ -1262,6 +1266,96 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 		st.ReadSeq = evs[n-1].Seq
 	}
 	return b.save()
+}
+
+// NotifyChannelChat appends a ChannelNotice to the target chat (Home when
+// chatID == "") and wakes the project bot for that chat.
+func (e *Engine) NotifyChannelChat(ctx context.Context, projectID, chatID string, payload map[string]any) error {
+	return e.AppendChannelEventChat(ctx, projectID, chatID, Event{Type: ChannelNotice, Payload: payload})
+}
+
+// TriggerLookAround queues a strictly read-only proactive bot_scan job for
+// projectID without touching project_bots.state or bumping interactive Streak.
+func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string) (jobID string, err error) {
+	bs, err := e.botStore()
+	if err != nil {
+		return "", err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		p, err := tx.BotProject(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if p.BotAgentID == "" {
+			return ErrNoAgent
+		}
+		agent, err := tx.Agent(ctx, p.BotAgentID)
+		if err != nil || agent.Archived || !agent.Online {
+			return ErrNoAgent
+		}
+		prompt, err := e.buildLookAroundPrompt(ctx, tx, p, focus)
+		if err != nil {
+			return err
+		}
+		token, err := newToken()
+		if err != nil {
+			return err
+		}
+		var modelOverride, thinkingOverride string
+		var workDir string
+		if settings, serr := tx.BotSettings(ctx, p.ID); serr == nil && settings != nil {
+			modelOverride = settings.DefaultModel
+			thinkingOverride = settings.DefaultThinkingLevel
+		}
+		if root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID); rerr == nil && root != "" {
+			workDir = root
+		}
+		env := map[string]string{
+			"COTASK_TURN_TOKEN": token,
+			"COTASK_PROJECT":    p.Key,
+			"COTASK_ROLE":       BotScanRole,
+		}
+		jobID, err = tx.EnqueueBot(ctx, BotJobSpec{
+			ProjectID:     p.ID,
+			Role:          BotScanRole,
+			AgentID:       agent.ID,
+			Prompt:        prompt,
+			WorkDir:       workDir,
+			Model:         modelOverride,
+			ThinkingLevel: thinkingOverride,
+			Token:         token,
+			Env:           env,
+		})
+		return err
+	})
+	return jobID, err
+}
+
+// DeliverBotScan accepts the terminal delivery of a read-only look-around scan.
+// Only "handled" or "quiet" are valid; nothing is posted to the channel and
+// interactive bot Streak is untouched.
+func (e *Engine) DeliverBotScan(ctx context.Context, token, verdict, body string) error {
+	v := strings.TrimSpace(verdict)
+	if v == "" && strings.EqualFold(strings.TrimSpace(body), "NO_REPLY") {
+		v = BotQuiet
+	}
+	if v != BotHandled && v != BotQuiet {
+		return &IncompleteError{Problems: []string{"look-around scan must deliver with verdict handled or quiet"}}
+	}
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	return bs.BotTx(ctx, func(tx BotTx) error {
+		ref, err := tx.JobByToken(ctx, token)
+		if err != nil {
+			return err
+		}
+		if ref.Role != BotScanRole {
+			return ErrNotExpecting
+		}
+		return nil
+	})
 }
 
 func (b *botOp) save() error {

@@ -213,6 +213,14 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/bot/muted-threads", a.handleListMutedThreads)
 							r.Post("/bot/muted-threads", a.handleMuteThread)
 							r.Delete("/bot/muted-threads/{mid}", a.handleDeleteMutedThread)
+							r.Get("/bot/look-around", a.handleGetLookAround)
+							r.Patch("/bot/look-around", a.handleUpdateLookAround)
+							r.Post("/bot/look-around/run", a.handleRunLookAround)
+							r.Get("/bot/suggestions", a.handleListBotSuggestions)
+							r.Post("/bot/suggestions", a.handleAddBotSuggestion)
+							r.Post("/bot/suggestions/{sid}/accept", a.handleAcceptBotSuggestion)
+							r.Post("/bot/suggestions/{sid}/dismiss", a.handleDismissBotSuggestion)
+							r.Post("/bot/suggestions/{sid}/snooze", a.handleSnoozeBotSuggestion)
 							r.Get("/channel", a.handleGetChannel)
 							r.Post("/channel/routes", a.handleChannelRoute)
 							r.Post("/channel/answer", a.handleAnswerBotAsk)
@@ -303,6 +311,13 @@ func (a *API) buildRouter() http.Handler {
 					})
 
 					// Schedules of the projects of the team.
+					r.Get("/bots", a.handleListTeamBots)
+					r.Route("/mail", func(r chi.Router) {
+						r.Get("/", a.handleListMail)
+						r.Post("/", a.handleSendMail)
+						r.Post("/{id}/reply", a.handleReplyMail)
+					})
+
 					r.Route("/schedules", func(r chi.Router) {
 						r.Get("/", a.handleListSchedules)
 						r.Post("/", a.handleCreateSchedule)

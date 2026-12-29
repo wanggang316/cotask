@@ -9,11 +9,15 @@ import {
   type BotMemoryTopic,
   type BotOutput,
   type BotSettings,
+  type BotSuggestion,
   type BotWorkItem,
   type ChannelEvent,
+  type LookAroundSettings,
   type Project,
   type ProjectBot,
   type QuestionAnswerInput,
+  type TeamBot,
+  type AgentMail,
 } from "@cotask/core";
 import { api } from "@/lib/api";
 import { followStream } from "@/lib/stream";
@@ -29,6 +33,10 @@ export const botKeys = {
   settings: (projectId: string) => ["project-bot-settings", projectId] as const,
   work: (projectId: string, all = false) => ["project-bot-work", projectId, all] as const,
   chats: (projectId: string, includeClosed = false) => ["project-bot-chats", projectId, includeClosed] as const,
+  lookAround: (projectId: string) => ["project-bot-look-around", projectId] as const,
+  suggestions: (projectId: string, status = "open") => ["project-bot-suggestions", projectId, status] as const,
+  teamBots: ["team-bots"] as const,
+  mail: (projectId?: string) => ["agent-mail", projectId ?? "all"] as const,
 };
 
 /** Who the bot of a project is, and whether it works, pauses or asks. */
@@ -92,6 +100,8 @@ export function useChannelStream(projectId: string | null, chatId?: string | nul
       void qc.invalidateQueries({ queryKey: ["project-channel", projectId] });
       void qc.invalidateQueries({ queryKey: ["project-bot-chats", projectId] });
       void qc.invalidateQueries({ queryKey: ["project-bot-work", projectId] });
+      void qc.invalidateQueries({ queryKey: ["project-bot-suggestions", projectId] });
+      void qc.invalidateQueries({ queryKey: botKeys.lookAround(projectId) });
       void qc.invalidateQueries({ queryKey: botKeys.settings(projectId) });
       void qc.invalidateQueries({ queryKey: botKeys.charter(projectId) });
       void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] });
@@ -347,5 +357,83 @@ export function useNewBotChat(projectId: string) {
   return useMutation({
     mutationFn: (chatId?: string | null) => api.channel.newChat(projectId, chatId || undefined),
     onSettled: () => invalidateChannel(qc, projectId),
+  });
+}
+
+export function useLookAround(projectId: string | null): UseQueryResult<LookAroundSettings> {
+  return useQuery({
+    queryKey: botKeys.lookAround(projectId ?? "none"),
+    queryFn: () => api.channel.lookAround(projectId as string),
+    enabled: !!projectId,
+  });
+}
+
+export function useUpdateLookAround(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { enabled?: boolean; intervalMin?: number; focus?: string }) =>
+      api.channel.updateLookAround(projectId, input),
+    onSuccess: (cfg) => qc.setQueryData(botKeys.lookAround(projectId), cfg),
+  });
+}
+
+export function useRunLookAround(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (focus?: string) => api.channel.runLookAround(projectId, focus),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: botKeys.lookAround(projectId) }),
+  });
+}
+
+export function useBotSuggestions(
+  projectId: string | null,
+  status: "open" | "accepted" | "dismissed" | "snoozed" | "all" = "open",
+): UseQueryResult<BotSuggestion[]> {
+  return useQuery({
+    queryKey: botKeys.suggestions(projectId ?? "none", status),
+    queryFn: () => api.channel.suggestions(projectId as string, status),
+    enabled: !!projectId,
+  });
+}
+
+export function useAcceptBotSuggestion(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (suggestionId: string) => api.channel.acceptSuggestion(projectId, suggestionId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["project-bot-suggestions", projectId] });
+      void qc.invalidateQueries({ queryKey: ["tasks"] });
+    },
+  });
+}
+
+export function useDismissBotSuggestion(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (suggestionId: string) => api.channel.dismissSuggestion(projectId, suggestionId),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["project-bot-suggestions", projectId] }),
+  });
+}
+
+export function useSnoozeBotSuggestion(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ suggestionId, days = 7 }: { suggestionId: string; days?: number }) =>
+      api.channel.snoozeSuggestion(projectId, suggestionId, { days }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["project-bot-suggestions", projectId] }),
+  });
+}
+
+export function useTeamBots(): UseQueryResult<TeamBot[]> {
+  return useQuery({
+    queryKey: botKeys.teamBots,
+    queryFn: () => api.bots.list(),
+  });
+}
+
+export function useAgentMail(projectId?: string): UseQueryResult<AgentMail[]> {
+  return useQuery({
+    queryKey: botKeys.mail(projectId),
+    queryFn: () => api.mail.list(projectId ? { projectId } : {}),
   });
 }

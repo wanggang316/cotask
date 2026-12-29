@@ -9,8 +9,12 @@ import {
   Bell,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
   Eraser,
+  Lightbulb,
+  Mail,
   MessageSquare,
   RotateCcw,
   Settings,
@@ -45,19 +49,23 @@ import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
+  useAcceptBotSuggestion,
   useAnswerBotAsk,
   useBotChats,
   useBotOutput,
+  useBotSuggestions,
   useChannel,
   useChannelStream,
   useCloseBotChat,
   useCreateBotChat,
   useDecideProposal,
+  useDismissBotSuggestion,
   useForgetBotWork,
   useNewBotChat,
   useOpenBotChat,
   usePostChannelMessage,
   useProjectBot,
+  useSnoozeBotSuggestion,
 } from "@/hooks/botQueries";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
@@ -126,6 +134,11 @@ export function ChannelPage() {
   const openChat = useOpenBotChat(projectId);
   const newChatSession = useNewBotChat(projectId);
   const forgetWork = useForgetBotWork(projectId);
+  const suggestions = useBotSuggestions(projectId, "open");
+  const acceptSuggestion = useAcceptBotSuggestion(projectId);
+  const dismissSuggestion = useDismissBotSuggestion(projectId);
+  const snoozeSuggestion = useSnoozeBotSuggestion(projectId);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   useChannelStream(projectId, chatId);
   const outbox = useChannelOutbox(projectId, channel.data, chatId);
   const setScope = useFilterStore((s) => s.setScope);
@@ -150,6 +163,7 @@ export function ChannelPage() {
 
   const openChats = (chats.data ?? []).filter((c) => c.status === "open");
   const closedChats = (chats.data ?? []).filter((c) => c.status === "closed");
+  const openSuggestions = suggestions.data ?? [];
 
   // A room of another page does not stay open over this one.
   useEffect(() => {
@@ -400,6 +414,67 @@ export function ChannelPage() {
                 </button>
               ))}
             </div>
+          )}
+
+          {openSuggestions.length > 0 && (
+            <section
+              aria-label="Suggestions"
+              className="shrink-0 border-b border-[var(--color-hairline)] bg-[var(--color-panel)]/70 px-4 py-2 text-[12px]"
+            >
+              <button
+                type="button"
+                aria-expanded={suggestionsOpen}
+                onClick={() => setSuggestionsOpen((v) => !v)}
+                className="flex w-full items-center gap-1.5 text-left font-medium text-[var(--color-fg-strong)] focus-ring"
+              >
+                {suggestionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <Lightbulb size={13} className="text-[var(--color-warm)]" />
+                <span>Suggestions ({openSuggestions.length})</span>
+              </button>
+              {suggestionsOpen && (
+                <ul className="mt-2 flex flex-col gap-2">
+                  {openSuggestions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="flex flex-wrap items-start justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-[var(--color-fg-strong)]">{s.title}</p>
+                        {s.rationale && (
+                          <p className="mt-0.5 text-[11.5px] text-[var(--color-muted)]">{s.rationale}</p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={acceptSuggestion.isPending}
+                          onClick={() => acceptSuggestion.mutate(s.id)}
+                        >
+                          Create issue
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={snoozeSuggestion.isPending}
+                          onClick={() => snoozeSuggestion.mutate({ suggestionId: s.id, days: 7 })}
+                        >
+                          Snooze
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={dismissSuggestion.isPending}
+                          onClick={() => dismissSuggestion.mutate(s.id)}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           )}
 
           <Timeline
@@ -799,6 +874,26 @@ function Event({
       }
       return <PersonMessage ev={ev} me={me} />;
     case "notice":
+      if (str(p.mailId) || str(p.mailKind)) {
+        const kind = str(p.mailKind) || "mail";
+        const subject = str(p.subject);
+        return (
+          <ActivityCard
+            time={ev.createdAt}
+            head={
+              <>
+                <Mail size={13} className="text-[var(--color-accent)]" />
+                <span className="font-semibold text-[var(--color-fg-strong)]">
+                  Cross-agent {kind}
+                </span>
+                {subject && <span className="text-[var(--color-muted)]">· {subject}</span>}
+              </>
+            }
+          >
+            <p className="whitespace-pre-wrap text-[12.5px] text-[var(--color-fg)]">{str(p.text)}</p>
+          </ActivityCard>
+        );
+      }
       return (
         <Line icon={<Bell size={13} />} time={ev.createdAt}>
           {str(p.text)}
@@ -955,6 +1050,9 @@ function BotMessage({
       })
     : [];
   const questions = open && activeAskQuestions.length > 0 ? activeAskQuestions : payloadQuestions;
+  const isStructuredAsk =
+    questions.length > 1 ||
+    questions.some((q) => q.multi || q.question.trim() !== "" || q.options.length === 0);
   const title = status === "escalate" ? `${bot.name} needs your decision` : `${bot.name} asks you`;
   const post = usePostChannelMessage(projectId, chatId);
   const answer = useAnswerBotAsk(projectId, chatId);
@@ -974,7 +1072,7 @@ function BotMessage({
         <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>
       )}
       <Markdown content={str(p.text)} />
-      {asks && questions.length > 0 ? (
+      {asks && isStructuredAsk ? (
         <StructuredAskCard
           title={title}
           questions={questions}

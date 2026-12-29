@@ -624,6 +624,48 @@ actor APIClient: Observable {
         try await sendNoContent(.POST, "/projects/\(projectId)/bot/new-chat", body: Body(chatId: chatId))
     }
 
+    func lookAround(projectId: String) async throws -> LookAroundSettings {
+        try await send(.GET, "/projects/\(projectId)/bot/look-around", as: LookAroundSettings.self)
+    }
+
+    func updateLookAround(projectId: String, enabled: Bool, intervalMin: Int, focus: String) async throws -> LookAroundSettings {
+        struct Body: Encodable { let enabled: Bool; let intervalMin: Int; let focus: String }
+        return try await send(.PATCH, "/projects/\(projectId)/bot/look-around",
+                              body: Body(enabled: enabled, intervalMin: intervalMin, focus: focus),
+                              as: LookAroundSettings.self)
+    }
+
+    func runLookAround(projectId: String) async throws {
+        struct Resp: Decodable { let status: String }
+        _ = try await send(.POST, "/projects/\(projectId)/bot/look-around/run", body: [String: String](), as: Resp.self)
+    }
+
+    func botSuggestions(projectId: String, status: String = "open") async throws -> [BotSuggestion] {
+        try await send(.GET, "/projects/\(projectId)/bot/suggestions", query: [URLQueryItem(name: "status", value: status)], as: [BotSuggestion].self)
+    }
+
+    func acceptBotSuggestion(projectId: String, suggestionId: String) async throws {
+        struct Resp: Decodable { let suggestion: BotSuggestion }
+        _ = try await send(.POST, "/projects/\(projectId)/bot/suggestions/\(suggestionId)/accept", as: Resp.self)
+    }
+
+    func dismissBotSuggestion(projectId: String, suggestionId: String) async throws -> BotSuggestion {
+        try await send(.POST, "/projects/\(projectId)/bot/suggestions/\(suggestionId)/dismiss", as: BotSuggestion.self)
+    }
+
+    func snoozeBotSuggestion(projectId: String, suggestionId: String, days: Int = 7) async throws -> BotSuggestion {
+        try await send(.POST, "/projects/\(projectId)/bot/suggestions/\(suggestionId)/snooze", body: ["days": days], as: BotSuggestion.self)
+    }
+
+    func teamBots() async throws -> [TeamBot] {
+        try await send(.GET, "/bots", as: [TeamBot].self)
+    }
+
+    func agentMail(projectId: String? = nil) async throws -> [AgentMail] {
+        let query = projectId.map { [URLQueryItem(name: "projectId", value: $0)] }
+        return try await send(.GET, "/mail", query: query, as: [AgentMail].self)
+    }
+
     /// Opens a stream on the session of the client, so a test can answer it.
     func streamBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
         try await session.bytes(for: request)

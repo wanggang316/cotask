@@ -532,3 +532,36 @@ func TestBotChatsAndModesMigration(t *testing.T) {
 		t.Fatalf("home event must survive topic chat delete")
 	}
 }
+
+func TestSuggestionsAndMailMigration(t *testing.T) {
+	d := openAt(t, "0041_bot_chats_and_modes.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Work', 'in_progress', 2, 'p1', 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0041 to 0042: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s1', 'p1', 'flaky-ci', 'Fix flaky CI', 'Fails 20% of runs', 'open', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s2', 'p1', 'flaky-ci', 'Duplicate open', 'dup', 'open', ?)`, now); err == nil {
+		t.Fatal("duplicate open suggestion with same dedupe_key should violate uq_bot_suggestions_open")
+	}
+	// Dismissed suggestion allows a new open suggestion later if unsuppressed.
+	exec(t, d, `UPDATE bot_suggestions SET status = 'dismissed', decided_at = ? WHERE id = 's1'`, now)
+	exec(t, d, `INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s2', 'p1', 'flaky-ci', 'Reopened', 'fresh', 'open', ?)`, now)
+
+	exec(t, d, `INSERT INTO agent_mail (id, team_id, kind, from_role, from_project_id, to_project_id, to_task_id, subject, body, status, created_at) VALUES ('m1', 't1', 'question', 'bot', 'p1', 'p1', 'task1', 'Need status', 'Are tests green?', 'open', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO agent_mail (id, team_id, kind, from_role, to_project_id, body, created_at) VALUES ('m2', 't1', 'invalid', 'bot', 'p1', 'bad', ?)`, now); err == nil {
+		t.Fatal("invalid mail kind should violate CHECK constraint")
+	}
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM bot_suggestions`); n != 0 {
+		t.Fatalf("bot_suggestions should cascade delete with project, got %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM agent_mail`); n != 0 {
+		t.Fatalf("agent_mail should cascade delete with target project, got %d", n)
+	}
+}

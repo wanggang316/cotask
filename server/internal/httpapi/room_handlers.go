@@ -269,6 +269,14 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := engineQuestionsFromModel(req.Questions)
 	if bt, err := a.store.BotTurnOf(r.Context(), token); err == nil && bt != nil {
+		if bt.Role == engine.BotScanRole {
+			if err := a.engine.DeliverBotScan(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body); err != nil {
+				writeEngineErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+			return
+		}
 		_, err := a.engine.DeliverBot(r.Context(), token, engine.BotDelivery{
 			Verdict: strings.TrimSpace(req.Verdict), Body: req.Body, Options: req.Options, Recommended: req.Recommended, Questions: qs,
 		})

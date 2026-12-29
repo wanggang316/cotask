@@ -156,6 +156,13 @@ bot() {
     echo "I proposed the change: an owner or an admin applies it." | deliver handled
   elif [[ "$news" == *"Plan the week"* ]]; then
     cotask deliver --verdict waiting --option "Bugs first" --option "Features first" --recommended 1 - <<<"What comes first this week?"
+  elif [[ "$news" == *"Plan multi"* ]]; then
+    cotask deliver --verdict waiting \
+      --ask "Release target?" --option "Web" --option "iOS" --recommended 0 \
+      --ask "Checks to run?" --option "Unit" --option "E2E" --multi \
+      - <<<"Please choose your release plan."
+  elif [[ "$news" == *"Release target?"* ]]; then
+    echo "Confirmed release plan." | deliver handled
   elif [[ "$news" == *"Read the file"* ]]; then
     local fid
     fid="$(grep -o '(`[^`]*`, ' <<<"$news" | head -n1 | sed 's/^(`//; s/`, $//')"

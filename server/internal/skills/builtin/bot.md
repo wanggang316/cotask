@@ -26,3 +26,12 @@ each project of the team.
   for one-shot event waits, `cotask task watch-pr <task>` for bounded PR
   CI/conflict/review remediation, and schedule prechecks (`--precheck`) with
   presets (`--trigger hourly|daily|weekdays|weekly`) to skip idle ticks.
+- Manage operating modes (`cotask bot set`), worker dispatches
+  (`cotask bot work list|forget`), topic chats (`cotask bot chats`), fresh
+  sessions (`cotask bot new-chat`), and external thread mutes
+  (`cotask bot leave-thread`).
+- Coordinate across projects with `cotask bot list` and typed mail
+  (`cotask mail send --kind handoff|question|status`, `cotask mail reply`).
+  Use passive `status` mail only on open tasks when no reply is owed.
+- Proactive look-around scans (`cotask bot look-around`) are strictly read-only
+  and record deduplicated ideas via `cotask bot suggestions add`.

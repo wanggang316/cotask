@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -274,6 +275,12 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		s.WriteString("\n## New in the channel since your last turn\n\n" + digest)
 	}
 
+	s.WriteString("\n## Cross-bot and multi-role coordination\n\n")
+	s.WriteString("- Discover active team project bots with `cotask bot list` (`GET /bots`).\n")
+	s.WriteString("- Send typed mail with `cotask mail send --kind <handoff|question|status> --to-project <key>|--to-task <id> [--to-chat new] --subject <subject> --body <body>`.\n")
+	s.WriteString("- Reply to inbound questions/handoffs with `cotask mail reply <mail-id> --body <answer>` (repeatable).\n")
+	s.WriteString("- `handoff` and `question` wake the recipient; `status` requires an open `--to-task`, is refused if you owe a reply, records passively, and NEVER wakes the recipient.\n")
+
 	s.WriteString("\n## Where your reply goes\n\nYour final `cotask deliver` message posts in the project channel for the team. If this turn was woken by a background notice or closed state and no person in the channel awaits an answer, stay silent with `--verdict quiet` (or output `NO_REPLY`).\n")
 
 	s.WriteString("\n## Completion\n\nEnd this turn with your reply in the channel:\n\n")
@@ -390,4 +397,41 @@ func priorityName(p int) string {
 		return "urgent"
 	}
 	return ""
+}
+
+// buildLookAroundPrompt constructs the strictly read-only inspection prompt for
+// a proactive look-around scan (role == "bot_scan").
+func (e *Engine) buildLookAroundPrompt(ctx context.Context, tx BotTx, p *BotProject, focus string) (string, error) {
+	var s strings.Builder
+	fmt.Fprintf(&s, "You are running a read-only Look-Around scan for the project %s (%s).\n", p.Name, p.Key)
+	s.WriteString("Your access token is strictly read-only: you may inspect the workspace, tasks, charter, and memory, and you may record high-signal suggestions with `cotask bot suggestions add`. Do NOT attempt to create/edit tasks, modify settings, write to rooms, or mutate repository files.\n\n")
+
+	if ch, err := tx.BotCharter(ctx, p.ID); err == nil && ch != nil {
+		if ch.Purpose != "" {
+			s.WriteString("## Project charter\n\n")
+			s.WriteString("Purpose: " + fence(ch.Purpose) + "\n")
+			if ch.NeverRules != "" {
+				s.WriteString("Never:\n" + fence(ch.NeverRules) + "\n")
+			}
+			s.WriteString("\n")
+		}
+	}
+	if strings.TrimSpace(focus) != "" {
+		s.WriteString("## Scan focus\n\n" + fence(strings.TrimSpace(focus)) + "\n\n")
+	}
+	tasks, total, err := tx.OpenTasks(ctx, p.ID, botOpenTasks)
+	if err == nil {
+		fmt.Fprintf(&s, "## Open tasks (%d)\n\n", total)
+		for _, t := range tasks {
+			fmt.Fprintf(&s, "- %s [%s]: %s\n", t.Identifier, t.State, fence(firstLine(t.Title)))
+		}
+		s.WriteString("\n")
+	}
+	s.WriteString("## Recording suggestions\n\n")
+	s.WriteString("For each genuinely useful, non-duplicate improvement you uncover:\n")
+	s.WriteString("```bash\ncotask bot suggestions add --project " + p.Key + " --key <dedupe-key> --title \"<short title>\" --rationale \"<why it matters>\"\n```\n")
+	s.WriteString("Skip low-signal nitpicks and avoid proposing items already tracked in open tasks.\n\n")
+	s.WriteString("## Completion\n\n")
+	s.WriteString("End silently with `cotask deliver --verdict quiet - <<<\"scan complete\"` (or `--verdict handled`). Nothing from this scan is posted to the channel.\n")
+	return s.String(), nil
 }

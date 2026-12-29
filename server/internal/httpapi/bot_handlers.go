@@ -438,6 +438,7 @@ var (
 	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
 	reBotWait     = regexp.MustCompile(`^/bot/waits/[^/]+$`)
 	reBotChatOp   = regexp.MustCompile(`^/bot/chats/[^/]+/(open|close)$`)
+	reMailReply   = regexp.MustCompile(`^/mail/[^/]+/reply$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
@@ -462,11 +463,17 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 		}
 		return reWakeup.MatchString(match[2]) || reTaskWait.MatchString(match[2])
 	}
+	if path == "/mail" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+		return true
+	}
+	if r.Method == http.MethodPost && reMailReply.MatchString(path) {
+		return true
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	switch path {
-	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/projects/" + scope.ProjectID + "/states":
+	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/bots", "/projects/" + scope.ProjectID + "/states":
 		return true
 	}
 	return reFileContent.MatchString(path)
@@ -523,6 +530,7 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			switch {
 			case path == "/auth/me", path == "/teams", path == "/users", path == "/projects",
 				path == "/states", path == "/labels", path == "/skills", path == "/agents",
+				path == "/bots", path == "/mail",
 				strings.HasPrefix(path, "/skills/"), strings.HasPrefix(path, "/workflows"):
 			case path == "/tasks":
 				// The tasks of the project only.
@@ -566,6 +574,17 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			return
 		}
 
+		// Proactive look-around scans (role == "bot_scan") are strictly read-only
+		// and may only record suggestions on their own project (GETs were handled above).
+		if bt.Role == engine.BotScanRole {
+			if r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/bot/suggestions" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeErr(w, http.StatusForbidden, "look-around scan is read-only and cannot mutate project state")
+			return
+		}
+
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -578,6 +597,31 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 		action := ""
 		switch {
 		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPost && (path == "/mail" || reMailReply.MatchString(path)):
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/bot/suggestions":
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPatch && path == "/projects/"+bt.ProjectID+"/bot/look-around":
+			if bt.RequesterID == "" {
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": "update project look-around scan settings", "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		case r.Method == http.MethodPatch && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/charter":

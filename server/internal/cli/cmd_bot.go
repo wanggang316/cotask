@@ -22,6 +22,7 @@ func newBotCmd(st *appState) *cobra.Command {
 		Short: "Manage a project bot's charter, settings, memory, chats, work, and waits",
 	}
 	cmd.AddCommand(
+		newBotListCmd(st),
 		newBotCharterCmd(st),
 		newBotSetCmd(st),
 		newBotMemoryCmd(st),
@@ -30,6 +31,8 @@ func newBotCmd(st *appState) *cobra.Command {
 		newBotChatsCmd(st),
 		newBotNewChatCmd(st),
 		newBotLeaveThreadCmd(st),
+		newBotLookAroundCmd(st),
+		newBotSuggestionsCmd(st),
 	)
 	return cmd
 }
@@ -876,5 +879,340 @@ func newBotLeaveThreadCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&externalChatID, "chat", "", "external chat id (required)")
 	cmd.Flags().StringVar(&threadID, "thread", "", "optional external thread id")
 	cmd.Flags().StringVar(&reason, "reason", "", "reason for leaving the thread")
+	return cmd
+}
+
+func newBotListCmd(st *appState) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List active project bots in the team",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			var bots []models.TeamBot
+			if err := st.client.do(cmd.Context(), http.MethodGet, "/bots", nil, &bots); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(bots)
+			}
+			if len(bots) == 0 {
+				fmt.Fprintln(out, "No active project bots.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "KEY\tPROJECT\tAGENT\tSTATUS\tPURPOSE")
+			for _, b := range bots {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", b.ProjectKey, b.ProjectName, b.AgentName, b.Status, b.Purpose)
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	return cmd
+}
+
+func newBotLookAroundCmd(st *appState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "look-around",
+		Short: "Configure or run proactive read-only look-around scans",
+	}
+	cmd.AddCommand(newBotLookAroundShowCmd(st), newBotLookAroundSetCmd(st), newBotLookAroundRunCmd(st))
+	return cmd
+}
+
+func newBotLookAroundShowCmd(st *appState) *cobra.Command {
+	var project string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "show",
+		Short: "Show look-around configuration",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var cfg models.LookAroundSettings
+			if err := st.client.do(cmd.Context(), http.MethodGet, "/projects/"+pid+"/bot/look-around", nil, &cfg); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(cfg)
+			}
+			fmt.Fprintf(out, "Enabled:  %v\nInterval: %dm\nFocus:    %s\n", cfg.Enabled, cfg.IntervalMin, dashIfEmpty(cfg.Focus))
+			if cfg.NextAt != nil {
+				fmt.Fprintf(out, "Next run: %s\n", *cfg.NextAt)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	return cmd
+}
+
+func newBotLookAroundSetCmd(st *appState) *cobra.Command {
+	var project, focus string
+	var enabled bool
+	var intervalMin int
+	cmd := &cobra.Command{
+		Use:   "set",
+		Short: "Update look-around configuration",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("enabled") {
+				body["enabled"] = enabled
+			}
+			if cmd.Flags().Changed("interval") {
+				body["intervalMin"] = intervalMin
+			}
+			if cmd.Flags().Changed("focus") {
+				body["focus"] = focus
+			}
+			return st.client.change(cmd.Context(), cmd.OutOrStdout(), http.MethodPatch, "/projects/"+pid+"/bot/look-around", body, "Updated look-around settings.")
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().BoolVar(&enabled, "enabled", false, "enable or disable periodic scans")
+	cmd.Flags().IntVar(&intervalMin, "interval", 1440, "scan interval in minutes (minimum 30)")
+	cmd.Flags().StringVar(&focus, "focus", "", "optional focus areas for scans")
+	return cmd
+}
+
+func newBotLookAroundRunCmd(st *appState) *cobra.Command {
+	var project, focus string
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Trigger an immediate read-only look-around scan",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var res map[string]string
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/look-around/run", map[string]any{"focus": focus}, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Queued look-around scan %s\n", res["jobId"])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&focus, "focus", "", "optional one-off focus override")
+	return cmd
+}
+
+func newBotSuggestionsCmd(st *appState) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "suggestions",
+		Short: "List, record, or decide proactive bot suggestions",
+	}
+	cmd.AddCommand(
+		newBotSuggestionsListCmd(st),
+		newBotSuggestionsAddCmd(st),
+		newBotSuggestionsAcceptCmd(st),
+		newBotSuggestionsDismissCmd(st),
+		newBotSuggestionsSnoozeCmd(st),
+	)
+	return cmd
+}
+
+func newBotSuggestionsListCmd(st *appState) *cobra.Command {
+	var project, status string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List suggestions for a project",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var list []models.BotSuggestion
+			if err := st.client.do(cmd.Context(), http.MethodGet, "/projects/"+pid+"/bot/suggestions?status="+url.QueryEscape(status), nil, &list); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(list)
+			}
+			if len(list) == 0 {
+				fmt.Fprintln(out, "No suggestions.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tSTATUS\tKEY\tTITLE")
+			for _, s := range list {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.ID, s.Status, s.DedupeKey, s.Title)
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&status, "status", "open", "filter by status: open, accepted, dismissed, snoozed, all")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	return cmd
+}
+
+func newBotSuggestionsAddCmd(st *appState) *cobra.Command {
+	var project, key, title, rationale, doneMeans string
+	var priority int
+	cmd := &cobra.Command{
+		Use:   "add",
+		Short: "Record a deduplicated proactive suggestion",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var res struct {
+				Suggestion *models.BotSuggestion `json:"suggestion"`
+				Created    bool                  `json:"created"`
+				Deduped    bool                  `json:"deduped"`
+				Suppressed bool                  `json:"suppressed"`
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/suggestions", map[string]any{
+				"dedupeKey": key,
+				"title":     title,
+				"rationale": rationale,
+				"proposedTask": map[string]any{
+					"title":       title,
+					"description": rationale,
+					"priority":    priority,
+					"doneMeans":   doneMeans,
+				},
+			}, &res); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch {
+			case res.Suppressed:
+				fmt.Fprintln(out, "Suppressed (recently dismissed or snoozed).")
+			case res.Deduped && res.Suggestion != nil:
+				fmt.Fprintf(out, "Already open: %s (%s)\n", res.Suggestion.Title, res.Suggestion.ID)
+			case res.Suggestion != nil:
+				fmt.Fprintf(out, "Added suggestion %s: %s\n", res.Suggestion.ID, res.Suggestion.Title)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().StringVar(&key, "key", "", "stable deduplication key")
+	cmd.Flags().StringVar(&title, "title", "", "suggestion title (required)")
+	cmd.Flags().StringVar(&rationale, "rationale", "", "why this improvement matters")
+	cmd.Flags().StringVar(&doneMeans, "done-means", "", "optional acceptance criterion for the proposed task")
+	cmd.Flags().IntVar(&priority, "priority", 0, "optional priority (0-4)")
+	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newBotSuggestionsAcceptCmd(st *appState) *cobra.Command {
+	var project string
+	cmd := &cobra.Command{
+		Use:   "accept <suggestion-id>",
+		Short: "Accept a suggestion and create a tracked issue",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			var res struct {
+				Task models.Task `json:"task"`
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/suggestions/"+args[0]+"/accept", nil, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Created %s: %s\n", res.Task.Identifier, res.Task.Title)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	return cmd
+}
+
+func newBotSuggestionsDismissCmd(st *appState) *cobra.Command {
+	var project string
+	cmd := &cobra.Command{
+		Use:   "dismiss <suggestion-id>",
+		Short: "Dismiss a suggestion (suppresses same key for 14 days)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/suggestions/"+args[0]+"/dismiss", nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Dismissed suggestion %s\n", args[0])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	return cmd
+}
+
+func newBotSuggestionsSnoozeCmd(st *appState) *cobra.Command {
+	var project string
+	var days int
+	cmd := &cobra.Command{
+		Use:   "snooze <suggestion-id>",
+		Short: "Snooze a suggestion for N days",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			pid, err := resolveBotProject(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+pid+"/bot/suggestions/"+args[0]+"/snooze", map[string]any{"days": days}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Snoozed suggestion %s for %d days\n", args[0], days)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&project, "project", "", "project key or id (defaults to $COTASK_PROJECT)")
+	cmd.Flags().IntVar(&days, "days", 7, "number of days to snooze")
 	return cmd
 }

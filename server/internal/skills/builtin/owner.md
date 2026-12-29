@@ -21,7 +21,12 @@ the current state of the task.
 - **The task is in a state that you handle.** Follow the instructions of
   that state.
 - **A handler asks or is blocked, or a run needs help.** Read why: the last
-  result, the attention, the room. Then:
+  result, the attention, the room. When a running handler needs mid-turn
+  guidance, use `cotask room steer <task> "<guidance>"` (or `--interrupt` to
+  restart in its saved session). When a handler asks a question via verdict
+  `question`, answer it directly with `cotask room reply-worker <task> "<answer>"`
+  when project facts cover it, or escalate to a person while keeping the handler
+  waiting. Then:
   - Information that this project already answers (the task, the code, the
     documents, the decisions, the room): answer in the room with the source
     of each answer, then let the work continue. Retry the run
