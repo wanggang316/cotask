@@ -1384,3 +1384,72 @@ export const inboxCountSchema = z.object({
   needsInput: z.number().int(),
 });
 export type InboxCount = z.infer<typeof inboxCountSchema>;
+
+// ── Bot Charter & Durable Memory ────────────────────────────────────────────
+export const BOT_ONBOARDING_STATES = ["pending", "greeted", "done"] as const;
+export type BotOnboardingState = (typeof BOT_ONBOARDING_STATES)[number];
+
+export const botCharterSchema = z.object({
+  projectId: z.string(),
+  purpose: z.string().optional().transform((v) => v ?? ""),
+  howIWork: z.string().optional().transform((v) => v ?? ""),
+  neverRules: z.string().optional().transform((v) => v ?? ""),
+  version: z.number().int().optional().transform((v) => v ?? 1),
+  onboardingState: z.enum(BOT_ONBOARDING_STATES).catch("done"),
+  updatedAt: z.string().nullable().optional().transform((v) => v ?? null),
+  updatedBy: z.string().nullable().optional().transform((v) => v ?? null),
+});
+export type BotCharter = z.infer<typeof botCharterSchema>;
+
+export const botMemoryFactSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  content: z.string(),
+  sourceRef: z.string().optional().transform((v) => v ?? ""),
+  createdByRole: z.string().optional().transform((v) => v ?? "user"),
+  createdById: z.string().nullable().optional().transform((v) => v ?? null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  forgottenAt: z.string().nullable().optional().transform((v) => v ?? null),
+  forgottenBy: z.string().optional().transform((v) => v ?? ""),
+});
+export type BotMemoryFact = z.infer<typeof botMemoryFactSchema>;
+
+export const botMemoryTopicSummarySchema = z.object({
+  slug: z.string(),
+  title: z.string(),
+  updatedAt: z.string(),
+});
+export type BotMemoryTopicSummary = z.infer<typeof botMemoryTopicSummarySchema>;
+
+export const botMemoryTopicSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  content: z.string(),
+  sourceRef: z.string().optional().transform((v) => v ?? ""),
+  createdByRole: z.string().optional().transform((v) => v ?? "user"),
+  createdById: z.string().nullable().optional().transform((v) => v ?? null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type BotMemoryTopic = z.infer<typeof botMemoryTopicSchema>;
+
+export const botMemoryMatchSchema = z.object({
+  kind: z.enum(["fact", "topic", "task"]).catch("fact"),
+  id: z.string(),
+  ref: z.string(),
+  title: z.string().optional().transform((v) => v ?? ""),
+  snippet: z.string().optional().transform((v) => v ?? ""),
+  updatedAt: z.string(),
+});
+export type BotMemoryMatch = z.infer<typeof botMemoryMatchSchema>;
+
+export const botMemorySnapshotSchema = z.object({
+  version: z.number().int().optional().transform((v) => v ?? 0),
+  facts: z.array(botMemoryFactSchema).optional().transform((v) => v ?? []),
+  topics: z.array(botMemoryTopicSummarySchema).optional().transform((v) => v ?? []),
+  matches: z.array(botMemoryMatchSchema).optional().transform((v) => v ?? []),
+});
+export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>;

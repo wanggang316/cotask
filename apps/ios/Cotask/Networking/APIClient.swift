@@ -507,6 +507,33 @@ actor APIClient: Observable {
         try await sendNoContent(.POST, "/projects/\(projectId)/channel/proposals/\(seq)/dismiss")
     }
 
+    func botCharter(projectId: String) async throws -> BotCharter {
+        try await send(.GET, "/projects/\(projectId)/bot/charter", as: BotCharter.self)
+    }
+
+    func updateBotCharter(projectId: String, purpose: String, howIWork: String, neverRules: String) async throws -> BotCharter {
+        struct Body: Encodable { let purpose: String; let howIWork: String; let neverRules: String }
+        return try await send(.PATCH, "/projects/\(projectId)/bot/charter",
+                              body: Body(purpose: purpose, howIWork: howIWork, neverRules: neverRules),
+                              as: BotCharter.self)
+    }
+
+    func botMemory(projectId: String) async throws -> BotMemorySnapshot {
+        try await send(.GET, "/projects/\(projectId)/bot/memory", as: BotMemorySnapshot.self)
+    }
+
+    func addBotMemoryFact(projectId: String, content: String) async throws -> BotMemoryFact {
+        try await send(.POST, "/projects/\(projectId)/bot/memory/facts", body: ["content": content], as: BotMemoryFact.self)
+    }
+
+    func forgetBotMemoryFact(projectId: String, factId: String) async throws {
+        try await sendNoContent(.DELETE, "/projects/\(projectId)/bot/memory/facts/\(factId)")
+    }
+
+    func botMemoryTopic(projectId: String, slug: String) async throws -> BotMemoryTopic {
+        try await send(.GET, "/projects/\(projectId)/bot/memory/topics/\(slug)", as: BotMemoryTopic.self)
+    }
+
     /// Opens a stream on the session of the client, so a test can answer it.
     func streamBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
         try await session.bytes(for: request)

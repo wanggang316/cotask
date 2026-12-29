@@ -6,11 +6,13 @@ import {
   ArrowUp,
   Square,
   Bell,
+  BookOpen,
   Check,
   CircleAlert,
   Settings,
   Clock,
   Download,
+  History,
   Plus,
   Pause,
   Terminal,
@@ -44,6 +46,7 @@ import { ProjectTile } from "@/components/ProjectIcon";
 import { Toolbar } from "@/components/Toolbar";
 import { RoomPanel } from "@/components/room/RoomPanel";
 import { ProjectSettingsModal } from "@/components/project/ProjectSettingsModal";
+import { BotProfileModal } from "@/components/project/BotProfileModal";
 import { ScheduleModal } from "@/components/schedules/ScheduleModal";
 import { ScheduleRow } from "@/pages/SchedulesPage";
 import { ListView } from "@/views/ListView";
@@ -103,6 +106,8 @@ export function ChannelPage() {
   // the left and the issues or the schedules on the right.
   const [pane, setPane] = useState<ProjectPane>("bot");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [showActivityLog, setShowActivityLog] = useState(false);
 
   // The issues on the right are those of this project.
   useEffect(() => {
@@ -138,16 +143,43 @@ export function ChannelPage() {
             </h1>
             <BotStatus bot={bot.data} />
           </div>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            disabled={!project}
-            title="Project settings"
-            aria-label="Project settings"
-            className="ml-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
-          >
-            <Settings size={17} />
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowActivityLog((v) => !v)}
+              aria-pressed={showActivityLog}
+              title={showActivityLog ? "Hide quiet turns and activity log" : "Show quiet turns and activity log"}
+              aria-label="Toggle activity log"
+              className={cn(
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] focus-ring",
+                showActivityLog
+                  ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
+              )}
+            >
+              <History size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              disabled={!project}
+              title="Bot charter & memory"
+              aria-label="Bot charter and memory"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
+            >
+              <BookOpen size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              disabled={!project}
+              title="Project settings"
+              aria-label="Project settings"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
+            >
+              <Settings size={17} />
+            </button>
+          </div>
         </header>
 
         {/* The panes of a small screen. */}
@@ -171,6 +203,7 @@ export function ChannelPage() {
             bot={bot.data}
             outbox={outbox.box}
             pending={outbox.items}
+            showActivityLog={showActivityLog}
           />
 
           <div className="shrink-0 px-4 pb-4">
@@ -212,6 +245,9 @@ export function ChannelPage() {
       {roomTaskId && <RoomPanel taskId={roomTaskId} floating />}
       {settingsOpen && project && (
         <ProjectSettingsModal project={project} onClose={() => setSettingsOpen(false)} />
+      )}
+      {profileOpen && project && (
+        <BotProfileModal projectId={project.id} onClose={() => setProfileOpen(false)} />
       )}
     </div>
   );
@@ -356,6 +392,7 @@ function Timeline({
   bot,
   outbox,
   pending,
+  showActivityLog,
 }: {
   projectId: string;
   events: ChannelEvent[];
@@ -363,10 +400,14 @@ function Timeline({
   bot: ProjectBot | undefined;
   outbox: ChannelOutbox | null;
   pending: readonly OutboxItem[];
+  showActivityLog: boolean;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const count = events.length;
+  const visibleEvents = showActivityLog
+    ? events
+    : events.filter((ev) => ev.type !== "quiet" && ev.type !== "turn_started");
+  const count = visibleEvents.length;
   const replied = turnReplied(events);
   const working = !!bot?.working && !replied;
   const output = useBotOutput(projectId, working);
@@ -377,7 +418,7 @@ function Timeline({
   }, [count, working, outputSize, pending.length]);
   const me = useAuth().user?.id;
   const who: BotWho = { name: bot?.agentName || "Bot", provider: bot?.agentProvider };
-  const lastBotMessage = [...events].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
+  const lastBotMessage = [...visibleEvents].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
 
   return (
     <div ref={scrollRef} role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -391,9 +432,9 @@ function Timeline({
           </div>
         ) : (
           <ol className="flex flex-col gap-4">
-            {events.map((ev, i) => (
+            {visibleEvents.map((ev, i) => (
               <li key={ev.seq} className="flex flex-col gap-4">
-                {ev.type === "message" && showsTime(ev.createdAt, events[i - 1]?.createdAt) && (
+                {ev.type === "message" && showsTime(ev.createdAt, visibleEvents[i - 1]?.createdAt) && (
                   <ConversationTime time={ev.createdAt} />
                 )}
                 <Event
@@ -401,7 +442,7 @@ function Timeline({
                   ev={ev}
                   me={me}
                   bot={who}
-                  events={events}
+                  events={visibleEvents}
                   open={!!bot?.ask && ev.seq === lastBotMessage}
                 />
               </li>

@@ -26,4 +26,20 @@ final class ChannelPreviewTests: XCTestCase {
             }
         }
     }
+
+    func testBotCharterAndMemoryDecoding() throws {
+        let charterJSON = Data(#"{"projectId":"p1","purpose":"Manage board","howIWork":"Summarize first","neverRules":"Never force push","version":3,"onboardingState":"done"}"#.utf8)
+        let charter = try JSONDecoder().decode(BotCharter.self, from: charterJSON)
+        XCTAssertEqual(charter.projectId, "p1")
+        XCTAssertEqual(charter.purpose, "Manage board")
+        XCTAssertEqual(charter.neverRules, "Never force push")
+        XCTAssertEqual(charter.version, 3)
+
+        let memoryJSON = Data(#"{"version":2,"facts":[{"id":"f1","projectId":"p1","content":"Freeze Fridays","createdAt":"2026-12-01T00:00:00Z"}],"topics":[{"slug":"deploy","title":"Deploys","updatedAt":"2026-12-01T00:00:00Z"}]}"#.utf8)
+        let memory = try JSONDecoder().decode(BotMemorySnapshot.self, from: memoryJSON)
+        XCTAssertEqual(memory.version, 2)
+        XCTAssertEqual(memory.facts.count, 1)
+        XCTAssertEqual(memory.facts[0].content, "Freeze Fridays")
+        XCTAssertEqual(memory.topics.first?.slug, "deploy")
+    }
 }

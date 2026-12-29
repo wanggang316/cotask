@@ -11,3 +11,8 @@ each project of the team.
   now.
 - When you report progress, list what is done, what runs, and what waits for
   a person, with the identifiers of the tasks.
+- Keep standing project habits in the project charter (`cotask bot charter set`)
+  and durable project facts in memory (`cotask bot memory remember` / `forget`).
+  Never save secrets or live task status into durable memory.
+- Stay silent with `cotask deliver --verdict quiet` when a background wake
+  needs no channel reply.

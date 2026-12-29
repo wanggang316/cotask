@@ -414,3 +414,32 @@ func TestChannelRoutesKeepDraftBindings(t *testing.T) {
 		t.Fatal("incorrect source cascade")
 	}
 }
+
+func TestBotCharterMemoryMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO project_bot_settings (project_id, purpose, created_at, updated_at) VALUES ('p1', 'Track engineering work', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_bot_memories (id, project_id, kind, content, created_at, updated_at) VALUES ('m1', 'p1', 'fact', 'Deploy freeze on Fridays', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_bot_memories (id, project_id, kind, topic_slug, title, content, created_at, updated_at) VALUES ('m2', 'p1', 'topic', 'deploy', 'Deployments', 'Use staging first.', ?, ?)`, now, now)
+	// Duplicate active topic slug in the same project must fail.
+	if _, err := d.Exec(`INSERT INTO project_bot_memories (id, project_id, kind, topic_slug, title, content, created_at, updated_at) VALUES ('m3', 'p1', 'topic', 'deploy', 'Dup', 'Dup', ?, ?)`, now, now); err == nil {
+		t.Fatal("duplicate active topic slug was accepted")
+	}
+	// Cascade delete with project.
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_bot_settings`); n != 0 {
+		t.Fatalf("project_bot_settings after delete = %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_bot_memories`); n != 0 {
+		t.Fatalf("project_bot_memories after delete = %d", n)
+	}
+}

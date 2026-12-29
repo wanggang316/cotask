@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tan
 import {
   botOutputSchema,
   botStatusSchema,
+  type BotCharter,
+  type BotMemorySnapshot,
+  type BotMemoryTopic,
   type BotOutput,
   type ChannelEvent,
   type Project,
@@ -16,6 +19,9 @@ export const botKeys = {
   bot: (projectId: string) => ["project-bot", projectId] as const,
   channel: (projectId: string) => ["project-channel", projectId] as const,
   output: (projectId: string) => ["project-bot-output", projectId] as const,
+  charter: (projectId: string) => ["project-bot-charter", projectId] as const,
+  memory: (projectId: string, q = "") => ["project-bot-memory", projectId, q] as const,
+  topic: (projectId: string, slug: string) => ["project-bot-topic", projectId, slug] as const,
 };
 
 /** Who the bot of a project is, and whether it works, pauses or asks. */
@@ -77,6 +83,8 @@ export function useChannelStream(projectId: string | null): void {
     const onChanged = () => {
       void qc.invalidateQueries({ queryKey: botKeys.bot(projectId) });
       void qc.invalidateQueries({ queryKey: botKeys.channel(projectId) });
+      void qc.invalidateQueries({ queryKey: botKeys.charter(projectId) });
+      void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
     const onOutput = (data: string) => {
@@ -163,7 +171,80 @@ export function useDecideProposal(projectId: string) {
         void qc.invalidateQueries({ queryKey: ["projects"] });
         void qc.invalidateQueries({ queryKey: ["project-states", projectId] });
         void qc.invalidateQueries({ queryKey: ["project-repos", projectId] });
+        void qc.invalidateQueries({ queryKey: botKeys.charter(projectId) });
       }
     },
+  });
+}
+
+export function useBotCharter(projectId: string | null): UseQueryResult<BotCharter> {
+  return useQuery({
+    queryKey: botKeys.charter(projectId ?? "none"),
+    queryFn: () => api.channel.charter(projectId as string),
+    enabled: !!projectId,
+  });
+}
+
+export function useUpdateBotCharter(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { purpose?: string; howIWork?: string; neverRules?: string }) =>
+      api.channel.updateCharter(projectId, input),
+    onSuccess: (ch) => {
+      qc.setQueryData(botKeys.charter(projectId), ch);
+    },
+  });
+}
+
+export function useBotMemory(projectId: string | null, query = ""): UseQueryResult<BotMemorySnapshot> {
+  return useQuery({
+    queryKey: botKeys.memory(projectId ?? "none", query),
+    queryFn: () => api.channel.memory(projectId as string, query || undefined),
+    enabled: !!projectId,
+  });
+}
+
+export function useAddBotMemoryFact(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (content: string) => api.channel.addMemoryFact(projectId, content),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] }),
+  });
+}
+
+export function useForgetBotMemoryFact(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ factId, replaceWith }: { factId: string; replaceWith?: string }) =>
+      api.channel.forgetMemoryFact(projectId, factId, replaceWith),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] }),
+  });
+}
+
+export function useBotMemoryTopic(projectId: string | null, slug: string | null): UseQueryResult<BotMemoryTopic> {
+  return useQuery({
+    queryKey: botKeys.topic(projectId ?? "none", slug ?? ""),
+    queryFn: () => api.channel.getMemoryTopic(projectId as string, slug as string),
+    enabled: !!projectId && !!slug,
+  });
+}
+
+export function useUpsertBotMemoryTopic(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ slug, title, content }: { slug: string; title?: string; content: string }) =>
+      api.channel.upsertMemoryTopic(projectId, slug, { title, content }),
+    onSuccess: (topic) => {
+      qc.setQueryData(botKeys.topic(projectId, topic.slug), topic);
+      void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] });
+    },
+  });
+}
+
+export function useDeleteBotMemoryTopic(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (slug: string) => api.channel.deleteMemoryTopic(projectId, slug),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] }),
   });
 }

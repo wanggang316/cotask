@@ -229,6 +229,7 @@ const (
 	OwnerHandled  = "handled"
 	OwnerWaiting  = "waiting"
 	OwnerEscalate = "escalate"
+	OwnerQuiet    = "quiet"
 )
 
 // OwnerRole is the role name of the owner's jobs and messages.
@@ -450,6 +451,7 @@ const (
 	EventAttachment   = "attachment" // a file was added to the task
 	EventPullRequest  = "pull_request"
 	EventWakeup       = "wakeup" // a wakeup of the task fired
+	EventQuiet        = "quiet"  // the owner had nothing to report to people
 	// EventFieldChanged records a change of one field of the task other than
 	// its state: priority, assignee, labels, project, due date, estimate,
 	// title, or the status of a task without a project.

@@ -125,6 +125,43 @@ type BotState struct {
 	RetryIntake     bool    `json:"retryIntake,omitempty"`
 	PreviousStopped bool    `json:"previousStopped,omitempty"`
 	Ask             *BotAsk `json:"ask,omitempty"`
+
+	// CharterVersion and MemoryVersion track the last durable charter and memory
+	// versions injected into this session, so external edits surface as diffs.
+	CharterVersion int64     `json:"charterVersion,omitempty"`
+	MemoryVersion  int64     `json:"memoryVersion,omitempty"`
+	MemorySyncedAt time.Time `json:"memorySyncedAt,omitempty"`
+}
+
+// BotCharterData is the per-project charter read into a bot turn.
+type BotCharterData struct {
+	Purpose         string
+	HowIWork        string
+	NeverRules      string
+	Version         int64
+	OnboardingState string
+}
+
+// BotMemoryFactItem is a single dated fact injected into a bot prompt.
+type BotMemoryFactItem struct {
+	ID        string
+	Content   string
+	CreatedAt time.Time
+}
+
+// BotMemoryTopicItem names a durable topic note available to the bot.
+type BotMemoryTopicItem struct {
+	Slug  string
+	Title string
+}
+
+// BotMemoryPromptData carries active facts, topic index, and external deltas.
+type BotMemoryPromptData struct {
+	Version        int64
+	Facts          []BotMemoryFactItem
+	Topics         []BotMemoryTopicItem
+	AddedSince     []BotMemoryFactItem
+	ForgottenSince []BotMemoryFactItem
 }
 
 // Working reports whether a turn of the bot runs.
@@ -203,6 +240,9 @@ type BotTx interface {
 	Agent(ctx context.Context, agentID string) (*Agent, error)
 	// TeamSkill finds a skill of a team by slug, or ErrNotFound.
 	TeamSkill(ctx context.Context, teamID, slug string) (*Skill, error)
+	BotCharter(ctx context.Context, projectID string) (*BotCharterData, error)
+	SetBotOnboardingState(ctx context.Context, projectID, state string) error
+	BotMemoryPrompt(ctx context.Context, projectID string, since time.Time) (*BotMemoryPromptData, error)
 
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
@@ -429,6 +469,11 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 				"text": body, "by": BotRole, "status": d.Verdict,
 			}}); err != nil {
 				return err
+			}
+			if ch, err := tx.BotCharter(ctx, projectID); err == nil && ch != nil && ch.OnboardingState != "done" {
+				if err := tx.SetBotOnboardingState(ctx, projectID, "done"); err != nil {
+					return err
+				}
 			}
 		case BotWaiting, BotEscalate:
 			var opts []string
@@ -707,10 +752,14 @@ func (b *botOp) poll() (running bool, err error) {
 		st.PreviousStopped = true
 		return false, nil
 	}
-	// A turn that ended without a reply: the last text of the agent is the
-	// reply when there is one.
+	// A turn that ended without a reply: NO_REPLY means stay silent; otherwise
+	// the last text of the agent is the reply when there is one.
 	if job != nil && job.Status == JobCompleted && strings.TrimSpace(job.Output) != "" {
-		return false, b.event(ChannelMessage, map[string]any{"text": strings.TrimSpace(job.Output), "by": BotRole})
+		out := strings.TrimSpace(job.Output)
+		if out == "NO_REPLY" {
+			return false, b.event(ChannelQuiet, map[string]any{"text": "NO_REPLY"})
+		}
+		return false, b.event(ChannelMessage, map[string]any{"text": out, "by": BotRole})
 	}
 	reason := "the turn ended without a reply"
 	if job != nil && job.Status != JobCompleted {
@@ -793,7 +842,7 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 		// A session belongs to the agent that opened it.
 		st.AgentID, st.SessionID, st.WorkDir = agent.ID, "", ""
 	}
-	prompt, err := b.prompt(events, wakes)
+	prompt, charterVer, memVer, err := b.prompt(events, wakes)
 	if err != nil {
 		return err
 	}
@@ -818,6 +867,9 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 		return err
 	}
 	st.JobID, st.Token, st.Replied = jobID, token, false
+	st.CharterVersion = charterVer
+	st.MemoryVersion = memVer
+	st.MemorySyncedAt = b.e.Now()
 	st.Attempts++
 	st.HourTurns++
 	st.DayTurns++

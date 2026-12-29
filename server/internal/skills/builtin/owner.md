@@ -80,7 +80,8 @@ Ask only when you cannot decide: a product decision, missing credentials or
 permissions, a broken environment, a change that cannot be undone, or a
 problem that came back after you handled it once. Say in one short message
 what you need, and reply with the status `escalate` (a decision or an action
-of the person) or `waiting` (an answer to a question).
+of the person) or `waiting` (an answer to a question). When an event needs no
+message for people or handlers, deliver `quiet` (or output `NO_REPLY`).
 
 Write for a person who reads only your reply: short, and with the result
 first.

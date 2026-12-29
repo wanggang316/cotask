@@ -32,6 +32,8 @@ private struct ChannelScreen: View {
     var opensProject: Bool
 
     @State private var showProject = false
+    @State private var showProfile = false
+    @State private var showActivityLog = false
     @State private var draft = ""
     /// Files of the next message.
     @State private var files: [PickedFile] = []
@@ -104,12 +106,33 @@ private struct ChannelScreen: View {
                     }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showProfile = true
+                    } label: {
+                        SwiftUI.Label("Charter & Memory", systemImage: "book")
+                    }
+                    Button {
+                        showActivityLog.toggle()
+                    } label: {
+                        SwiftUI.Label(
+                            showActivityLog ? "Hide Activity Log" : "Show Activity Log",
+                            systemImage: showActivityLog ? "eye.slash" : "clock.arrow.circlepath"
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Bot options")
                 Button(action: openProject) {
                     Image(systemName: opensProject ? "square.stack" : "checklist")
                 }
                 .accessibilityLabel(opensProject ? "Project \(project.name)" : "Issues of \(project.name)")
             }
+        }
+        .sheet(isPresented: $showProfile) {
+            BotProfileSheet(projectId: project.id, canEditCharter: app.canManageTeam)
         }
         .sheet(item: $editing) { item in
             MessageEditor(item: item, store: store)
@@ -157,10 +180,14 @@ private struct ChannelScreen: View {
     // time since, in one place.
 
     // Keep the action as a fallback if its source is outside the channel page.
+    // Hide quiet and turn_started noise unless activity log is toggled on.
     private var timelineEvents: [ChannelEvent] {
         let sources = Set(store.events.filter { !$0.parts.isEmpty }.map(\.seq))
-        return store.events.filter {
-            $0.type != "action" || !sources.contains($0.payload.int("sourceSeq"))
+        return store.events.filter { ev in
+            if !showActivityLog && (ev.type == "quiet" || ev.type == "turn_started") {
+                return false
+            }
+            return ev.type != "action" || !sources.contains(ev.payload.int("sourceSeq"))
         }
     }
 
@@ -945,5 +972,203 @@ private struct ChannelQuote: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
+    }
+}
+
+/// Charter and durable memory viewer/editor for a project bot.
+private struct BotProfileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let projectId: String
+    let canEditCharter: Bool
+
+    @State private var tab = 0
+    @State private var purpose = ""
+    @State private var howIWork = ""
+    @State private var neverRules = ""
+    @State private var charterVersion = 1
+    @State private var facts: [BotMemoryFact] = []
+    @State private var topics: [BotMemoryTopicSummary] = []
+    @State private var newFact = ""
+    @State private var selectedTopic: BotMemoryTopic?
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Section", selection: $tab) {
+                    Text("Charter").tag(0)
+                    Text("Memory").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if tab == 0 {
+                    Form {
+                        Section("Purpose") {
+                            TextField("One-sentence purpose", text: $purpose)
+                                .disabled(!canEditCharter)
+                        }
+                        Section("How I work") {
+                            TextEditor(text: $howIWork)
+                                .frame(minHeight: 90)
+                                .disabled(!canEditCharter)
+                        }
+                        Section("Never") {
+                            TextEditor(text: $neverRules)
+                                .frame(minHeight: 70)
+                                .disabled(!canEditCharter)
+                        }
+                        if canEditCharter {
+                            Section {
+                                Button(isSaving ? "Saving…" : "Save Charter (v\(charterVersion))") {
+                                    _Concurrency.Task { await saveCharter() }
+                                }
+                                .disabled(isSaving)
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                } else {
+                    List {
+                        Section("Add durable fact") {
+                            HStack {
+                                TextField("Fact (no secrets or live task state)", text: $newFact)
+                                Button("Add") {
+                                    _Concurrency.Task { await addFact() }
+                                }
+                                .disabled(newFact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                            }
+                        }
+                        Section("Facts (\(facts.count))") {
+                            if facts.isEmpty {
+                                Text("No facts stored yet.").foregroundStyle(Theme.textSecondary)
+                            } else {
+                                ForEach(facts) { fact in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(fact.content)
+                                        Text(String(fact.createdAt.prefix(10)))
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        Button(role: .destructive) {
+                                            _Concurrency.Task { await forgetFact(fact.id) }
+                                        } label: {
+                                            SwiftUI.Label("Forget", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !topics.isEmpty {
+                            Section("Topic notes (\(topics.count))") {
+                                ForEach(topics) { topic in
+                                    Button {
+                                        _Concurrency.Task { await openTopic(topic.slug) }
+                                    } label: {
+                                        HStack {
+                                            Text(topic.title)
+                                            Spacer()
+                                            Text(topic.slug).font(.caption).foregroundStyle(Theme.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Bot Charter & Memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(item: $selectedTopic) { topic in
+                NavigationStack {
+                    ScrollView {
+                        MarkdownView(content: topic.content)
+                            .padding()
+                    }
+                    .navigationTitle(topic.title)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Close") { selectedTopic = nil }
+                        }
+                    }
+                }
+            }
+            .task { await loadAll() }
+        }
+    }
+
+    private func loadAll() async {
+        do {
+            async let ch = APIClient.shared.botCharter(projectId: projectId)
+            async let mem = APIClient.shared.botMemory(projectId: projectId)
+            let charter = try await ch
+            let memory = try await mem
+            purpose = charter.purpose
+            howIWork = charter.howIWork
+            neverRules = charter.neverRules
+            charterVersion = charter.version
+            facts = memory.facts
+            topics = memory.topics
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveCharter() async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let saved = try await APIClient.shared.updateBotCharter(
+                projectId: projectId, purpose: purpose, howIWork: howIWork, neverRules: neverRules
+            )
+            charterVersion = saved.version
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func addFact() async {
+        let trimmed = newFact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let created = try await APIClient.shared.addBotMemoryFact(projectId: projectId, content: trimmed)
+            facts.insert(created, at: 0)
+            newFact = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func forgetFact(_ id: String) async {
+        do {
+            try await APIClient.shared.forgetBotMemoryFact(projectId: projectId, factId: id)
+            facts.removeAll { $0.id == id }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openTopic(_ slug: String) async {
+        do {
+            selectedTopic = try await APIClient.shared.botMemoryTopic(projectId: projectId, slug: slug)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

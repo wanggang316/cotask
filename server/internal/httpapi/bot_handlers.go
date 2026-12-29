@@ -337,6 +337,8 @@ func (a *API) serveTopic(w http.ResponseWriter, r *http.Request, topic string) {
 
 var (
 	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
+	reBotMemFact  = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
+	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
@@ -478,6 +480,52 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
 			next.ServeHTTP(w, r)
 			return
+		case r.Method == http.MethodPatch && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/charter":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			// Guardrail edits (neverRules) or autonomous edits without a human requester require proposal approval.
+			_, touchesNever := fields["neverRules"]
+			if touchesNever || bt.RequesterID == "" {
+				summary := "update the project bot charter"
+				if touchesNever {
+					summary = "update the project bot charter (including Never guardrails)"
+				}
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": summary, "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			action = "charter"
+		case r.Method == http.MethodPost && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/memory/facts":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_add"
+		case r.Method == http.MethodDelete && reProject.MatchString(path) && reBotMemFact.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_forget"
+		case (r.Method == http.MethodPut || r.Method == http.MethodDelete) && reProject.MatchString(path) && reBotMemTopic.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_topic"
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -807,6 +855,22 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 		text = fmt.Sprintf("ran the schedule %s now (%s)", name, run.Status)
 		if run.TaskIdentifier != "" {
 			text = fmt.Sprintf("ran the schedule %s now: %s", name, run.TaskIdentifier)
+		}
+	case "charter":
+		text = "updated the project bot charter"
+	case "memory_add":
+		var f models.BotMemoryFact
+		_ = json.Unmarshal(resp, &f)
+		text = "remembered a project fact"
+		quote = f.Content
+	case "memory_forget":
+		text = "forgot a project fact"
+	case "memory_topic":
+		slug := strings.TrimPrefix(reProject.FindStringSubmatch(path)[2], "/bot/memory/topics/")
+		if r.Method == http.MethodDelete {
+			text = "removed memory topic " + slug
+		} else {
+			text = "updated memory topic " + slug
 		}
 	}
 	payload := map[string]any{"text": text, "action": action}

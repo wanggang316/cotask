@@ -95,6 +95,14 @@ import {
   inboxCountSchema,
   type Notification,
   type InboxCount,
+  botCharterSchema,
+  botMemoryFactSchema,
+  botMemoryTopicSchema,
+  botMemorySnapshotSchema,
+  type BotCharter,
+  type BotMemoryFact,
+  type BotMemoryTopic,
+  type BotMemorySnapshot,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -823,6 +831,59 @@ export class ApiClient {
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
+    charter: (projectId: string): Promise<BotCharter> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
+    updateCharter: (
+      projectId: string,
+      input: { purpose?: string; howIWork?: string; neverRules?: string },
+    ): Promise<BotCharter> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema, input),
+    memory: (projectId: string, query?: string, limit?: number): Promise<BotMemorySnapshot> => {
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
+      if (limit != null) params.set("limit", String(limit));
+      const qs = params.toString();
+      return this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory${qs ? `?${qs}` : ""}`,
+        botMemorySnapshotSchema,
+      );
+    },
+    addMemoryFact: (projectId: string, content: string, sourceRef?: string): Promise<BotMemoryFact> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/memory/facts`, botMemoryFactSchema, {
+        content,
+        sourceRef,
+      }),
+    forgetMemoryFact: (projectId: string, factId: string, replaceWith?: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/facts/${encodeURIComponent(factId)}`,
+        null,
+        replaceWith ? { replaceWith } : undefined,
+      ),
+    getMemoryTopic: (projectId: string, slug: string): Promise<BotMemoryTopic> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        botMemoryTopicSchema,
+      ),
+    upsertMemoryTopic: (
+      projectId: string,
+      slug: string,
+      input: { title?: string; content: string; sourceRef?: string },
+    ): Promise<BotMemoryTopic> =>
+      this.request(
+        "PUT",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        botMemoryTopicSchema,
+        input,
+      ),
+    deleteMemoryTopic: (projectId: string, slug: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        null,
+      ),
     /** Follows the changes of the channel and of the bot. */
     stream: (projectId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/projects/${encodeURIComponent(projectId)}/channel/stream`, handlers),

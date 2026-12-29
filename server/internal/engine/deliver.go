@@ -355,7 +355,7 @@ func (o *op) checkOwnerDelivery(ref *JobRef, verdict, body string) (bool, error)
 		return false, err
 	}
 	for _, ev := range events {
-		if ev.Type == EventMessage && ev.Payload["by"] == OwnerRole && ev.Payload["jobId"] == ref.JobID {
+		if (ev.Type == EventMessage || ev.Type == EventQuiet) && ev.Payload["by"] == OwnerRole && ev.Payload["jobId"] == ref.JobID {
 			if ev.Payload["status"] == verdict && ev.Payload["text"] == body {
 				return true, nil
 			}

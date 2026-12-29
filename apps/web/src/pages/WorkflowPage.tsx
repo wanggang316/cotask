@@ -32,6 +32,7 @@ import { hasHandlers, triggersByState } from "@/lib/workflow";
 import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useTeamPath } from "@/team/TeamScope";
 import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
+import { BotProfileModal } from "@/components/project/BotProfileModal";
 import { RepoUrlInput } from "@/components/RepoUrlInput";
 
 const sectionTitle =
@@ -368,6 +369,7 @@ function LookSettings({ project }: { project: Project }) {
 function BotSettings({ project, agents }: { project: Project; agents: Agent[] }) {
   const path = useTeamPath();
   const update = useUpdateProject();
+  const [profileOpen, setProfileOpen] = useState(false);
   const botId = project.botAgentId ?? "";
   const known = !botId || agents.some((a) => a.id === botId);
   return (
@@ -378,12 +380,21 @@ function BotSettings({ project, agents }: { project: Project; agents: Agent[] })
           The agent that manages the project from its channel: it creates and moves issues and proposes changes
           of these settings. It does not write code.
         </span>
-        <Link
-          to={path(`/projects/${project.id}/bot`)}
-          className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-        >
-          Open channel
-        </Link>
+        <div className="ml-auto flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+          >
+            Charter &amp; memory
+          </button>
+          <Link
+            to={path(`/projects/${project.id}/bot`)}
+            className="text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+          >
+            Open channel
+          </Link>
+        </div>
       </div>
       <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
         <select
@@ -403,6 +414,7 @@ function BotSettings({ project, agents }: { project: Project; agents: Agent[] })
         </select>
       </div>
       {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+      {profileOpen && <BotProfileModal projectId={project.id} onClose={() => setProfileOpen(false)} />}
     </section>
   );
 }
