@@ -68,12 +68,15 @@ func (s *Store) CreateEventWait(ctx context.Context, in EventWaitInput) (*models
 	if in.Kind != models.WaitKindEvent && in.Kind != models.WaitKindWatchPR {
 		return nil, fmt.Errorf("%w: invalid wait kind", ErrInvalid)
 	}
-	if in.MaxAttempts <= 0 {
-		if in.Kind == models.WaitKindWatchPR {
+	if in.Kind == models.WaitKindWatchPR {
+		if in.MaxAttempts == 0 {
 			in.MaxAttempts = 2
-		} else {
-			in.MaxAttempts = 1
 		}
+		if in.MaxAttempts < 1 || in.MaxAttempts > 2 {
+			return nil, fmt.Errorf("%w: watch-pr maxAttempts must be between 1 and 2", ErrInvalid)
+		}
+	} else if in.MaxAttempts <= 0 {
+		in.MaxAttempts = 1
 	}
 	if in.CreatedRole == "" {
 		in.CreatedRole = "user"
@@ -232,7 +235,11 @@ func (s *Store) MatchAndConsumeEventWaits(
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, eventWaitSelect+` WHERE project_id = ? AND status = 'active' ORDER BY created_at ASC`, projectID)
+	nowUTC := time.Now().UTC()
+	cutoff := linkTime(nowUTC)
+	rows, err := tx.QueryContext(ctx,
+		eventWaitSelect+` WHERE project_id = ? AND status = 'active' AND (deadline_at IS NULL OR deadline_at > ?) ORDER BY created_at ASC`,
+		projectID, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -271,9 +278,11 @@ func (s *Store) MatchAndConsumeEventWaits(
 			case eventType == "pr.merged" || eventType == "pr.closed":
 				action = "settled"
 				nextStatus = models.WaitStatusFired
+				nextAttempts = w.AttemptCount
 			case eventType == "pr.ci_finished" && attrs["checks"] == "success":
 				action = "settled"
 				nextStatus = models.WaitStatusFired
+				nextAttempts = w.AttemptCount
 			case (eventType == "pr.review" || eventType == "pr.comment") && !trustedRequester:
 				// Unauthorized requester: escalate to human without consuming
 				// an auto-fix attempt or waking code workers.
@@ -283,6 +292,13 @@ func (s *Store) MatchAndConsumeEventWaits(
 			case eventType == "pr.review" && strings.EqualFold(attrs["review_state"], "approved"):
 				action = "settled"
 				nextStatus = models.WaitStatusFired
+				nextAttempts = w.AttemptCount
+			case eventType == "pr.review" && (strings.EqualFold(attrs["review_state"], "dismissed") || (strings.EqualFold(attrs["review_state"], "commented") && strings.TrimSpace(attrs["body"]) == "")):
+				// Non-remediation review event: keep active without consuming attempts.
+				continue
+			case eventType == "pr.synchronized":
+				// New commit push is not a remediation failure; keep active without consuming attempts.
+				continue
 			default:
 				if w.AttemptCount < w.MaxAttempts {
 					action = "remediate"
@@ -405,4 +421,27 @@ func (s *Store) FindPullRequestByRepoNumber(ctx context.Context, teamID, repo st
 		return nil, "", err
 	}
 	return pr, projectID.String, nil
+}
+
+// RecordGitHubDelivery inserts a webhook delivery ID into github_deliveries
+// and reports whether this delivery is new (true) or a duplicate replay (false).
+func (s *Store) RecordGitHubDelivery(ctx context.Context, deliveryID, event string) (bool, error) {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return true, nil
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO github_deliveries (delivery_id, event, received_at) VALUES (?, ?, ?)`,
+		deliveryID, strings.TrimSpace(event), nowStr())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// PruneGitHubDeliveries removes recorded webhook delivery IDs older than cutoff.
+func (s *Store) PruneGitHubDeliveries(ctx context.Context, cutoff time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM github_deliveries WHERE received_at < ?`, linkTime(cutoff))
+	return err
 }

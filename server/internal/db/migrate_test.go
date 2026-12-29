@@ -586,3 +586,32 @@ func TestPrecheckApprovalMigration(t *testing.T) {
 		t.Fatalf("expected empty defaults, got %q %q", approvedAgent, approvedRepo)
 	}
 }
+
+func TestReviewR1BatchBMigration(t *testing.T) {
+	d := openAt(t, "0043_precheck_approval.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p2', 't1', 'OPS', 'Operations', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt1', 't1', 'p1', 'lark', 'oc_1', 'th_1', 'quiet', 'bot', ?)`, now)
+	exec(t, d, `INSERT INTO agent_mail (id, team_id, kind, from_role, from_project_id, to_project_id, subject, body, status, created_at) VALUES ('m1', 't1', 'question', 'bot', 'p1', 'p2', 'Hi', 'Need info', 'open', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0043 to 0044: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	// Two distinct projects may independently mute the same external Lark thread.
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt2', 't1', 'p2', 'lark', 'oc_1', 'th_1', 'quiet', 'bot', ?)`, now)
+	// Same project + same external thread violates uq_muted_threads_scope.
+	if _, err := d.Exec(`INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt3', 't1', 'p1', 'lark', 'oc_1', 'th_1', 'dup', 'bot', ?)`, now); err == nil {
+		t.Fatal("duplicate muted thread for same project should violate uq_muted_threads_scope")
+	}
+	// Replies table links cleanly to agent_mail and cascades on delete.
+	exec(t, d, `INSERT INTO agent_mail_replies (id, mail_id, body, by_role, created_at) VALUES ('r1', 'm1', 'Answer', 'bot', ?)`, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, received_at) VALUES ('deliv-1', 'pull_request_review', ?)`, now)
+	exec(t, d, `DELETE FROM agent_mail WHERE id = 'm1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM agent_mail_replies`); n != 0 {
+		t.Fatalf("agent_mail_replies should cascade delete, got %d", n)
+	}
+}

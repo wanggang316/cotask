@@ -71,28 +71,39 @@ func (f *flagFunc) Set(v string) error { return f.set(v) }
 // environment authorizes it, so it works without a login and only inside a
 // turn that a workflow step waits for.
 func newDeliverCmd(st *appState) *cobra.Command {
-	var verdict, file, questionsJSON string
+	var verdict, file, bodyFlag, questionsJSON string
 	ab := &askBuilder{}
 	cmd := &cobra.Command{
 		Use:   "deliver [-]",
 		Short: "Deliver the result of an agent turn (for agents)",
 		Long: "Deliver the result of the current agent turn to the workflow step that waits for it.\n" +
-			"The body comes from stdin, or from --file. It works only inside a turn that cotask started.",
+			"The body comes from stdin, --body, or --file. With --verdict quiet, the body may be omitted.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			token := os.Getenv(turnTokenEnv)
 			if token == "" {
 				return fmt.Errorf("deliver works only inside an agent turn: %s is not set", turnTokenEnv)
 			}
-			source := "-"
-			if file != "" {
-				source = file
+			isQuiet := strings.EqualFold(strings.TrimSpace(verdict), "quiet")
+			var body string
+			var err error
+			switch {
+			case file != "":
+				body, err = readTextArg(cmd, file)
+			case bodyFlag != "":
+				body = bodyFlag
+			case len(args) == 1:
+				body, err = readTextArg(cmd, args[0])
+			case isQuiet:
+				// Do not block on stdin when quiet verdict is invoked bodylessly.
+				body = ""
+			default:
+				body, err = readTextArg(cmd, "-")
 			}
-			body, err := readTextArg(cmd, source)
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(body) == "" {
+			if strings.TrimSpace(body) == "" && !isQuiet {
 				return errors.New("the delivery body is empty")
 			}
 			c := NewClient(st.client.BaseURL, token)
@@ -117,6 +128,7 @@ func newDeliverCmd(st *appState) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&verdict, "verdict", "", "the verdict of the delivery, when the step asks for one")
 	cmd.Flags().StringVar(&file, "file", "", "read the body from a file")
+	cmd.Flags().StringVar(&bodyFlag, "body", "", "delivery body text (optional for --verdict quiet)")
 	cmd.Flags().StringVar(&questionsJSON, "questions-json", "", "JSON array of structured questions")
 	cmd.Flags().Var(&flagFunc{typ: "string", set: func(v string) error { ab.addQuestion(v); return nil }}, "ask", "structured decision question (repeatable; followed by --option/--recommended/--multi)")
 	cmd.Flags().Var(&flagFunc{typ: "string", set: func(v string) error { ab.addOption(v); return nil }}, "option", "quick-reply choice for the current --ask (or legacy single question; 2 to 6 choices)")

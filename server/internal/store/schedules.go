@@ -406,18 +406,20 @@ func (s *Store) AdvanceTrigger(ctx context.Context, triggerID string, next, fire
 }
 
 const runSelect = `SELECT r.id, r.schedule_id, r.trigger_id, r.source, r.planned_at, r.status, r.task_id,
-	COALESCE(t.identifier, ''), r.reason, r.started_by, r.created_at, r.completed_at
+	COALESCE(t.identifier, ''), r.reason, r.started_by, r.precheck_job_id, r.precheck_deadline_at, r.created_at, r.completed_at
 	FROM schedule_runs r LEFT JOIN tasks t ON t.id = r.task_id`
 
 func scanRun(row interface{ Scan(...any) error }) (*models.ScheduleRun, error) {
 	var r models.ScheduleRun
-	var trigger, planned, task, startedBy, completed sql.NullString
+	var trigger, planned, task, startedBy, precheckJob, precheckDeadline, completed sql.NullString
 	var created string
 	if err := row.Scan(&r.ID, &r.ScheduleID, &trigger, &r.Source, &planned, &r.Status, &task,
-		&r.TaskIdentifier, &r.Reason, &startedBy, &created, &completed); err != nil {
+		&r.TaskIdentifier, &r.Reason, &startedBy, &precheckJob, &precheckDeadline, &created, &completed); err != nil {
 		return nil, err
 	}
 	r.TriggerID, r.TaskID, r.StartedBy = strPtr(trigger), strPtr(task), strPtr(startedBy)
+	r.PrecheckJobID = strPtr(precheckJob)
+	r.PrecheckDeadline = parseTimePtr(precheckDeadline)
 	r.PlannedAt, r.CompletedAt = parseTimePtr(planned), parseTimePtr(completed)
 	r.CreatedAt = parseTime(created)
 	return &r, nil
@@ -492,6 +494,45 @@ func (s *Store) FinishRun(ctx context.Context, runID, status string, taskID *str
 	return streak, tx.Commit()
 }
 
+// SetRunPrecheckJob records the async daemon precheck job ID and deadline on a
+// pending schedule run so TickSchedules never blocks waiting for shell exit.
+func (s *Store) SetRunPrecheckJob(ctx context.Context, runID, jobID string, deadline time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE schedule_runs SET precheck_job_id = ?, precheck_deadline_at = ? WHERE id = ? AND status = 'pending'`,
+		jobID, linkTime(deadline), runID)
+	return err
+}
+
+// PendingPrecheckRuns returns all pending schedule runs awaiting an async shell precheck job.
+func (s *Store) PendingPrecheckRuns(ctx context.Context) ([]models.ScheduleRun, error) {
+	rows, err := s.db.QueryContext(ctx, runSelect+` WHERE r.status = 'pending' AND r.precheck_job_id IS NOT NULL AND r.precheck_job_id != '' ORDER BY r.created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []models.ScheduleRun
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// GetScheduleByID returns a schedule without team scoping (internal scheduler use).
+func (s *Store) GetScheduleByID(ctx context.Context, id string) (*models.Schedule, error) {
+	var teamID string
+	if err := s.db.QueryRowContext(ctx, `SELECT team_id FROM schedules WHERE id = ?`, id).Scan(&teamID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return s.GetSchedule(ctx, teamID, id)
+}
+
 // SettleRuns ends the running runs whose task is done, canceled or deleted,
 // and fails the pending runs that the server left when it stopped.
 func (s *Store) SettleRuns(ctx context.Context, now time.Time) error {
@@ -505,7 +546,7 @@ func (s *Store) SettleRuns(ctx context.Context, now time.Time) error {
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE schedule_runs SET status = 'failed', completed_at = ?,
 			reason = 'the server stopped before the run started'
-		WHERE status = 'pending' AND created_at < ?`, ts, linkTime(now.Add(-time.Hour)))
+		WHERE status = 'pending' AND (precheck_job_id IS NULL OR precheck_job_id = '') AND created_at < ?`, ts, linkTime(now.Add(-time.Hour)))
 	return err
 }
 

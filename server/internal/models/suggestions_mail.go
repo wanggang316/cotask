@@ -61,6 +61,7 @@ type AgentMail struct {
 	Kind          string      `json:"kind"` // handoff | question | status
 	FromRole      string      `json:"fromRole"`
 	FromProjectID *string     `json:"fromProjectId,omitempty"`
+	FromChatID    *string     `json:"fromChatId,omitempty"`
 	FromTaskID    *string     `json:"fromTaskId,omitempty"`
 	FromUserID    *string     `json:"fromUserId,omitempty"`
 	ToProjectID   *string     `json:"toProjectId,omitempty"`

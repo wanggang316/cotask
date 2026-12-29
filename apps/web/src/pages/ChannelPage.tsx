@@ -1275,6 +1275,7 @@ function NoBot({ project }: { project: Project | undefined }) {
 }
 
 type PendingFile = { file: File };
+type ComposerDraft = { draft: string; files: PendingFile[] };
 
 function Composer({
   projectId,
@@ -1289,20 +1290,49 @@ function Composer({
   sending: boolean;
   jobId?: string | null;
 }) {
-  const [draft, setDraft] = useState("");
-  // Files of the next message. The outbox keeps them until they are up.
-  const [files, setFiles] = useState<PendingFile[]>([]);
+  const me = useAuth().user?.id ?? "anon";
+  const scopeKey = `${me}:${projectId}:${chatId ?? "home"}`;
+  // Isolate composer draft text and staged files per (user, project, chat) so
+  // switching between Home Channel and topic chats never leaks unsent input.
+  const [draftsByScope, setDraftsByScope] = useState<Record<string, ComposerDraft>>({});
+  const current = draftsByScope[scopeKey] ?? { draft: "", files: [] };
+  const draft = current.draft;
+  const files = current.files;
+  const setDraft = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      setDraftsByScope((prev) => {
+        const cur = prev[scopeKey] ?? { draft: "", files: [] };
+        const value = typeof next === "function" ? next(cur.draft) : next;
+        return { ...prev, [scopeKey]: { ...cur, draft: value } };
+      });
+    },
+    [scopeKey],
+  );
+  const setFiles = useCallback(
+    (next: PendingFile[] | ((prev: PendingFile[]) => PendingFile[])) => {
+      setDraftsByScope((prev) => {
+        const cur = prev[scopeKey] ?? { draft: "", files: [] };
+        const value = typeof next === "function" ? next(cur.files) : next;
+        return { ...prev, [scopeKey]: { ...cur, files: value } };
+      });
+    },
+    [scopeKey],
+  );
   const [dragging, setDragging] = useState(false);
   const stop = useMutation({ mutationFn: (id: string) => api.channel.stop(projectId, id, chatId || undefined) });
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    setDragging(false);
+  }, [scopeKey]);
+
+  useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [draft]);
+  }, [draft, scopeKey]);
 
   function attach(list: FileList | null | undefined) {
     const picked = Array.from(list ?? []);
@@ -1321,8 +1351,7 @@ function Composer({
       files.map((f) => ({ blob: f.file, name: f.file.name, type: f.file.type })),
     );
     if (!started) return;
-    setDraft("");
-    setFiles([]);
+    setDraftsByScope((prev) => ({ ...prev, [scopeKey]: { draft: "", files: [] } }));
   }
 
   return (

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -183,7 +184,7 @@ func (a *API) handleListTeamBots(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) handleListMail(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	_, scopeProj, scopeTask, _ := a.mailCaller(r)
+	_, scopeProj, _, scopeTask, _ := a.mailCaller(r)
 	list, err := a.store.ListAgentMail(r.Context(), teamIDFrom(r.Context()), store.MailFilter{
 		ScopeProjectID: scopeProj,
 		ScopeTaskID:    scopeTask,
@@ -200,15 +201,15 @@ func (a *API) handleListMail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
-func (a *API) mailCaller(r *http.Request) (role, projectID, taskID, userID string) {
+func (a *API) mailCaller(r *http.Request) (role, projectID, chatID, taskID, userID string) {
 	token := r.Header.Get("X-Cotask-Turn-Token")
 	if bt, err := a.store.BotTurnOf(r.Context(), token); err == nil && bt != nil {
-		return bt.Role, bt.ProjectID, "", bt.RequesterID
+		return bt.Role, bt.ProjectID, bt.ChatID, "", bt.RequesterID
 	}
 	if scope, ok := r.Context().Value(ownerTaskKey).(store.OwnerScope); ok && scope.TaskID != "" {
-		return engine.OwnerRole, scope.ProjectID, scope.TaskID, ""
+		return engine.OwnerRole, scope.ProjectID, "", scope.TaskID, ""
 	}
-	return "user", "", "", userIDFrom(r.Context())
+	return "user", "", "", "", userIDFrom(r.Context())
 }
 
 func (a *API) resolveTeamProject(ctx context.Context, teamID, idOrKey string) (*models.Project, error) {
@@ -256,7 +257,7 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	subject := strings.TrimSpace(req.Subject)
 	teamID := teamIDFrom(r.Context())
-	fromRole, fromProj, fromTask, fromUser := a.mailCaller(r)
+	fromRole, fromProj, fromChat, fromTask, fromUser := a.mailCaller(r)
 
 	var targetTask *models.Task
 	var targetProject *models.Project
@@ -272,11 +273,16 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.TrimSpace(req.ToProjectID) != "" {
-		targetProject, err = a.resolveTeamProject(r.Context(), teamID, req.ToProjectID)
-		if err != nil {
-			writeStoreErr(w, err)
+		explicitProj, perr := a.resolveTeamProject(r.Context(), teamID, req.ToProjectID)
+		if perr != nil {
+			writeStoreErr(w, perr)
 			return
 		}
+		if targetTask != nil && (targetTask.ProjectID == nil || *targetTask.ProjectID != explicitProj.ID) {
+			writeErr(w, http.StatusBadRequest, "toTaskId does not belong to toProjectId")
+			return
+		}
+		targetProject = explicitProj
 	}
 	if targetTask == nil && targetProject == nil {
 		writeErr(w, http.StatusBadRequest, "toProjectId or toTaskId is required")
@@ -312,82 +318,110 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "cannot send status mail while you owe a reply to an open question or handoff from this recipient")
 			return
 		}
-		mail, err := a.store.CreateAgentMail(r.Context(), store.MailInput{
+		mail, err := a.store.CreateAgentMailWithEvent(r.Context(), store.MailInput{
 			TeamID: teamID, Kind: kind,
-			FromRole: fromRole, FromProjectID: fromProj, FromTaskID: fromTask, FromUserID: fromUser,
+			FromRole: fromRole, FromProjectID: fromProj, FromChatID: fromChat, FromTaskID: fromTask, FromUserID: fromUser,
 			ToProjectID: toProjID, ToTaskID: toTaskID,
 			Subject: subject, Body: body, Status: "closed",
+		}, func(tx *sql.Tx, m *models.AgentMail) error {
+			return store.AppendRoomEventTx(r.Context(), tx, targetTask.ID, engine.Event{
+				Type: engine.EventMailStatus,
+				Payload: map[string]any{
+					"mailId":        m.ID,
+					"kind":          "status",
+					"fromRole":      fromRole,
+					"fromProjectId": fromProj,
+					"fromTaskId":    fromTask,
+					"subject":       subject,
+					"body":          body,
+				},
+			})
 		})
 		if err != nil {
 			writeStoreErr(w, err)
 			return
 		}
-		_ = a.store.AppendPassiveRoomEvent(r.Context(), targetTask.ID, engine.Event{
-			Type: engine.EventMailStatus,
-			Payload: map[string]any{
-				"mailId":        mail.ID,
-				"kind":          "status",
-				"fromRole":      fromRole,
-				"fromProjectId": fromProj,
-				"fromTaskId":    fromTask,
-				"subject":       subject,
-				"body":          body,
-			},
-		})
 		a.hub.Publish(roomTopic(targetTask.ID), "changed", map[string]string{"taskId": targetTask.ID})
 		writeJSON(w, http.StatusCreated, mail)
 		return
 	}
 
-	// Handoff or question: optionally open a new topic chat when toChatId == "new".
+	// Handoff or question: validate explicit toChatId BEFORE persisting mail,
+	// or open a new topic chat when toChatId == "new".
 	toChatID := strings.TrimSpace(req.ToChatID)
-	if toTaskID == "" && targetProject != nil && strings.EqualFold(toChatID, "new") {
-		title := subject
-		if title == "" {
-			title = strings.ToUpper(kind[:1]) + kind[1:]
+	if toTaskID == "" && targetProject != nil && toChatID != "" {
+		if strings.EqualFold(toChatID, "new") {
+			title := subject
+			if title == "" {
+				title = strings.ToUpper(kind[:1]) + kind[1:]
+			}
+			chat, err := a.store.CreateBotChat(r.Context(), targetProject.ID, title, "none", fromUser)
+			if err != nil {
+				writeStoreErr(w, err)
+				return
+			}
+			toChatID = chat.ID
+		} else {
+			chat, err := a.store.GetBotChat(r.Context(), targetProject.ID, toChatID)
+			if err != nil {
+				writeStoreErr(w, err)
+				return
+			}
+			if chat.Status != "open" {
+				writeErr(w, http.StatusConflict, "target topic chat is closed")
+				return
+			}
 		}
-		chat, err := a.store.CreateBotChat(r.Context(), targetProject.ID, title, "none", fromUser)
-		if err != nil {
-			writeStoreErr(w, err)
-			return
-		}
-		toChatID = chat.ID
 	}
 
-	mail, err := a.store.CreateAgentMail(r.Context(), store.MailInput{
+	mail, err := a.store.CreateAgentMailWithEvent(r.Context(), store.MailInput{
 		TeamID: teamID, Kind: kind,
-		FromRole: fromRole, FromProjectID: fromProj, FromTaskID: fromTask, FromUserID: fromUser,
+		FromRole: fromRole, FromProjectID: fromProj, FromChatID: fromChat, FromTaskID: fromTask, FromUserID: fromUser,
 		ToProjectID: toProjID, ToChatID: toChatID, ToTaskID: toTaskID,
 		Subject: subject, Body: body, Status: "open",
+	}, func(tx *sql.Tx, m *models.AgentMail) error {
+		noticeText := formatMailNotice(m)
+		if targetTask != nil {
+			return store.AppendRoomEventTx(r.Context(), tx, targetTask.ID, engine.Event{
+				Type: engine.EventWakeup,
+				Payload: map[string]any{
+					"wakeupId":    "mail:" + m.ID,
+					"mailId":      m.ID,
+					"mailKind":    m.Kind,
+					"subject":     m.Subject,
+					"instruction": noticeText,
+					"by":          fromRole,
+				},
+			})
+		}
+		if targetProject != nil {
+			return store.AppendChannelEventTx(r.Context(), tx, targetProject.ID, toChatID, engine.Event{
+				Type: engine.ChannelNotice,
+				Payload: map[string]any{
+					"text":          noticeText,
+					"mailId":        m.ID,
+					"mailKind":      m.Kind,
+					"subject":       m.Subject,
+					"fromRole":      fromRole,
+					"fromProjectId": fromProj,
+					"fromChatId":    fromChat,
+					"fromTaskId":    fromTask,
+				},
+			})
+		}
+		return nil
 	})
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-
-	noticeText := formatMailNotice(mail)
+	// Wake the recipient after atomic commit of mail + notice.
 	if targetTask != nil {
-		_ = a.engine.Emit(r.Context(), targetTask.ID, engine.Event{
-			Type: engine.EventWakeup,
-			Payload: map[string]any{
-				"wakeupId":    "mail:" + mail.ID,
-				"mailId":      mail.ID,
-				"mailKind":    mail.Kind,
-				"subject":     mail.Subject,
-				"instruction": noticeText,
-				"by":          fromRole,
-			},
-		})
+		_ = a.engine.Reconcile(r.Context(), targetTask.ID)
+		a.hub.Publish(roomTopic(targetTask.ID), "changed", map[string]string{"taskId": targetTask.ID})
 	} else if targetProject != nil {
-		_ = a.engine.NotifyChannelChat(r.Context(), targetProject.ID, toChatID, map[string]any{
-			"text":          noticeText,
-			"mailId":        mail.ID,
-			"mailKind":      mail.Kind,
-			"subject":       mail.Subject,
-			"fromRole":      fromRole,
-			"fromProjectId": fromProj,
-			"fromTaskId":    fromTask,
-		})
+		_ = a.engine.ReconcileBotChat(r.Context(), targetProject.ID, toChatID)
+		a.hub.Publish(channelTopic(targetProject.ID), "changed", map[string]string{"projectId": targetProject.ID})
 	}
 	writeJSON(w, http.StatusCreated, mail)
 }
@@ -402,7 +436,7 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 	}
 	teamID := teamIDFrom(r.Context())
 	mailID := chi.URLParam(r, "id")
-	byRole, byProj, byTask, byUser := a.mailCaller(r)
+	byRole, byProj, _, byTask, byUser := a.mailCaller(r)
 	var byUserPtr *string
 	if byUser != "" {
 		byUserPtr = &byUser
@@ -423,7 +457,8 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	replyNotice := fmt.Sprintf("Mail reply to %s (%s): %s\n\n%s", mail.Kind, mail.ID, engine.Fence(mail.Subject), engine.Fence(strings.TrimSpace(req.Body)))
-	// Wake the original caller with the fenced answer.
+	// Wake the original caller with the fenced answer, routing back to the
+	// originating topic chat when open (or Home Channel if it was closed).
 	if mail.FromTaskID != nil && *mail.FromTaskID != "" {
 		_ = a.engine.Emit(r.Context(), *mail.FromTaskID, engine.Event{
 			Type: engine.EventWakeup,
@@ -437,12 +472,21 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 	} else if mail.FromProjectID != nil && *mail.FromProjectID != "" {
-		_ = a.engine.NotifyChannelChat(r.Context(), *mail.FromProjectID, "", map[string]any{
-			"text":     replyNotice,
-			"mailId":   mail.ID,
-			"mailKind": "reply",
-			"subject":  mail.Subject,
-			"fromRole": byRole,
+		replyChatID := ""
+		if mail.FromChatID != nil && *mail.FromChatID != "" {
+			if ch, cerr := a.store.GetBotChat(r.Context(), *mail.FromProjectID, *mail.FromChatID); cerr == nil && ch.Status == "open" {
+				replyChatID = ch.ID
+			} else {
+				replyNotice = fmt.Sprintf("(Originating topic chat %s was closed; routed to Home Channel.)\n\n%s", *mail.FromChatID, replyNotice)
+			}
+		}
+		_ = a.engine.NotifyChannelChat(r.Context(), *mail.FromProjectID, replyChatID, map[string]any{
+			"text":       replyNotice,
+			"mailId":     mail.ID,
+			"mailKind":   "reply",
+			"subject":    mail.Subject,
+			"fromRole":   byRole,
+			"fromChatId": replyChatID,
 		})
 	}
 	writeJSON(w, http.StatusOK, mail)

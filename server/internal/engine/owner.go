@@ -376,7 +376,7 @@ func (o *op) ownerReply(ref *JobRef, status, body string, options []string, reco
 	}
 	os := o.tc.Owner
 	body = strings.TrimSpace(body)
-	if body == "" {
+	if body == "" && status != OwnerQuiet {
 		return &IncompleteError{Problems: []string{"the body is empty"}}
 	}
 	payload := map[string]any{

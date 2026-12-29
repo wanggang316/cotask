@@ -250,9 +250,12 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 			Content     string `json:"content"`
 			MessageType string `json:"message_type"`
 			Mentions    []struct {
-				Key string `json:"key"`
-				ID  struct {
-					OpenID string `json:"open_id"`
+				Key  string `json:"key"`
+				Name string `json:"name"`
+				ID   struct {
+					OpenID  string `json:"open_id"`
+					UnionID string `json:"union_id"`
+					UserID  string `json:"user_id"`
 				} `json:"id"`
 			} `json:"mentions"`
 		} `json:"message"`
@@ -269,12 +272,23 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 		threadID = msg.Message.RootID
 	}
 	if msg.Message.ChatID != "" {
-		if muted, err := a.store.IsThreadMuted(ctx, row.TeamID, "lark", msg.Message.ChatID, threadID); err == nil && muted {
-			mentioned := len(msg.Message.Mentions) > 0 || strings.Contains(text, "@")
-			if !mentioned {
+		if muted, err := a.store.IsLarkThreadMutedForAgent(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID); err == nil && muted {
+			mentionedBot := false
+			for _, m := range msg.Message.Mentions {
+				if row.BotOpenID != "" {
+					if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
+						mentionedBot = true
+						break
+					}
+				} else if row.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), strings.TrimSpace(row.Name)) {
+					mentionedBot = true
+					break
+				}
+			}
+			if !mentionedBot {
 				return
 			}
-			_ = a.store.UnmuteThread(ctx, row.TeamID, "lark", msg.Message.ChatID, threadID)
+			_ = a.store.UnmuteLarkThreadForAgent(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID)
 		}
 	}
 	sessionID, err := a.store.FindOrCreateAgentSession(ctx, row.UserID, *row.AgentID, "Lark")

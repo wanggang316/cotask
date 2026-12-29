@@ -416,6 +416,9 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, false); err != nil {
 				return nil, "", err
 			}
+			if err := cancelTerminalTaskWaitsTx(ctx, tx, id, now); err != nil {
+				return nil, "", err
+			}
 			fields["completed_at"] = now
 			if _, hasWait := fields["waiting_note"]; !hasWait {
 				fields["waiting_note"] = ""

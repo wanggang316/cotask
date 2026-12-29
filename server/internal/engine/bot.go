@@ -140,6 +140,9 @@ type BotState struct {
 	MemorySyncedAt time.Time `json:"memorySyncedAt,omitempty"`
 	// WorkFocus tracks optional continuation context cleared by work/forget.
 	WorkFocus string `json:"workFocus,omitempty"`
+	// ResultsTo carries the active turn's output destination policy ("none"
+	// suppresses visible Home Channel messages for quiet scheduled runs).
+	ResultsTo string `json:"resultsTo,omitempty"`
 }
 
 // BotSettingsData carries operating mode and model overrides for a project bot.
@@ -251,6 +254,7 @@ type BotTx interface {
 	BotStateForChat(ctx context.Context, projectID, chatID string) (*BotState, error)
 	SaveBotStateForChat(ctx context.Context, projectID, chatID string, s *BotState) error
 	BotChatMeta(ctx context.Context, projectID, chatID string) (title, status, resultsTo string, err error)
+	SetBotChatClosed(ctx context.Context, projectID, chatID string) error
 	OpenBotChatIDs(ctx context.Context, projectID string) ([]string, error)
 
 	ChannelAfter(ctx context.Context, projectID string, seq int64) ([]ChannelEvent, error)
@@ -351,6 +355,54 @@ func (e *Engine) StopBotChat(ctx context.Context, projectID, chatID, jobID strin
 			return err
 		}
 		return (&botOp{e: e, ctx: ctx, tx: tx, chatID: chatID}).reconcile(projectID)
+	})
+	if err == nil {
+		e.botChanged(projectID, true)
+	}
+	return err
+}
+
+// CloseBotChat atomically cancels any active turn on a topic chat, clears its
+// in-flight turn state so late deliveries or Home mirrors cannot land, and
+// marks the topic chat closed.
+func (e *Engine) CloseBotChat(ctx context.Context, projectID, chatID string) error {
+	if strings.TrimSpace(chatID) == "" {
+		return ErrInvalidAction
+	}
+	bs, err := e.botStore()
+	if err != nil {
+		return err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		if _, _, _, err := tx.BotChatMeta(ctx, projectID, chatID); err != nil {
+			return err
+		}
+		st, err := tx.BotStateForChat(ctx, projectID, chatID)
+		if err != nil {
+			return err
+		}
+		if st != nil && st.JobID != "" {
+			if job, jerr := tx.Job(ctx, st.JobID); jerr == nil && job != nil {
+				if job.SessionID != "" {
+					st.SessionID = job.SessionID
+				}
+				if job.WorkDir != "" {
+					st.WorkDir = job.WorkDir
+				}
+				if job.Active() {
+					if err := tx.CancelJob(ctx, st.JobID); err != nil {
+						return err
+					}
+				}
+			}
+			st.JobID, st.Token, st.Replied, st.Attempts, st.ResultsTo = "", "", false, 0, ""
+			st.Steered = nil
+			st.PreviousStopped = true
+			if err := tx.SaveBotStateForChat(ctx, projectID, chatID, st); err != nil {
+				return err
+			}
+		}
+		return tx.SetBotChatClosed(ctx, projectID, chatID)
 	})
 	if err == nil {
 		e.botChanged(projectID, true)
@@ -814,6 +866,16 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		}
 		projectID = ref.ProjectID
 		chatID := ref.ChatID
+		var chatTitle, chatStatus, chatResultsTo string
+		if chatID != "" {
+			chatTitle, chatStatus, chatResultsTo, err = tx.BotChatMeta(ctx, projectID, chatID)
+			if err != nil {
+				return err
+			}
+			if chatStatus == "closed" {
+				return ErrNotExpecting
+			}
+		}
 		st, err := tx.BotStateForChat(ctx, projectID, chatID)
 		if err != nil {
 			return err
@@ -823,33 +885,39 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 			return ErrNotExpecting
 		}
 		body := strings.TrimSpace(d.Body)
-		if body == "" {
+		if body == "" && d.Verdict != BotQuiet {
 			return &IncompleteError{Problems: []string{"the body is empty"}}
 		}
 		switch d.Verdict {
 		case BotHandled:
 			st.Ask = nil
-			if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: map[string]any{
-				"text": body, "by": BotRole, "status": d.Verdict,
-			}}); err != nil {
-				return err
-			}
-			// If a topic chat is configured to publish results to Home Channel,
-			// mirror the handled summary into Home Channel with a chat reference.
-			if chatID != "" {
-				if title, _, resultsTo, cerr := tx.BotChatMeta(ctx, projectID, chatID); cerr == nil && resultsTo == "channel" {
-					summary := body
-					if title != "" {
-						summary = fmt.Sprintf("**[%s]**\n\n%s", title, body)
-					}
-					_ = tx.AppendChannelForChat(ctx, projectID, "", Event{Type: ChannelMessage, Payload: map[string]any{
-						"text":       summary,
-						"by":         BotRole,
-						"status":     d.Verdict,
-						"fromChatId": chatID,
-						"chatTitle":  title,
-					}})
+			if chatID == "" && (st.ResultsTo == "none" || st.ResultsTo == "quiet") {
+				if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelQuiet, Payload: map[string]any{
+					"text": body, "by": BotRole, "status": d.Verdict, "resultsTo": "none",
+				}}); err != nil {
+					return err
 				}
+			} else {
+				if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: map[string]any{
+					"text": body, "by": BotRole, "status": d.Verdict,
+				}}); err != nil {
+					return err
+				}
+			}
+			// If an open topic chat is configured to publish results to Home Channel,
+			// mirror the handled summary into Home Channel with a chat reference.
+			if chatID != "" && chatResultsTo == "channel" {
+				summary := body
+				if chatTitle != "" {
+					summary = fmt.Sprintf("**[%s]**\n\n%s", chatTitle, body)
+				}
+				_ = tx.AppendChannelForChat(ctx, projectID, "", Event{Type: ChannelMessage, Payload: map[string]any{
+					"text":       summary,
+					"by":         BotRole,
+					"status":     d.Verdict,
+					"fromChatId": chatID,
+					"chatTitle":  chatTitle,
+				}})
 			}
 			if ch, err := tx.BotCharter(ctx, projectID); err == nil && ch != nil && ch.OnboardingState != "done" {
 				if err := tx.SetBotOnboardingState(ctx, projectID, "done"); err != nil {
@@ -880,6 +948,7 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 			return &IncompleteError{Problems: []string{"the verdict is handled, waiting, escalate or quiet"}}
 		}
 		st.Replied = true
+		st.ResultsTo = ""
 		return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
 	})
 	if err == nil {
@@ -923,6 +992,15 @@ func (b *botOp) reconcile(projectID string) error {
 		}
 		b.chatTitle = title
 		if status == "closed" {
+			// Clean up any orphaned in-flight job on a closed topic chat.
+			if st, serr := b.tx.BotStateForChat(b.ctx, projectID, b.chatID); serr == nil && st != nil && st.JobID != "" {
+				if job, jerr := b.tx.Job(b.ctx, st.JobID); jerr == nil && job != nil && job.Active() {
+					_ = b.tx.CancelJob(b.ctx, st.JobID)
+				}
+				st.JobID, st.Token, st.Replied, st.Attempts, st.ResultsTo = "", "", false, 0, ""
+				st.Steered = nil
+				_ = b.tx.SaveBotStateForChat(b.ctx, projectID, b.chatID, st)
+			}
 			return nil
 		}
 	}
@@ -1120,8 +1198,8 @@ func (b *botOp) poll() (running bool, err error) {
 			st.WorkDir = job.WorkDir
 		}
 	}
-	replied, attempts := st.Replied, st.Attempts
-	st.JobID, st.Token, st.Replied, st.Attempts = "", "", false, 0
+	replied, attempts, resultsTo := st.Replied, st.Attempts, st.ResultsTo
+	st.JobID, st.Token, st.Replied, st.Attempts, st.ResultsTo = "", "", false, 0, ""
 	b.interrupted = expired || (job != nil && job.Status == JobCancelled)
 	// Draft intake waits for the runtime even after the final attempt.
 	// Only the retry branch below rewinds the cursor for the failed input.
@@ -1147,6 +1225,9 @@ func (b *botOp) poll() (running bool, err error) {
 		out := strings.TrimSpace(job.Output)
 		if out == "NO_REPLY" {
 			return false, b.event(ChannelQuiet, map[string]any{"text": "NO_REPLY"})
+		}
+		if b.chatID == "" && (resultsTo == "none" || resultsTo == "quiet") {
+			return false, b.event(ChannelQuiet, map[string]any{"text": out, "by": BotRole, "resultsTo": "none"})
 		}
 		return false, b.event(ChannelMessage, map[string]any{"text": out, "by": BotRole})
 	}
@@ -1269,6 +1350,21 @@ func (b *botOp) start(events []ChannelEvent, last int64, wakes []string, request
 	}
 	st.SessionMode = effMode
 	workDir := st.WorkDir
+
+	// Track resultsTo policy for Home Channel scheduled turns (overridden to
+	// normal visible replies whenever a human message is also in the batch).
+	st.ResultsTo = ""
+	if b.chatID == "" && requester == "" {
+		for _, ev := range events {
+			if ev.Type == ChannelSchedule {
+				if rt, _ := ev.Payload["resultsTo"].(string); rt == "none" || rt == "quiet" {
+					st.ResultsTo = "none"
+				} else if rt == "channel" {
+					st.ResultsTo = ""
+				}
+			}
+		}
+	}
 
 	prompt, charterVer, memVer, err := b.prompt(events, wakes)
 	if err != nil {

@@ -129,6 +129,20 @@ func (e *engineTx) BotChatMeta(ctx context.Context, projectID, chatID string) (t
 	return title, status, resultsTo, err
 }
 
+func (e *engineTx) SetBotChatClosed(ctx context.Context, projectID, chatID string) error {
+	now := nowStr()
+	res, err := e.tx.ExecContext(ctx,
+		`UPDATE project_bot_chats SET status = 'closed', closed_at = ?, updated_at = ?
+		  WHERE id = ? AND project_id = ?`, now, now, chatID, projectID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return engine.ErrNotFound
+	}
+	return nil
+}
+
 func (e *engineTx) OpenBotChatIDs(ctx context.Context, projectID string) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT id FROM project_bot_chats WHERE project_id = ? AND status = 'open'`, projectID)
@@ -661,6 +675,7 @@ func (s *Store) BotStatusOf(ctx context.Context, projectID string) (teamID, stat
 type BotTurn struct {
 	JobID       string
 	ProjectID   string
+	ChatID      string
 	TeamID      string
 	RequesterID string
 	Role        string
@@ -677,10 +692,10 @@ func (s *Store) BotTurnOf(ctx context.Context, token string) (*BotTurn, error) {
 	var requester sql.NullString
 	var status string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT j.id, j.project_id, p.team_id, j.requester_id, j.role, j.status
+		`SELECT j.id, j.project_id, COALESCE(j.bot_chat_id, ''), p.team_id, j.requester_id, j.role, j.status
 		   FROM agent_tasks j JOIN projects p ON p.id = j.project_id
 		  WHERE j.token = ? AND j.role IN (?, ?)`, token, engine.BotRole, engine.BotScanRole).
-		Scan(&t.JobID, &t.ProjectID, &t.TeamID, &requester, &t.Role, &status)
+		Scan(&t.JobID, &t.ProjectID, &t.ChatID, &t.TeamID, &requester, &t.Role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

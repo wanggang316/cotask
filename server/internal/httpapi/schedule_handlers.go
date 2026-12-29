@@ -67,7 +67,7 @@ type scheduleCreateRequest struct {
 	InitialStateID     *string          `json:"initialStateId"`
 	TitleTemplate      string           `json:"titleTemplate"`
 	PrecheckCmd        string           `json:"precheckCmd"`
-	PrecheckTimeoutSec int              `json:"precheckTimeoutSec"`
+	PrecheckTimeoutSec *int             `json:"precheckTimeoutSec"`
 	RunsIn             string           `json:"runsIn"`
 	ResultsTo          string           `json:"resultsTo"`
 	Triggers           []triggerRequest `json:"triggers"`
@@ -136,7 +136,6 @@ func checkMode(mode string, agentID *string, precheckCmd string) error {
 
 func (a *API) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	_ = a.store.SettleRuns(ctx, time.Now())
 	archived := r.URL.Query().Get("archived") == "true"
 	list, err := a.store.ListSchedules(ctx, teamIDFrom(ctx), r.URL.Query().Get("projectId"), archived)
 	if err != nil {
@@ -170,9 +169,13 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.PrecheckTimeoutSec < 0 || req.PrecheckTimeoutSec > 300 {
-		writeErr(w, http.StatusBadRequest, "precheckTimeoutSec must be between 1 and 300")
-		return
+	precheckTimeout := 30
+	if req.PrecheckTimeoutSec != nil {
+		if *req.PrecheckTimeoutSec < 1 || *req.PrecheckTimeoutSec > 300 {
+			writeErr(w, http.StatusBadRequest, "precheckTimeoutSec must be between 1 and 300")
+			return
+		}
+		precheckTimeout = *req.PrecheckTimeoutSec
 	}
 	approvedAgent, approvedRepo, errStatus, errMsg := a.authorizeShellPrecheck(r, req.ProjectID, agentID, precheckCmd)
 	if errStatus != 0 {
@@ -206,7 +209,7 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		InitialStateID:     stateID,
 		TitleTemplate:      strings.TrimSpace(req.TitleTemplate),
 		PrecheckCmd:        precheckCmd,
-		PrecheckTimeoutSec: req.PrecheckTimeoutSec,
+		PrecheckTimeoutSec: precheckTimeout,
 		PrecheckAgentID:    approvedAgent,
 		PrecheckRepo:       approvedRepo,
 		RunsIn:             req.RunsIn,
@@ -245,7 +248,6 @@ func (a *API) manageableSchedule(w http.ResponseWriter, r *http.Request) (*model
 }
 
 func (a *API) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
-	_ = a.store.SettleRuns(r.Context(), time.Now())
 	if sc, ok := a.teamSchedule(w, r); ok {
 		writeJSON(w, http.StatusOK, sc)
 	}
@@ -476,7 +478,6 @@ func (a *API) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
-	_ = a.store.SettleRuns(r.Context(), time.Now())
 	sc, ok := a.teamSchedule(w, r)
 	if !ok {
 		return

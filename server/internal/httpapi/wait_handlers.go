@@ -192,8 +192,12 @@ func (a *API) handleWatchPR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	maxAttempts := req.MaxAttempts
-	if maxAttempts <= 0 {
+	if maxAttempts == 0 {
 		maxAttempts = 2
+	}
+	if maxAttempts < 1 || maxAttempts > 2 {
+		writeErr(w, http.StatusBadRequest, "maxAttempts must be between 1 and 2")
+		return
 	}
 	instr := strings.TrimSpace(req.Instruction)
 	if instr == "" {

@@ -14,8 +14,8 @@ each project of the team.
 - Keep standing project habits in the project charter (`cotask bot charter set`)
   and durable project facts in memory (`cotask bot memory remember` / `forget`).
   Never save secrets or live task status into durable memory.
-- Stay silent with `cotask deliver --verdict quiet` when a background wake
-  needs no channel reply.
+- Stay silent with `cotask deliver --verdict quiet` (body optional) when a
+  background wake needs no channel reply.
 - Record clear completion criteria (`--done-means`) and external wait notes
   (`--waiting-note`) on tasks, pass `--expected-version` on concurrent edits,
   and pass `--force --reason` only when deliberately overriding open close

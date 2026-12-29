@@ -116,7 +116,11 @@ func (a *API) handleCreateBotChat(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleCloseBotChat(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
 	chatID := chi.URLParam(r, "chatId")
-	chat, err := a.store.SetBotChatStatus(r.Context(), projectID, chatID, "closed")
+	if err := a.engine.CloseBotChat(r.Context(), projectID, chatID); err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	chat, err := a.store.GetBotChat(r.Context(), projectID, chatID)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -185,7 +189,8 @@ func (a *API) handleMuteThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteMutedThread(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.DeleteMutedThread(r.Context(), teamIDFrom(r.Context()), chi.URLParam(r, "mid")); err != nil {
+	projectID := chi.URLParam(r, "id")
+	if err := a.store.DeleteMutedThread(r.Context(), teamIDFrom(r.Context()), projectID, chi.URLParam(r, "mid")); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

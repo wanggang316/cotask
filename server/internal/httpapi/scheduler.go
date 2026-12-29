@@ -46,11 +46,18 @@ func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
 	if err := a.store.SettleRuns(ctx, now); err != nil {
 		return err
 	}
+	var first error
+	if err := a.reconcilePrecheckRuns(ctx, now); err != nil && first == nil {
+		first = err
+	}
+	if err := a.store.UnsnoozeDueSuggestions(ctx, now); err != nil && first == nil {
+		first = err
+	}
+	_ = a.store.PruneGitHubDeliveries(ctx, now.Add(-7*24*time.Hour))
 	due, err := a.store.DueTriggers(ctx, now)
 	if err != nil {
 		return err
 	}
-	var first error
 	for _, d := range due {
 		if err := a.tickTrigger(ctx, d, now); err != nil {
 			slog.Warn("schedule trigger", "trigger", d.ID, "schedule", d.ScheduleID, "err", err)
@@ -256,7 +263,16 @@ func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.
 		return nil, err
 	}
 	status, taskID, reason := a.startRun(ctx, sc, run, tr, planned, startedBy, now)
-	streak, err := a.store.FinishRun(ctx, run.ID, status, taskID, reason)
+	if status == models.RunPending {
+		// Async shell precheck job was enqueued; TickSchedules will settle the
+		// run once the daemon reports job completion or the timeout expires.
+		return a.store.GetScheduleRun(ctx, run.ID)
+	}
+	return a.completeScheduleRun(ctx, sc, run.ID, status, taskID, reason)
+}
+
+func (a *API) completeScheduleRun(ctx context.Context, sc *models.Schedule, runID, status string, taskID *string, reason string) (*models.ScheduleRun, error) {
+	streak, err := a.store.FinishRun(ctx, runID, status, taskID, reason)
 	if err != nil {
 		return nil, err
 	}
@@ -276,10 +292,85 @@ func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.
 			slog.Warn("reconcile", "task", *taskID, "err", err)
 		}
 	}
-	return a.store.GetScheduleRun(ctx, run.ID)
+	return a.store.GetScheduleRun(ctx, runID)
 }
 
-// startRun does the work of a run and returns its outcome.
+// reconcilePrecheckRuns settles pending schedule runs whose async shell
+// precheck job has finished or timed out, without blocking TickSchedules.
+func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
+	runs, err := a.store.PendingPrecheckRuns(ctx)
+	if err != nil {
+		return err
+	}
+	var first error
+	for i := range runs {
+		r := runs[i]
+		if r.PrecheckJobID == nil || *r.PrecheckJobID == "" {
+			continue
+		}
+		sc, err := a.store.GetScheduleByID(ctx, r.ScheduleID)
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		jobStatus, _, errText, err := a.store.GetAgentTaskOutcome(ctx, *r.PrecheckJobID)
+		if err != nil {
+			_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: "+err.Error())
+			continue
+		}
+		switch jobStatus {
+		case "completed":
+			var tr *models.ScheduleTrigger
+			if r.TriggerID != nil {
+				for j := range sc.Triggers {
+					if sc.Triggers[j].ID == *r.TriggerID {
+						tCopy := sc.Triggers[j]
+						tr = &tCopy
+						break
+					}
+				}
+			}
+			actor := sc.CreatedBy
+			if r.StartedBy != nil {
+				actor = r.StartedBy
+			}
+			if actor == nil {
+				_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
+				continue
+			}
+			status, taskID, reason := a.executeRunBody(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, *actor, now)
+			if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, status, taskID, reason); cerr != nil && first == nil {
+				first = cerr
+			}
+		case "failed", "cancelled":
+			msg := strings.TrimSpace(errText)
+			if msg == "" {
+				msg = "command exited non-zero"
+			}
+			if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: "+msg); cerr != nil && first == nil {
+				first = cerr
+			}
+		default:
+			if r.PrecheckDeadline != nil && !now.Before(*r.PrecheckDeadline) {
+				_ = a.store.CancelAgentTask(ctx, *r.PrecheckJobID, "precheck timed out")
+				secs := sc.PrecheckTimeoutSec
+				if secs <= 0 {
+					secs = 30
+				}
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, fmt.Sprintf("precheck: timed out after %ds", secs)); cerr != nil && first == nil {
+					first = cerr
+				}
+			}
+		}
+	}
+	return first
+}
+
+// startRun does the work of a run and returns its outcome. For async daemon
+// shell prechecks it enqueues the precheck job and returns models.RunPending
+// without blocking TickSchedules.
 func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (status string, taskID *string, reason string) {
 	if sc.Mode != models.ScheduleCreateTask && sc.Mode != models.ScheduleRunOnly {
 		return models.RunFailed, nil, "the mode " + sc.Mode + " is not available"
@@ -306,16 +397,40 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 	}
 	// Precheck gate runs on scheduled ticks and is bypassed on manual "Run now".
 	if startedBy == nil && strings.TrimSpace(sc.PrecheckCmd) != "" {
-		ok, why, err := a.runSchedulePrecheck(ctx, sc, now)
-		if err != nil {
-			return models.RunSkipped, nil, "precheck: " + err.Error()
-		}
-		if !ok {
-			return models.RunSkipped, nil, "precheck: " + why
+		cmd := strings.TrimSpace(sc.PrecheckCmd)
+		if strings.HasPrefix(cmd, "builtin:") {
+			ok, why, err := a.store.EvalBuiltinPrecheck(ctx, sc.TeamID, sc.ProjectID, cmd, now)
+			if err != nil {
+				return models.RunSkipped, nil, "precheck: " + err.Error()
+			}
+			if !ok {
+				return models.RunSkipped, nil, "precheck: " + why
+			}
+		} else {
+			jobID, err := a.store.EnqueuePrecheckJob(ctx, sc, cmd)
+			if err != nil {
+				if errors.Is(err, store.ErrForbidden) {
+					return models.RunSkipped, nil, "precheck: " + err.Error()
+				}
+				return models.RunSkipped, nil, "precheck: no online runtime for shell precheck"
+			}
+			timeout := time.Duration(sc.PrecheckTimeoutSec) * time.Second
+			if timeout <= 0 {
+				timeout = 30 * time.Second
+			}
+			if err := a.store.SetRunPrecheckJob(ctx, run.ID, jobID, now.Add(timeout)); err != nil {
+				_ = a.store.CancelAgentTask(ctx, jobID, "failed to track precheck")
+				return models.RunFailed, nil, "cannot track precheck job: " + err.Error()
+			}
+			return models.RunPending, nil, ""
 		}
 	}
+	return a.executeRunBody(ctx, sc, run, tr, planned, startedBy, *actor, now)
+}
+
+func (a *API) executeRunBody(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, actor string, now time.Time) (status string, taskID *string, reason string) {
 	if sc.Mode == models.ScheduleRunOnly {
-		return a.wakeBot(ctx, sc, run, *actor, now)
+		return a.wakeBot(ctx, sc, run, actor, now)
 	}
 	// One open run at a time: work does not pile up when it is slower than
 	// the schedule.
@@ -352,7 +467,7 @@ func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.Sch
 		Status:      models.StatusTodo,
 		StateID:     sc.InitialStateID,
 		ProjectID:   &sc.ProjectID,
-		CreatedBy:   *actor,
+		CreatedBy:   actor,
 	}
 	t, _, err := a.store.CreateTask(ctx, sc.TeamID, in)
 	if err != nil {
@@ -404,55 +519,6 @@ func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.Sche
 		return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
 	}
 	return models.RunCompleted, nil, ""
-}
-
-// runSchedulePrecheck executes either a builtin SQL precheck or a daemon shell
-// precheck job with bounded timeout.
-func (a *API) runSchedulePrecheck(ctx context.Context, sc *models.Schedule, now time.Time) (bool, string, error) {
-	cmd := strings.TrimSpace(sc.PrecheckCmd)
-	if strings.HasPrefix(cmd, "builtin:") {
-		return a.store.EvalBuiltinPrecheck(ctx, sc.TeamID, sc.ProjectID, cmd, now)
-	}
-	jobID, err := a.store.EnqueuePrecheckJob(ctx, sc, cmd)
-	if err != nil {
-		if errors.Is(err, store.ErrForbidden) {
-			return false, err.Error(), nil
-		}
-		return false, "no online runtime for shell precheck", nil
-	}
-	timeout := time.Duration(sc.PrecheckTimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		status, _, errText, err := a.store.GetAgentTaskOutcome(ctx, jobID)
-		if err != nil {
-			return false, "", err
-		}
-		switch status {
-		case "completed":
-			return true, "", nil
-		case "failed", "cancelled":
-			msg := strings.TrimSpace(errText)
-			if msg == "" {
-				msg = "command exited non-zero"
-			}
-			return false, msg, nil
-		}
-		select {
-		case <-ctx.Done():
-			_ = a.store.CancelAgentTask(context.Background(), jobID, "canceled")
-			return false, "canceled", nil
-		case <-deadline.C:
-			_ = a.store.CancelAgentTask(context.Background(), jobID, "precheck timed out")
-			return false, fmt.Sprintf("timed out after %ds", int(timeout.Seconds())), nil
-		case <-ticker.C:
-		}
-	}
 }
 
 // taskTitle fills the title template of the schedule.

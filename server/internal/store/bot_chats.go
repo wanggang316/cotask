@@ -345,13 +345,17 @@ func (s *Store) MuteThread(ctx context.Context, teamID string, projectID *string
 	if role == "" {
 		role = "bot"
 	}
+	var projKey string
+	if projectID != nil {
+		projKey = strings.TrimSpace(*projectID)
+	}
 	id, now := newID(), nowStr()
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(team_id, source, external_chat_id, thread_id)
+		ON CONFLICT(team_id, COALESCE(project_id, ''), source, external_chat_id, thread_id)
 		DO UPDATE SET reason = excluded.reason, muted_by_role = excluded.muted_by_role`,
-		id, teamID, nullStr(projectID), source, externalChatID, threadID, strings.TrimSpace(reason), role, now)
+		id, teamID, nullIfEmpty(projKey), source, externalChatID, threadID, strings.TrimSpace(reason), role, now)
 	if err != nil {
 		return nil, err
 	}
@@ -361,8 +365,8 @@ func (s *Store) MuteThread(ctx context.Context, teamID string, projectID *string
 	err = s.db.QueryRowContext(ctx, `
 		SELECT id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at
 		  FROM muted_threads
-		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND thread_id = ?`,
-		teamID, source, externalChatID, threadID).
+		 WHERE team_id = ? AND COALESCE(project_id, '') = ? AND source = ? AND external_chat_id = ? AND thread_id = ?`,
+		teamID, projKey, source, externalChatID, threadID).
 		Scan(&m.ID, &m.TeamID, &pid, &m.Source, &m.ExternalChatID, &m.ThreadID, &m.Reason, &m.MutedByRole, &created)
 	if err != nil {
 		return nil, err
@@ -372,7 +376,14 @@ func (s *Store) MuteThread(ctx context.Context, teamID string, projectID *string
 	return &m, nil
 }
 
-func (s *Store) UnmuteThread(ctx context.Context, teamID, source, externalChatID, threadID string) error {
+func (s *Store) UnmuteThread(ctx context.Context, teamID, projectID, source, externalChatID, threadID string) error {
+	if projectID != "" {
+		_, err := s.db.ExecContext(ctx, `
+			DELETE FROM muted_threads
+			 WHERE team_id = ? AND project_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
+			teamID, projectID, source, externalChatID, threadID)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM muted_threads
 		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
@@ -380,8 +391,43 @@ func (s *Store) UnmuteThread(ctx context.Context, teamID, source, externalChatID
 	return err
 }
 
-func (s *Store) DeleteMutedThread(ctx context.Context, teamID, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM muted_threads WHERE id = ? AND team_id = ?`, id, teamID)
+// IsLarkThreadMutedForAgent reports whether an inbound Lark thread is muted
+// for any project whose bot uses agentID (or a team-wide mute with NULL project).
+func (s *Store) IsLarkThreadMutedForAgent(ctx context.Context, teamID, agentID, externalChatID, threadID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM muted_threads mt
+		 WHERE mt.team_id = ? AND mt.source = 'lark' AND mt.external_chat_id = ?
+		   AND (mt.thread_id = ? OR mt.thread_id = '')
+		   AND (mt.project_id IS NULL OR mt.project_id IN (
+		       SELECT id FROM projects WHERE team_id = ? AND bot_agent_id = ?
+		   ))`,
+		teamID, externalChatID, threadID, teamID, agentID).Scan(&n)
+	return n > 0, err
+}
+
+// UnmuteLarkThreadForAgent removes mutes matching an agent's bound projects (or
+// team-wide NULL project) on an explicit bot @-mention.
+func (s *Store) UnmuteLarkThreadForAgent(ctx context.Context, teamID, agentID, externalChatID, threadID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM muted_threads
+		 WHERE team_id = ? AND source = 'lark' AND external_chat_id = ?
+		   AND (thread_id = ? OR thread_id = '')
+		   AND (project_id IS NULL OR project_id IN (
+		       SELECT id FROM projects WHERE team_id = ? AND bot_agent_id = ?
+		   ))`,
+		teamID, externalChatID, threadID, teamID, agentID)
+	return err
+}
+
+func (s *Store) DeleteMutedThread(ctx context.Context, teamID, projectID, id string) error {
+	var res sql.Result
+	var err error
+	if projectID != "" {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM muted_threads WHERE id = ? AND team_id = ? AND project_id = ?`, id, teamID, projectID)
+	} else {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM muted_threads WHERE id = ? AND team_id = ?`, id, teamID)
+	}
 	if err != nil {
 		return err
 	}
@@ -391,8 +437,15 @@ func (s *Store) DeleteMutedThread(ctx context.Context, teamID, id string) error 
 	return nil
 }
 
-func (s *Store) IsThreadMuted(ctx context.Context, teamID, source, externalChatID, threadID string) (bool, error) {
+func (s *Store) IsThreadMuted(ctx context.Context, teamID, projectID, source, externalChatID, threadID string) (bool, error) {
 	var n int
+	if projectID != "" {
+		err := s.db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM muted_threads
+			 WHERE team_id = ? AND project_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
+			teamID, projectID, source, externalChatID, threadID).Scan(&n)
+		return n > 0, err
+	}
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM muted_threads
 		 WHERE team_id = ? AND source = ? AND external_chat_id = ? AND (thread_id = ? OR thread_id = '')`,
@@ -404,7 +457,7 @@ func (s *Store) ListMutedThreads(ctx context.Context, teamID, projectID string) 
 	where := "team_id = ?"
 	args := []any{teamID}
 	if projectID != "" {
-		where += " AND (project_id = ? OR project_id IS NULL)"
+		where += " AND project_id = ?"
 		args = append(args, projectID)
 	}
 	rows, err := s.db.QueryContext(ctx, `

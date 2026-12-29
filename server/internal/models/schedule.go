@@ -92,7 +92,9 @@ type ScheduleRun struct {
 	// TaskIdentifier is the identifier of the task, e.g. ENG-12.
 	TaskIdentifier string     `json:"taskIdentifier"`
 	Reason         string     `json:"reason"`
-	StartedBy      *string    `json:"startedBy"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	CompletedAt    *time.Time `json:"completedAt"`
+	StartedBy        *string    `json:"startedBy"`
+	PrecheckJobID    *string    `json:"-"`
+	PrecheckDeadline *time.Time `json:"-"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	CompletedAt      *time.Time `json:"completedAt"`
 }

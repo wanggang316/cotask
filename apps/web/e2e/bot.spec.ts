@@ -408,3 +408,38 @@ test("bot charter, durable memory, activity log, structured multi-select asks, t
     )
     .toContain("Add smoke test for billing webhook");
 });
+
+test("channel composer isolates draft text and staged attachments across Home and topic chats", async ({ page }) => {
+  await createProject("Bot Draft Scope", "BOTDS");
+  await openChannel(page, "Bot Draft Scope");
+  const channel = page.getByRole("log", { name: "Channel" });
+  const box = page.getByRole("textbox", { name: "Message the bot" });
+  const fileInput = page.locator('input[type="file"][aria-label="Files to attach"]');
+
+  // Stage unsent draft text + file attachment in Home Channel.
+  await box.fill("Home draft text that stays in Home");
+  await fileInput.setInputFiles({
+    name: "home-notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("home attachment contents"),
+  });
+  await expect(page.getByRole("list", { name: "Files to send" }).getByText("home-notes.txt")).toBeVisible();
+
+  // Create and switch to a topic chat -> composer MUST be clean (empty text, zero staged files).
+  await page.getByRole("button", { name: "New topic" }).click();
+  await page.getByLabel("New topic title").fill("Side Thread");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Side Thread", exact: true })).toBeVisible();
+  await expect(box).toHaveValue("");
+  await expect(page.getByRole("list", { name: "Files to send" })).toHaveCount(0);
+
+  // Send a message inside the topic chat without leaking the Home draft or file.
+  await write(page, "Topic only ping");
+  await expect(channel.getByText("Topic only ping", { exact: true })).toBeVisible();
+  await expect(channel.getByText("home-notes.txt")).toHaveCount(0);
+
+  // Switch back to Home Channel -> staged Home draft text & file attachment are preserved!
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(box).toHaveValue("Home draft text that stays in Home");
+  await expect(page.getByRole("list", { name: "Files to send" }).getByText("home-notes.txt")).toBeVisible();
+});

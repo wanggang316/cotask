@@ -46,12 +46,12 @@ type LookAroundPatch struct {
 	Focus       *string
 }
 
-// GetLookAround returns the look-around settings for a project.
+// GetLookAround returns the look-around settings for a project as a pure read.
 func (s *Store) GetLookAround(ctx context.Context, projectID string) (*models.LookAroundSettings, error) {
-	if err := ensureBotSettings(ctx, s.db, projectID); err != nil {
-		return nil, err
+	out := models.LookAroundSettings{
+		ProjectID:   projectID,
+		IntervalMin: defaultLookAroundIntervalMin,
 	}
-	var out models.LookAroundSettings
 	var enabled int
 	var lastAt, nextAt sql.NullString
 	err := s.db.QueryRowContext(ctx,
@@ -60,6 +60,9 @@ func (s *Store) GetLookAround(ctx context.Context, projectID string) (*models.Lo
 		   FROM project_bot_settings
 		  WHERE project_id = ?`, projectID).
 		Scan(&out.ProjectID, &enabled, &out.IntervalMin, &out.Focus, &lastAt, &nextAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &out, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +83,9 @@ func (s *Store) GetLookAround(ctx context.Context, projectID string) (*models.Lo
 
 // UpdateLookAround updates proactive look-around configuration for a project.
 func (s *Store) UpdateLookAround(ctx context.Context, projectID string, patch LookAroundPatch) (*models.LookAroundSettings, error) {
+	if err := ensureBotSettings(ctx, s.db, projectID); err != nil {
+		return nil, err
+	}
 	cur, err := s.GetLookAround(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -330,30 +336,58 @@ func (s *Store) GetBotSuggestion(ctx context.Context, projectID, suggestionID st
 	return out, err
 }
 
-// ListBotSuggestions returns suggestions for a project, waking any expired snoozes first.
-func (s *Store) ListBotSuggestions(ctx context.Context, projectID, status string) ([]models.BotSuggestion, error) {
-	nowS := nowStr()
-	// Unsnooze expired items unless an open suggestion with the same dedupe_key already exists.
-	_, _ = s.db.ExecContext(ctx,
+// UnsnoozeDueSuggestions wakes snoozed suggestions whose snoozed_until has
+// elapsed. Called by scheduler maintenance, never by GET endpoints.
+func (s *Store) UnsnoozeDueSuggestions(ctx context.Context, now time.Time) error {
+	nowS := now.UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx,
 		`UPDATE bot_suggestions
 		    SET status = 'open', snoozed_until = NULL
-		  WHERE project_id = ? AND status = 'snoozed'
+		  WHERE status = 'snoozed'
 		    AND snoozed_until IS NOT NULL AND snoozed_until <= ?
 		    AND NOT EXISTS (
 		        SELECT 1 FROM bot_suggestions o
 		         WHERE o.project_id = bot_suggestions.project_id
 		           AND o.dedupe_key = bot_suggestions.dedupe_key
 		           AND o.status = 'open'
-		    )`, projectID, nowS)
+		    )`, nowS)
+	return err
+}
 
-	q := `SELECT id, project_id, dedupe_key, title, rationale, proposed_task, status,
-	             task_id, snoozed_until, decided_by, decided_at, created_at
+// ListBotSuggestions returns suggestions for a project as a pure read,
+// projecting expired snoozes as open without mutating rows.
+func (s *Store) ListBotSuggestions(ctx context.Context, projectID, status string) ([]models.BotSuggestion, error) {
+	nowS := nowStr()
+	effStatusExpr := `CASE
+		WHEN status = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?
+		  AND NOT EXISTS (
+		      SELECT 1 FROM bot_suggestions o
+		       WHERE o.project_id = bot_suggestions.project_id
+		         AND o.dedupe_key = bot_suggestions.dedupe_key
+		         AND o.status = 'open'
+		  )
+		THEN 'open'
+		ELSE status
+	END`
+	effSnoozeExpr := `CASE
+		WHEN status = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?
+		  AND NOT EXISTS (
+		      SELECT 1 FROM bot_suggestions o
+		       WHERE o.project_id = bot_suggestions.project_id
+		         AND o.dedupe_key = bot_suggestions.dedupe_key
+		         AND o.status = 'open'
+		  )
+		THEN NULL
+		ELSE snoozed_until
+	END`
+	q := `SELECT id, project_id, dedupe_key, title, rationale, proposed_task, ` + effStatusExpr + `,
+	             task_id, ` + effSnoozeExpr + `, decided_by, decided_at, created_at
 	        FROM bot_suggestions
 	       WHERE project_id = ?`
-	args := []any{projectID}
+	args := []any{nowS, nowS, projectID}
 	if status != "" && status != "all" {
-		q += ` AND status = ?`
-		args = append(args, status)
+		q += ` AND (` + effStatusExpr + `) = ?`
+		args = append(args, nowS, status)
 	}
 	q += ` ORDER BY created_at DESC LIMIT 100`
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -553,6 +587,7 @@ type MailInput struct {
 	Kind          string
 	FromRole      string
 	FromProjectID string
+	FromChatID    string
 	FromTaskID    string
 	FromUserID    string
 	ToProjectID   string
@@ -563,13 +598,17 @@ type MailInput struct {
 	Status        string
 }
 
+const agentMailSelect = `SELECT id, team_id, kind, from_role, from_project_id, from_chat_id, from_task_id, from_user_id,
+		        to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at, replied_at
+		   FROM agent_mail`
+
 func scanAgentMail(row interface{ Scan(...any) error }) (*models.AgentMail, error) {
 	var out models.AgentMail
-	var fromProj, fromTask, fromUser, toProj, toChat, toTask, repliedAt sql.NullString
+	var fromProj, fromChat, fromTask, fromUser, toProj, toChat, toTask, repliedAt sql.NullString
 	var repliesJSON string
 	if err := row.Scan(
 		&out.ID, &out.TeamID, &out.Kind, &out.FromRole,
-		&fromProj, &fromTask, &fromUser, &toProj, &toChat, &toTask,
+		&fromProj, &fromChat, &fromTask, &fromUser, &toProj, &toChat, &toTask,
 		&out.Subject, &out.Body, &out.Status, &repliesJSON, &out.CreatedAt, &repliedAt,
 	); err != nil {
 		return nil, err
@@ -577,6 +616,10 @@ func scanAgentMail(row interface{ Scan(...any) error }) (*models.AgentMail, erro
 	if fromProj.Valid && fromProj.String != "" {
 		v := fromProj.String
 		out.FromProjectID = &v
+	}
+	if fromChat.Valid && fromChat.String != "" {
+		v := fromChat.String
+		out.FromChatID = &v
 	}
 	if fromTask.Valid && fromTask.String != "" {
 		v := fromTask.String
@@ -607,8 +650,42 @@ func scanAgentMail(row interface{ Scan(...any) error }) (*models.AgentMail, erro
 	return &out, nil
 }
 
+func loadMailReplies(ctx context.Context, q dbtx, mailID string, legacy []models.MailReply) ([]models.MailReply, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT body, by_role, by_user_id, created_at
+		   FROM agent_mail_replies
+		  WHERE mail_id = ?
+		  ORDER BY created_at ASC, id ASC`, mailID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]models.MailReply, 0, len(legacy))
+	out = append(out, legacy...)
+	for rows.Next() {
+		var r models.MailReply
+		var byUser sql.NullString
+		if err := rows.Scan(&r.Body, &r.ByRole, &byUser, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		if byUser.Valid && byUser.String != "" {
+			v := byUser.String
+			r.ByUserID = &v
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // CreateAgentMail inserts a typed mail record.
 func (s *Store) CreateAgentMail(ctx context.Context, in MailInput) (*models.AgentMail, error) {
+	return s.CreateAgentMailWithEvent(ctx, in, nil)
+}
+
+// CreateAgentMailWithEvent inserts a typed mail record and optionally runs an
+// atomic post-insert event callback inside the same write transaction so mail
+// persistence and wake/notice queuing commit or roll back together.
+func (s *Store) CreateAgentMailWithEvent(ctx context.Context, in MailInput, onInsert func(tx *sql.Tx, mail *models.AgentMail) error) (*models.AgentMail, error) {
 	if in.Status == "" {
 		if in.Kind == "status" {
 			in.Status = "closed"
@@ -616,33 +693,61 @@ func (s *Store) CreateAgentMail(ctx context.Context, in MailInput) (*models.Agen
 			in.Status = "open"
 		}
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	id := newID()
 	now := nowStr()
-	_, err := s.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO agent_mail (
-		     id, team_id, kind, from_role, from_project_id, from_task_id, from_user_id,
+		     id, team_id, kind, from_role, from_project_id, from_chat_id, from_task_id, from_user_id,
 		     to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at
-		 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+		 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
 		id, in.TeamID, in.Kind, in.FromRole,
-		nullIfEmpty(in.FromProjectID), nullIfEmpty(in.FromTaskID), nullIfEmpty(in.FromUserID),
+		nullIfEmpty(in.FromProjectID), nullIfEmpty(in.FromChatID), nullIfEmpty(in.FromTaskID), nullIfEmpty(in.FromUserID),
 		nullIfEmpty(in.ToProjectID), nullIfEmpty(in.ToChatID), nullIfEmpty(in.ToTaskID),
 		strings.TrimSpace(in.Subject), strings.TrimSpace(in.Body), in.Status, now)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetAgentMail(ctx, in.TeamID, id)
+	mail, err := scanAgentMail(tx.QueryRowContext(ctx, agentMailSelect+` WHERE team_id = ? AND id = ?`, in.TeamID, id))
+	if err != nil {
+		return nil, err
+	}
+	if onInsert != nil {
+		if err := onInsert(tx, mail); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return mail, nil
+}
+
+// AppendRoomEventTx appends an event into room_events inside an open transaction.
+func AppendRoomEventTx(ctx context.Context, tx *sql.Tx, taskID string, ev engine.Event) error {
+	return appendRoomEvent(ctx, tx, taskID, ev)
+}
+
+// AppendChannelEventTx appends an event into project_events (Home or topic chat) inside an open transaction.
+func AppendChannelEventTx(ctx context.Context, tx *sql.Tx, projectID, chatID string, ev engine.Event) error {
+	return (&engineTx{tx: tx}).AppendChannelForChat(ctx, projectID, chatID, ev)
 }
 
 // GetAgentMail returns one mail record within a team.
 func (s *Store) GetAgentMail(ctx context.Context, teamID, id string) (*models.AgentMail, error) {
-	out, err := scanAgentMail(s.db.QueryRowContext(ctx,
-		`SELECT id, team_id, kind, from_role, from_project_id, from_task_id, from_user_id,
-		        to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at, replied_at
-		   FROM agent_mail
-		  WHERE team_id = ? AND id = ?`, teamID, id))
+	out, err := scanAgentMail(s.db.QueryRowContext(ctx, agentMailSelect+` WHERE team_id = ? AND id = ?`, teamID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	out.Replies, err = loadMailReplies(ctx, s.db, out.ID, out.Replies)
 	return out, err
 }
 
@@ -690,10 +795,7 @@ func (s *Store) ListAgentMail(ctx context.Context, teamID string, f MailFilter) 
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	q := `SELECT id, team_id, kind, from_role, from_project_id, from_task_id, from_user_id,
-	             to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at, replied_at
-	        FROM agent_mail
-	       WHERE ` + strings.Join(where, " AND ") + `
+	q := agentMailSelect + ` WHERE ` + strings.Join(where, " AND ") + `
 	       ORDER BY created_at DESC
 	       LIMIT ?`
 	args = append(args, limit)
@@ -710,7 +812,16 @@ func (s *Store) ListAgentMail(ctx context.Context, teamID string, f MailFilter) 
 		}
 		out = append(out, *item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Replies, err = loadMailReplies(ctx, s.db, out[i].ID, out[i].Replies)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // MailCallerScope identifies the authenticated sender/responder of a mail call.
@@ -722,8 +833,8 @@ type MailCallerScope struct {
 }
 
 // AppendMailReply verifies recipient authorization inside the write transaction
-// and appends a reply to an existing question or handoff mail (repeatable on
-// the same mail ID).
+// and appends a reply atomically to agent_mail_replies (repeatable and
+// concurrency-safe on the same mail ID).
 func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller MailCallerScope, reply models.MailReply) (*models.AgentMail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -731,11 +842,7 @@ func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller M
 	}
 	defer tx.Rollback()
 
-	mail, err := scanAgentMail(tx.QueryRowContext(ctx,
-		`SELECT id, team_id, kind, from_role, from_project_id, from_task_id, from_user_id,
-		        to_project_id, to_chat_id, to_task_id, subject, body, status, replies_json, created_at, replied_at
-		   FROM agent_mail
-		  WHERE team_id = ? AND id = ?`, teamID, id))
+	mail, err := scanAgentMail(tx.QueryRowContext(ctx, agentMailSelect+` WHERE team_id = ? AND id = ?`, teamID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -751,17 +858,21 @@ func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller M
 	if reply.CreatedAt == "" {
 		reply.CreatedAt = nowStr()
 	}
-	mail.Replies = append(mail.Replies, reply)
-	b, err := json.Marshal(mail.Replies)
-	if err != nil {
+	var byUser any
+	if reply.ByUserID != nil && *reply.ByUserID != "" {
+		byUser = *reply.ByUserID
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO agent_mail_replies (id, mail_id, body, by_role, by_user_id, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		newID(), id, reply.Body, reply.ByRole, byUser, reply.CreatedAt); err != nil {
 		return nil, err
 	}
-	_, err = tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE agent_mail
-		    SET replies_json = ?, status = 'replied', replied_at = ?
+		    SET status = 'replied', replied_at = ?
 		  WHERE team_id = ? AND id = ?`,
-		string(b), reply.CreatedAt, teamID, id)
-	if err != nil {
+		reply.CreatedAt, teamID, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -790,37 +901,35 @@ func mailRecipientMatches(mail *models.AgentMail, caller MailCallerScope) bool {
 }
 
 // HasUnrepliedInboundMail reports whether the sender currently owes a reply to
-// an open question or handoff sent by the target.
+// an open question or handoff sent by the target. Task-addressed inbound mail
+// matches exact task identity only (so sibling tasks never block one another);
+// project-bot-addressed inbound mail (from_task_id IS NULL) falls back to
+// project identity.
 func (s *Store) HasUnrepliedInboundMail(ctx context.Context, teamID, senderProjectID, senderTaskID, targetProjectID, targetTaskID string) (bool, error) {
-	// Match open inbound question/handoff where:
-	//   inbound.to matches sender (task or project) AND
-	//   inbound.from matches target (task or project).
-	var toCond []string
-	var fromCond []string
-	var args []any
-	args = append(args, teamID)
+	var toClause, fromClause string
+	args := []any{teamID}
 
 	if senderTaskID != "" {
-		toCond = append(toCond, "to_task_id = ?")
+		toClause = "to_task_id = ?"
 		args = append(args, senderTaskID)
-	}
-	if senderProjectID != "" && senderTaskID == "" {
-		toCond = append(toCond, "to_project_id = ?")
+	} else if senderProjectID != "" {
+		toClause = "to_project_id = ? AND (to_task_id IS NULL OR to_task_id = '')"
 		args = append(args, senderProjectID)
-	}
-	if len(toCond) == 0 {
+	} else {
 		return false, nil
 	}
 
-	if targetTaskID != "" {
-		fromCond = append(fromCond, "from_task_id = ?")
+	switch {
+	case targetTaskID != "" && targetProjectID != "":
+		fromClause = "from_task_id = ? OR (from_project_id = ? AND (from_task_id IS NULL OR from_task_id = ''))"
+		args = append(args, targetTaskID, targetProjectID)
+	case targetTaskID != "":
+		fromClause = "from_task_id = ?"
 		args = append(args, targetTaskID)
-	}
-	if targetProjectID != "" {
-		fromCond = append(fromCond, "from_project_id = ?")
+	case targetProjectID != "":
+		fromClause = "from_project_id = ? AND (from_task_id IS NULL OR from_task_id = '')"
 		args = append(args, targetProjectID)
-	}
-	if len(fromCond) == 0 {
+	default:
 		return false, nil
 	}
 
@@ -828,8 +937,8 @@ func (s *Store) HasUnrepliedInboundMail(ctx context.Context, teamID, senderProje
 	       WHERE team_id = ?
 	         AND status = 'open'
 	         AND kind IN ('question', 'handoff')
-	         AND (` + strings.Join(toCond, " OR ") + `)
-	         AND (` + strings.Join(fromCond, " OR ") + `)`
+	         AND (` + toClause + `)
+	         AND (` + fromClause + `)`
 	var n int
 	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
 		return false, err

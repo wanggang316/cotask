@@ -571,19 +571,47 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 		return engine.ErrUnknownState
 	}
 	now := nowStr()
-	var completed any
 	if st.category.Terminal() {
-		completed = now
-	}
-	_, err = e.tx.ExecContext(ctx,
-		`UPDATE tasks SET state_id = ?, status = ?, completed_at = ?, updated_at = ? WHERE id = ?`,
-		st.id, string(st.category), completed, now, taskID)
-	if err != nil {
-		return err
+		_, err = e.tx.ExecContext(ctx,
+			`UPDATE tasks
+			    SET state_id = ?, status = ?, completed_at = ?,
+			        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+			        version = version + 1, updated_at = ?
+			  WHERE id = ?`,
+			st.id, string(st.category), now, now, taskID)
+		if err != nil {
+			return err
+		}
+		if err := cancelTerminalTaskWaitsTx(ctx, e.tx, taskID, now); err != nil {
+			return err
+		}
+	} else {
+		_, err = e.tx.ExecContext(ctx,
+			`UPDATE tasks SET state_id = ?, status = ?, completed_at = NULL, version = version + 1, updated_at = ? WHERE id = ?`,
+			st.id, string(st.category), now, taskID)
+		if err != nil {
+			return err
+		}
 	}
 	// The sweep gives the owner of the parent its turn.
 	_, err = noteParent(ctx, e.tx, taskID)
 	return err
+}
+
+// cancelTerminalTaskWaitsTx cancels active task wakeups and event waits when a
+// task enters a terminal state (done or canceled).
+func cancelTerminalTaskWaitsTx(ctx context.Context, q dbtx, taskID, now string) error {
+	if _, err := q.ExecContext(ctx,
+		`UPDATE task_wakeups SET status = 'canceled', next_run_at = NULL, updated_at = ?
+		  WHERE task_id = ? AND status = 'active'`, now, taskID); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx,
+		`UPDATE event_waits SET status = 'canceled', updated_at = ?
+		  WHERE task_id = ? AND status = 'active'`, now, taskID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Event) error {

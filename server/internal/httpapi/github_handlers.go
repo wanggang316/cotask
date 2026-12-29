@@ -225,7 +225,17 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the body is not JSON")
 		return
 	}
-	switch event := r.Header.Get("X-GitHub-Event"); event {
+	event := r.Header.Get("X-GitHub-Event")
+	if deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery")); deliveryID != "" {
+		isNew, derr := a.store.RecordGitHubDelivery(r.Context(), deliveryID, event)
+		if derr != nil {
+			slog.Warn("record github delivery", "delivery", deliveryID, "err", derr)
+		} else if !isNew {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "duplicate"})
+			return
+		}
+	}
+	switch event {
 	case "installation", "installation_repositories":
 		a.onInstallation(r, &ev)
 	case "pull_request", "check_run", "status", "pull_request_review", "pull_request_review_comment", "issue_comment", "workflow_run":
@@ -246,9 +256,9 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
 		case event == "status":
 			a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
-		case event == "pull_request_review" && ev.PullRequest != nil && ev.Review != nil:
+		case event == "pull_request_review" && ev.Action == "submitted" && ev.PullRequest != nil && ev.Review != nil:
 			a.onPullRequestReview(r, team, &ev)
-		case event == "pull_request_review_comment" && ev.PullRequest != nil && ev.Comment != nil:
+		case event == "pull_request_review_comment" && ev.Action == "created" && ev.PullRequest != nil && ev.Comment != nil:
 			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
 		case event == "issue_comment" && ev.Action == "created" && ev.Issue != nil && ev.Issue.PullRequest != nil && ev.Comment != nil:
 			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
@@ -559,6 +569,7 @@ func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent)
 		"prNumber":     strconv.Itoa(pr.Number),
 		"review_state": state,
 		"author":       author,
+		"body":         ev.Review.Body,
 	}
 	a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.review", attrs, summary, author)
 }
