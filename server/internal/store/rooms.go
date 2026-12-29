@@ -278,3 +278,39 @@ func (e *engineTx) whyQueued(ctx context.Context, jobID string) string {
 	}
 	return ""
 }
+
+// roomReceipt finds the message of a person with a client id (ADR 0017).
+func roomReceipt(ctx context.Context, q dbtx, taskID, userID, clientID string) (*models.RoomEvent, error) {
+	var ev models.RoomEvent
+	var runID, authorID, authorName sql.NullString
+	var payload, created string
+	err := q.QueryRowContext(ctx,
+		`SELECT e.task_id, e.seq, e.type, e.run_id, e.payload, e.created_at, u.id, COALESCE(NULLIF(u.name, ''), u.email)
+		   FROM room_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
+		  WHERE e.task_id = ? AND e.type = 'message' AND json_extract(e.payload, '$.userId') = ?
+		    AND json_extract(e.payload, '$.clientId') = ?`, taskID, userID, clientID,
+	).Scan(&ev.TaskID, &ev.Seq, &ev.Type, &runID, &payload, &created, &authorID, &authorName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if authorID.Valid {
+		ev.Author = &models.Author{ID: authorID.String, Name: authorName.String}
+	}
+	ev.RunID = strPtr(runID)
+	ev.Payload = json.RawMessage(payload)
+	ev.CreatedAt = parseTime(created)
+	return &ev, nil
+}
+
+// RoomReceipt returns the message of a person with a client id, or nil.
+func (s *Store) RoomReceipt(ctx context.Context, taskID, userID, clientID string) (*models.RoomEvent, error) {
+	return roomReceipt(ctx, s.db, taskID, userID, clientID)
+}
+
+func (e *engineTx) HasRoomMessage(ctx context.Context, taskID, userID, clientID string) (bool, error) {
+	ev, err := roomReceipt(ctx, e.tx, taskID, userID, clientID)
+	return ev != nil, err
+}

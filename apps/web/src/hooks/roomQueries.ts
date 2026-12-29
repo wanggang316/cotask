@@ -165,14 +165,6 @@ export function useUnlinkPullRequest(taskId: string) {
   });
 }
 
-export function usePostRoomMessage(taskId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (text: string) => api.rooms.postMessage(taskId, text),
-    onSuccess: () => invalidateRoom(qc, taskId),
-  });
-}
-
 export function useResolveRoom(taskId: string) {
   const qc = useQueryClient();
   return useMutation({

@@ -277,6 +277,15 @@ func (s *fakeStore) AppendEvent(_ context.Context, taskID string, ev Event) erro
 	return nil
 }
 
+func (s *fakeStore) HasRoomMessage(_ context.Context, taskID, userID, clientID string) (bool, error) {
+	for _, ev := range s.events[taskID] {
+		if ev.Type == EventMessage && ev.Payload["userId"] == userID && ev.Payload["clientId"] == clientID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *fakeStore) MessageAfter(ctx context.Context, taskID string, seq int64) (*Message, error) {
 	msgs, _ := s.MessagesAfter(ctx, taskID, seq)
 	if len(msgs) == 0 {

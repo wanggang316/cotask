@@ -309,6 +309,9 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	os.ProjectID = o.task.ProjectID
 	os.TransferGeneration = o.task.TransferGeneration
 	os.Generation = set.OwnerGeneration
+	// A new turn started by this binary must not inherit unknown metadata from
+	// an earlier turn written by a newer release.
+	os.extra = nil
 	os.JobID, os.Token, os.Replied = jobID, token, false
 	os.Attempts++
 	os.Turns++

@@ -133,7 +133,7 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		files = append(files, engine.File{ID: att.ID, Name: att.Name, ContentType: att.ContentType, Size: att.Size})
 	}
 	clientID := chi.URLParam(r, "clientId")
-	if len(clientID) > 64 {
+	if !validClientID(clientID) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
@@ -425,6 +425,9 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 
 		action := ""
 		switch {
+		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
+			next.ServeHTTP(w, r)
+			return
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -840,4 +843,52 @@ func sortedStrings(s []string) []string {
 		}
 	}
 	return s
+}
+
+func (a *API) handleChannelRoute(w http.ResponseWriter, r *http.Request) {
+	var req store.ChannelRoute
+	if err := decode(r, &req); err != nil || req.SourceSeq <= 0 {
+		writeErr(w, 400, "invalid route")
+		return
+	}
+	author := ""
+	switch a.actor(r).By {
+	case engine.BotRole:
+		if req.Target != "" {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	case "user":
+		author = userIDFrom(r.Context())
+		if author == "" || req.Target == "" || len(req.Candidates) > 0 {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	default:
+		writeStoreErr(w, store.ErrForbidden)
+		return
+	}
+	project := chi.URLParam(r, "id")
+	result, err := a.store.RouteChannel(r.Context(), teamIDFrom(r.Context()), project, author, req)
+	if err != nil {
+		writeTaskErr(w, err)
+		return
+	}
+	a.reconcile(r, result.TaskID)
+	a.hub.Publish(channelTopic(project), "changed", map[string]string{"projectId": project})
+	writeJSON(w, 200, result)
+}
+
+// validClientID accepts the id that a client gives a message to send it once
+// (ADR 0017): empty, or up to 64 letters, digits, dashes and underscores.
+func validClientID(id string) bool {
+	if len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }

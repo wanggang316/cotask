@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, ChannelOutbox, MemoryOutboxStorage, type ChannelEvent, type OutboxApi } from "../src";
+import { ApiError, ChannelOutbox, MemoryOutboxStorage, sentClientIds, type ChannelEvent, type OutboxApi } from "../src";
 
 const event = (clientId: string, userId = "u1", seq = 1): ChannelEvent => ({
   seq,
@@ -146,9 +146,9 @@ describe("ChannelOutbox", () => {
     const first = s.box.send("a");
     expect(s.box.send("b")).toBeNull();
     await first;
-    s.box.reconcile([event("id0", "someone-else"), event("zzz")]);
+    s.box.reconcile(sentClientIds([event("id0", "someone-else"), event("zzz")], "u1"));
     expect(s.box.getSnapshot()).toHaveLength(1);
-    s.box.reconcile([event("id0")]);
+    s.box.reconcile(sentClientIds([event("id0")], "u1"));
     expect(s.box.getSnapshot()).toHaveLength(0);
   });
 });

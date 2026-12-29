@@ -106,7 +106,9 @@ export function useChatStream(sessionId: string | undefined): void {
     return followStream(
       api.chat.stream(sessionId, {
         onEvent: (event, data) => handlers[event]?.({ data }),
-        // A reconnect resumes after the last event; a gap is read again.
+        // Reconcile pending and message state on initial open as well as reconnects,
+        // so a turn that ends before the stream subscribes cannot leave the composer stuck.
+        resyncOnFirstOpen: true,
         resync: () => {
           void qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId) });
           void qc.invalidateQueries({ queryKey: chatKeys.pending(sessionId) });

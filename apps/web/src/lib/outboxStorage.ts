@@ -1,4 +1,4 @@
-import { MemoryOutboxStorage, type OutboxItem, type OutboxStorage } from "@cotask/core";
+import { MemoryOutboxStorage, outboxItemOf, type OutboxItem, type OutboxKind, type OutboxStorage } from "@cotask/core";
 
 const DB = "cotask-outbox";
 const STORE = "channel";
@@ -11,7 +11,7 @@ function request<T>(r: IDBRequest<T>): Promise<T> {
 }
 
 /**
- * Keeps unsent channel messages, files included, across reloads (ADR 0017).
+ * Keeps unsent messages, files included, across reloads (ADR 0017).
  * IndexedDB holds Blobs, which localStorage cannot.
  */
 class IndexedDbOutboxStorage implements OutboxStorage {
@@ -30,9 +30,9 @@ class IndexedDbOutboxStorage implements OutboxStorage {
     return (await this.db).transaction(STORE, mode).objectStore(STORE);
   }
 
-  async load(userId: string, teamId: string, projectId: string): Promise<OutboxItem[]> {
+  async load(userId: string, teamId: string, projectId: string, kind?: OutboxKind): Promise<OutboxItem[]> {
     const all = await request((await this.store("readonly")).getAll() as IDBRequest<OutboxItem[]>);
-    return all.filter((i) => i.userId === userId && i.teamId === teamId && i.projectId === projectId);
+    return all.filter((i) => outboxItemOf(i, userId, teamId, projectId, kind));
   }
 
   async save(item: OutboxItem): Promise<void> {
