@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,24 @@ import (
 	"github.com/gump/cotask/server/internal/schedule"
 	"github.com/gump/cotask/server/internal/store"
 )
+
+// precheckSnapshot freezes the approved schedule and runtime metadata at the
+// moment a shell precheck is dispatched so mid-flight edits or revocations
+// prevent stale execution when the precheck finishes.
+type precheckSnapshot struct {
+	PrecheckCmd   string `json:"precheckCmd"`
+	Mode          string `json:"mode"`
+	Instructions  string `json:"instructions"`
+	RunsIn        string `json:"runsIn"`
+	ResultsTo     string `json:"resultsTo"`
+	Actor         string `json:"actor"`
+	AgentID       string `json:"agentId"`
+	RuntimeID     string `json:"runtimeId"`
+	DaemonID      string `json:"daemonId"`
+	OwnerID       string `json:"ownerId"`
+	Repo          string `json:"repo"`
+	WorkdirPolicy string `json:"workdirPolicy"`
+}
 
 // maxFailures is how many runs of a schedule can fail in a row before the
 // server pauses it.
@@ -119,7 +138,9 @@ func (a *API) tickEventWaits(ctx context.Context, now time.Time) error {
 	}
 	for _, w := range expired {
 		instr := fmt.Sprintf("Event wait deadline reached for %s (no matching event arrived before deadline). Instruction: %s", w.EventPattern, w.Instruction)
-		a.wakeWaitTarget(ctx, w, "wait.expired", instr)
+		if err := a.wakeWaitTarget(ctx, w, "wait.expired", instr); err != nil {
+			slog.Warn("expire event wait wake", "wait", w.ID, "err", err)
+		}
 	}
 	return nil
 }
@@ -262,13 +283,7 @@ func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.
 	if err := a.store.SettleRuns(ctx, now); err != nil {
 		return nil, err
 	}
-	status, taskID, reason := a.startRun(ctx, sc, run, tr, planned, startedBy, now)
-	if status == models.RunPending {
-		// Async shell precheck job was enqueued; TickSchedules will settle the
-		// run once the daemon reports job completion or the timeout expires.
-		return a.store.GetScheduleRun(ctx, run.ID)
-	}
-	return a.completeScheduleRun(ctx, sc, run.ID, status, taskID, reason)
+	return a.runScheduleAttempt(ctx, sc, run, tr, planned, startedBy, now)
 }
 
 func (a *API) completeScheduleRun(ctx context.Context, sc *models.Schedule, runID, status string, taskID *string, reason string) (*models.ScheduleRun, error) {
@@ -276,16 +291,8 @@ func (a *API) completeScheduleRun(ctx context.Context, sc *models.Schedule, runI
 	if err != nil {
 		return nil, err
 	}
-	if status == models.RunFailed && streak >= maxFailures && sc.Status == models.ScheduleActive {
-		paused := models.SchedulePaused
-		why := fmt.Sprintf("paused after %d failed runs in a row: %s", streak, reason)
-		next := map[string]*time.Time{}
-		for _, t := range sc.Triggers {
-			next[t.ID] = nil
-		}
-		if _, err := a.store.UpdateSchedule(ctx, sc.TeamID, sc.ID, store.SchedulePatch{Status: &paused, PausedReason: &why, Next: next}); err != nil {
-			return nil, err
-		}
+	if err := a.maybePauseAfterFailureStreak(ctx, sc, status, streak, reason); err != nil {
+		return nil, err
 	}
 	if taskID != nil {
 		if err := a.engine.Reconcile(ctx, *taskID); err != nil {
@@ -293,6 +300,20 @@ func (a *API) completeScheduleRun(ctx context.Context, sc *models.Schedule, runI
 		}
 	}
 	return a.store.GetScheduleRun(ctx, runID)
+}
+
+func (a *API) maybePauseAfterFailureStreak(ctx context.Context, sc *models.Schedule, status string, streak int, reason string) error {
+	if status != models.RunFailed || streak < maxFailures || sc.Status != models.ScheduleActive {
+		return nil
+	}
+	paused := models.SchedulePaused
+	why := fmt.Sprintf("paused after %d failed runs in a row: %s", streak, reason)
+	next := map[string]*time.Time{}
+	for _, t := range sc.Triggers {
+		next[t.ID] = nil
+	}
+	_, err := a.store.UpdateSchedule(ctx, sc.TeamID, sc.ID, store.SchedulePatch{Status: &paused, PausedReason: &why, Next: next})
+	return err
 }
 
 // reconcilePrecheckRuns settles pending schedule runs whose async shell
@@ -315,13 +336,25 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 			}
 			continue
 		}
-		jobStatus, _, errText, err := a.store.GetAgentTaskOutcome(ctx, *r.PrecheckJobID)
+		jobStatus, _, errText, completedAt, err := a.store.GetAgentTaskOutcome(ctx, *r.PrecheckJobID)
 		if err != nil {
 			_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: "+err.Error())
 			continue
 		}
 		switch jobStatus {
 		case "completed":
+			if r.PrecheckDeadline != nil && completedAt != nil && completedAt.After(*r.PrecheckDeadline) {
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "precheck: timed out (completed after deadline)"); cerr != nil && first == nil {
+					first = cerr
+				}
+				continue
+			}
+			if reason := a.validatePrecheckPostCompletion(ctx, sc, &r); reason != "" {
+				if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, reason); cerr != nil && first == nil {
+					first = cerr
+				}
+				continue
+			}
 			var tr *models.ScheduleTrigger
 			if r.TriggerID != nil {
 				for j := range sc.Triggers {
@@ -340,8 +373,7 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 				_, _ = a.completeScheduleRun(ctx, sc, r.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
 				continue
 			}
-			status, taskID, reason := a.executeRunBody(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, *actor, now)
-			if _, cerr := a.completeScheduleRun(ctx, sc, r.ID, status, taskID, reason); cerr != nil && first == nil {
+			if _, cerr := a.executeAndCompleteRunBody(ctx, sc, &r, tr, r.PlannedAt, r.StartedBy, *actor, now); cerr != nil && first == nil {
 				first = cerr
 			}
 		case "failed", "cancelled":
@@ -368,82 +400,160 @@ func (a *API) reconcilePrecheckRuns(ctx context.Context, now time.Time) error {
 	return first
 }
 
-// startRun does the work of a run and returns its outcome. For async daemon
-// shell prechecks it enqueues the precheck job and returns models.RunPending
-// without blocking TickSchedules.
-func (a *API) startRun(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (status string, taskID *string, reason string) {
-	if sc.Mode != models.ScheduleCreateTask && sc.Mode != models.ScheduleRunOnly {
-		return models.RunFailed, nil, "the mode " + sc.Mode + " is not available"
+// validatePrecheckPostCompletion revalidates schedule status, project state,
+// actor membership, and the approved runtime/snapshot before executing a
+// schedule body after an async shell precheck finishes.
+func (a *API) validatePrecheckPostCompletion(ctx context.Context, sc *models.Schedule, r *models.ScheduleRun) string {
+	if sc.Status != models.ScheduleActive {
+		return "schedule is no longer active"
 	}
 	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
-		return models.RunFailed, nil, err.Error()
+		return "cannot verify project status: " + err.Error()
 	} else if archived {
-		return models.RunSkipped, nil, "the project is archived"
+		return "the project is archived"
 	}
-	// The run acts for the person who started it, or for the creator of the
-	// schedule: that person must still be a member of the team.
+	actor := sc.CreatedBy
+	if r.StartedBy != nil {
+		actor = r.StartedBy
+	}
+	if actor == nil {
+		return "the creator of the schedule no longer exists"
+	}
+	if _, err := a.store.MemberRole(ctx, sc.TeamID, *actor); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "the creator of the schedule is no longer a member of the team"
+		}
+		return "cannot verify actor membership: " + err.Error()
+	}
+	if strings.TrimSpace(r.PrecheckSnapshot) != "" {
+		var snap precheckSnapshot
+		if err := json.Unmarshal([]byte(r.PrecheckSnapshot), &snap); err != nil {
+			return "precheck: invalid approval snapshot"
+		}
+		curAgent := ""
+		if sc.AgentID != nil {
+			curAgent = strings.TrimSpace(*sc.AgentID)
+		}
+		if strings.TrimSpace(sc.PrecheckCmd) != snap.PrecheckCmd ||
+			sc.Mode != snap.Mode ||
+			sc.Instructions != snap.Instructions ||
+			sc.RunsIn != snap.RunsIn ||
+			sc.ResultsTo != snap.ResultsTo ||
+			*actor != snap.Actor ||
+			curAgent != snap.AgentID ||
+			strings.TrimSpace(sc.PrecheckAgentID) != snap.AgentID ||
+			strings.TrimSpace(sc.PrecheckRuntimeID) != snap.RuntimeID ||
+			strings.TrimSpace(sc.PrecheckDaemonID) != snap.DaemonID ||
+			strings.TrimSpace(sc.PrecheckOwnerID) != snap.OwnerID ||
+			strings.TrimSpace(sc.PrecheckRepo) != snap.Repo ||
+			strings.TrimSpace(sc.PrecheckWorkdirPolicy) != snap.WorkdirPolicy {
+			return "precheck: schedule or runtime approval changed while precheck was running"
+		}
+		rtID, daemonID, ownerID, repoRoot, policy, err := a.store.AgentRuntimeBinding(ctx, sc.TeamID, sc.ProjectID, snap.AgentID)
+		if err != nil {
+			return "precheck: approved runtime is no longer available"
+		}
+		if rtID != snap.RuntimeID || daemonID != snap.DaemonID || ownerID != snap.OwnerID || repoRoot != snap.Repo || policy != snap.WorkdirPolicy {
+			return "precheck: runtime binding changed while precheck was running"
+		}
+	}
+	return ""
+}
+
+// runScheduleAttempt validates gates, enqueues async shell prechecks when
+// configured, or atomically executes the schedule body and finishes the run.
+func (a *API) runScheduleAttempt(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, now time.Time) (*models.ScheduleRun, error) {
+	if sc.Mode != models.ScheduleCreateTask && sc.Mode != models.ScheduleRunOnly {
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "the mode "+sc.Mode+" is not available")
+	}
+	if archived, err := a.store.ProjectArchived(ctx, sc.ProjectID); err != nil {
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
+	} else if archived {
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the project is archived")
+	}
 	actor := sc.CreatedBy
 	if startedBy != nil {
 		actor = startedBy
 	}
 	if actor == nil {
-		return models.RunSkipped, nil, "the creator of the schedule no longer exists"
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule no longer exists")
 	}
 	if _, err := a.store.MemberRole(ctx, sc.TeamID, *actor); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team"
+			return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "the creator of the schedule is no longer a member of the team")
 		}
-		return models.RunFailed, nil, err.Error()
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
 	}
-	// Precheck gate runs on scheduled ticks and is bypassed on manual "Run now".
+	// Precheck gate runs on scheduled ticks and is bypassed on manual runs.
 	if startedBy == nil && strings.TrimSpace(sc.PrecheckCmd) != "" {
 		cmd := strings.TrimSpace(sc.PrecheckCmd)
 		if strings.HasPrefix(cmd, "builtin:") {
 			ok, why, err := a.store.EvalBuiltinPrecheck(ctx, sc.TeamID, sc.ProjectID, cmd, now)
 			if err != nil {
-				return models.RunSkipped, nil, "precheck: " + err.Error()
+				return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
 			}
 			if !ok {
-				return models.RunSkipped, nil, "precheck: " + why
+				return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+why)
 			}
 		} else {
-			jobID, err := a.store.EnqueuePrecheckJob(ctx, sc, cmd)
+			timeoutSec := sc.PrecheckTimeoutSec
+			if timeoutSec <= 0 {
+				timeoutSec = 30
+			}
+			agentID := ""
+			if sc.AgentID != nil {
+				agentID = strings.TrimSpace(*sc.AgentID)
+			}
+			snapBytes, err := json.Marshal(precheckSnapshot{
+				PrecheckCmd:   cmd,
+				Mode:          sc.Mode,
+				Instructions:  sc.Instructions,
+				RunsIn:        sc.RunsIn,
+				ResultsTo:     sc.ResultsTo,
+				Actor:         *actor,
+				AgentID:       agentID,
+				RuntimeID:     strings.TrimSpace(sc.PrecheckRuntimeID),
+				DaemonID:      strings.TrimSpace(sc.PrecheckDaemonID),
+				OwnerID:       strings.TrimSpace(sc.PrecheckOwnerID),
+				Repo:          strings.TrimSpace(sc.PrecheckRepo),
+				WorkdirPolicy: strings.TrimSpace(sc.PrecheckWorkdirPolicy),
+			})
 			if err != nil {
-				if errors.Is(err, store.ErrForbidden) {
-					return models.RunSkipped, nil, "precheck: " + err.Error()
+				return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "cannot encode precheck snapshot: "+err.Error())
+			}
+			if _, err := a.store.EnqueuePrecheckForRun(ctx, sc, run.ID, cmd, timeoutSec, now.Add(time.Duration(timeoutSec)*time.Second), string(snapBytes)); err != nil {
+				switch {
+				case errors.Is(err, store.ErrForbidden):
+					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: "+err.Error())
+				case errors.Is(err, store.ErrPrecheckBusy):
+					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: runtime concurrency limit reached")
+				default:
+					return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, "precheck: no online runtime for shell precheck")
 				}
-				return models.RunSkipped, nil, "precheck: no online runtime for shell precheck"
 			}
-			timeout := time.Duration(sc.PrecheckTimeoutSec) * time.Second
-			if timeout <= 0 {
-				timeout = 30 * time.Second
-			}
-			if err := a.store.SetRunPrecheckJob(ctx, run.ID, jobID, now.Add(timeout)); err != nil {
-				_ = a.store.CancelAgentTask(ctx, jobID, "failed to track precheck")
-				return models.RunFailed, nil, "cannot track precheck job: " + err.Error()
-			}
-			return models.RunPending, nil, ""
+			return a.store.GetScheduleRun(ctx, run.ID)
 		}
 	}
-	return a.executeRunBody(ctx, sc, run, tr, planned, startedBy, *actor, now)
+	return a.executeAndCompleteRunBody(ctx, sc, run, tr, planned, startedBy, *actor, now)
 }
 
-func (a *API) executeRunBody(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, actor string, now time.Time) (status string, taskID *string, reason string) {
+// executeAndCompleteRunBody commits the schedule body side effect and the
+// schedule_runs completion in a single atomic SQLite transaction so interrupted
+// commits never produce duplicate tasks or schedule events.
+func (a *API) executeAndCompleteRunBody(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, tr *models.ScheduleTrigger, planned *time.Time, startedBy *string, actor string, now time.Time) (*models.ScheduleRun, error) {
 	if sc.Mode == models.ScheduleRunOnly {
-		return a.wakeBot(ctx, sc, run, actor, now)
+		return a.wakeBotAtomic(ctx, sc, run, actor, now)
 	}
-	// One open run at a time: work does not pile up when it is slower than
-	// the schedule.
 	open, err := a.store.OpenRun(ctx, sc.ID, run.ID)
 	if err != nil {
-		return models.RunFailed, nil, err.Error()
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
 	}
 	if open != nil {
 		what := "the previous run is still open"
 		if open.TaskIdentifier != "" {
 			what = fmt.Sprintf("the task %s of the previous run is not done yet", open.TaskIdentifier)
 		}
-		return models.RunSkipped, nil, what
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunSkipped, nil, what)
 	}
 
 	at := now
@@ -469,24 +579,29 @@ func (a *API) executeRunBody(ctx context.Context, sc *models.Schedule, run *mode
 		ProjectID:   &sc.ProjectID,
 		CreatedBy:   actor,
 	}
-	t, _, err := a.store.CreateTask(ctx, sc.TeamID, in)
+	taskID, _, err := a.store.CompleteScheduleRunWithTask(ctx, sc, run.ID, in)
 	if err != nil {
-		return models.RunFailed, nil, "cannot create the task: " + err.Error()
+		if errors.Is(err, store.ErrInvalidState) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid) {
+			return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "cannot create the task: "+err.Error())
+		}
+		return nil, err
 	}
-	return models.RunRunning, &t.ID, ""
+	if err := a.engine.Reconcile(ctx, taskID); err != nil {
+		slog.Warn("reconcile", "task", taskID, "err", err)
+	}
+	return a.store.GetScheduleRun(ctx, run.ID)
 }
 
-// wakeBot runs a run_only schedule: it writes the instructions in the
-// channel of the project, which gives the bot of the project a turn. The run
-// is complete once the bot has the event; the turn of the bot is in the
-// channel.
-func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string, now time.Time) (status string, taskID *string, reason string) {
+// wakeBotAtomic commits the run_only schedule event (and topic chat when
+// runs_in is new_chat) together with schedule_runs completion in one atomic
+// transaction, then wakes the project bot after commit.
+func (a *API) wakeBotAtomic(ctx context.Context, sc *models.Schedule, run *models.ScheduleRun, actor string, now time.Time) (*models.ScheduleRun, error) {
 	p, err := a.store.GetProject(ctx, sc.TeamID, sc.ProjectID)
 	if err != nil {
-		return models.RunFailed, nil, err.Error()
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, err.Error())
 	}
 	if p.BotAgentID == nil {
-		return models.RunFailed, nil, "the project has no bot"
+		return a.completeScheduleRun(ctx, sc, run.ID, models.RunFailed, nil, "the project has no bot")
 	}
 	text := strings.TrimSpace(sc.Instructions)
 	if text == "" {
@@ -496,29 +611,21 @@ func (a *API) wakeBot(ctx context.Context, sc *models.Schedule, run *models.Sche
 		"text": text, "scheduleId": sc.ID, "scheduleName": sc.Name, "runId": run.ID, "userId": actor,
 		"runsIn": sc.RunsIn, "resultsTo": sc.ResultsTo,
 	}}
-	// When runs_in is new_chat (or new), create an isolated topic chat and run
-	// the scheduled turn there; results_to == "channel" mirrors handled output
-	// back to Home Channel on completion.
-	if sc.RunsIn == "new_chat" || sc.RunsIn == "new" {
-		resultsTo := "none"
-		if sc.ResultsTo == "channel" {
-			resultsTo = "channel"
-		}
-		title := fmt.Sprintf("%s · %s", sc.Name, now.UTC().Format("2006-01-02 15:04"))
-		chat, err := a.store.CreateBotChat(ctx, sc.ProjectID, title, resultsTo, actor)
-		if err != nil {
-			return models.RunFailed, nil, "cannot create topic chat: " + err.Error()
-		}
-		ev.Payload["chatId"] = chat.ID
-		if err := a.engine.AppendChannelEventChat(ctx, sc.ProjectID, chat.ID, ev); err != nil {
-			return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
-		}
-		return models.RunCompleted, nil, ""
+	createTopicChat := sc.RunsIn == "new_chat" || sc.RunsIn == "new"
+	chatResultsTo := "none"
+	if sc.ResultsTo == "channel" {
+		chatResultsTo = "channel"
 	}
-	if err := a.engine.AppendChannelEvent(ctx, sc.ProjectID, ev); err != nil {
-		return models.RunFailed, nil, "cannot wake the bot: " + err.Error()
+	topicTitle := fmt.Sprintf("%s · %s", sc.Name, now.UTC().Format("2006-01-02 15:04"))
+	chatID, err := a.store.CompleteScheduleRunWithBotWake(ctx, sc, run.ID, actor, topicTitle, ev, createTopicChat, chatResultsTo)
+	if err != nil {
+		return nil, err
 	}
-	return models.RunCompleted, nil, ""
+	if err := a.engine.ReconcileBotChat(ctx, sc.ProjectID, chatID); err != nil {
+		slog.Warn("reconcile bot schedule", "project", sc.ProjectID, "chat", chatID, "err", err)
+	}
+	a.hub.Publish(channelTopic(sc.ProjectID), "changed", map[string]string{"projectId": sc.ProjectID})
+	return a.store.GetScheduleRun(ctx, run.ID)
 }
 
 // taskTitle fills the title template of the schedule.

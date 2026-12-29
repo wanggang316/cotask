@@ -259,6 +259,10 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 	teamID := teamIDFrom(r.Context())
 	fromRole, fromProj, fromChat, fromTask, fromUser := a.mailCaller(r)
 
+	if strings.TrimSpace(req.ToTaskID) != "" && strings.TrimSpace(req.ToChatID) != "" {
+		writeErr(w, http.StatusBadRequest, "cannot specify both toTaskId and toChatId")
+		return
+	}
 	var targetTask *models.Task
 	var targetProject *models.Project
 	var err error
@@ -299,7 +303,7 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Status mail requires an open target task, refuses if caller owes a reply,
-	// records passively on the task room, and NEVER wakes the recipient.
+	// records passively on the task room, and does not wake the recipient.
 	if kind == "status" {
 		if targetTask == nil {
 			writeErr(w, http.StatusBadRequest, "status mail requires an open toTaskId")
@@ -346,35 +350,11 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Handoff or question: validate explicit toChatId BEFORE persisting mail,
-	// or open a new topic chat when toChatId == "new".
+	// Validate/open topic chat, insert mail, and queue the wake event in one
+	// atomic write transaction so closed/missing chats fail before persistence
+	// and transient failures never leave orphan topic chats or unsent notices.
 	toChatID := strings.TrimSpace(req.ToChatID)
-	if toTaskID == "" && targetProject != nil && toChatID != "" {
-		if strings.EqualFold(toChatID, "new") {
-			title := subject
-			if title == "" {
-				title = strings.ToUpper(kind[:1]) + kind[1:]
-			}
-			chat, err := a.store.CreateBotChat(r.Context(), targetProject.ID, title, "none", fromUser)
-			if err != nil {
-				writeStoreErr(w, err)
-				return
-			}
-			toChatID = chat.ID
-		} else {
-			chat, err := a.store.GetBotChat(r.Context(), targetProject.ID, toChatID)
-			if err != nil {
-				writeStoreErr(w, err)
-				return
-			}
-			if chat.Status != "open" {
-				writeErr(w, http.StatusConflict, "target topic chat is closed")
-				return
-			}
-		}
-	}
-
-	mail, err := a.store.CreateAgentMailWithEvent(r.Context(), store.MailInput{
+	mail, err := a.store.CreateAgentMailAtomic(r.Context(), store.MailInput{
 		TeamID: teamID, Kind: kind,
 		FromRole: fromRole, FromProjectID: fromProj, FromChatID: fromChat, FromTaskID: fromTask, FromUserID: fromUser,
 		ToProjectID: toProjID, ToChatID: toChatID, ToTaskID: toTaskID,
@@ -395,7 +375,11 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if targetProject != nil {
-			return store.AppendChannelEventTx(r.Context(), tx, targetProject.ID, toChatID, engine.Event{
+			resolvedChatID := ""
+			if m.ToChatID != nil {
+				resolvedChatID = *m.ToChatID
+			}
+			return store.AppendChannelEventTx(r.Context(), tx, targetProject.ID, resolvedChatID, engine.Event{
 				Type: engine.ChannelNotice,
 				Payload: map[string]any{
 					"text":          noticeText,
@@ -420,7 +404,11 @@ func (a *API) handleSendMail(w http.ResponseWriter, r *http.Request) {
 		_ = a.engine.Reconcile(r.Context(), targetTask.ID)
 		a.hub.Publish(roomTopic(targetTask.ID), "changed", map[string]string{"taskId": targetTask.ID})
 	} else if targetProject != nil {
-		_ = a.engine.ReconcileBotChat(r.Context(), targetProject.ID, toChatID)
+		resolvedChatID := ""
+		if mail.ToChatID != nil {
+			resolvedChatID = *mail.ToChatID
+		}
+		_ = a.engine.ReconcileBotChat(r.Context(), targetProject.ID, resolvedChatID)
 		a.hub.Publish(channelTopic(targetProject.ID), "changed", map[string]string{"projectId": targetProject.ID})
 	}
 	writeJSON(w, http.StatusCreated, mail)
@@ -441,53 +429,60 @@ func (a *API) handleReplyMail(w http.ResponseWriter, r *http.Request) {
 	if byUser != "" {
 		byUserPtr = &byUser
 	}
-	mail, err := a.store.AppendMailReply(r.Context(), teamID, mailID, store.MailCallerScope{
+	replyBody := strings.TrimSpace(req.Body)
+	mail, replyChatID, err := a.store.AppendMailReplyWithEvent(r.Context(), teamID, mailID, store.MailCallerScope{
 		Role:      byRole,
 		ProjectID: byProj,
 		TaskID:    byTask,
 		UserID:    byUser,
 	}, models.MailReply{
-		Body:     strings.TrimSpace(req.Body),
+		Body:     replyBody,
 		ByRole:   byRole,
 		ByUserID: byUserPtr,
+	}, func(tx *sql.Tx, m *models.AgentMail, targetChatID string, originClosed bool) error {
+		replyNotice := fmt.Sprintf("Mail reply to %s (%s): %s\n\n%s", m.Kind, m.ID, engine.Fence(m.Subject), engine.Fence(replyBody))
+		if m.FromTaskID != nil && *m.FromTaskID != "" {
+			return store.AppendRoomEventTx(r.Context(), tx, *m.FromTaskID, engine.Event{
+				Type: engine.EventWakeup,
+				Payload: map[string]any{
+					"wakeupId":    "mail-reply:" + m.ID,
+					"mailId":      m.ID,
+					"mailKind":    "reply",
+					"subject":     m.Subject,
+					"instruction": replyNotice,
+					"by":          byRole,
+				},
+			})
+		}
+		if m.FromProjectID != nil && *m.FromProjectID != "" {
+			if originClosed && m.FromChatID != nil && *m.FromChatID != "" {
+				replyNotice = fmt.Sprintf("(Originating topic chat %s was closed; routed to Home Channel.)\n\n%s", *m.FromChatID, replyNotice)
+			}
+			return store.AppendChannelEventTx(r.Context(), tx, *m.FromProjectID, targetChatID, engine.Event{
+				Type: engine.ChannelNotice,
+				Payload: map[string]any{
+					"text":       replyNotice,
+					"mailId":     m.ID,
+					"mailKind":   "reply",
+					"subject":    m.Subject,
+					"fromRole":   byRole,
+					"fromChatId": targetChatID,
+				},
+			})
+		}
+		return nil
 	})
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
 
-	replyNotice := fmt.Sprintf("Mail reply to %s (%s): %s\n\n%s", mail.Kind, mail.ID, engine.Fence(mail.Subject), engine.Fence(strings.TrimSpace(req.Body)))
-	// Wake the original caller with the fenced answer, routing back to the
-	// originating topic chat when open (or Home Channel if it was closed).
 	if mail.FromTaskID != nil && *mail.FromTaskID != "" {
-		_ = a.engine.Emit(r.Context(), *mail.FromTaskID, engine.Event{
-			Type: engine.EventWakeup,
-			Payload: map[string]any{
-				"wakeupId":    "mail-reply:" + mail.ID,
-				"mailId":      mail.ID,
-				"mailKind":    "reply",
-				"subject":     mail.Subject,
-				"instruction": replyNotice,
-				"by":          byRole,
-			},
-		})
+		_ = a.engine.Reconcile(r.Context(), *mail.FromTaskID)
+		a.hub.Publish(roomTopic(*mail.FromTaskID), "changed", map[string]string{"taskId": *mail.FromTaskID})
 	} else if mail.FromProjectID != nil && *mail.FromProjectID != "" {
-		replyChatID := ""
-		if mail.FromChatID != nil && *mail.FromChatID != "" {
-			if ch, cerr := a.store.GetBotChat(r.Context(), *mail.FromProjectID, *mail.FromChatID); cerr == nil && ch.Status == "open" {
-				replyChatID = ch.ID
-			} else {
-				replyNotice = fmt.Sprintf("(Originating topic chat %s was closed; routed to Home Channel.)\n\n%s", *mail.FromChatID, replyNotice)
-			}
-		}
-		_ = a.engine.NotifyChannelChat(r.Context(), *mail.FromProjectID, replyChatID, map[string]any{
-			"text":       replyNotice,
-			"mailId":     mail.ID,
-			"mailKind":   "reply",
-			"subject":    mail.Subject,
-			"fromRole":   byRole,
-			"fromChatId": replyChatID,
-		})
+		_ = a.engine.ReconcileBotChat(r.Context(), *mail.FromProjectID, replyChatID)
+		a.hub.Publish(channelTopic(*mail.FromProjectID), "changed", map[string]string{"projectId": *mail.FromProjectID})
 	}
 	writeJSON(w, http.StatusOK, mail)
 }

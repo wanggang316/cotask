@@ -258,7 +258,7 @@ func TestOwnerPromptNamesThePersonWhoWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := h.ownerJob()
-	for _, want := range []string{"The person Ann Lee wrote in the room.", "- The person Ann Lee wrote:"} {
+	for _, want := range []string{"The person <<COTASK_TEXT_", "\nAnn Lee\n", "wrote in the room.", "wrote:\n"} {
 		if !strings.Contains(turn.Spec.Prompt, want) {
 			t.Fatalf("the owner prompt needs %q:\n%s", want, turn.Spec.Prompt)
 		}

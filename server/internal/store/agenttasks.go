@@ -11,6 +11,7 @@ import (
 )
 
 const projectOwnerLimit = 3
+const runtimeExecLimit = 2
 
 // ClaimTask atomically dequeues the oldest queued job that a runtime can
 // start, marking it dispatched, then resolves the agent/runtime fields the
@@ -39,6 +40,11 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		            AND json_extract(c.state,'$.owner.jobId') = r.id
 		            AND json_extract(c.state,'$.owner.replied') IS NOT TRUE
 		        ) < ?)
+		        AND (t.kind != 'exec' OR (
+		              SELECT COUNT(*) FROM agent_tasks r
+		               WHERE r.runtime_id = t.runtime_id AND r.kind = 'exec'
+		                 AND r.status IN ('dispatched', 'running')
+		            ) < ?)
 		        AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
 		              SELECT COUNT(*) FROM agent_tasks r
 		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
@@ -48,7 +54,7 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
 		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
 		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role`,
-		now, runtimeID, userID, projectOwnerLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
+		now, runtimeID, userID, projectOwnerLimit, runtimeExecLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -68,6 +74,9 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		var p struct {
 			Env           map[string]string   `json:"env"`
 			Script        string              `json:"script"`
+			TimeoutSec    int                 `json:"timeoutSec"`
+			Scratch       bool                `json:"scratch"`
+			ReadOnly      bool                `json:"readOnly"`
 			Workspace     *models.WorkspaceOp `json:"workspace"`
 			Model         string              `json:"model"`
 			ThinkingLevel string              `json:"thinkingLevel"`
@@ -75,7 +84,7 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		if err := json.Unmarshal([]byte(payload), &p); err != nil {
 			return nil, err
 		}
-		ct.Env, ct.Script, ct.Workspace = p.Env, p.Script, p.Workspace
+		ct.Env, ct.Script, ct.TimeoutSec, ct.Scratch, ct.ReadOnly, ct.Workspace = p.Env, p.Script, p.TimeoutSec, p.Scratch, p.ReadOnly, p.Workspace
 		if p.Model != "" {
 			ct.Model = p.Model
 		}

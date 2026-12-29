@@ -535,13 +535,12 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	return b.String(), nil
 }
 
-// personName names a person in a prompt: the name of the user, or "The
-// person" for an event that has no user.
+// personName names a person in a prompt, fencing stored display names as data.
 func personName(author string) string {
 	if author == "" {
 		return "The person"
 	}
-	return "The person " + author
+	return "The person " + fence(author)
 }
 
 // value is a value of a payload as text; nothing is empty.
@@ -583,7 +582,7 @@ func (o *op) digest(events []RoomEvent) string {
 				fmt.Fprintf(&b, "- Quoted channel message:\n%s\n\n", indent(fence(clip(str(ev, "quote")))))
 			}
 			if by == OwnerRole {
-				fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
+				fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(fence(clip(str(ev, "text")))))
 			} else {
 				fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(fence(clip(str(ev, "text")))))
 			}
@@ -596,7 +595,7 @@ func (o *op) digest(events []RoomEvent) string {
 			if to := str(ev, "to"); to != "" {
 				by := str(ev, "by")
 				if ev.Author != "" {
-					by = ev.Author
+					by = fence(ev.Author)
 				}
 				fmt.Fprintf(&b, "- The task moved from %s to %s (by %s).\n", fence(dash(str(ev, "from"))), fence(to), by)
 			}
@@ -612,7 +611,7 @@ func (o *op) digest(events []RoomEvent) string {
 			}
 		case EventResolved:
 			if ev.Author != "" {
-				fmt.Fprintf(&b, "- %s made a decision on the run: %s.\n", ev.Author, str(ev, "action"))
+				fmt.Fprintf(&b, "- %s made a decision on the run: %s.\n", fence(ev.Author), str(ev, "action"))
 			} else {
 				fmt.Fprintf(&b, "- A decision was made on the run: %s.\n", str(ev, "action"))
 			}
@@ -629,7 +628,7 @@ func (o *op) digest(events []RoomEvent) string {
 		case EventWakeup:
 			by := str(ev, "by")
 			if ev.Author != "" {
-				by = ev.Author
+				by = fence(ev.Author)
 			} else if by == OwnerRole {
 				by = "you"
 			}
@@ -643,7 +642,7 @@ func (o *op) digest(events []RoomEvent) string {
 		case EventFieldChanged:
 			by := str(ev, "by")
 			if ev.Author != "" {
-				by = ev.Author
+				by = fence(ev.Author)
 			}
 			if f := str(ev, "field"); f == "labels" {
 				fmt.Fprintf(&b, "- The labels of the task changed (by %s): added %s, removed %s.\n", dash(by), fence(fmt.Sprint(ev.Payload["added"])), fence(fmt.Sprint(ev.Payload["removed"])))

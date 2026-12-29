@@ -267,3 +267,105 @@ func TestTurnWarningReachesAgentAndTurnCompletes(t *testing.T) {
 		t.Fatalf("got %d checks for two turns", calls)
 	}
 }
+
+func TestPrepareReadOnlyScanDirIsolatesAndProtectsRepo(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", "README.md")
+	run(t, repo, "git", "commit", "-q", "-m", "init")
+
+	scanDir, cleanup, err := prepareReadOnlyScanDir(context.Background(), "scan-test-1", repo)
+	if err != nil {
+		t.Fatalf("prepareReadOnlyScanDir: %v", err)
+	}
+	if scanDir == repo {
+		t.Fatal("scan dir must not be the live repository checkout")
+	}
+	data, err := os.ReadFile(filepath.Join(scanDir, "README.md"))
+	if err != nil || string(data) != "hello\n" {
+		t.Fatalf("read scan file: %q %v", data, err)
+	}
+	// Attempting to mutate the read-only scan directory must fail when non-root.
+	if os.Geteuid() != 0 {
+		if err := os.WriteFile(filepath.Join(scanDir, "README.md"), []byte("mutated"), 0o644); err == nil {
+			t.Fatal("expected write to read-only scan file to fail")
+		}
+		if err := os.WriteFile(filepath.Join(scanDir, "new.txt"), []byte("x"), 0o644); err == nil {
+			t.Fatal("expected creating file in read-only scan dir to fail")
+		}
+	}
+	cleanup()
+	if _, err := os.Stat(scanDir); !os.IsNotExist(err) {
+		t.Fatalf("expected scan dir to be removed on cleanup, stat err=%v", err)
+	}
+	orig, err := os.ReadFile(filepath.Join(repo, "README.md"))
+	if err != nil || string(orig) != "hello\n" {
+		t.Fatalf("original repo must remain untouched: %q %v", orig, err)
+	}
+}
+
+func TestRunExecEnforcesTimeoutAndScratchIsolation(t *testing.T) {
+	completed := make(chan models.CompleteRequest, 2)
+	failed := make(chan models.FailRequest, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			var req models.CompleteRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			completed <- req
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failed <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+
+	// 1) Scratch mode runs inside an isolated temp directory, not a repo checkout.
+	d.runExec(t.Context(), &models.ClaimedTask{
+		ID:         "exec-scratch",
+		Kind:       "exec",
+		Scratch:    true,
+		TimeoutSec: 5,
+		Script:     `printf '{"pwd":"%s"}' "$(pwd)" > "$STEP_OUT"`,
+	})
+	select {
+	case res1 := <-completed:
+		if !strings.Contains(res1.WorkDir, "cotask-exec-") || !strings.Contains(res1.Output, "cotask-exec-") {
+			t.Fatalf("expected scratch temp dir, got workDir=%q output=%q", res1.WorkDir, res1.Output)
+		}
+	case f1 := <-failed:
+		t.Fatalf("scratch exec failed unexpectedly: %+v", f1)
+	}
+
+	// 2) TimeoutSec cancels long-running commands promptly.
+	start := time.Now()
+	d.runExec(t.Context(), &models.ClaimedTask{
+		ID:         "exec-timeout",
+		Kind:       "exec",
+		Scratch:    true,
+		TimeoutSec: 1,
+		Script:     "sleep 10",
+	})
+	select {
+	case res2 := <-failed:
+		if !strings.Contains(res2.Error, "timed out") {
+			t.Fatalf("expected timeout error, got %+v", res2)
+		}
+	case c2 := <-completed:
+		t.Fatalf("timed-out exec completed unexpectedly: %+v", c2)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("exec timeout took too long: %s", took)
+	}
+}

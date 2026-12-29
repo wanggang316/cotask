@@ -41,6 +41,7 @@ type larkCreateRequest struct {
 	DefaultChatID     string  `json:"defaultChatId"`
 	Region            string  `json:"region"`
 	AgentID           *string `json:"agentId"`
+	ProjectID         *string `json:"projectId"`
 }
 
 func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +70,17 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AgentID != nil && *req.AgentID == "" {
 		req.AgentID = nil
+	}
+	if req.ProjectID != nil && strings.TrimSpace(*req.ProjectID) == "" {
+		req.ProjectID = nil
+	}
+	if req.ProjectID != nil {
+		if _, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), strings.TrimSpace(*req.ProjectID)); err != nil {
+			writeErr(w, http.StatusBadRequest, "the project does not exist in this team")
+			return
+		}
+		trimmed := strings.TrimSpace(*req.ProjectID)
+		req.ProjectID = &trimmed
 	}
 	if req.AgentID != nil && !a.mayAnswerLarkWith(w, r, *req.AgentID) {
 		return
@@ -101,6 +113,7 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		DefaultChatID:      strings.TrimSpace(req.DefaultChatID),
 		Region:             region,
 		AgentID:            req.AgentID,
+		ProjectID:          req.ProjectID,
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -272,23 +285,39 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 		threadID = msg.Message.RootID
 	}
 	if msg.Message.ChatID != "" {
-		if muted, err := a.store.IsLarkThreadMutedForAgent(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID); err == nil && muted {
-			mentionedBot := false
-			for _, m := range msg.Message.Mentions {
-				if row.BotOpenID != "" {
-					if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
-						mentionedBot = true
-						break
-					}
-				} else if row.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), strings.TrimSpace(row.Name)) {
-					mentionedBot = true
-					break
-				}
-			}
-			if !mentionedBot {
+		projectID, ambiguous, err := a.store.ResolveLarkProject(ctx, row.TeamID, *row.AgentID, row.ProjectID)
+		if err != nil {
+			slog.Warn("lark: resolve project for mute check", "err", err)
+			return
+		}
+		if ambiguous {
+			// Multiple projects share this agent without a pinned binding project;
+			// fail closed when any sharing project muted this thread and refuse
+			// destructive cross-project unmuting.
+			if muted, merr := a.store.AnySharedAgentProjectMuted(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID); merr != nil || muted {
 				return
 			}
-			_ = a.store.UnmuteLarkThreadForAgent(ctx, row.TeamID, *row.AgentID, msg.Message.ChatID, threadID)
+		} else {
+			muted, merr := a.store.IsLarkThreadMutedForProject(ctx, row.TeamID, projectID, msg.Message.ChatID, threadID)
+			if merr != nil {
+				slog.Warn("lark: check thread mute", "err", merr)
+				return
+			}
+			if muted {
+				mentionedBot := false
+				if strings.TrimSpace(row.BotOpenID) != "" {
+					for _, m := range msg.Message.Mentions {
+						if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
+							mentionedBot = true
+							break
+						}
+					}
+				}
+				if !mentionedBot {
+					return
+				}
+				_ = a.store.UnmuteLarkThreadForProject(ctx, row.TeamID, projectID, msg.Message.ChatID, threadID)
+			}
 		}
 	}
 	sessionID, err := a.store.FindOrCreateAgentSession(ctx, row.UserID, *row.AgentID, "Lark")

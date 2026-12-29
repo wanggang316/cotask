@@ -20,6 +20,7 @@ type LarkBindingInput struct {
 	DefaultChatID      string
 	Region             string
 	AgentID            *string
+	ProjectID          *string
 }
 
 // LarkBindingRow is the full on-disk binding including secret material, used
@@ -45,26 +46,27 @@ func (s *Store) CreateLarkBinding(ctx context.Context, userID, teamID string, in
 	now := nowStr()
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO lark_bindings
-		   (id, user_id, team_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+		   (id, user_id, team_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		id, userID, teamID, in.Name, in.AppID, in.AppSecretEncrypted, in.VerificationToken, in.EncryptKey,
-		in.BotOpenID, in.DefaultChatID, region, nullStr(in.AgentID), now, now)
+		in.BotOpenID, in.DefaultChatID, region, nullStr(in.AgentID), nullStr(in.ProjectID), now, now)
 	if err != nil {
 		return nil, err
 	}
 	return s.GetLarkBinding(ctx, teamID, id)
 }
 
-const larkBindingSelect = `SELECT id, name, app_id, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
+const larkBindingSelect = `SELECT id, name, app_id, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at FROM lark_bindings`
 
 func scanLarkBinding(scan func(...any) error) (models.LarkBinding, error) {
 	var b models.LarkBinding
-	var agentID sql.NullString
+	var agentID, projectID sql.NullString
 	var created, updated string
-	if err := scan(&b.ID, &b.Name, &b.AppID, &b.BotOpenID, &b.DefaultChatID, &b.Region, &agentID, &b.Status, &created, &updated); err != nil {
+	if err := scan(&b.ID, &b.Name, &b.AppID, &b.BotOpenID, &b.DefaultChatID, &b.Region, &agentID, &projectID, &b.Status, &created, &updated); err != nil {
 		return models.LarkBinding{}, err
 	}
 	b.AgentID = strPtr(agentID)
+	b.ProjectID = strPtr(projectID)
 	b.CreatedAt = parseTime(created)
 	b.UpdatedAt = parseTime(updated)
 	return b, nil
@@ -101,17 +103,18 @@ func (s *Store) ListLarkBindings(ctx context.Context, teamID string) ([]models.L
 	return out, rows.Err()
 }
 
-const larkBindingFullSelect = `SELECT id, user_id, COALESCE(team_id, ''), name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
+const larkBindingFullSelect = `SELECT id, user_id, COALESCE(team_id, ''), name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at FROM lark_bindings`
 
 func scanLarkBindingRow(scan func(...any) error) (LarkBindingRow, error) {
 	var r LarkBindingRow
-	var agentID sql.NullString
+	var agentID, projectID sql.NullString
 	var created, updated string
 	if err := scan(&r.ID, &r.UserID, &r.TeamID, &r.Name, &r.AppID, &r.AppSecretEncrypted, &r.VerificationToken,
-		&r.EncryptKey, &r.BotOpenID, &r.DefaultChatID, &r.Region, &agentID, &r.Status, &created, &updated); err != nil {
+		&r.EncryptKey, &r.BotOpenID, &r.DefaultChatID, &r.Region, &agentID, &projectID, &r.Status, &created, &updated); err != nil {
 		return LarkBindingRow{}, err
 	}
 	r.AgentID = strPtr(agentID)
+	r.ProjectID = strPtr(projectID)
 	r.CreatedAt = parseTime(created)
 	r.UpdatedAt = parseTime(updated)
 	return r, nil

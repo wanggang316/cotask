@@ -131,6 +131,37 @@ func resolveStateID(ctx context.Context, c *Client, projectID, name string) (str
 	return "", fmt.Errorf("the project has no state %q; its states are: %s", name, strings.Join(names, ", "))
 }
 
+// resolveAgentID finds an agent of the team by id or name.
+func resolveAgentID(ctx context.Context, c *Client, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	var agents []models.Agent
+	if err := c.do(ctx, http.MethodGet, "/agents", nil, &agents); err != nil {
+		return "", err
+	}
+	for _, ag := range agents {
+		if ag.ID == ref {
+			return ag.ID, nil
+		}
+	}
+	var matched []models.Agent
+	for _, ag := range agents {
+		if strings.EqualFold(ag.Name, ref) && ag.ArchivedAt == nil {
+			matched = append(matched, ag)
+		}
+	}
+	switch len(matched) {
+	case 1:
+		return matched[0].ID, nil
+	case 0:
+		return "", fmt.Errorf("no agent matching %q (by id or name)", ref)
+	default:
+		return "", fmt.Errorf("%d agents are named %q; use the id", len(matched), ref)
+	}
+}
+
 func triggerBodies(crons []string, zone string) []map[string]any {
 	out := make([]map[string]any, 0, len(crons))
 	for _, c := range crons {
@@ -334,7 +365,7 @@ func triggerPresetToCron(trigger, hhmm, day string) (string, error) {
 }
 
 func newScheduleCreateCmd(st *appState) *cobra.Command {
-	var project, name, instructions, file, zone, state, title, mode string
+	var project, name, instructions, file, zone, state, title, mode, agent string
 	var trigger, atTime, day, precheck, runsIn, resultsTo string
 	var precheckTimeout int
 	var crons []string
@@ -369,6 +400,13 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 			body := map[string]any{
 				"projectId": projectID, "name": name, "instructions": text, "titleTemplate": title,
 				"mode": mode, "triggers": triggerBodies(crons, zone),
+			}
+			if strings.TrimSpace(agent) != "" {
+				aid, err := resolveAgentID(ctx, st.client, agent)
+				if err != nil {
+					return err
+				}
+				body["agentId"] = aid
 			}
 			if precheck != "" {
 				body["precheckCmd"] = precheck
@@ -410,6 +448,7 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 	f.StringVar(&state, "state", "", "state of the created tasks, by name (default: the first todo state)")
 	f.StringVar(&title, "title", "", "title of the created tasks; can use {{name}}, {{date}}, {{time}} (default: {{name}} · {{date}})")
 	f.StringVar(&mode, "mode", models.ScheduleCreateTask, "create_task: each run creates a task; run_only: each run wakes the bot of the project with the instructions, without a task")
+	f.StringVar(&agent, "agent", "", "owned runtime agent (id or name; required for shell --precheck)")
 	f.StringVar(&precheck, "precheck", "", "optional precheck gate (builtin:has_open_tasks, builtin:has_open_prs, builtin:has_stale_tasks, or shell command)")
 	f.IntVar(&precheckTimeout, "precheck-timeout", 30, "precheck timeout in seconds (1-300)")
 	f.StringVar(&runsIn, "runs-in", "channel", "where a run_only turn runs: channel or new")
@@ -418,7 +457,7 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 }
 
 func newScheduleUpdateCmd(st *appState) *cobra.Command {
-	var name, instructions, file, zone, state, title string
+	var name, instructions, file, zone, state, title, agent string
 	var trigger, atTime, day, precheck, runsIn, resultsTo string
 	var precheckTimeout int
 	var crons []string
@@ -453,6 +492,17 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 			}
 			if cmd.Flags().Changed("title") {
 				body["titleTemplate"] = title
+			}
+			if cmd.Flags().Changed("agent") {
+				if strings.TrimSpace(agent) == "" {
+					body["agentId"] = nil
+				} else {
+					aid, err := resolveAgentID(ctx, st.client, agent)
+					if err != nil {
+						return err
+					}
+					body["agentId"] = aid
+				}
 			}
 			if cmd.Flags().Changed("precheck") {
 				body["precheckCmd"] = precheck
@@ -506,6 +556,7 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 	f.StringVar(&file, "instructions-file", "", `read the new instructions from a file ("-" for the standard input)`)
 	f.StringVar(&state, "state", "", `state of the created tasks, by name ("" for the first todo state)`)
 	f.StringVar(&title, "title", "", "new title template")
+	f.StringVar(&agent, "agent", "", `owned runtime agent (id or name; "" clears)`)
 	f.StringVar(&precheck, "precheck", "", "precheck gate (empty string clears)")
 	f.IntVar(&precheckTimeout, "precheck-timeout", 30, "precheck timeout in seconds (1-300)")
 	f.StringVar(&runsIn, "runs-in", "", "where a run_only turn runs: channel or new")

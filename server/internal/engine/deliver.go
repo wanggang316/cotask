@@ -532,7 +532,7 @@ func (e *Engine) SteerRoom(ctx context.Context, taskID string, by Actor, text, r
 				}
 			}
 			targetCursor.Wait = nil
-			// Clear ONLY pending steers belonging to the interrupted job so
+			// Clear only pending steers belonging to the interrupted job so
 			// parallel roles' live steer queues remain intact.
 			if len(o.tc.PendingSteers) > 0 {
 				kept := o.tc.PendingSteers[:0]
@@ -727,7 +727,7 @@ func (tc *Context) removeWorkerQuestion(target WorkerQuestion) {
 }
 
 // ReplyWorker delivers an answer from the task owner (or a person) to a
-// workflow handler parked in WaitWorkerAnswer, resuming ONLY the matched
+// workflow handler parked in WaitWorkerAnswer, resuming only the matched
 // worker's saved session. When multiple parallel workers are waiting, callers
 // must specify questionID or a unique role (else AmbiguousWorkerQuestionError).
 func (e *Engine) ReplyWorker(ctx context.Context, taskID string, by Actor, answer, questionID, role string) error {

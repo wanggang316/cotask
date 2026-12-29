@@ -22,31 +22,51 @@ func isShellPrecheck(cmd string) bool {
 	return c != "" && !strings.HasPrefix(c, "builtin:")
 }
 
+type precheckApproval struct {
+	AgentID       string
+	RuntimeID     string
+	DaemonID      string
+	OwnerID       string
+	Repo          string
+	WorkdirPolicy string
+}
+
 // authorizeShellPrecheck enforces explicit runtime-owner authorization and
-// binds an approved shell precheck command to its exact agent and repository.
-func (a *API) authorizeShellPrecheck(r *http.Request, projectID string, agentID *string, precheckCmd string) (approvedAgent, approvedRepo string, errStatus int, errMsg string) {
+// binds an approved shell precheck command to its exact agent, runtime,
+// daemon, owner, and working-directory policy.
+func (a *API) authorizeShellPrecheck(r *http.Request, projectID string, agentID *string, precheckCmd string) (precheckApproval, int, string) {
 	if !isShellPrecheck(precheckCmd) {
-		return "", "", 0, ""
+		return precheckApproval{}, 0, ""
 	}
 	by := a.actor(r)
 	if by.By == engine.BotRole || by.By == engine.OwnerRole {
-		return "", "", http.StatusForbidden, "only the owner of the target agent runtime can approve a shell precheck"
+		return precheckApproval{}, http.StatusForbidden, "only the owner of the target agent runtime can approve a shell precheck"
 	}
 	if agentID == nil || strings.TrimSpace(*agentID) == "" {
-		return "", "", http.StatusBadRequest, "shell precheckCmd requires an explicit agentId owned by you"
+		return precheckApproval{}, http.StatusBadRequest, "shell precheckCmd requires an explicit agentId owned by you"
 	}
-	ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), strings.TrimSpace(*agentID))
+	aid := strings.TrimSpace(*agentID)
+	rtID, daemonID, ownerID, repoRoot, policy, err := a.store.AgentRuntimeBinding(r.Context(), teamIDFrom(r.Context()), projectID, aid)
+	if errors.Is(err, store.ErrNotFound) {
+		return precheckApproval{}, http.StatusBadRequest, "the agent is not an agent of the team"
+	}
+	if errors.Is(err, store.ErrInvalid) {
+		return precheckApproval{}, http.StatusConflict, err.Error()
+	}
 	if err != nil {
-		return "", "", http.StatusBadRequest, "the agent is not an agent of the team"
+		return precheckApproval{}, http.StatusInternalServerError, err.Error()
 	}
-	if ag.OwnerID != userIDFrom(r.Context()) {
-		return "", "", http.StatusForbidden, "only the owner of the selected agent runtime can configure a shell precheck"
+	if ownerID != userIDFrom(r.Context()) {
+		return precheckApproval{}, http.StatusForbidden, "only the owner of the selected agent runtime can configure a shell precheck"
 	}
-	repoRoot, err := a.store.AgentProjectRepoRoot(r.Context(), projectID, ag.ID)
-	if err != nil {
-		return "", "", http.StatusBadRequest, "cannot resolve runtime repository for shell precheck"
-	}
-	return ag.ID, repoRoot, 0, ""
+	return precheckApproval{
+		AgentID:       aid,
+		RuntimeID:     rtID,
+		DaemonID:      daemonID,
+		OwnerID:       ownerID,
+		Repo:          repoRoot,
+		WorkdirPolicy: policy,
+	}, 0, ""
 }
 
 // maxTriggers bounds the triggers of one schedule.
@@ -177,7 +197,7 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		precheckTimeout = *req.PrecheckTimeoutSec
 	}
-	approvedAgent, approvedRepo, errStatus, errMsg := a.authorizeShellPrecheck(r, req.ProjectID, agentID, precheckCmd)
+	approval, errStatus, errMsg := a.authorizeShellPrecheck(r, req.ProjectID, agentID, precheckCmd)
 	if errStatus != 0 {
 		writeErr(w, errStatus, errMsg)
 		return
@@ -201,20 +221,24 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	sc, err := a.store.CreateSchedule(ctx, teamIDFrom(ctx), store.ScheduleInput{
-		ProjectID:          req.ProjectID,
-		Name:               req.Name,
-		Instructions:       req.Instructions,
-		AgentID:            agentID,
-		Mode:               req.Mode,
-		InitialStateID:     stateID,
-		TitleTemplate:      strings.TrimSpace(req.TitleTemplate),
-		PrecheckCmd:        precheckCmd,
-		PrecheckTimeoutSec: precheckTimeout,
-		PrecheckAgentID:    approvedAgent,
-		PrecheckRepo:       approvedRepo,
-		RunsIn:             req.RunsIn,
-		ResultsTo:          req.ResultsTo,
-		CreatedBy:          userIDFrom(ctx),
+		ProjectID:             req.ProjectID,
+		Name:                  req.Name,
+		Instructions:          req.Instructions,
+		AgentID:               agentID,
+		Mode:                  req.Mode,
+		InitialStateID:        stateID,
+		TitleTemplate:         strings.TrimSpace(req.TitleTemplate),
+		PrecheckCmd:           precheckCmd,
+		PrecheckTimeoutSec:    precheckTimeout,
+		PrecheckAgentID:       approval.AgentID,
+		PrecheckRuntimeID:     approval.RuntimeID,
+		PrecheckDaemonID:      approval.DaemonID,
+		PrecheckOwnerID:       approval.OwnerID,
+		PrecheckRepo:          approval.Repo,
+		PrecheckWorkdirPolicy: approval.WorkdirPolicy,
+		RunsIn:                req.RunsIn,
+		ResultsTo:             req.ResultsTo,
+		CreatedBy:             userIDFrom(ctx),
 	}, triggers)
 	if err != nil {
 		writeStoreErr(w, err)
@@ -376,6 +400,12 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	effAgent := sc.AgentID
 	if p.AgentID != nil {
 		effAgent = *p.AgentID
+	} else if p.PrecheckCmd != nil && !isShellPrecheck(effCmd) && sc.Mode == models.ScheduleRunOnly && sc.AgentID != nil {
+		// Clearing or switching a run_only shell precheck to a builtin gate
+		// releases the runtime agent binding in the same request.
+		var nilAgent *string
+		p.AgentID = &nilAgent
+		effAgent = nil
 	}
 	if p.AgentID != nil || p.PrecheckCmd != nil {
 		if err := checkMode(sc.Mode, effAgent, effCmd); err != nil {
@@ -383,17 +413,25 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if isShellPrecheck(effCmd) {
-			approvedAgent, approvedRepo, errStatus, errMsg := a.authorizeShellPrecheck(r, sc.ProjectID, effAgent, effCmd)
+			approval, errStatus, errMsg := a.authorizeShellPrecheck(r, sc.ProjectID, effAgent, effCmd)
 			if errStatus != 0 {
 				writeErr(w, errStatus, errMsg)
 				return
 			}
-			p.PrecheckAgentID = &approvedAgent
-			p.PrecheckRepo = &approvedRepo
+			p.PrecheckAgentID = &approval.AgentID
+			p.PrecheckRuntimeID = &approval.RuntimeID
+			p.PrecheckDaemonID = &approval.DaemonID
+			p.PrecheckOwnerID = &approval.OwnerID
+			p.PrecheckRepo = &approval.Repo
+			p.PrecheckWorkdirPolicy = &approval.WorkdirPolicy
 		} else {
 			empty := ""
 			p.PrecheckAgentID = &empty
+			p.PrecheckRuntimeID = &empty
+			p.PrecheckDaemonID = &empty
+			p.PrecheckOwnerID = &empty
 			p.PrecheckRepo = &empty
+			p.PrecheckWorkdirPolicy = &empty
 		}
 		if p.AgentID != nil {
 			if err := a.checkScheduleAgent(r, *p.AgentID); err != nil {

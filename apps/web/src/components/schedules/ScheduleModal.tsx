@@ -5,7 +5,8 @@ import { Modal } from "@/components/ui/Modal";
 import { Drawer } from "@/components/ui/Drawer";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input, Textarea } from "@/components/ui/Field";
-import { useProjects } from "@/hooks/queries";
+import { useAgents, useProjects } from "@/hooks/queries";
+import { useAuth } from "@/auth/AuthContext";
 import { useProjectStates } from "@/hooks/roomQueries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
@@ -43,6 +44,7 @@ interface Form {
   instructions: string;
   initialStateId: string;
   titleTemplate: string;
+  agentId: string;
   precheckCmd: string;
   runsIn: string;
   resultsTo: string;
@@ -57,11 +59,17 @@ function formOf(s: Schedule | null, projectId: string): Form {
     instructions: s?.instructions ?? "",
     initialStateId: s?.initialStateId ?? "",
     titleTemplate: s?.titleTemplate ?? "",
+    agentId: s?.agentId ?? "",
     precheckCmd: s?.precheckCmd ?? "",
     runsIn: s?.runsIn ?? "channel",
     resultsTo: s?.resultsTo ?? "channel",
     triggers: s ? s.triggers.map((t) => fromCron(t.cron, t.timezone, t.enabled)) : [newTrigger()],
   };
+}
+
+function isShellPrecheckCmd(cmd: string): boolean {
+  const c = cmd.trim();
+  return c !== "" && !c.startsWith("builtin:");
 }
 
 /** A value that follows another after it stops changing for a moment. */
@@ -272,7 +280,9 @@ export function ScheduleModal({
 }) {
   const [form, setForm] = useState<Form>(() => formOf(schedule, defaultProjectId));
   const [notice, setNotice] = useState<string | null>(null);
+  const { user } = useAuth();
   const projects = useProjects();
+  const agents = useAgents();
   const states = useProjectStates(form.projectId || null);
   const runs = useScheduleRuns(schedule?.id ?? null);
   const createSchedule = useCreateSchedule();
@@ -284,6 +294,8 @@ export function ScheduleModal({
   const zones = useMemo(knownZones, []);
 
   const activeProjects = (projects.data ?? []).filter((p) => p.status === "active" || p.id === form.projectId);
+  const ownedAgents = (agents.data ?? []).filter((a) => !a.archivedAt && a.ownerId === user?.id);
+  const isShellPrecheck = isShellPrecheckCmd(form.precheckCmd);
   const busy = createSchedule.isPending || updateSchedule.isPending || archiveSchedule.isPending || runSchedule.isPending;
   const error = createSchedule.error ?? updateSchedule.error ?? archiveSchedule.error ?? runSchedule.error;
 
@@ -295,7 +307,11 @@ export function ScheduleModal({
     setForm((f) => ({ ...f, triggers: f.triggers.map((x, j) => (j === i ? t : x)) }));
   }
 
-  const valid = form.name.trim() !== "" && form.projectId !== "" && form.triggers.length > 0;
+  const valid =
+    form.name.trim() !== "" &&
+    form.projectId !== "" &&
+    form.triggers.length > 0 &&
+    (!isShellPrecheck || form.agentId !== "");
 
   function save() {
     const triggers = form.triggers.map((t) => ({ cron: toCron(t), timezone: t.timezone.trim(), enabled: t.enabled }));
@@ -304,6 +320,7 @@ export function ScheduleModal({
       instructions: form.instructions,
       initialStateId: form.initialStateId || null,
       titleTemplate: form.titleTemplate.trim(),
+      agentId: isShellPrecheck ? form.agentId || null : null,
       precheckCmd: form.precheckCmd.trim(),
       runsIn: form.runsIn,
       resultsTo: form.resultsTo,
@@ -512,6 +529,30 @@ export function ScheduleModal({
             <p className="mt-1 text-[11px] text-[var(--color-faint)]">
               Skips scheduled ticks when false. Manual Run now bypasses prechecks.
             </p>
+            {isShellPrecheck && (
+              <div className="mt-2">
+                <FieldLabel>Precheck runtime agent</FieldLabel>
+                <select
+                  aria-label="Precheck runtime agent"
+                  value={form.agentId}
+                  onChange={(e) => patch("agentId", e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="">Choose an owned agent</option>
+                  {ownedAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.runtimeName || a.provider})
+                    </option>
+                  ))}
+                  {form.agentId && !ownedAgents.some((a) => a.id === form.agentId) && (
+                    <option value={form.agentId}>{form.agentId}</option>
+                  )}
+                </select>
+                <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                  Shell prechecks require an explicit runtime agent you own.
+                </p>
+              </div>
+            )}
           </div>
           {form.mode === "run_only" && (
             <div className="grid grid-cols-2 gap-2">

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,40 +79,58 @@ func (d *daemonRun) finishJob(taskID, workDir, output string, err error) {
 	d.logger.Printf("task %s completed", taskID)
 }
 
-// runExec executes the shell command of a run step. The command writes its
-// result as one JSON object to the file named by $STEP_OUT; that object is the
-// output of the job. A non-zero exit fails the job with the last stderr line.
+// runExec executes the shell command of a run step or schedule precheck. The
+// command writes its result as one JSON object to $STEP_OUT; a non-zero exit
+// or timeout fails the job.
 func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
-	defer d.lockDir(t.WorkDir)()
+	workDir := strings.TrimSpace(t.WorkDir)
+	if t.Scratch || workDir == "" {
+		scratchDir, err := os.MkdirTemp("", "cotask-exec-*")
+		if err != nil {
+			d.finishJob(t.ID, "", "", fmt.Errorf("create scratch directory: %w", err))
+			return
+		}
+		defer os.RemoveAll(scratchDir)
+		workDir = scratchDir
+	}
+	defer d.lockDir(workDir)()
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)
 	}
 	out, err := os.CreateTemp("", "cotask-step-*.json")
 	if err != nil {
-		d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("create step output: %w", err))
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("create step output: %w", err))
 		return
 	}
 	out.Close()
 	defer os.Remove(out.Name())
 
-	execCtx, cancel := context.WithCancel(ctx)
+	var execCtx context.Context
+	var cancel context.CancelFunc
+	if t.TimeoutSec > 0 {
+		execCtx, cancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
+	} else {
+		execCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 	go d.watchCancel(execCtx, cancel, t.ID)
 
 	cmd := exec.CommandContext(execCtx, "bash", "-c", t.Script)
-	if t.WorkDir != "" {
-		if _, statErr := os.Stat(t.WorkDir); statErr != nil {
-			d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("working directory %s: %w", t.WorkDir, statErr))
-			return
-		}
-		cmd.Dir = t.WorkDir
+	if _, statErr := os.Stat(workDir); statErr != nil {
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("working directory %s: %w", workDir, statErr))
+		return
 	}
+	cmd.Dir = workDir
 	cmd.Env = d.jobEnv(t.Env, "STEP_OUT="+out.Name())
 	agent.Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("timed out after %ds", t.TimeoutSec))
+		return
+	}
 	if execCtx.Err() != nil && ctx.Err() == nil {
 		d.logger.Printf("task %s cancelled by server", t.ID)
 		return
@@ -121,11 +140,83 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 		if reason == "" {
 			reason = runErr.Error()
 		}
-		d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("%s", reason))
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("%s", reason))
 		return
 	}
 	body, _ := os.ReadFile(out.Name())
-	d.finishJob(t.ID, t.WorkDir, strings.TrimSpace(string(body)), nil)
+	d.finishJob(t.ID, workDir, strings.TrimSpace(string(body)), nil)
+}
+
+// prepareReadOnlyScanDir creates a disposable detached git worktree (or file
+// copy for non-git directories) and strips write permissions recursively so
+// read-only scans cannot modify the primary repository checkout.
+func prepareReadOnlyScanDir(ctx context.Context, taskID, repoRoot string) (string, func(), error) {
+	if _, err := os.Stat(repoRoot); err != nil {
+		return "", nil, err
+	}
+	tmpParent, err := os.MkdirTemp("", "cotask-scan-"+taskID+"-")
+	if err != nil {
+		return "", nil, err
+	}
+	target := filepath.Join(tmpParent, "snapshot")
+	isGit := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--is-inside-work-tree").Run() == nil
+	if isGit {
+		cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "worktree", "add", "--detach", target, "HEAD")
+		if out, werr := cmd.CombinedOutput(); werr != nil {
+			_ = os.RemoveAll(tmpParent)
+			return "", nil, fmt.Errorf("git worktree add: %v: %s", werr, strings.TrimSpace(string(out)))
+		}
+	} else {
+		if err := os.CopyFS(target, os.DirFS(repoRoot)); err != nil {
+			_ = os.RemoveAll(tmpParent)
+			return "", nil, err
+		}
+	}
+	_ = setTreeWritable(target, false)
+	cleanup := func() {
+		_ = setTreeWritable(target, true)
+		if isGit {
+			_ = exec.Command("git", "-C", repoRoot, "worktree", "remove", "--force", target).Run()
+		}
+		_ = os.RemoveAll(tmpParent)
+	}
+	return target, cleanup, nil
+}
+
+func setTreeWritable(root string, writable bool) error {
+	var dirs []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		mode := info.Mode().Perm()
+		if d.IsDir() {
+			if writable {
+				_ = os.Chmod(path, mode|0o200)
+			} else {
+				dirs = append(dirs, path)
+			}
+			return nil
+		}
+		if writable {
+			_ = os.Chmod(path, mode|0o200)
+		} else {
+			_ = os.Chmod(path, mode&^0o222)
+		}
+		return nil
+	})
+	if !writable {
+		for i := len(dirs) - 1; i >= 0; i-- {
+			if info, ierr := os.Stat(dirs[i]); ierr == nil {
+				_ = os.Chmod(dirs[i], info.Mode().Perm()&^0o222)
+			}
+		}
+	}
+	return err
 }
 
 // watchCancel stops a job when the server reports it as ended.

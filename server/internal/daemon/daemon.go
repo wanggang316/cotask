@@ -389,12 +389,24 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 
 	workDir := strings.TrimSpace(t.WorkDir)
-	if workDir == "" {
-		if wd, err := makeWorkDir(t.ID); err != nil {
-			d.logger.Printf("task %s: workdir: %v", t.ID, err)
-		} else {
-			workDir = wd
+	writableDirs := []string(nil)
+	if t.ReadOnly && workDir != "" {
+		roDir, cleanup, err := prepareReadOnlyScanDir(ctx, t.ID, workDir)
+		if err != nil {
+			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: %v", err))
+			return
 		}
+		defer cleanup()
+		workDir = roDir
+	} else {
+		if workDir == "" {
+			if wd, err := makeWorkDir(t.ID); err != nil {
+				d.logger.Printf("task %s: workdir: %v", t.ID, err)
+			} else {
+				workDir = wd
+			}
+		}
+		writableDirs = gitCommonDirs(ctx, workDir)
 	}
 
 	defer d.lockDir(workDir)()
@@ -434,7 +446,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
 		Env:            env,
-		WritableDirs:   gitCommonDirs(ctx, workDir),
+		WritableDirs:   writableDirs,
 	})
 	if err != nil {
 		d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v", err))

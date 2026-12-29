@@ -615,3 +615,37 @@ func TestReviewR1BatchBMigration(t *testing.T) {
 		t.Fatalf("agent_mail_replies should cascade delete, got %d", n)
 	}
 }
+
+func TestReviewR2HardeningMigration(t *testing.T) {
+	d := openAt(t, "0044_review_r1_batch_b.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'run_only', 'active', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, received_at) VALUES ('d1', 'pull_request', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0044 to 0045: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var rt, dmn, owner, policy string
+	if err := d.QueryRow(`SELECT precheck_runtime_id, precheck_daemon_id, precheck_owner_id, precheck_workdir_policy FROM schedules WHERE id = 's1'`).Scan(&rt, &dmn, &owner, &policy); err != nil {
+		t.Fatalf("scan schedule precheck approval columns: %v", err)
+	}
+	if rt != "" || dmn != "" || owner != "" || policy != "" {
+		t.Fatalf("expected empty defaults, got %q %q %q %q", rt, dmn, owner, policy)
+	}
+	var delivStatus string
+	if err := d.QueryRow(`SELECT status FROM github_deliveries WHERE delivery_id = 'd1'`).Scan(&delivStatus); err != nil {
+		t.Fatalf("scan delivery status: %v", err)
+	}
+	if delivStatus != "processed" {
+		t.Fatalf("existing delivery status = %q, want processed", delivStatus)
+	}
+	// Unique schedule_run_id index prevents duplicate schedule events for one run.
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, schedule_run_id, created_at) VALUES ('p1', 1, 'schedule', '{}', 'run-1', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO project_events (project_id, seq, type, payload, schedule_run_id, created_at) VALUES ('p1', 2, 'schedule', '{}', 'run-1', ?)`, now); err == nil {
+		t.Fatal("duplicate schedule_run_id on project_events should violate uq_project_events_schedule_run")
+	}
+}

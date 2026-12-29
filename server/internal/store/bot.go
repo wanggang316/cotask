@@ -454,6 +454,7 @@ func (e *engineTx) EnqueueBot(ctx context.Context, spec engine.BotJobSpec) (stri
 		Env:           spec.Env,
 		Model:         spec.Model,
 		ThinkingLevel: spec.ThinkingLevel,
+		ReadOnly:      spec.ReadOnly,
 	})
 	if err != nil {
 		return "", err

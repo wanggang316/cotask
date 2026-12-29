@@ -203,3 +203,73 @@ final class IssueGroupTests: XCTestCase {
         XCTAssertEqual(groups.map { $0.tasks.map(\.identifier) }, [["A-2"], ["A-1", "B-3"]])
     }
 }
+
+final class RoomTimelineAndCloseGuardTests: XCTestCase {
+    func testPassiveRoomEventsExposeVisiblePresentation() throws {
+        let escalationData = Data(
+            #"{"taskId":"t1","seq":4,"type":"external_escalation","payload":{"text":"Untrusted reviewer commented on PR #9"}}"#.utf8
+        )
+        let escalation = try JSONDecoder().decode(RoomEvent.self, from: escalationData)
+        let escPres = try XCTUnwrap(escalation.passivePresentation)
+        XCTAssertEqual(escPres.kind, .externalEscalation)
+        XCTAssertEqual(escPres.title, "External escalation")
+        XCTAssertEqual(escPres.body, "Untrusted reviewer commented on PR #9")
+
+        let statusData = Data(
+            #"{"taskId":"t1","seq":5,"type":"mail_status","payload":{"subject":"Deploy check","body":"Staging is green"}}"#.utf8
+        )
+        let mailStatus = try JSONDecoder().decode(RoomEvent.self, from: statusData)
+        let mailPres = try XCTUnwrap(mailStatus.passivePresentation)
+        XCTAssertEqual(mailPres.kind, .mailStatus)
+        XCTAssertEqual(mailPres.title, "Status update: Deploy check")
+        XCTAssertEqual(mailPres.body, "Staging is green")
+
+        let regular = try JSONDecoder().decode(RoomEvent.self, from: Data(
+            #"{"taskId":"t1","seq":6,"type":"message","payload":{"text":"hi"}}"#.utf8
+        ))
+        XCTAssertNil(regular.passivePresentation)
+    }
+
+    func testTaskMovePayloadEncodesForceAndCloseReason() throws {
+        let plain = try JSONSerialization.jsonObject(
+            with: try JSONEncoder().encode(TaskMovePayload(stateId: "st-done"))
+        ) as? [String: Any]
+        XCTAssertEqual(plain?["stateId"] as? String, "st-done")
+        XCTAssertNil(plain?["force"])
+        XCTAssertNil(plain?["closeReason"])
+
+        let forced = try JSONSerialization.jsonObject(
+            with: try JSONEncoder().encode(TaskMovePayload(stateId: "st-done", force: true, closeReason: "Superseded"))
+        ) as? [String: Any]
+        XCTAssertEqual(forced?["stateId"] as? String, "st-done")
+        XCTAssertEqual(forced?["force"] as? Bool, true)
+        XCTAssertEqual(forced?["closeReason"] as? String, "Superseded")
+    }
+
+    func testScheduleDecodesAndEncodesAgentId() throws {
+        let json = """
+        {"id":"sc1","projectId":"p1","name":"Check","instructions":"Run","mode":"run_only",
+         "status":"active","pausedReason":"","initialStateId":null,"titleTemplate":"",
+         "agentId":"ag-owned","precheckCmd":"echo ok","precheckTimeoutSec":30,
+         "runsIn":"channel","resultsTo":"channel","createdBy":"u1","triggers":[],"nextRunAt":null,"lastRun":null}
+        """
+        let decoded = try JSONDecoder().decode(Schedule.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.agentId, "ag-owned")
+
+        let withAgent = ScheduleInput(
+            projectId: "p1", mode: "run_only", name: "Check", instructions: "Run",
+            initialStateId: nil, titleTemplate: "", agentId: "ag-owned", precheckCmd: "echo ok",
+            runsIn: "channel", resultsTo: "channel", triggers: []
+        )
+        let obj1 = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(withAgent)) as? [String: Any]
+        XCTAssertEqual(obj1?["agentId"] as? String, "ag-owned")
+
+        let cleared = ScheduleInput(
+            projectId: nil, mode: nil, name: "Check", instructions: "Run",
+            initialStateId: nil, titleTemplate: "", agentId: nil, precheckCmd: "",
+            runsIn: "channel", resultsTo: "channel", triggers: []
+        )
+        let obj2 = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(cleared)) as? [String: Any]
+        XCTAssertTrue(obj2?["agentId"] is NSNull)
+    }
+}

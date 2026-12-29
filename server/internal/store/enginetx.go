@@ -311,6 +311,9 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 type jobPayload struct {
 	Env           map[string]string   `json:"env,omitempty"`
 	Script        string              `json:"script,omitempty"`
+	TimeoutSec    int                 `json:"timeoutSec,omitempty"`
+	Scratch       bool                `json:"scratch,omitempty"`
+	ReadOnly      bool                `json:"readOnly,omitempty"`
 	Workspace     *engine.WorkspaceOp `json:"workspace,omitempty"`
 	Model         string              `json:"model,omitempty"`
 	ThinkingLevel string              `json:"thinkingLevel,omitempty"`

@@ -13,6 +13,7 @@ type LarkBinding struct {
 	DefaultChatID string    `json:"defaultChatId"`
 	Region        string    `json:"region"` // feishu | lark
 	AgentID       *string   `json:"agentId"`
+	ProjectID     *string   `json:"projectId,omitempty"`
 	Status        string    `json:"status"` // active | revoked
 	WebhookURL    string    `json:"webhookUrl"`
 	CreatedAt     time.Time `json:"createdAt"`

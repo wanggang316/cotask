@@ -226,44 +226,73 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := r.Header.Get("X-GitHub-Event")
-	if deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery")); deliveryID != "" {
-		isNew, derr := a.store.RecordGitHubDelivery(r.Context(), deliveryID, event)
+	deliveryID := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery"))
+	if deliveryID != "" {
+		claim, derr := a.store.BeginGitHubDelivery(r.Context(), deliveryID, event)
 		if derr != nil {
-			slog.Warn("record github delivery", "delivery", deliveryID, "err", derr)
-		} else if !isNew {
+			slog.Error("begin github delivery", "delivery", deliveryID, "err", derr)
+			writeErr(w, http.StatusInternalServerError, "cannot record webhook delivery")
+			return
+		}
+		if claim == "duplicate" {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "duplicate"})
 			return
 		}
+		if claim == "in_progress" {
+			writeErr(w, http.StatusServiceUnavailable, "webhook delivery is already in progress")
+			return
+		}
 	}
+	var handlerErr error
 	switch event {
 	case "installation", "installation_repositories":
-		a.onInstallation(r, &ev)
+		handlerErr = a.onInstallation(r, &ev)
 	case "pull_request", "check_run", "status", "pull_request_review", "pull_request_review_comment", "issue_comment", "workflow_run":
 		if event == "pull_request" {
 			a.learnInstallation(r, &ev)
 		}
 		// The installation of the event finds the team. The event of an
 		// installation that no team has claimed changes nothing.
-		team := a.installationTeam(r, &ev)
+		team, terr := a.installationTeam(r, &ev)
+		if terr != nil {
+			handlerErr = terr
+			break
+		}
 		if team == "" {
 			break
 		}
 		switch {
 		case event == "pull_request":
-			a.onPullRequest(r, team, &ev)
+			handlerErr = a.onPullRequest(r, team, &ev)
 		case event == "check_run" && ev.CheckRun != nil:
 			c := ev.CheckRun
-			a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
+			handlerErr = a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
 		case event == "status":
-			a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
+			handlerErr = a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
 		case event == "pull_request_review" && ev.Action == "submitted" && ev.PullRequest != nil && ev.Review != nil:
-			a.onPullRequestReview(r, team, &ev)
+			handlerErr = a.onPullRequestReview(r, team, &ev)
 		case event == "pull_request_review_comment" && ev.Action == "created" && ev.PullRequest != nil && ev.Comment != nil:
-			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
+			handlerErr = a.onPullRequestComment(r, team, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
 		case event == "issue_comment" && ev.Action == "created" && ev.Issue != nil && ev.Issue.PullRequest != nil && ev.Comment != nil:
-			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
+			handlerErr = a.onPullRequestComment(r, team, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
 		case event == "workflow_run" && ev.Action == "completed" && ev.WorkflowRun != nil:
-			a.onWorkflowRun(r, team, &ev)
+			handlerErr = a.onWorkflowRun(r, team, &ev)
+		}
+	}
+	if handlerErr != nil {
+		if deliveryID != "" {
+			_ = a.store.AbortGitHubDelivery(r.Context(), deliveryID)
+		}
+		slog.Error("process github webhook", "event", event, "delivery", deliveryID, "err", handlerErr)
+		writeErr(w, http.StatusInternalServerError, "failed to process webhook event")
+		return
+	}
+	if deliveryID != "" {
+		if ferr := a.store.FinishGitHubDelivery(r.Context(), deliveryID); ferr != nil {
+			_ = a.store.AbortGitHubDelivery(r.Context(), deliveryID)
+			slog.Error("finish github delivery", "delivery", deliveryID, "err", ferr)
+			writeErr(w, http.StatusInternalServerError, "failed to finalize webhook delivery")
+			return
 		}
 	}
 	// GitHub needs a 2xx also for an event that cotask does not use.
@@ -272,29 +301,31 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 
 // installationTeam returns the team of the installation of an event, or ""
 // when the event names no installation that a team has.
-func (a *API) installationTeam(r *http.Request, ev *githubEvent) string {
+func (a *API) installationTeam(r *http.Request, ev *githubEvent) (string, error) {
 	if ev.Installation == nil || ev.Installation.ID == 0 {
-		return ""
+		return "", nil
 	}
 	team, err := a.store.InstallationTeam(r.Context(), ev.Installation.ID)
 	if err != nil {
 		slog.Warn("find the team of an installation", "id", ev.Installation.ID, "err", err)
+		return "", err
 	}
-	return team
+	return team, nil
 }
 
 // onInstallation keeps an installation of the App and its repositories.
-func (a *API) onInstallation(r *http.Request, ev *githubEvent) {
+func (a *API) onInstallation(r *http.Request, ev *githubEvent) error {
 	in := ev.Installation
 	if in == nil || in.ID == 0 {
-		return
+		return nil
 	}
 	ctx := r.Context()
 	if r.Header.Get("X-GitHub-Event") == "installation" && ev.Action == "deleted" {
 		if err := a.store.DeleteInstallation(ctx, in.ID); err != nil {
 			slog.Error("remove an installation", "id", in.ID, "err", err)
+			return err
 		}
-		return
+		return nil
 	}
 	input := store.InstallationInput{
 		ID: in.ID, Account: in.Account.Login, AccountType: in.Account.Type, AvatarURL: in.Account.AvatarURL,
@@ -317,7 +348,9 @@ func (a *API) onInstallation(r *http.Request, ev *githubEvent) {
 	}
 	if err != nil {
 		slog.Error("store an installation", "id", in.ID, "err", err)
+		return err
 	}
+	return nil
 }
 
 // learnInstallation records the installation that an event of a repository
@@ -476,10 +509,10 @@ func statusState(state string) string {
 	}
 }
 
-func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
+func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) error {
 	p := ev.PullRequest
 	if p == nil || ev.Repository.FullName == "" {
-		return
+		return nil
 	}
 	ctx := r.Context()
 	state := p.State
@@ -494,8 +527,12 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 	// A pull request that is already linked keeps its task. A new one
 	// belongs to the task of its branch, or to a task that it names, in the
 	// team of the installation.
-	if prTeam, err := a.store.PullRequestTeam(ctx, in.Repo, in.Number); err != nil || (prTeam != "" && prTeam != team) {
-		return // the pull request is of a task of another team
+	prTeam, err := a.store.PullRequestTeam(ctx, in.Repo, in.Number)
+	if err != nil {
+		return err
+	}
+	if prTeam != "" && prTeam != team {
+		return nil // the pull request is of a task of another team
 	}
 	taskID := ""
 	if task, err := a.store.TaskForPullRequest(ctx, team, p.Head.Ref, p.Title, p.Body); err == nil {
@@ -503,11 +540,11 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 	}
 	pr, before, created, err := a.store.UpsertPullRequest(ctx, taskID, in)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
-		return // the pull request belongs to no task of the team
+		return nil // the pull request belongs to no task of the team
 	}
 	if err != nil {
 		slog.Error("store a pull request", "repo", in.Repo, "number", in.Number, "err", err)
-		return
+		return err
 	}
 	switch {
 	case created:
@@ -524,8 +561,14 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 	}
 
 	task, terr := a.store.GetTask(ctx, pr.TaskID)
-	if terr != nil || task.ProjectID == nil || *task.ProjectID == "" {
-		return
+	if errors.Is(terr, store.ErrNotFound) {
+		return nil
+	}
+	if terr != nil {
+		return terr
+	}
+	if task.ProjectID == nil || *task.ProjectID == "" {
+		return nil
 	}
 	attrs := map[string]string{
 		"repo":     pr.Repo,
@@ -534,21 +577,28 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 		"action":   ev.Action,
 	}
 	if pr.State == "merged" {
-		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.merged", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title, "")
+		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.merged", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title, "")
 	} else if pr.State == "closed" && before != "closed" {
-		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.closed", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title, "")
+		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.closed", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title, "")
 	} else if strings.EqualFold(p.MergeableState, "dirty") {
-		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.conflicted", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title, "")
+		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.conflicted", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title, "")
 	} else if ev.Action == "synchronize" {
-		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.synchronized", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")", "")
+		return a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.synchronized", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")", "")
 	}
+	return nil
 }
 
-func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent) {
+func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent) error {
 	ctx := r.Context()
 	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, ev.Repository.FullName, ev.PullRequest.Number)
-	if err != nil || projectID == "" {
-		return
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if projectID == "" {
+		return nil
 	}
 	author := ev.Review.User.Login
 	state := strings.ToLower(strings.TrimSpace(ev.Review.State))
@@ -556,13 +606,15 @@ func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent)
 	if body := strings.TrimSpace(ev.Review.Body); body != "" {
 		summary += ":\n" + body
 	}
-	_ = a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
+	if err := a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
 		Type: engine.EventPullRequest,
 		Payload: map[string]any{
 			"action": "review_" + state, "number": pr.Number, "url": ev.Review.HTMLURL,
 			"repo": pr.Repo, "author": author, "body": engine.Fence(ev.Review.Body),
 		},
-	})
+	}); err != nil {
+		return err
+	}
 	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
 	attrs := map[string]string{
 		"repo":         pr.Repo,
@@ -571,14 +623,20 @@ func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent)
 		"author":       author,
 		"body":         ev.Review.Body,
 	}
-	a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.review", attrs, summary, author)
+	return a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.review", attrs, summary, author)
 }
 
-func (a *API) onPullRequestComment(r *http.Request, team, repo string, number int, author, body, path, htmlURL string) {
+func (a *API) onPullRequestComment(r *http.Request, team, repo string, number int, author, body, path, htmlURL string) error {
 	ctx := r.Context()
 	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, repo, number)
-	if err != nil || projectID == "" {
-		return
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if projectID == "" {
+		return nil
 	}
 	summary := "Comment by @" + author + " on " + pr.Repo + "#" + strconv.Itoa(pr.Number)
 	if path != "" {
@@ -587,32 +645,34 @@ func (a *API) onPullRequestComment(r *http.Request, team, repo string, number in
 	if b := strings.TrimSpace(body); b != "" {
 		summary += ":\n" + b
 	}
-	_ = a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
+	if err := a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
 		Type: engine.EventPullRequest,
 		Payload: map[string]any{
 			"action": "comment", "number": pr.Number, "url": htmlURL,
 			"repo": pr.Repo, "author": author, "path": path, "body": engine.Fence(body),
 		},
-	})
+	}); err != nil {
+		return err
+	}
 	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
 	attrs := map[string]string{
 		"repo":     pr.Repo,
 		"prNumber": strconv.Itoa(pr.Number),
 		"author":   author,
 	}
-	a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.comment", attrs, summary, author)
+	return a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.comment", attrs, summary, author)
 }
 
-func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) {
+func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) error {
 	ctx := r.Context()
 	wr := ev.WorkflowRun
 	repo := ev.Repository.FullName
 	if repo == "" || wr == nil {
-		return
+		return nil
 	}
 	projects, err := a.store.ProjectsForRepo(ctx, team, repo)
 	if err != nil {
-		return
+		return err
 	}
 	summary := "Workflow " + wr.Name + " finished (" + wr.Conclusion + ") on " + repo + "@" + wr.HeadBranch
 	if wr.HTMLURL != "" {
@@ -626,8 +686,11 @@ func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) {
 		"sha":        wr.HeadSHA,
 	}
 	for _, projectID := range projects {
-		a.dispatchEventWaits(ctx, team, projectID, "", "workflow.finished", attrs, summary, "")
+		if err := a.dispatchEventWaits(ctx, team, projectID, "", "workflow.finished", attrs, summary, ""); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // finishMergedTask moves the task of a merged pull request to the first done
@@ -668,14 +731,14 @@ func (a *API) finishMergedTask(r *http.Request, pr *models.PullRequest) {
 	}
 }
 
-func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) {
+func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) error {
 	if repo == "" || sha == "" || name == "" {
-		return
+		return nil
 	}
 	changes, err := a.store.SetCheck(r.Context(), team, repo, sha, name, status)
 	if err != nil {
 		slog.Error("store a check", "repo", repo, "sha", sha, "err", err)
-		return
+		return err
 	}
 	for _, c := range changes {
 		switch {
@@ -689,7 +752,14 @@ func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) {
 			a.reconcile(r, c.PR.TaskID)
 		}
 		if c.PR.State == "open" && (c.PR.Checks == "success" || c.PR.Checks == "failure") && c.Before != c.PR.Checks {
-			if task, err := a.store.GetTask(r.Context(), c.PR.TaskID); err == nil && task.ProjectID != nil && *task.ProjectID != "" {
+			task, terr := a.store.GetTask(r.Context(), c.PR.TaskID)
+			if errors.Is(terr, store.ErrNotFound) {
+				continue
+			}
+			if terr != nil {
+				return terr
+			}
+			if task.ProjectID != nil && *task.ProjectID != "" {
 				summary := "CI finished (" + c.PR.Checks + ") on " + c.PR.Repo + "#" + strconv.Itoa(c.PR.Number)
 				if len(c.PR.FailedChecks) > 0 {
 					summary += " failed: " + strings.Join(c.PR.FailedChecks, ", ")
@@ -700,8 +770,11 @@ func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) {
 					"checks":     c.PR.Checks,
 					"conclusion": c.PR.Checks,
 				}
-				a.dispatchEventWaits(r.Context(), team, *task.ProjectID, c.PR.TaskID, "pr.ci_finished", attrs, summary, "")
+				if err := a.dispatchEventWaits(r.Context(), team, *task.ProjectID, c.PR.TaskID, "pr.ci_finished", attrs, summary, ""); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
 }

@@ -420,13 +420,18 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 				return nil, "", err
 			}
 			fields["completed_at"] = now
-			if _, hasWait := fields["waiting_note"]; !hasWait {
-				fields["waiting_note"] = ""
-				fields["waiting_since"] = nil
-				fields["waiting_checked_at"] = nil
-			}
+			fields["waiting_note"] = ""
+			fields["waiting_since"] = nil
+			fields["waiting_checked_at"] = nil
 		} else {
 			fields["completed_at"] = nil
+		}
+	} else if models.TaskStatus(curStatus).Terminal() {
+		// Terminal tasks never retain waiting metadata, even if a PATCH supplies waitingNote.
+		if _, hasWait := fields["waiting_note"]; hasWait {
+			fields["waiting_note"] = ""
+			fields["waiting_since"] = nil
+			fields["waiting_checked_at"] = nil
 		}
 	}
 

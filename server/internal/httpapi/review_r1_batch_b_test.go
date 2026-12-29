@@ -978,31 +978,31 @@ func TestReviewR1_21_ProjectScopedThreadMutesAndExactLarkBotMentionUnmute(t *tes
 		}
 	}
 
-	// 1) Email address containing '@' MUST NOT unmute!
+	// 1) Email address containing '@' must not unmute.
 	postLark("ev-email", "Please contact alice@example.com about deploys", nil)
-	if muted, _ := st.IsLarkThreadMutedForAgent(t.Context(), c.team, f.agentID, "oc_shared", "th_1"); !muted {
+	if muted, _ := st.IsLarkThreadMutedForProject(t.Context(), c.team, f.projectID, "oc_shared", "th_1"); !muted {
 		t.Fatal("email address with @ must not unmute Lark thread")
 	}
 	if j := f.claim(); j != nil {
 		t.Fatalf("muted thread with email @ must not enqueue job, got %+v", j)
 	}
 
-	// 2) Mentioning a DIFFERENT user MUST NOT unmute!
+	// 2) Mentioning a different user must not unmute.
 	postLark("ev-other-mention", "@Bob can you review?", []map[string]any{
 		{"key": "@_user_1", "name": "Bob", "id": map[string]any{"open_id": "ou_other_person"}},
 	})
-	if muted, _ := st.IsLarkThreadMutedForAgent(t.Context(), c.team, f.agentID, "oc_shared", "th_1"); !muted {
+	if muted, _ := st.IsLarkThreadMutedForProject(t.Context(), c.team, f.projectID, "oc_shared", "th_1"); !muted {
 		t.Fatal("mentioning another user must not unmute Lark thread")
 	}
 	if j := f.claim(); j != nil {
 		t.Fatalf("muted thread mentioning other user must not enqueue job, got %+v", j)
 	}
 
-	// 3) Structured mention targeting exact BotOpenID DOES unmute and enqueues chat turn!
+	// 3) Structured mention targeting exact BotOpenID unmutes and enqueues chat turn.
 	postLark("ev-bot-mention", "@_user_1 status update please", []map[string]any{
 		{"key": "@_user_1", "name": "Cotask Bot", "id": map[string]any{"open_id": "ou_cotask_bot"}},
 	})
-	if muted, _ := st.IsLarkThreadMutedForAgent(t.Context(), c.team, f.agentID, "oc_shared", "th_1"); muted {
+	if muted, _ := st.IsLarkThreadMutedForProject(t.Context(), c.team, f.projectID, "oc_shared", "th_1"); muted {
 		t.Fatal("exact bot mention should have unmuted Lark thread")
 	}
 	if j := f.claim(); j == nil {

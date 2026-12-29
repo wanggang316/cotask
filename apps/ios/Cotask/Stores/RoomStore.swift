@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+/// Pending force-close confirmation returned when the server's close guard
+/// blocks transitioning an issue to a terminal state.
+struct CloseGuardPrompt: Identifiable, Equatable {
+    let id = UUID()
+    let targetState: ProjectState
+    let message: String
+    let blockers: [String]
+}
+
 /// The state of one open room: the task, the room, its timeline, the states
 /// of the project and the files. The server tells when the room changes;
 /// the store then reads it again, because a workflow can have moved the task.
@@ -22,6 +31,7 @@ final class RoomStore {
     var isUploading = false
     var errorMessage: String?
     var sessionExpired = false
+    var pendingCloseGuard: CloseGuardPrompt?
 
     private let api: APIClient
     /// Called with the task each time it is read again, so lists stay current.
@@ -177,11 +187,21 @@ final class RoomStore {
         await refresh()
     }
 
-    func move(to state: ProjectState) async {
-        await run {
-            let t = try await self.api.moveTask(id: self.taskId, stateId: state.id)
+    func move(to state: ProjectState, force: Bool = false, closeReason: String? = nil) async {
+        do {
+            let t = try await self.api.moveTask(id: self.taskId, stateId: state.id, force: force, closeReason: closeReason)
+            self.pendingCloseGuard = nil
             self.task = t
             self.onTaskChanged(t)
+        } catch APIError.closeBlocked(let msg, let blockers) {
+            self.pendingCloseGuard = CloseGuardPrompt(targetState: state, message: msg, blockers: blockers)
+            return
+        } catch APIError.unauthorized {
+            sessionExpired = true
+            return
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return
         }
         await refresh()
     }

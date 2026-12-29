@@ -682,10 +682,10 @@ func (s *Store) CreateAgentMail(ctx context.Context, in MailInput) (*models.Agen
 	return s.CreateAgentMailWithEvent(ctx, in, nil)
 }
 
-// CreateAgentMailWithEvent inserts a typed mail record and optionally runs an
-// atomic post-insert event callback inside the same write transaction so mail
-// persistence and wake/notice queuing commit or roll back together.
-func (s *Store) CreateAgentMailWithEvent(ctx context.Context, in MailInput, onInsert func(tx *sql.Tx, mail *models.AgentMail) error) (*models.AgentMail, error) {
+// CreateAgentMailAtomic validates target topic chat state (or creates a new
+// topic chat when ToChatID == "new"), inserts the mail record, and runs the
+// post-insert wake/notice callback all inside a single write transaction.
+func (s *Store) CreateAgentMailAtomic(ctx context.Context, in MailInput, onInsert func(tx *sql.Tx, mail *models.AgentMail) error) (*models.AgentMail, error) {
 	if in.Status == "" {
 		if in.Kind == "status" {
 			in.Status = "closed"
@@ -699,8 +699,39 @@ func (s *Store) CreateAgentMailWithEvent(ctx context.Context, in MailInput, onIn
 	}
 	defer tx.Rollback()
 
-	id := newID()
 	now := nowStr()
+	if in.ToTaskID == "" && in.ToProjectID != "" && in.ToChatID != "" {
+		if strings.EqualFold(in.ToChatID, "new") {
+			title := strings.TrimSpace(in.Subject)
+			if title == "" {
+				title = strings.ToUpper(in.Kind[:1]) + in.Kind[1:]
+			}
+			chatID := newID()
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO project_bot_chats (id, project_id, title, status, state, results_to, created_by, created_at, updated_at)
+				VALUES (?, ?, ?, 'open', '{}', 'none', ?, ?, ?)`,
+				chatID, in.ToProjectID, title, nullIfEmpty(in.FromUserID), now, now); err != nil {
+				return nil, err
+			}
+			in.ToChatID = chatID
+		} else {
+			var chatStatus string
+			err := tx.QueryRowContext(ctx,
+				`SELECT status FROM project_bot_chats WHERE id = ? AND project_id = ?`,
+				in.ToChatID, in.ToProjectID).Scan(&chatStatus)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+			if chatStatus != "open" {
+				return nil, fmt.Errorf("%w: target topic chat is closed", ErrConflict)
+			}
+		}
+	}
+
+	id := newID()
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO agent_mail (
 		     id, team_id, kind, from_role, from_project_id, from_chat_id, from_task_id, from_user_id,
@@ -726,6 +757,11 @@ func (s *Store) CreateAgentMailWithEvent(ctx context.Context, in MailInput, onIn
 		return nil, err
 	}
 	return mail, nil
+}
+
+// CreateAgentMailWithEvent delegates to CreateAgentMailAtomic.
+func (s *Store) CreateAgentMailWithEvent(ctx context.Context, in MailInput, onInsert func(tx *sql.Tx, mail *models.AgentMail) error) (*models.AgentMail, error) {
+	return s.CreateAgentMailAtomic(ctx, in, onInsert)
 }
 
 // AppendRoomEventTx appends an event into room_events inside an open transaction.
@@ -833,27 +869,42 @@ type MailCallerScope struct {
 }
 
 // AppendMailReply verifies recipient authorization inside the write transaction
-// and appends a reply atomically to agent_mail_replies (repeatable and
-// concurrency-safe on the same mail ID).
+// and appends a reply atomically to agent_mail_replies.
 func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller MailCallerScope, reply models.MailReply) (*models.AgentMail, error) {
+	mail, _, err := s.AppendMailReplyWithEvent(ctx, teamID, id, caller, reply, nil)
+	return mail, err
+}
+
+// AppendMailReplyWithEvent verifies recipient authorization, resolves whether
+// the originating topic chat is still open inside the write transaction,
+// inserts the reply, updates mail status, and invokes onReply to persist the
+// sender wake/notice atomically in the same transaction. Any callback error
+// rolls back the reply so mail is never marked replied without its notice.
+func (s *Store) AppendMailReplyWithEvent(
+	ctx context.Context,
+	teamID, id string,
+	caller MailCallerScope,
+	reply models.MailReply,
+	onReply func(tx *sql.Tx, mail *models.AgentMail, replyChatID string, originClosed bool) error,
+) (*models.AgentMail, string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer tx.Rollback()
 
 	mail, err := scanAgentMail(tx.QueryRowContext(ctx, agentMailSelect+` WHERE team_id = ? AND id = ?`, teamID, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if mail.Kind == "status" {
-		return nil, fmt.Errorf("%w: cannot reply to a passive status mail", ErrInvalid)
+		return nil, "", fmt.Errorf("%w: cannot reply to a passive status mail", ErrInvalid)
 	}
 	if !mailRecipientMatches(mail, caller) {
-		return nil, fmt.Errorf("%w: only the addressed recipient can reply to this mail", ErrForbidden)
+		return nil, "", fmt.Errorf("%w: only the addressed recipient can reply to this mail", ErrForbidden)
 	}
 	if reply.CreatedAt == "" {
 		reply.CreatedAt = nowStr()
@@ -866,19 +917,42 @@ func (s *Store) AppendMailReply(ctx context.Context, teamID, id string, caller M
 		`INSERT INTO agent_mail_replies (id, mail_id, body, by_role, by_user_id, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		newID(), id, reply.Body, reply.ByRole, byUser, reply.CreatedAt); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE agent_mail
 		    SET status = 'replied', replied_at = ?
 		  WHERE team_id = ? AND id = ?`,
 		reply.CreatedAt, teamID, id); err != nil {
-		return nil, err
+		return nil, "", err
+	}
+
+	replyChatID := ""
+	originClosed := false
+	if (mail.FromTaskID == nil || *mail.FromTaskID == "") && mail.FromProjectID != nil && *mail.FromProjectID != "" && mail.FromChatID != nil && *mail.FromChatID != "" {
+		var status string
+		err := tx.QueryRowContext(ctx,
+			`SELECT status FROM project_bot_chats WHERE id = ? AND project_id = ?`,
+			*mail.FromChatID, *mail.FromProjectID).Scan(&status)
+		if err == nil && status == "open" {
+			replyChatID = *mail.FromChatID
+		} else if err == nil || errors.Is(err, sql.ErrNoRows) {
+			originClosed = true
+		} else {
+			return nil, "", err
+		}
+	}
+
+	if onReply != nil {
+		if err := onReply(tx, mail, replyChatID, originClosed); err != nil {
+			return nil, "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.GetAgentMail(ctx, teamID, id)
+	out, err := s.GetAgentMail(ctx, teamID, id)
+	return out, replyChatID, err
 }
 
 func mailRecipientMatches(mail *models.AgentMail, caller MailCallerScope) bool {

@@ -236,6 +236,7 @@ type BotJobSpec struct {
 	Prompt         string
 	PriorSessionID string
 	WorkDir        string
+	ReadOnly       bool
 	Model          string
 	ThinkingLevel  string
 	Token          string
@@ -866,9 +867,8 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		}
 		projectID = ref.ProjectID
 		chatID := ref.ChatID
-		var chatTitle, chatStatus, chatResultsTo string
 		if chatID != "" {
-			chatTitle, chatStatus, chatResultsTo, err = tx.BotChatMeta(ctx, projectID, chatID)
+			_, chatStatus, _, err := tx.BotChatMeta(ctx, projectID, chatID)
 			if err != nil {
 				return err
 			}
@@ -891,33 +891,8 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		switch d.Verdict {
 		case BotHandled:
 			st.Ask = nil
-			if chatID == "" && (st.ResultsTo == "none" || st.ResultsTo == "quiet") {
-				if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelQuiet, Payload: map[string]any{
-					"text": body, "by": BotRole, "status": d.Verdict, "resultsTo": "none",
-				}}); err != nil {
-					return err
-				}
-			} else {
-				if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: map[string]any{
-					"text": body, "by": BotRole, "status": d.Verdict,
-				}}); err != nil {
-					return err
-				}
-			}
-			// If an open topic chat is configured to publish results to Home Channel,
-			// mirror the handled summary into Home Channel with a chat reference.
-			if chatID != "" && chatResultsTo == "channel" {
-				summary := body
-				if chatTitle != "" {
-					summary = fmt.Sprintf("**[%s]**\n\n%s", chatTitle, body)
-				}
-				_ = tx.AppendChannelForChat(ctx, projectID, "", Event{Type: ChannelMessage, Payload: map[string]any{
-					"text":       summary,
-					"by":         BotRole,
-					"status":     d.Verdict,
-					"fromChatId": chatID,
-					"chatTitle":  chatTitle,
-				}})
+			if err := writeBotHandledReply(ctx, tx, projectID, chatID, body, d.Verdict, st.ResultsTo); err != nil {
+				return err
 			}
 			if ch, err := tx.BotCharter(ctx, projectID); err == nil && ch != nil && ch.OnboardingState != "done" {
 				if err := tx.SetBotOnboardingState(ctx, projectID, "done"); err != nil {
@@ -955,6 +930,51 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 		e.botChanged(projectID, true)
 	}
 	return projectID, err
+}
+
+// writeBotHandledReply writes a handled bot reply (from either explicit
+// delivery or implicit daemon output) to the active chat and, when a topic
+// chat mirrors to Home Channel, persists the mirrored message in the same
+// transaction and propagates any write error.
+func writeBotHandledReply(ctx context.Context, tx BotTx, projectID, chatID, body, status, resultsTo string) error {
+	if chatID == "" && (resultsTo == "none" || resultsTo == "quiet") {
+		payload := map[string]any{"text": body, "by": BotRole, "resultsTo": "none"}
+		if status != "" {
+			payload["status"] = status
+		}
+		return tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelQuiet, Payload: payload})
+	}
+	payload := map[string]any{"text": body, "by": BotRole}
+	if status != "" {
+		payload["status"] = status
+	}
+	if err := tx.AppendChannelForChat(ctx, projectID, chatID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
+		return err
+	}
+	if chatID == "" {
+		return nil
+	}
+	chatTitle, chatStatus, chatResultsTo, err := tx.BotChatMeta(ctx, projectID, chatID)
+	if err != nil {
+		return err
+	}
+	if chatStatus == "closed" || chatResultsTo != "channel" {
+		return nil
+	}
+	summary := body
+	if chatTitle != "" {
+		summary = fmt.Sprintf("**[%s]**\n\n%s", chatTitle, body)
+	}
+	mirrorPayload := map[string]any{
+		"text":       summary,
+		"by":         BotRole,
+		"fromChatId": chatID,
+		"chatTitle":  chatTitle,
+	}
+	if status != "" {
+		mirrorPayload["status"] = status
+	}
+	return tx.AppendChannelForChat(ctx, projectID, "", Event{Type: ChannelMessage, Payload: mirrorPayload})
 }
 
 // botOp is one operation on the bot of one project (Home Channel or topic chat).
@@ -1220,16 +1240,18 @@ func (b *botOp) poll() (running bool, err error) {
 		return false, nil
 	}
 	// A turn that ended without a reply: NO_REPLY means stay silent; otherwise
-	// the last text of the agent is the reply when there is one.
+	// the last text of the agent is routed through the same reply and mirror
+	// pipeline as an explicit handled delivery.
 	if job != nil && job.Status == JobCompleted && strings.TrimSpace(job.Output) != "" {
 		out := strings.TrimSpace(job.Output)
 		if out == "NO_REPLY" {
 			return false, b.event(ChannelQuiet, map[string]any{"text": "NO_REPLY"})
 		}
-		if b.chatID == "" && (resultsTo == "none" || resultsTo == "quiet") {
-			return false, b.event(ChannelQuiet, map[string]any{"text": out, "by": BotRole, "resultsTo": "none"})
+		if err := writeBotHandledReply(b.ctx, b.tx, b.p.ID, b.chatID, out, "", resultsTo); err != nil {
+			return false, err
 		}
-		return false, b.event(ChannelMessage, map[string]any{"text": out, "by": BotRole})
+		b.wroteEvent = true
+		return false, nil
 	}
 	reason := "the turn ended without a reply"
 	if job != nil && job.Status != JobCompleted {
@@ -1453,12 +1475,24 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 		}
 		var modelOverride, thinkingOverride string
 		var workDir string
+		readOnly := false
+		codeWorkMode := "delegate"
 		if settings, serr := tx.BotSettings(ctx, p.ID); serr == nil && settings != nil {
 			modelOverride = settings.DefaultModel
 			thinkingOverride = settings.DefaultThinkingLevel
+			if settings.CodeWorkMode == "direct" {
+				codeWorkMode = "direct"
+			}
 		}
-		if root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID); rerr == nil && root != "" {
-			workDir = root
+		// Respect code_work_mode on proactive scans: delegate mode always runs
+		// in an isolated private scratch directory; direct mode inspects a
+		// read-only snapshot of the configured repository rather than the
+		// mutable primary checkout.
+		if codeWorkMode == "direct" {
+			if root, rerr := tx.ProjectRepoRoot(ctx, p.ID, agent.ID); rerr == nil && strings.TrimSpace(root) != "" {
+				workDir = strings.TrimSpace(root)
+				readOnly = true
+			}
 		}
 		env := map[string]string{
 			"COTASK_TURN_TOKEN": token,
@@ -1471,6 +1505,7 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 			AgentID:       agent.ID,
 			Prompt:        prompt,
 			WorkDir:       workDir,
+			ReadOnly:      readOnly,
 			Model:         modelOverride,
 			ThinkingLevel: thinkingOverride,
 			Token:         token,

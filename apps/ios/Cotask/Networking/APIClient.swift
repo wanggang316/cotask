@@ -25,6 +25,7 @@ enum APIError: Error, LocalizedError, Equatable {
     case decoding(String)
     case unauthorized           // The auth gate consumes expiry for the current login.
     case forbidden(String)      // 403
+    case closeBlocked(String, [String]) // 409 close guard with open blockers
     case server(Int, String)    // any other non-2xx with server message
     case unknown
 
@@ -35,14 +36,33 @@ enum APIError: Error, LocalizedError, Equatable {
         case .decoding(let m): return "Failed to read server response. \(m)"
         case .unauthorized: return "Your session expired. Please sign in again."
         case .forbidden(let m): return m
+        case .closeBlocked(let m, let blockers):
+            return blockers.isEmpty ? m : "\(m)\n" + blockers.joined(separator: "\n")
         case .server(_, let m): return m
         case .unknown: return "Something went wrong."
         }
     }
 }
 
-/// Server error envelope: `{ "error": string }`.
-private struct ErrorEnvelope: Decodable { let error: String }
+/// Server error envelope: `{ "error": string, "blockers"?: [string] }`.
+private struct ErrorEnvelope: Decodable {
+    let error: String
+    let blockers: [String]?
+}
+
+/// Request body for moving a task to another state, with optional close-guard override.
+struct TaskMovePayload: Encodable, Equatable {
+    let stateId: String
+    let force: Bool?
+    let closeReason: String?
+
+    init(stateId: String, force: Bool = false, closeReason: String? = nil) {
+        self.stateId = stateId
+        self.force = force ? true : nil
+        let trimmed = closeReason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.closeReason = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+}
 
 /// A message of a person in the channel of a project.
 private struct ChannelMessageBody: Encodable {
@@ -228,6 +248,12 @@ actor APIClient: Observable {
             return data
         case 403:
             throw APIError.forbidden(serverMessage(data) ?? "Forbidden.")
+        case 409:
+            if let env = try? decoder.decode(ErrorEnvelope.self, from: data),
+               let blockers = env.blockers, !blockers.isEmpty {
+                throw APIError.closeBlocked(env.error, blockers)
+            }
+            throw APIError.server(409, serverMessage(data) ?? "Conflict.")
         default:
             throw APIError.server(http.statusCode, serverMessage(data) ?? "Request failed (\(http.statusCode)).")
         }
@@ -385,9 +411,10 @@ actor APIClient: Observable {
         try await send(.GET, "/projects/\(projectId)/states", as: [ProjectState].self)
     }
 
-    /// Moves a task to a state of its project.
-    func moveTask(id: String, stateId: String) async throws -> Task {
-        try await send(.PATCH, "/tasks/\(id)", body: ["stateId": stateId], as: Task.self)
+    /// Moves a task to a state of its project, optionally forcing past close-guard blockers.
+    func moveTask(id: String, stateId: String, force: Bool = false, closeReason: String? = nil) async throws -> Task {
+        let body = TaskMovePayload(stateId: stateId, force: force, closeReason: closeReason)
+        return try await send(.PATCH, "/tasks/\(id)", body: body, as: Task.self)
     }
 
     /// The sub-tasks of a task.

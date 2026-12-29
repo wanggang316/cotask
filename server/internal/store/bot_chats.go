@@ -391,33 +391,95 @@ func (s *Store) UnmuteThread(ctx context.Context, teamID, projectID, source, ext
 	return err
 }
 
-// IsLarkThreadMutedForAgent reports whether an inbound Lark thread is muted
-// for any project whose bot uses agentID (or a team-wide mute with NULL project).
-func (s *Store) IsLarkThreadMutedForAgent(ctx context.Context, teamID, agentID, externalChatID, threadID string) (bool, error) {
+// ResolveLarkProject resolves a single deterministic project for an inbound
+// Lark event. When the binding pins a project_id, that project is returned.
+// Otherwise, if exactly one active project in teamID uses agentID as its bot,
+// that project is returned. When multiple projects share the same agent,
+// ambiguous is true so callers refuse destructive cross-project unmute writes.
+func (s *Store) ResolveLarkProject(ctx context.Context, teamID, agentID string, boundProjectID *string) (projectID string, ambiguous bool, err error) {
+	if boundProjectID != nil && strings.TrimSpace(*boundProjectID) != "" {
+		return strings.TrimSpace(*boundProjectID), false, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id FROM projects WHERE team_id = ? AND status = 'active' AND bot_agent_id = ? ORDER BY id ASC LIMIT 2`,
+		teamID, agentID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	if len(ids) == 1 {
+		return ids[0], false, nil
+	}
+	if len(ids) > 1 {
+		return "", true, nil
+	}
+	return "", false, nil
+}
+
+// IsLarkThreadMutedForProject reports whether a Lark thread is muted for one
+// resolved project (or a team-wide NULL-project mute when projectID is empty).
+func (s *Store) IsLarkThreadMutedForProject(ctx context.Context, teamID, projectID, externalChatID, threadID string) (bool, error) {
+	var n int
+	if projectID != "" {
+		err := s.db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM muted_threads
+			 WHERE team_id = ? AND project_id = ? AND source = 'lark' AND external_chat_id = ?
+			   AND (thread_id = ? OR thread_id = '')`,
+			teamID, projectID, externalChatID, threadID).Scan(&n)
+		return n > 0, err
+	}
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM muted_threads
+		 WHERE team_id = ? AND project_id IS NULL AND source = 'lark' AND external_chat_id = ?
+		   AND (thread_id = ? OR thread_id = '')`,
+		teamID, externalChatID, threadID).Scan(&n)
+	return n > 0, err
+}
+
+// UnmuteLarkThreadForProject deletes the mute strictly for one resolved project
+// (never touching mutes belonging to any other project).
+func (s *Store) UnmuteLarkThreadForProject(ctx context.Context, teamID, projectID, externalChatID, threadID string) error {
+	if projectID == "" {
+		_, err := s.db.ExecContext(ctx, `
+			DELETE FROM muted_threads
+			 WHERE team_id = ? AND project_id IS NULL AND source = 'lark' AND external_chat_id = ?
+			   AND (thread_id = ? OR thread_id = '')`,
+			teamID, externalChatID, threadID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM muted_threads
+		 WHERE team_id = ? AND project_id = ? AND source = 'lark' AND external_chat_id = ?
+		   AND (thread_id = ? OR thread_id = '')`,
+		teamID, projectID, externalChatID, threadID)
+	return err
+}
+
+// AnySharedAgentProjectMuted reports whether any project sharing agentID has
+// muted this Lark thread (used to fail closed without destructive cross-project
+// unmuting when a shared agent has no pinned project_id).
+func (s *Store) AnySharedAgentProjectMuted(ctx context.Context, teamID, agentID, externalChatID, threadID string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM muted_threads mt
 		 WHERE mt.team_id = ? AND mt.source = 'lark' AND mt.external_chat_id = ?
 		   AND (mt.thread_id = ? OR mt.thread_id = '')
 		   AND (mt.project_id IS NULL OR mt.project_id IN (
-		       SELECT id FROM projects WHERE team_id = ? AND bot_agent_id = ?
+		       SELECT id FROM projects WHERE team_id = ? AND status = 'active' AND bot_agent_id = ?
 		   ))`,
 		teamID, externalChatID, threadID, teamID, agentID).Scan(&n)
 	return n > 0, err
-}
-
-// UnmuteLarkThreadForAgent removes mutes matching an agent's bound projects (or
-// team-wide NULL project) on an explicit bot @-mention.
-func (s *Store) UnmuteLarkThreadForAgent(ctx context.Context, teamID, agentID, externalChatID, threadID string) error {
-	_, err := s.db.ExecContext(ctx, `
-		DELETE FROM muted_threads
-		 WHERE team_id = ? AND source = 'lark' AND external_chat_id = ?
-		   AND (thread_id = ? OR thread_id = '')
-		   AND (project_id IS NULL OR project_id IN (
-		       SELECT id FROM projects WHERE team_id = ? AND bot_agent_id = ?
-		   ))`,
-		teamID, externalChatID, threadID, teamID, agentID)
-	return err
 }
 
 func (s *Store) DeleteMutedThread(ctx context.Context, teamID, projectID, id string) error {

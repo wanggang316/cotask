@@ -423,21 +423,53 @@ func (s *Store) FindPullRequestByRepoNumber(ctx context.Context, teamID, repo st
 	return pr, projectID.String, nil
 }
 
-// RecordGitHubDelivery inserts a webhook delivery ID into github_deliveries
-// and reports whether this delivery is new (true) or a duplicate replay (false).
-func (s *Store) RecordGitHubDelivery(ctx context.Context, deliveryID, event string) (bool, error) {
+// BeginGitHubDelivery claims a webhook delivery ID in status='pending' so
+// duplicate processed deliveries are suppressed while failed deliveries can be
+// aborted and retried cleanly by GitHub.
+// Returns "acquired", "duplicate", or "in_progress".
+func (s *Store) BeginGitHubDelivery(ctx context.Context, deliveryID, event string) (string, error) {
 	deliveryID = strings.TrimSpace(deliveryID)
 	if deliveryID == "" {
-		return true, nil
+		return "acquired", nil
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO github_deliveries (delivery_id, event, received_at) VALUES (?, ?, ?)`,
+		`INSERT OR IGNORE INTO github_deliveries (delivery_id, event, status, received_at) VALUES (?, ?, 'pending', ?)`,
 		deliveryID, strings.TrimSpace(event), nowStr())
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n, _ := res.RowsAffected(); n > 0 {
+		return "acquired", nil
+	}
+	var status string
+	if err := s.db.QueryRowContext(ctx, `SELECT status FROM github_deliveries WHERE delivery_id = ?`, deliveryID).Scan(&status); err != nil {
+		return "", err
+	}
+	if status == "processed" {
+		return "duplicate", nil
+	}
+	return "in_progress", nil
+}
+
+// FinishGitHubDelivery marks a claimed webhook delivery as processed.
+func (s *Store) FinishGitHubDelivery(ctx context.Context, deliveryID string) error {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE github_deliveries SET status = 'processed' WHERE delivery_id = ?`, deliveryID)
+	return err
+}
+
+// AbortGitHubDelivery removes a pending delivery record after a retryable error
+// so GitHub can deliver the event again cleanly.
+func (s *Store) AbortGitHubDelivery(ctx context.Context, deliveryID string) error {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM github_deliveries WHERE delivery_id = ? AND status = 'pending'`, deliveryID)
+	return err
 }
 
 // PruneGitHubDeliveries removes recorded webhook delivery IDs older than cutoff.

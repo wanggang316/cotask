@@ -279,7 +279,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 	s.WriteString("- Discover active team project bots with `cotask bot list` (`GET /bots`).\n")
 	s.WriteString("- Send typed mail with `cotask mail send --kind <handoff|question|status> --to-project <key>|--to-task <id> [--to-chat new] --subject <subject> --body <body>`.\n")
 	s.WriteString("- Reply to inbound questions/handoffs with `cotask mail reply <mail-id> --body <answer>` (repeatable).\n")
-	s.WriteString("- `handoff` and `question` wake the recipient; `status` requires an open `--to-task`, is refused if you owe a reply, records passively, and NEVER wakes the recipient.\n")
+	s.WriteString("- `handoff` and `question` wake the recipient; `status` requires an open `--to-task`, is refused if you owe a reply, records passively, and does not wake the recipient.\n")
 
 	s.WriteString("\n## Where your reply goes\n\nYour final `cotask deliver` message posts in the project channel for the team. If this turn was woken by a background notice or closed state and no person in the channel awaits an answer, stay silent with `--verdict quiet` (or output `NO_REPLY`).\n")
 
@@ -304,7 +304,7 @@ func channelDigest(events []ChannelEvent) string {
 		switch ev.Type {
 		case ChannelMessage:
 			if str(ev, "by") == BotRole {
-				fmt.Fprintf(&b, "- You wrote:\n\n%s\n\n", indent(clip(str(ev, "text"))))
+				fmt.Fprintf(&b, "- You wrote:\n\n%s\n\n", indent(fence(clip(str(ev, "text")))))
 			} else {
 				fmt.Fprintf(&b, "Message #%d\n", ev.Seq)
 				if text := strings.TrimSpace(str(ev, "text")); text != "" {

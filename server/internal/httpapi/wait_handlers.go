@@ -244,9 +244,9 @@ func (a *API) dispatchEventWaits(
 	attrs map[string]string,
 	summary string,
 	requesterLogin string,
-) {
+) error {
 	if projectID == "" {
-		return
+		return nil
 	}
 	trusted := true
 	interpersonal := eventType == "pr.review" || eventType == "pr.comment"
@@ -258,14 +258,14 @@ func (a *API) dispatchEventWaits(
 			trusted, err = a.store.IsTrustedGitHubLogin(ctx, teamID, projectID, requesterLogin)
 			if err != nil {
 				slog.Warn("check trusted github login", "login", requesterLogin, "err", err)
-				trusted = false
+				return err
 			}
 		}
 	}
 	matches, err := a.store.MatchAndConsumeEventWaits(ctx, projectID, taskID, eventType, attrs, summary, trusted)
 	if err != nil {
 		slog.Warn("match event waits", "project", projectID, "event", eventType, "err", err)
-		return
+		return err
 	}
 	for _, m := range matches {
 		w := m.Wait
@@ -273,39 +273,50 @@ func (a *API) dispatchEventWaits(
 		switch m.Action {
 		case "escalate_untrusted":
 			msg := fmt.Sprintf(
-				"watch-pr paused for human review: unauthorized GitHub user %q triggered %s (attempt budget %d/%d preserved; do NOT auto-remediate without owner approval).\n%s",
+				"watch-pr paused for human review: unauthorized GitHub user %q triggered %s (attempt budget %d/%d preserved; do not auto-remediate without owner approval).\n%s",
 				requesterLogin, eventType, w.AttemptCount, w.MaxAttempts, fencedSummary,
 			)
-			a.escalateWatchPRToHuman(ctx, w, msg)
+			if err := a.escalateWatchPRToHuman(ctx, w, msg); err != nil {
+				return err
+			}
 		case "escalate_budget":
 			msg := fmt.Sprintf(
 				"watch-pr attempt budget exhausted (%d/%d) on %s. Human intervention is required.\n%s",
 				w.AttemptCount, w.MaxAttempts, eventType, fencedSummary,
 			)
-			a.escalateWatchPRToHuman(ctx, w, msg)
+			if err := a.escalateWatchPRToHuman(ctx, w, msg); err != nil {
+				return err
+			}
 		case "remediate":
 			instr := fmt.Sprintf(
 				"watch-pr remediation attempt %d/%d triggered by %s.\nEvent:\n%s\nInstruction: %s",
 				w.AttemptCount, w.MaxAttempts, eventType, fencedSummary, w.Instruction,
 			)
-			a.wakeWaitTarget(ctx, w, eventType, instr)
+			if err := a.wakeWaitTarget(ctx, w, eventType, instr); err != nil {
+				return err
+			}
 		case "settled":
 			instr := fmt.Sprintf(
 				"watch-pr settled by %s.\nEvent:\n%s\nInstruction: %s",
 				eventType, fencedSummary, w.Instruction,
 			)
-			a.wakeWaitTarget(ctx, w, eventType, instr)
+			if err := a.wakeWaitTarget(ctx, w, eventType, instr); err != nil {
+				return err
+			}
 		default:
 			instr := fmt.Sprintf(
 				"Event wait matched (%s).\nEvent:\n%s\nInstruction: %s",
 				eventType, fencedSummary, w.Instruction,
 			)
-			a.wakeWaitTarget(ctx, w, eventType, instr)
+			if err := a.wakeWaitTarget(ctx, w, eventType, instr); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (a *API) wakeWaitTarget(ctx context.Context, w models.EventWait, eventType, instruction string) {
+func (a *API) wakeWaitTarget(ctx context.Context, w models.EventWait, eventType, instruction string) error {
 	if w.TaskID != nil && *w.TaskID != "" {
 		payload := map[string]any{
 			"wakeupId":    w.ID,
@@ -316,8 +327,9 @@ func (a *API) wakeWaitTarget(ctx context.Context, w models.EventWait, eventType,
 		}
 		if err := a.engine.Emit(ctx, *w.TaskID, engine.Event{Type: engine.EventWakeup, Payload: payload}); err != nil {
 			slog.Warn("wake wait task", "wait", w.ID, "task", *w.TaskID, "err", err)
+			return err
 		}
-		return
+		return nil
 	}
 	ev := engine.Event{Type: engine.ChannelNotice, Payload: map[string]any{
 		"text":      instruction,
@@ -326,16 +338,18 @@ func (a *API) wakeWaitTarget(ctx context.Context, w models.EventWait, eventType,
 	}}
 	if err := a.engine.AppendChannelEvent(ctx, w.ProjectID, ev); err != nil {
 		slog.Warn("wake wait bot", "wait", w.ID, "project", w.ProjectID, "err", err)
+		return err
 	}
+	return nil
 }
 
 // escalateWatchPRToHuman records a passive human-only escalation event in the
 // task room and project channel. Neither EventExternalEscalation nor
 // ChannelExternalEscalation is treated as a wake or live input by Owner or Bot
 // sweeps.
-func (a *API) escalateWatchPRToHuman(ctx context.Context, w models.EventWait, text string) {
+func (a *API) escalateWatchPRToHuman(ctx context.Context, w models.EventWait, text string) error {
 	if w.TaskID != nil && *w.TaskID != "" {
-		_ = a.store.AppendPassiveRoomEvent(ctx, *w.TaskID, engine.Event{
+		if err := a.store.AppendPassiveRoomEvent(ctx, *w.TaskID, engine.Event{
 			Type: engine.EventExternalEscalation,
 			Payload: map[string]any{
 				"by":       "system",
@@ -344,16 +358,21 @@ func (a *API) escalateWatchPRToHuman(ctx context.Context, w models.EventWait, te
 				"text":     text,
 				"noWakeup": true,
 			},
-		})
+		}); err != nil {
+			return err
+		}
 		a.hub.Publish(roomTopic(*w.TaskID), "changed", map[string]string{"taskId": *w.TaskID})
 	}
-	_, _ = a.store.AppendChannelEvent(ctx, w.ProjectID, engine.Event{
+	if _, err := a.store.AppendChannelEvent(ctx, w.ProjectID, engine.Event{
 		Type: engine.ChannelExternalEscalation,
 		Payload: map[string]any{
 			"text":     text,
 			"waitId":   w.ID,
 			"escalate": true,
 		},
-	})
+	}); err != nil {
+		return err
+	}
 	a.hub.Publish(channelTopic(w.ProjectID), "changed", map[string]string{"projectId": w.ProjectID})
+	return nil
 }

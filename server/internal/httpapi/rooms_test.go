@@ -97,7 +97,8 @@ func (f *roomFixture) task(id string) taskView {
 
 type claimedJob struct {
 	ID, Kind, Prompt, WorkDir, PriorSessionID, Script string
-	AcceptsInput                                      bool
+	AcceptsInput, ReadOnly, Scratch                   bool
+	TimeoutSec                                        int
 	Env                                               map[string]string
 	Workspace                                         *struct{ Op, Name, Root, URL, Base, Path, Branch string }
 }

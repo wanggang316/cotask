@@ -154,15 +154,34 @@ func (s *Store) UpdateAgent(ctx context.Context, teamID, id string, in AgentInpu
 	if len(set) == 0 {
 		return cur, nil
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	add("updated_at", nowStr())
 	args = append(args, id, teamID)
-	res, err := s.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE agents SET `+strings.Join(set, ", ")+` WHERE id = ? AND team_id = ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	// Moving an agent to a different runtime invalidates shell precheck
+	// approvals bound to that agent so commands never follow it to a new host.
+	if in.RuntimeID != nil && *in.RuntimeID != cur.RuntimeID {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE schedules
+			    SET precheck_runtime_id = '', precheck_daemon_id = '', updated_at = ?
+			  WHERE team_id = ? AND precheck_agent_id = ?`,
+			nowStr(), teamID, id); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return s.GetAgent(ctx, teamID, id)
 }

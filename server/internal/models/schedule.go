@@ -47,12 +47,16 @@ type Schedule struct {
 	// {{date}} and {{time}}, in the time zone of the trigger.
 	TitleTemplate string `json:"titleTemplate"`
 	// PrecheckCmd is an optional gate (builtin:* or shell command) skipped on manual runs.
-	PrecheckCmd        string `json:"precheckCmd"`
-	PrecheckTimeoutSec int    `json:"precheckTimeoutSec"`
-	PrecheckAgentID    string `json:"-"`
-	PrecheckRepo       string `json:"-"`
-	RunsIn             string `json:"runsIn"`    // channel | new
-	ResultsTo          string `json:"resultsTo"` // channel | quiet
+	PrecheckCmd           string `json:"precheckCmd"`
+	PrecheckTimeoutSec    int    `json:"precheckTimeoutSec"`
+	PrecheckAgentID       string `json:"-"`
+	PrecheckRuntimeID     string `json:"-"`
+	PrecheckDaemonID      string `json:"-"`
+	PrecheckOwnerID       string `json:"-"`
+	PrecheckRepo          string `json:"-"`
+	PrecheckWorkdirPolicy string `json:"-"`
+	RunsIn                string `json:"runsIn"`    // channel | new
+	ResultsTo             string `json:"resultsTo"` // channel | quiet
 	Status             string `json:"status"`
 	// PausedReason says why the server paused the schedule; empty when a
 	// person paused it.
@@ -95,6 +99,7 @@ type ScheduleRun struct {
 	StartedBy        *string    `json:"startedBy"`
 	PrecheckJobID    *string    `json:"-"`
 	PrecheckDeadline *time.Time `json:"-"`
+	PrecheckSnapshot string     `json:"-"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	CompletedAt      *time.Time `json:"completedAt"`
 }

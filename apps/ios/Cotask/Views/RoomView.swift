@@ -34,6 +34,7 @@ struct RoomView: View {
     @State private var showSteerSheet = false
     @State private var steerDraft = ""
     @State private var steerInterrupt = false
+    @State private var forceCloseReason = ""
     @FocusState private var composerFocused: Bool
     /// The end of the activity is on screen.
     @State private var end = ScrollEndState()
@@ -130,6 +131,52 @@ struct RoomView: View {
                             _Concurrency.Task { _ = await store.steer(text: text, interrupt: interrupt) }
                         }
                         .disabled(steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .sheet(item: $store.pendingCloseGuard) { prompt in
+            NavigationStack {
+                Form {
+                    Section("Open blockers") {
+                        Text(prompt.message)
+                            .font(.callout)
+                            .foregroundStyle(Theme.textSecondary)
+                        ForEach(prompt.blockers, id: \.self) { blocker in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Theme.warmAccent)
+                                Text(blocker)
+                                    .font(.footnote)
+                            }
+                        }
+                    }
+                    Section("Close reason (required to force close)") {
+                        TextField("Why is it safe to close now?", text: $forceCloseReason, axis: .vertical)
+                            .lineLimit(2...4)
+                    }
+                }
+                .navigationTitle("Force move to \(prompt.targetState.name)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") {
+                            forceCloseReason = ""
+                            store.pendingCloseGuard = nil
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Force close", role: .destructive) {
+                            let target = prompt.targetState
+                            let reason = forceCloseReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                            forceCloseReason = ""
+                            store.pendingCloseGuard = nil
+                            _Concurrency.Task {
+                                await store.move(to: target, force: true, closeReason: reason)
+                            }
+                        }
+                        .disabled(forceCloseReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
