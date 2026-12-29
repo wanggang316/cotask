@@ -371,9 +371,11 @@ private struct ChannelScreen: View {
         let options = p.strings("options")
         let status = p.str("status")
         let asks = status == "waiting" || status == "escalate"
+        let open = isOpenAsk(event)
+        let questions = open ? (store.bot?.ask?.questions ?? []) : []
         let label: String? = switch status {
-        case "waiting" where options.isEmpty: "\(botName) asks you"
-        case "escalate" where options.isEmpty: "\(botName) needs your decision"
+        case "waiting" where options.isEmpty && questions.isEmpty: "\(botName) asks you"
+        case "escalate" where options.isEmpty && questions.isEmpty: "\(botName) needs your decision"
         case "stopped": "Stopped"
         default: nil
         }
@@ -394,13 +396,22 @@ private struct ChannelScreen: View {
                     .foregroundStyle(status == "stopped" ? Theme.textSecondary : Theme.warmAccent)
             }
             MarkdownText(content: p.str("text"), style: ActivityStyle.text)
-            if asks, !options.isEmpty {
+            if asks, !questions.isEmpty {
+                StructuredAskCard(
+                    title: status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you",
+                    questions: questions,
+                    enabled: open && !store.isDeciding,
+                    onSubmit: { answers in
+                        _Concurrency.Task { await store.answerAsk(answers) }
+                    }
+                )
+            } else if asks, !options.isEmpty {
                 ChoiceCard(
                     title: status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you",
                     options: options,
                     recommended: p.int("recommended"),
                     chosen: chosenOption(after: event, among: options),
-                    enabled: isOpenAsk(event) && !store.isPosting,
+                    enabled: open && !store.isPosting,
                     onChoose: answer
                 )
             }

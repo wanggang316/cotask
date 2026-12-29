@@ -361,6 +361,44 @@ struct RoomView: View {
 
                 properties(task)
 
+                if !task.doneMeans.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "target")
+                            .font(.caption)
+                            .foregroundStyle(Theme.accent)
+                            .padding(.top, 2)
+                        Text("Done means: \(task.doneMeans)")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panel()
+                }
+
+                if !task.waitingNote.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "clock")
+                            .font(.caption)
+                            .foregroundStyle(Theme.warmAccent)
+                            .padding(.top, 2)
+                        Text("Waiting: \(task.waitingNote)")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panel()
+                }
+
+                if let warnings = store.room?.hygieneWarnings, !warnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(warnings, id: \.self) { warning in
+                            Notice(text: warning)
+                        }
+                    }
+                }
+
                 if task.description.isEmpty {
                     Button {
                         beginEdit(task)

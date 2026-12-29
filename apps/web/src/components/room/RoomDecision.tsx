@@ -1,10 +1,14 @@
 import { useState } from "react";
 import type { ProjectState, Room, RoomResolveAction, Task } from "@cotask/core";
+import { ChoiceCard, StructuredAskCard } from "@/components/chat/ChoiceCard";
 import { Button } from "@/components/ui/Button";
-import { useResolveRoom } from "@/hooks/roomQueries";
+import { useAnswerOwnerAsk, useResolveRoom } from "@/hooks/roomQueries";
 import { SCROLL_FADE, useScrollFade } from "@/hooks/useScrollFade";
 import { cn } from "@/lib/cn";
 import { hasHandlers } from "@/lib/workflow";
+import { api } from "@/lib/api";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { roomKeys } from "@/hooks/roomQueries";
 
 const ACTION_LABEL: Record<string, string> = {
   retry: "Try again",
@@ -31,6 +35,15 @@ export function RoomDecision({
   onMove: (state: ProjectState) => void;
 }) {
   const resolve = useResolveRoom(room.taskId);
+  const answerOwner = useAnswerOwnerAsk(room.taskId);
+  const qc = useQueryClient();
+  const postReply = useMutation({
+    mutationFn: (text: string) => api.rooms.postMessage(room.taskId, text),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: roomKeys.room(room.taskId) });
+      void qc.invalidateQueries({ queryKey: roomKeys.events(room.taskId) });
+    },
+  });
   const attention = room.run?.attention ?? null;
   const [verdict, setVerdict] = useState("");
 
@@ -50,13 +63,34 @@ export function RoomDecision({
   );
 
   const ask = room.owner?.ask ?? null;
+  const askTitle = ask?.status === "escalate" ? "The owner needs your decision" : "The owner asks you";
   const ownerCard = ask && (
     <Card
-      title={ask.status === "escalate" ? "The owner needs your decision" : "The owner asks you"}
+      title={askTitle}
       text={ask.text}
-      note="Reply in the box below."
-      error={null}
+      note={ask.questions.length === 0 && ask.options.length === 0 ? "Reply in the box below." : undefined}
+      error={answerOwner.error ?? postReply.error}
     >
+      {ask.questions.length > 0 ? (
+        <StructuredAskCard
+          title="Answer to continue"
+          questions={ask.questions}
+          enabled={!answerOwner.isPending}
+          submitting={answerOwner.isPending}
+          onSubmit={(answers) => answerOwner.mutate(answers)}
+          error={answerOwner.error?.message}
+        />
+      ) : ask.options.length > 0 ? (
+        <ChoiceCard
+          title="Choose an option"
+          options={ask.options}
+          recommended={ask.recommended}
+          chosen={undefined}
+          enabled={!postReply.isPending}
+          onChoose={(o) => postReply.mutate(o)}
+          error={postReply.error?.message}
+        />
+      ) : null}
       {lineMoves}
     </Card>
   );

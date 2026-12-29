@@ -200,6 +200,7 @@ func (a *API) buildRouter() http.Handler {
 							r.Delete("/bot/memory/topics/{slug}", a.handleDeleteBotMemoryTopic)
 							r.Get("/channel", a.handleGetChannel)
 							r.Post("/channel/routes", a.handleChannelRoute)
+							r.Post("/channel/answer", a.handleAnswerBotAsk)
 							r.Post("/channel/messages", a.handlePostChannelMessage)
 							r.Post("/channel/messages/{clientId}", a.handlePostChannelMessage)
 							r.Get("/channel/messages/{clientId}", a.handleChannelReceipt)
@@ -256,6 +257,7 @@ func (a *API) buildRouter() http.Handler {
 							r.Post("/{id}/room/messages", a.handlePostRoomMessage)
 							r.Post("/{id}/room/messages/{clientId}", a.handlePostRoomMessage)
 							r.Get("/{id}/room/messages/{clientId}", a.handleRoomReceipt)
+							r.Post("/{id}/room/answer", a.handleAnswerOwnerAsk)
 							r.Post("/{id}/room/resolve", a.handleResolveRoom)
 							// Wakeups of the owner of the task.
 							r.Get("/{id}/wakeups", a.handleListWakeups)

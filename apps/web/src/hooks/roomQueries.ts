@@ -12,6 +12,7 @@ import type {
   ProjectState,
   ProjectWorkflow,
   ProjectWorkflowInput,
+  QuestionAnswerInput,
   Room,
   RoomEvent,
   RoomResolveAction,
@@ -171,6 +172,14 @@ export function useResolveRoom(taskId: string) {
     mutationFn: ({ action, verdict }: { action: RoomResolveAction; verdict?: string }) =>
       api.rooms.resolve(taskId, action, verdict),
     onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useAnswerOwnerAsk(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answers: QuestionAnswerInput[]) => api.rooms.answer(taskId, answers),
+    onSettled: () => invalidateRoom(qc, taskId),
   });
 }
 

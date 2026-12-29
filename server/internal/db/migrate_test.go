@@ -443,3 +443,27 @@ func TestBotCharterMemoryMigration(t *testing.T) {
 		t.Fatalf("project_bot_memories after delete = %d", n)
 	}
 }
+
+func TestTaskHygieneAndAsksMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Existing task', 'todo', 2, 'p1', 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var version int64
+	var doneMeans, waitingNote, closeReason string
+	var waitingSince, waitingChecked sql.NullString
+	if err := d.QueryRow(`SELECT version, done_means, waiting_note, waiting_since, waiting_checked_at, close_reason FROM tasks WHERE id = 'task1'`).
+		Scan(&version, &doneMeans, &waitingNote, &waitingSince, &waitingChecked, &closeReason); err != nil {
+		t.Fatalf("scan migrated task: %v", err)
+	}
+	if version != 1 || doneMeans != "" || waitingNote != "" || waitingSince.Valid || waitingChecked.Valid || closeReason != "" {
+		t.Fatalf("unexpected defaults: version=%d doneMeans=%q waitingNote=%q", version, doneMeans, waitingNote)
+	}
+}

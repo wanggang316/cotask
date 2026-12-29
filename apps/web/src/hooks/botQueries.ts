@@ -10,6 +10,7 @@ import {
   type ChannelEvent,
   type Project,
   type ProjectBot,
+  type QuestionAnswerInput,
 } from "@cotask/core";
 import { api } from "@/lib/api";
 import { followStream } from "@/lib/stream";
@@ -155,6 +156,14 @@ export function usePostChannelMessage(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (text: string) => api.channel.post(projectId, text),
+    onSettled: () => invalidateChannel(qc, projectId),
+  });
+}
+
+export function useAnswerBotAsk(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answers: QuestionAnswerInput[]) => api.channel.answer(projectId, answers),
     onSettled: () => invalidateChannel(qc, projectId),
   });
 }

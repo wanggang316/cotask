@@ -16,3 +16,9 @@ each project of the team.
   Never save secrets or live task status into durable memory.
 - Stay silent with `cotask deliver --verdict quiet` when a background wake
   needs no channel reply.
+- Record clear completion criteria (`--done-means`) and external wait notes
+  (`--waiting-note`) on tasks, pass `--expected-version` on concurrent edits,
+  and pass `--force --reason` only when deliberately overriding open close
+  blockers.
+- Use structured asks (`--ask`, `--option`, `--recommended`, `--multi`) when
+  the owner must choose between concrete options.

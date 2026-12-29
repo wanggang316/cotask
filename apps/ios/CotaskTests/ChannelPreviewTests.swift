@@ -42,4 +42,21 @@ final class ChannelPreviewTests: XCTestCase {
         XCTAssertEqual(memory.facts[0].content, "Freeze Fridays")
         XCTAssertEqual(memory.topics.first?.slug, "deploy")
     }
+
+    func testWaitingRoomStatusAndStructuredQuestionsDecoding() throws {
+        let taskJSON = Data(#"{"id":"t1","number":1,"identifier":"ENG-1","title":"Rollout","description":"","version":4,"doneMeans":"Smoke pass","waitingNote":"Waiting on Stripe","status":"in_progress","roomStatus":"waiting","priority":2,"position":1.0,"labels":[],"pullRequests":[],"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}"#.utf8)
+        let task = try JSONDecoder().decode(Cotask.Task.self, from: taskJSON)
+        XCTAssertEqual(task.version, 4)
+        XCTAssertEqual(task.doneMeans, "Smoke pass")
+        XCTAssertEqual(task.waitingNote, "Waiting on Stripe")
+        XCTAssertEqual(task.roomStatus, .waiting)
+
+        let roomJSON = Data(#"{"taskId":"t1","status":"waiting","detail":"Waiting on Stripe","hygieneWarnings":["Task is waiting with no linked wakeup"],"owner":{"agentId":"a1","agentName":"Owner","working":false,"ask":{"status":"escalate","text":"Pick options","questions":[{"id":"q1","question":"Which envs?","options":["staging","prod"],"recommended":0,"multi":true,"answer":[]}]}},"lastSeq":5}"#.utf8)
+        let room = try JSONDecoder().decode(Room.self, from: roomJSON)
+        XCTAssertEqual(room.status, .waiting)
+        XCTAssertEqual(room.hygieneWarnings.count, 1)
+        XCTAssertEqual(room.owner?.ask?.questions.count, 1)
+        XCTAssertEqual(room.owner?.ask?.questions.first?.multi, true)
+        XCTAssertEqual(room.owner?.ask?.questions.first?.options, ["staging", "prod"])
+    }
 }

@@ -439,6 +439,18 @@ actor APIClient: Observable {
         )
     }
 
+    func answerOwnerAsk(taskId: String, answers: [QuestionAnswerInput]) async throws {
+        struct Body: Encodable { let answers: [QuestionAnswerInput] }
+        struct Resp: Decodable { let allAnswered: Bool }
+        _ = try await send(.POST, "/tasks/\(taskId)/room/answer", body: Body(answers: answers), as: Resp.self)
+    }
+
+    func answerBotAsk(projectId: String, answers: [QuestionAnswerInput]) async throws {
+        struct Body: Encodable { let answers: [QuestionAnswerInput] }
+        struct Resp: Decodable { let allAnswered: Bool }
+        _ = try await send(.POST, "/projects/\(projectId)/channel/answer", body: Body(answers: answers), as: Resp.self)
+    }
+
     // MARK: - The bot and the channel of a project
 
     func projectBot(projectId: String) async throws -> ProjectBot {

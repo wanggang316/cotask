@@ -18,20 +18,30 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { BotOutputLine, ChannelEvent, ChannelOutbox, OutboxItem, Project, ProjectBot } from "@cotask/core";
+import {
+  structuredQuestionSchema,
+  type BotOutputLine,
+  type ChannelEvent,
+  type ChannelOutbox,
+  type OutboxItem,
+  type Project,
+  type ProjectBot,
+  type StructuredQuestion,
+} from "@cotask/core";
 import { PendingMessage } from "@/components/chat/PendingMessage";
 import { useChannelOutbox } from "@/hooks/useChannelOutbox";
 import { useAuth } from "@/auth/AuthContext";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
 import { ActivityCard, AgentMark, Line, Quote, Strong } from "@/components/room/RoomTimeline";
-import { ChoiceCard } from "@/components/chat/ChoiceCard";
+import { ChoiceCard, StructuredAskCard } from "@/components/chat/ChoiceCard";
 import { ConversationTime, MyBubble, PersonBubble, WorkingLine, showsTime } from "@/components/chat/Conversation";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
 import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
+  useAnswerBotAsk,
   useBotOutput,
   useChannel,
   useChannelStream,
@@ -442,6 +452,7 @@ function Timeline({
                   ev={ev}
                   me={me}
                   bot={who}
+                  activeAskQuestions={ev.seq === lastBotMessage ? (bot?.ask?.questions ?? []) : []}
                   events={visibleEvents}
                   open={!!bot?.ask && ev.seq === lastBotMessage}
                 />
@@ -530,6 +541,7 @@ function Event({
   ev,
   me,
   bot,
+  activeAskQuestions,
   events,
   open,
 }: {
@@ -537,6 +549,7 @@ function Event({
   ev: ChannelEvent;
   me: string | undefined;
   bot: BotWho;
+  activeAskQuestions: StructuredQuestion[];
   events: ChannelEvent[];
   /** Whether the bot still waits on this message, a question. */
   open: boolean;
@@ -544,7 +557,18 @@ function Event({
   const p = ev.payload;
   switch (ev.type) {
     case "message":
-      if (str(p.by) === "bot") return <BotMessage projectId={projectId} ev={ev} bot={bot} events={events} open={open} />;
+      if (str(p.by) === "bot") {
+        return (
+          <BotMessage
+            projectId={projectId}
+            ev={ev}
+            bot={bot}
+            activeAskQuestions={activeAskQuestions}
+            events={events}
+            open={open}
+          />
+        );
+      }
       if (str(p.by) === "owner") {
         const label = `Owner · ${str(p.identifier)}`;
         const quote = str(p.quote);
@@ -686,12 +710,14 @@ function BotMessage({
   projectId,
   ev,
   bot,
+  activeAskQuestions,
   events,
   open,
 }: {
   projectId: string;
   ev: ChannelEvent;
   bot: BotWho;
+  activeAskQuestions: StructuredQuestion[];
   events: ChannelEvent[];
   open: boolean;
 }) {
@@ -699,8 +725,16 @@ function BotMessage({
   const status = str(p.status);
   const asks = status === "waiting" || status === "escalate";
   const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+  const payloadQuestions: StructuredQuestion[] = Array.isArray(p.questions)
+    ? p.questions.flatMap((raw) => {
+        const parsed = structuredQuestionSchema.safeParse(raw);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+  const questions = open && activeAskQuestions.length > 0 ? activeAskQuestions : payloadQuestions;
   const title = status === "escalate" ? `${bot.name} needs your decision` : `${bot.name} asks you`;
   const post = usePostChannelMessage(projectId);
+  const answer = useAnswerBotAsk(projectId);
   // The channel has several people: the bot says who it is when it speaks after someone else.
   const previous = [...events].reverse().find((e) => e.seq < ev.seq && e.type === "message");
   const named = !previous || str(previous.payload.by) !== "bot";
@@ -713,18 +747,32 @@ function BotMessage({
         </div>
       )}
       {status === "stopped" && <p className="text-[12px] text-[var(--color-faint)]">Stopped</p>}
-      {asks && options.length === 0 && <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>}
+      {asks && options.length === 0 && questions.length === 0 && (
+        <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>
+      )}
       <Markdown content={str(p.text)} />
-      {asks && options.length > 0 && (
-        <ChoiceCard
+      {asks && questions.length > 0 ? (
+        <StructuredAskCard
           title={title}
-          options={options}
-          recommended={typeof p.recommended === "number" ? p.recommended : -1}
-          chosen={chosenOption(ev, events, options)}
-          enabled={open && !post.isPending}
-          onChoose={(o) => post.mutate(o)}
-          error={post.error?.message}
+          questions={questions}
+          enabled={open && !answer.isPending}
+          submitting={answer.isPending}
+          onSubmit={(answers) => answer.mutate(answers)}
+          error={answer.error?.message}
         />
+      ) : (
+        asks &&
+        options.length > 0 && (
+          <ChoiceCard
+            title={title}
+            options={options}
+            recommended={typeof p.recommended === "number" ? p.recommended : -1}
+            chosen={chosenOption(ev, events, options)}
+            enabled={open && !post.isPending}
+            onChoose={(o) => post.mutate(o)}
+            error={post.error?.message}
+          />
+        )
       )}
     </div>
   );

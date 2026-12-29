@@ -360,7 +360,7 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 }
 
 // ownerReply accepts the reply that ends a turn of the owner.
-func (o *op) ownerReply(ref *JobRef, status, body string) error {
+func (o *op) ownerReply(ref *JobRef, status, body string, options []string, recommended int, questions []StructuredQuestion) error {
 	if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.JobID != ref.JobID || o.tc.Owner.Replied {
 		return ErrNotExpecting
 	}
@@ -369,24 +369,40 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 	if body == "" {
 		return &IncompleteError{Problems: []string{"the body is empty"}}
 	}
+	payload := map[string]any{
+		"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq,
+	}
 	switch status {
 	case OwnerHandled:
 		os.Ask = nil
 	case OwnerWaiting, OwnerEscalate:
-		os.Ask = &OwnerAsk{Status: status, Text: body, State: o.task.State}
+		opts, rec, qs, problems := normalizeQuestions(questions, options, recommended)
+		if len(problems) > 0 {
+			return &IncompleteError{Problems: problems}
+		}
+		os.Ask = &OwnerAsk{
+			Status:      status,
+			Text:        body,
+			State:       o.task.State,
+			Options:     opts,
+			Recommended: rec,
+			Questions:   qs,
+		}
+		if len(opts) > 0 {
+			payload["options"], payload["recommended"] = opts, rec
+		}
+		if len(qs) > 0 {
+			payload["questions"] = qs
+		}
 	case OwnerQuiet:
 		os.Ask = nil
 		os.Replied = true
-		return o.event(EventQuiet, map[string]any{
-			"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq,
-		})
+		return o.event(EventQuiet, payload)
 	default:
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting, escalate or quiet"}}
 	}
 	os.Replied = true
-	return o.event(EventMessage, map[string]any{
-		"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq,
-	})
+	return o.event(EventMessage, payload)
 }
 
 // ownerPrompt writes the prompt of one owner turn. The first turn of a
@@ -432,7 +448,13 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		b.WriteString("\nYou work in your own directory. Do not change files of the repository.\n\n")
 	}
 
-	fmt.Fprintf(&b, "## Task %s now\n\nState: %s.\n", id, o.task.State)
+	fmt.Fprintf(&b, "## Task %s now\n\nState: %s. Version: %d.\n", id, o.task.State, max(o.task.Version, 1))
+	if dm := strings.TrimSpace(o.task.DoneMeans); dm != "" {
+		fmt.Fprintf(&b, "Done means:\n%s\n", fence(dm))
+	}
+	if wn := strings.TrimSpace(o.task.WaitingNote); wn != "" {
+		fmt.Fprintf(&b, "Waiting on:\n%s\n", fence(wn))
+	}
 	if ws := o.tc.Workspace; ws != nil {
 		fmt.Fprintf(&b, "Workspace of the handlers (read it, do not change it): `%s`", ws.Path)
 		if ws.Branch != "" {
@@ -483,6 +505,7 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 	b.WriteString("- `waiting`: you asked the person a question and wait for the answer.\n")
 	b.WriteString("- `escalate`: the person must decide or act. Say exactly what.\n")
 	b.WriteString("- `quiet`: the event needs nothing from you and no message for people. Not shown in notifications or relayed to the channel.\n")
+	b.WriteString("\nWith `waiting` or `escalate`, you can attach structured choices: `--ask \"<question?>\" --option \"<choice>\" --option \"<choice>\" --recommended <0-based> [--multi]` (repeat `--ask` for multiple decisions). Pass `--expected-version <n>` on `cotask task update|move` when your edit depends on what you read, and `--force --reason \"...\"` only when intentionally closing with open blockers.\n")
 	return b.String(), nil
 }
 

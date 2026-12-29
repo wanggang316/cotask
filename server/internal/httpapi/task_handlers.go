@@ -71,6 +71,8 @@ type taskCreateRequest struct {
 	SourceSeq   int64    `json:"sourceSeq,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
+	DoneMeans   string   `json:"doneMeans"`
+	WaitingNote string   `json:"waitingNote"`
 	Status      string   `json:"status"`
 	StateID     *string  `json:"stateId"`
 	Priority    int      `json:"priority"`
@@ -141,6 +143,8 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		SourceText:  req.SourceText,
 		Title:       req.Title,
 		Description: req.Description,
+		DoneMeans:   req.DoneMeans,
+		WaitingNote: req.WaitingNote,
 		Status:      status,
 		StateID:     emptyToNil(req.StateID),
 		Priority:    priority,
@@ -216,6 +220,9 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 
 	fields := map[string]any{}
 	var labelIDs *[]string
+	var expectedVersion *int64
+	var forceClose, checkBlockers bool
+	var closeReason string
 
 	for key, msg := range raw {
 		switch key {
@@ -234,6 +241,36 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			var v string
 			_ = json.Unmarshal(msg, &v)
 			fields["description"] = v
+		case "doneMeans":
+			var v string
+			_ = json.Unmarshal(msg, &v)
+			fields["done_means"] = strings.TrimSpace(v)
+		case "waitingNote":
+			var v string
+			_ = json.Unmarshal(msg, &v)
+			fields["waiting_note"] = strings.TrimSpace(v)
+		case "expectedVersion":
+			var v int64
+			if err := json.Unmarshal(msg, &v); err != nil || v <= 0 {
+				writeErr(w, http.StatusBadRequest, "expectedVersion must be a positive integer")
+				return
+			}
+			expectedVersion = &v
+		case "force":
+			var v bool
+			if err := json.Unmarshal(msg, &v); err != nil {
+				writeErr(w, http.StatusBadRequest, "force must be a boolean")
+				return
+			}
+			forceClose = v
+		case "checkBlockers":
+			var v bool
+			_ = json.Unmarshal(msg, &v)
+			checkBlockers = v
+		case "closeReason":
+			var v string
+			_ = json.Unmarshal(msg, &v)
+			closeReason = strings.TrimSpace(v)
 		case "status":
 			var v string
 			_ = json.Unmarshal(msg, &v)
@@ -305,11 +342,53 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, channel, err := a.store.UpdateTask(ownerWriteContext(r), id, by.By, fields, labelIDs)
+	// Close guard: prevent closing a task with open PRs, active turns, or active
+	// wakeups unless forced with an explicit reason.
+	closing, err := a.isClosingMove(r, before, fields)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if closing && (by.By != "user" || checkBlockers) {
+		excludeJob := ""
+		if _, jid, ok := a.store.TurnActor(r.Context(), r.Header.Get("X-Cotask-Turn-Token")); ok {
+			excludeJob = jid
+		}
+		blockers, err := a.store.TaskCloseBlockers(r.Context(), id, excludeJob)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(blockers) > 0 {
+			if !forceClose {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":    "cannot close task with open blockers; pass force=true and closeReason to override",
+					"blockers": blockers,
+				})
+				return
+			}
+			if by.By != "user" && closeReason == "" {
+				writeErr(w, http.StatusBadRequest, "closeReason is required when forcing close with open blockers")
+				return
+			}
+		}
+	}
+	if closeReason != "" {
+		fields["close_reason"] = closeReason
+	}
+	t, channel, err := a.store.UpdateTaskWithOpts(ownerWriteContext(r), id, by.By, fields, labelIDs, store.UpdateTaskOpts{ExpectedVersion: expectedVersion})
 	if channel != "" {
 		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})
 	}
 	if err != nil {
+		var vce *store.VersionConflictError
+		if errors.As(err, &vce) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":          vce.Error(),
+				"currentVersion": vce.CurrentVersion,
+			})
+			return
+		}
 		writeTaskErr(w, err)
 		return
 	}
@@ -433,4 +512,22 @@ func (a *API) ownerMoveRefused(r *http.Request, before *models.Task, fields map[
 		return ""
 	}
 	return "in this project only a person moves a task out of " + st.Name + "; reply with the status escalate"
+}
+
+// isClosingMove reports whether fields transition an open task into done or canceled.
+func (a *API) isClosingMove(r *http.Request, before *models.Task, fields map[string]any) (bool, error) {
+	if before.Status.Terminal() {
+		return false, nil
+	}
+	if sid, ok := fields["state_id"].(string); ok && sid != "" {
+		st, err := a.store.GetState(r.Context(), sid)
+		if err != nil {
+			return false, err
+		}
+		return st.Category.Terminal(), nil
+	}
+	if st, ok := fields["status"].(string); ok && st != "" {
+		return models.TaskStatus(st).Terminal(), nil
+	}
+	return false, nil
 }

@@ -43,13 +43,15 @@ func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error
 	var t engine.Task
 	var projectID, key, name, parent sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT t.id, t.identifier, t.title, t.description, COALESCE(ps.name, ''), t.status, t.priority,
+		`SELECT t.id, t.identifier, t.title, t.description, t.done_means, t.waiting_note, t.version,
+		        COALESCE(ps.name, ''), t.status, t.priority,
 		        t.project_id, p.key, p.name, t.parent_id, t.transfer_generation
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
-		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
+		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.DoneMeans, &t.WaitingNote, &t.Version,
+			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}

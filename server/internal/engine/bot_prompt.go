@@ -126,9 +126,9 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 		s.WriteString("\n## Commands\n\n")
 		fmt.Fprintf(&s, "- `cotask project view %s`: the project, its settings, its state table, its agents and its members.\n", p.Key)
 		fmt.Fprintf(&s, "- `cotask task list --project %s`: the tasks. `cotask task view <id>`: one task. `cotask room <id>`: the room of a task, with every result.\n", p.Key)
-		fmt.Fprintf(&s, "- `cotask task create \"<title>\" --project %s --description-file - --priority <none|low|medium|high|urgent>`: create a task. `--parent <id>` makes a sub-task; `--state \"<state>\"` starts it in that state.\n", p.Key)
-		s.WriteString("- `cotask task update <id> --title ... --description-file - --priority ... --assignee <user id> --label <label id> --due <date>`: change a task.\n")
-		s.WriteString("- `cotask task move <id> \"<state>\"`: move a task. A state with a handler starts that handler.\n")
+		fmt.Fprintf(&s, "- `cotask task create \"<title>\" --project %s --description-file - --done-means \"<observable done condition>\" --priority <none|low|medium|high|urgent>`: create a task. `--parent <id>` makes a sub-task; `--state \"<state>\"` starts it in that state.\n", p.Key)
+		s.WriteString("- `cotask task update <id> --title ... --description-file - --done-means ... --waiting-note ... --expected-version <n> --priority ... --assignee <user id> --label <label id> --due <date>`: change a task.\n")
+		s.WriteString("- `cotask task move <id> \"<state>\" [--expected-version <n>] [--force --reason \"...\"]`: move a task. Closing with open PRs, active runs, or active wakeups requires `--force --reason`.\n")
 		s.WriteString("- `cotask room say <id> \"<text>\"`: write in the room of a task. Its owner and its handlers read it.\n")
 		s.WriteString("- `cotask label list`, `cotask label create --name <name>`: labels.\n")
 		fmt.Fprintf(&s, "- `cotask bot charter show --project %s`, `cotask bot charter set --project %s --purpose \"...\" --how-i-work \"...\"`: inspect or update this project's bot charter (changes to `--never` become a proposal).\n", p.Key, p.Key)
@@ -267,7 +267,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 	s.WriteString("- `waiting`: you asked a person a question and wait for the answer.\n")
 	s.WriteString("- `escalate`: a person must decide or act. Say exactly what.\n")
 	s.WriteString("- `quiet`: the event needs nothing from you and nothing for the people. The body is one line on why; it is not shown in the channel.\n")
-	s.WriteString("\nWith `waiting` or `escalate` you can give 2 to 4 answers that the person can pick: `--option \"<answer>\"` for each, and `--recommended <n>` (from 0) for the one you recommend.\n")
+	s.WriteString("\nWith `waiting` or `escalate` you can give structured choices: `--ask \"<question?>\" --option \"<answer>\" --option \"<answer>\" --recommended <n> [--multi]` (0-based recommended; repeat `--ask` for multiple questions), or legacy `--option` flags.\n")
 	return s.String(), charterVer, memVer, nil
 }
 

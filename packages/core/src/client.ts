@@ -103,6 +103,7 @@ import {
   type BotMemoryFact,
   type BotMemoryTopic,
   type BotMemorySnapshot,
+  type QuestionAnswerInput,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -209,6 +210,8 @@ export interface UpdateProjectInput {
 export interface CreateTaskInput {
   title: string;
   description?: string;
+  doneMeans?: string;
+  waitingNote?: string;
   status?: TaskStatus;
   /** A state of the project. It wins over status. */
   stateId?: string;
@@ -225,6 +228,12 @@ export interface CreateTaskInput {
 export interface UpdateTaskInput {
   title?: string;
   description?: string;
+  doneMeans?: string;
+  waitingNote?: string;
+  expectedVersion?: number;
+  force?: boolean;
+  checkBlockers?: boolean;
+  closeReason?: string;
   status?: TaskStatus;
   /** A state of the task's project. It wins over status. */
   stateId?: string;
@@ -831,6 +840,13 @@ export class ApiClient {
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
+    answer: (projectId: string, answers: QuestionAnswerInput[]): Promise<{ allAnswered: boolean }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/answer`,
+        z.object({ allAnswered: z.boolean() }),
+        { answers },
+      ),
     charter: (projectId: string): Promise<BotCharter> =>
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
     updateCharter: (
@@ -927,6 +943,13 @@ export class ApiClient {
         action,
         verdict: verdict ?? "",
       }),
+    answer: (taskId: string, answers: QuestionAnswerInput[]): Promise<{ allAnswered: boolean }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/answer`,
+        z.object({ allAnswered: z.boolean() }),
+        { answers },
+      ),
     /** Follows the changes of a room. */
     stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/tasks/${encodeURIComponent(taskId)}/room/stream`, handlers),

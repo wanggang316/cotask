@@ -75,9 +75,31 @@ struct RoomDecisionView: View {
             title: ask.status == "escalate" ? "The owner needs your decision" : "The owner asks you",
             text: ask.text
         ) {
-            Text("Reply in the box below.")
-                .font(.caption)
-                .foregroundStyle(Theme.textSecondary)
+            if !ask.questions.isEmpty {
+                StructuredAskCard(
+                    title: "Answer to continue",
+                    questions: ask.questions,
+                    enabled: !store.isResolving,
+                    onSubmit: { answers in
+                        _Concurrency.Task { await store.answerOwnerAsk(answers) }
+                    }
+                )
+            } else if !ask.options.isEmpty {
+                ChoiceCard(
+                    title: "Choose an option",
+                    options: ask.options,
+                    recommended: ask.recommended,
+                    chosen: nil,
+                    enabled: !store.isResolving,
+                    onChoose: { choice in
+                        _Concurrency.Task { await store.postQuickReply(choice) }
+                    }
+                )
+            } else {
+                Text("Reply in the box below.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             if let line { lineMoves(line) }
         }
     }

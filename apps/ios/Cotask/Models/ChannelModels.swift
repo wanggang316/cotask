@@ -101,8 +101,9 @@ struct ProjectBotAsk: Decodable, Hashable {
     let text: String
     let options: [String]
     let recommended: Int
+    let questions: [StructuredQuestion]
 
-    enum CodingKeys: String, CodingKey { case status, text, options, recommended }
+    enum CodingKeys: String, CodingKey { case status, text, options, recommended, questions }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -110,6 +111,7 @@ struct ProjectBotAsk: Decodable, Hashable {
         text = ((try? c.decodeIfPresent(String.self, forKey: .text)) ?? nil) ?? ""
         options = ((try? c.decodeIfPresent([String].self, forKey: .options)) ?? nil) ?? []
         recommended = ((try? c.decodeIfPresent(Int.self, forKey: .recommended)) ?? nil) ?? 0
+        questions = ((try? c.decodeIfPresent([StructuredQuestion].self, forKey: .questions)) ?? nil) ?? []
     }
 }
 

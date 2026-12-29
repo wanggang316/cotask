@@ -81,11 +81,84 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 		out.Working, out.JobID, out.Paused, out.Limited = st.Working(), st.JobID, st.Paused, st.Limited
 		out.Status = st.Status()
 		if st.Ask != nil {
-			out.Ask = &models.ProjectBotAsk{Status: st.Ask.Status, Text: st.Ask.Text,
-				Options: append([]string{}, st.Ask.Options...), Recommended: st.Ask.Recommended}
+			out.Ask = &models.ProjectBotAsk{
+				Status:      st.Ask.Status,
+				Text:        st.Ask.Text,
+				Options:     append([]string{}, st.Ask.Options...),
+				Recommended: st.Ask.Recommended,
+				Questions:   modelQuestionsFromEngine(st.Ask.Questions),
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func modelQuestionsFromEngine(qs []engine.StructuredQuestion) []models.StructuredQuestion {
+	if len(qs) == 0 {
+		return nil
+	}
+	out := make([]models.StructuredQuestion, len(qs))
+	for i, q := range qs {
+		out[i] = models.StructuredQuestion{
+			ID:          q.ID,
+			Question:    q.Question,
+			Options:     append([]string{}, q.Options...),
+			Recommended: q.Recommended,
+			Multi:       q.Multi,
+			Answer:      append([]string{}, q.Answer...),
+			AnsweredBy:  q.AnsweredBy,
+			AnsweredAt:  q.AnsweredAt,
+		}
+	}
+	return out
+}
+
+func engineQuestionsFromModel(qs []models.StructuredQuestion) []engine.StructuredQuestion {
+	if len(qs) == 0 {
+		return nil
+	}
+	out := make([]engine.StructuredQuestion, len(qs))
+	for i, q := range qs {
+		out[i] = engine.StructuredQuestion{
+			ID:          q.ID,
+			Question:    q.Question,
+			Options:     append([]string{}, q.Options...),
+			Recommended: q.Recommended,
+			Multi:       q.Multi,
+		}
+	}
+	return out
+}
+
+type answerAskRequest struct {
+	Answers []models.QuestionAnswer `json:"answers"`
+}
+
+func toEngineAnswers(in []models.QuestionAnswer) []engine.QuestionAnswer {
+	out := make([]engine.QuestionAnswer, len(in))
+	for i, a := range in {
+		out[i] = engine.QuestionAnswer{
+			QuestionID: a.QuestionID,
+			Values:     a.Values,
+			FreeText:   a.FreeText,
+		}
+	}
+	return out
+}
+
+func (a *API) handleAnswerBotAsk(w http.ResponseWriter, r *http.Request) {
+	var req answerAskRequest
+	if err := decode(r, &req); err != nil || len(req.Answers) == 0 {
+		writeErr(w, http.StatusBadRequest, "answers are required")
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	allAnswered, err := a.engine.AnswerBotAsk(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), toEngineAnswers(req.Answers))
+	if err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allAnswered": allAnswered})
 }
 
 type channelMessageRequest struct {

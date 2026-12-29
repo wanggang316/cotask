@@ -14,6 +14,12 @@ import (
 // counts. A matching owner retry returns an empty task ID so that callers
 // acknowledge it without running post-commit actions again.
 func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (taskID string, err error) {
+	return e.DeliverWithAsk(ctx, token, verdict, body, nil, 0, nil)
+}
+
+// DeliverWithAsk accepts a turn delivery that may include structured owner
+// decision questions and quick-reply options.
+func (e *Engine) DeliverWithAsk(ctx context.Context, token, verdict, body string, options []string, recommended int, questions []StructuredQuestion) (taskID string, err error) {
 	err = e.store.EngineTx(ctx, func(tx Tx) error {
 		ref, err := tx.JobByToken(ctx, token)
 		if err != nil {
@@ -34,7 +40,7 @@ func (e *Engine) Deliver(ctx context.Context, token, verdict, body string) (task
 				taskID = ""
 				return nil
 			}
-			if err := o.ownerReply(ref, verdict, body); err != nil {
+			if err := o.ownerReply(ref, verdict, body, options, recommended, questions); err != nil {
 				return err
 			}
 			return o.finishOp()
@@ -280,6 +286,39 @@ func (e *Engine) PostMessage(ctx context.Context, taskID, text string) error {
 // PostMessageBy records a message of a person or of the owner.
 func (e *Engine) PostMessageBy(ctx context.Context, taskID string, by Actor, text string) error {
 	return e.Emit(ctx, taskID, Event{Type: EventMessage, Payload: by.Stamp(map[string]any{"text": text})})
+}
+
+// AnswerOwnerAsk records a person's structured answer(s) to an open owner ask,
+// posts a readable reply in the room, and wakes the owner once all questions
+// in the ask batch are answered.
+func (e *Engine) AnswerOwnerAsk(ctx context.Context, taskID string, by Actor, answers []QuestionAnswer) (allAnswered bool, err error) {
+	err = e.store.EngineTx(ctx, func(tx Tx) error {
+		o, err := e.load(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if o.tc == nil || o.tc.Owner == nil || o.tc.Owner.Ask == nil {
+			return ErrNotExpecting
+		}
+		all, summary, err := applyStructuredAnswers(o.tc.Owner.Ask.Questions, answers, by.UserID, e.Now())
+		if err != nil {
+			return err
+		}
+		allAnswered = all
+		payload := by.Stamp(map[string]any{"text": summary, "answers": answers})
+		if err := o.event(EventMessage, payload); err != nil {
+			return err
+		}
+		if all {
+			o.tc.Owner.Ask = nil
+			return o.finishOp()
+		}
+		return o.save()
+	})
+	if err == nil {
+		e.changed(taskID)
+	}
+	return allAnswered, err
 }
 
 // PostMessageOnce writes a message of a person in the room once per client

@@ -480,5 +480,8 @@ func (o *op) roomStatus() (status, detail string) {
 	if o.desired() == nil && o.task.Category == "in_progress" {
 		return StatusNeedsInput, "waits for you in " + o.task.State
 	}
+	if wn := strings.TrimSpace(o.task.WaitingNote); wn != "" {
+		return StatusWaiting, firstLine(wn)
+	}
 	return StatusIdle, ""
 }

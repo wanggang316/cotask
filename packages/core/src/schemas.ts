@@ -190,6 +190,7 @@ export type Project = z.infer<typeof projectSchema>;
 export const ROOM_STATUSES = [
   "idle",
   "working",
+  "waiting",
   "needs_input",
   "error",
   "done",
@@ -280,6 +281,37 @@ export const attachmentSchema = z.object({
 });
 export type Attachment = z.infer<typeof attachmentSchema>;
 
+export const structuredQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  options: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  recommended: z.number().int().optional().default(-1),
+  multi: z.boolean().optional().default(false),
+  answer: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  answeredBy: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  answeredAt: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+});
+export type StructuredQuestion = z.infer<typeof structuredQuestionSchema>;
+
+export interface QuestionAnswerInput {
+  questionId: string;
+  values: string[];
+}
+
 export const taskSchema = z.object({
   id: z.string(),
   /** The user who created it; only an owner, an admin or the creator deletes it. */
@@ -294,6 +326,27 @@ export const taskSchema = z.object({
   description: z
     .string()
     .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** Optimistic-concurrency version incremented on every update. */
+  version: z.number().int().optional().default(1),
+  /** Clear completion criteria for the task. */
+  doneMeans: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  /** External wait reason while the task waits for CI, deploy, or a third party. */
+  waitingNote: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  waitingSince: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  closeReason: z
+    .string()
     .optional()
     .transform((v) => v ?? ""),
   /** The category of the task's state. */
@@ -1053,6 +1106,13 @@ export const roomSchema = z.object({
         .object({
           status: z.string(),
           text: z.string(),
+          options: stringList,
+          recommended: z.number().int().optional().default(0),
+          questions: z
+            .array(structuredQuestionSchema)
+            .nullable()
+            .optional()
+            .transform((v) => v ?? []),
         })
         .nullable()
         .optional()
@@ -1068,6 +1128,7 @@ export const roomSchema = z.object({
       base: z.string(),
     })
     .nullable(),
+  hygieneWarnings: stringList,
   lastSeq: z.number(),
 });
 export type Room = z.infer<typeof roomSchema>;
@@ -1147,6 +1208,11 @@ export const projectBotAskSchema = z.object({
     .optional()
     .transform((v) => v ?? []),
   recommended: z.number().optional().default(0),
+  questions: z
+    .array(structuredQuestionSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
 });
 export type ProjectBotAsk = z.infer<typeof projectBotAskSchema>;
 

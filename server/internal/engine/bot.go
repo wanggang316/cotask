@@ -76,10 +76,11 @@ type BotProject struct {
 
 // BotAsk is what the bot needs from a person.
 type BotAsk struct {
-	Status      string   `json:"status"` // waiting | escalate
-	Text        string   `json:"text"`
-	Options     []string `json:"options,omitempty"`
-	Recommended int      `json:"recommended,omitempty"`
+	Status      string               `json:"status"` // waiting | escalate
+	Text        string               `json:"text"`
+	Options     []string             `json:"options,omitempty"`
+	Recommended int                  `json:"recommended,omitempty"`
+	Questions   []StructuredQuestion `json:"questions,omitempty"`
 }
 
 // BotState is the state of the bot of one project.
@@ -432,6 +433,186 @@ type BotDelivery struct {
 	Body        string
 	Options     []string
 	Recommended int
+	Questions   []StructuredQuestion
+}
+
+// normalizeQuestions validates and normalizes structured questions and legacy
+// single-question options. It returns legacy (options, recommended) plus
+// structured questions.
+func normalizeQuestions(raw []StructuredQuestion, legacyOpts []string, legacyRec int) ([]string, int, []StructuredQuestion, []string) {
+	if len(raw) == 0 {
+		var opts []string
+		for _, o := range legacyOpts {
+			if o = strings.TrimSpace(o); o != "" {
+				opts = append(opts, o)
+			}
+		}
+		if len(opts) == 1 || len(opts) > 6 {
+			return nil, 0, nil, []string{"give 2 to 6 options, or none"}
+		}
+		rec := legacyRec
+		if len(opts) == 0 || rec < 0 || rec >= len(opts) {
+			rec = 0
+		}
+		var qs []StructuredQuestion
+		if len(opts) > 0 {
+			qs = []StructuredQuestion{{
+				ID:          "q1",
+				Question:    "",
+				Options:     opts,
+				Recommended: rec,
+			}}
+		}
+		return opts, rec, qs, nil
+	}
+	if len(raw) > 8 {
+		return nil, 0, nil, []string{"at most 8 questions per ask"}
+	}
+	out := make([]StructuredQuestion, 0, len(raw))
+	seen := map[string]bool{}
+	for i, q := range raw {
+		text := strings.TrimSpace(q.Question)
+		if text == "" && len(raw) > 1 {
+			return nil, 0, nil, []string{fmt.Sprintf("question %d text is required", i+1)}
+		}
+		if len([]rune(text)) > 200 {
+			return nil, 0, nil, []string{fmt.Sprintf("question %d must be at most 200 characters", i+1)}
+		}
+		id := strings.TrimSpace(q.ID)
+		if id == "" || seen[id] {
+			id = fmt.Sprintf("q%d", i+1)
+		}
+		seen[id] = true
+		var opts []string
+		for _, o := range q.Options {
+			if o = strings.TrimSpace(o); o != "" {
+				opts = append(opts, o)
+			}
+		}
+		if len(opts) == 1 || len(opts) > 6 {
+			return nil, 0, nil, []string{fmt.Sprintf("question %d must have 2 to 6 options, or none", i+1)}
+		}
+		rec := q.Recommended
+		if len(opts) == 0 || rec < 0 || rec >= len(opts) {
+			rec = -1
+		}
+		out = append(out, StructuredQuestion{
+			ID:          id,
+			Question:    text,
+			Options:     opts,
+			Recommended: rec,
+			Multi:       q.Multi,
+		})
+	}
+	var opts []string
+	rec := 0
+	if len(out) == 1 && !out[0].Multi && len(out[0].Options) > 0 {
+		opts = out[0].Options
+		if out[0].Recommended >= 0 {
+			rec = out[0].Recommended
+		}
+	}
+	return opts, rec, out, nil
+}
+
+// applyStructuredAnswers applies submitted answers onto questions and formats
+// a human-readable summary line for the room or channel timeline.
+func applyStructuredAnswers(questions []StructuredQuestion, answers []QuestionAnswer, userID string, now time.Time) (allAnswered bool, summary string, err error) {
+	if len(answers) == 0 {
+		return false, "", &IncompleteError{Problems: []string{"at least one answer is required"}}
+	}
+	at := now.UTC().Format(time.RFC3339)
+	byID := map[string]int{}
+	for i := range questions {
+		byID[questions[i].ID] = i
+	}
+	var lines []string
+	for _, a := range answers {
+		vals := make([]string, 0, len(a.Values)+1)
+		for _, v := range a.Values {
+			if v = strings.TrimSpace(v); v != "" {
+				vals = append(vals, v)
+			}
+		}
+		if ft := strings.TrimSpace(a.FreeText); ft != "" {
+			vals = append(vals, ft)
+		}
+		if len(vals) == 0 {
+			return false, "", &IncompleteError{Problems: []string{"answer cannot be empty"}}
+		}
+		if len(questions) == 0 {
+			lines = append(lines, strings.Join(vals, ", "))
+			continue
+		}
+		idx, ok := byID[strings.TrimSpace(a.QuestionID)]
+		if !ok {
+			if len(questions) == 1 && strings.TrimSpace(a.QuestionID) == "" {
+				idx, ok = 0, true
+			} else {
+				return false, "", &IncompleteError{Problems: []string{"unknown question id " + a.QuestionID}}
+			}
+		}
+		if !questions[idx].Multi && len(vals) > 1 {
+			return false, "", &IncompleteError{Problems: []string{"question " + questions[idx].ID + " accepts only one answer"}}
+		}
+		questions[idx].Answer = vals
+		questions[idx].AnsweredBy = userID
+		questions[idx].AnsweredAt = at
+		if questions[idx].Question != "" && len(questions) > 1 {
+			lines = append(lines, fmt.Sprintf("%s %s", questions[idx].Question, strings.Join(vals, ", ")))
+		} else {
+			lines = append(lines, strings.Join(vals, ", "))
+		}
+	}
+	all := true
+	for _, q := range questions {
+		if len(q.Answer) == 0 {
+			all = false
+			break
+		}
+	}
+	return all, strings.Join(lines, "\n"), nil
+}
+
+// AnswerBotAsk records structured answers to an open bot ask, posts the reply
+// in the channel, and wakes the bot once all questions are answered.
+func (e *Engine) AnswerBotAsk(ctx context.Context, projectID string, by Actor, answers []QuestionAnswer) (allAnswered bool, err error) {
+	bs, err := e.botStore()
+	if err != nil {
+		return false, err
+	}
+	err = bs.BotTx(ctx, func(tx BotTx) error {
+		st, err := tx.BotState(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		if st == nil || st.Ask == nil {
+			return ErrNotExpecting
+		}
+		all, summary, err := applyStructuredAnswers(st.Ask.Questions, answers, by.UserID, e.Now())
+		if err != nil {
+			return err
+		}
+		allAnswered = all
+		payload := by.Stamp(map[string]any{"text": summary, "answers": answers})
+		if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
+			return err
+		}
+		if all {
+			st.Ask = nil
+		}
+		if err := tx.SaveBotState(ctx, projectID, st); err != nil {
+			return err
+		}
+		if all {
+			return (&botOp{e: e, ctx: ctx, tx: tx}).reconcile(projectID)
+		}
+		return nil
+	})
+	if err == nil {
+		e.botChanged(projectID, true)
+	}
+	return allAnswered, err
 }
 
 // DeliverBot accepts the reply that ends a turn of the bot. It returns the
@@ -476,23 +657,17 @@ func (e *Engine) DeliverBot(ctx context.Context, token string, d BotDelivery) (p
 				}
 			}
 		case BotWaiting, BotEscalate:
-			var opts []string
-			for _, o := range d.Options {
-				if o = strings.TrimSpace(o); o != "" {
-					opts = append(opts, o)
-				}
+			opts, rec, qs, problems := normalizeQuestions(d.Questions, d.Options, d.Recommended)
+			if len(problems) > 0 {
+				return &IncompleteError{Problems: problems}
 			}
-			if len(opts) == 1 || len(opts) > 4 {
-				return &IncompleteError{Problems: []string{"give 2 to 4 options, or none"}}
-			}
-			rec := d.Recommended
-			if len(opts) == 0 || rec < 0 || rec >= len(opts) {
-				rec = 0
-			}
-			st.Ask = &BotAsk{Status: d.Verdict, Text: body, Options: opts, Recommended: rec}
+			st.Ask = &BotAsk{Status: d.Verdict, Text: body, Options: opts, Recommended: rec, Questions: qs}
 			payload := map[string]any{"text": body, "by": BotRole, "status": d.Verdict}
 			if len(opts) > 0 {
 				payload["options"], payload["recommended"] = opts, rec
+			}
+			if len(qs) > 0 {
+				payload["questions"] = qs
 			}
 			if err := tx.AppendChannel(ctx, projectID, Event{Type: ChannelMessage, Payload: payload}); err != nil {
 				return err

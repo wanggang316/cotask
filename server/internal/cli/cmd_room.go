@@ -214,7 +214,10 @@ func newRoomResolveCmd(st *appState) *cobra.Command {
 // newTaskMoveCmd moves a task to a state of its project, by the name of the
 // state. A move can start or interrupt a workflow.
 func newTaskMoveCmd(st *appState) *cobra.Command {
-	return &cobra.Command{
+	var expectedVersion int64
+	var force bool
+	var reason string
+	cmd := &cobra.Command{
 		Use:   "move <identifier|id> <state>",
 		Short: "Move a task to a state of its project (e.g. Todo, \"In Review\", Merging)",
 		Args:  cobra.MinimumNArgs(2),
@@ -239,7 +242,17 @@ func newTaskMoveCmd(st *appState) *cobra.Command {
 			for _, s := range states {
 				names = append(names, s.Name)
 				if strings.EqualFold(s.Name, want) {
-					updated, err := st.client.UpdateTask(ctx, t.ID, map[string]any{"stateId": s.ID})
+					body := map[string]any{"stateId": s.ID}
+					if cmd.Flags().Changed("expected-version") {
+						body["expectedVersion"] = expectedVersion
+					}
+					if force {
+						body["force"] = true
+					}
+					if reason != "" {
+						body["closeReason"] = reason
+					}
+					updated, err := st.client.UpdateTask(ctx, t.ID, body)
 					if err != nil {
 						return err
 					}
@@ -250,4 +263,8 @@ func newTaskMoveCmd(st *appState) *cobra.Command {
 			return fmt.Errorf("the project has no state %q; its states are: %s", want, strings.Join(names, ", "))
 		},
 	}
+	cmd.Flags().Int64Var(&expectedVersion, "expected-version", 0, "require current task version to match")
+	cmd.Flags().BoolVar(&force, "force", false, "force close even with open blockers")
+	cmd.Flags().StringVar(&reason, "reason", "", "reason when forcing close with open blockers")
+	return cmd
 }

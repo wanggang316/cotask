@@ -310,6 +310,8 @@ type TaskInput struct {
 	SourceSeq   int64    `json:"sourceSeq,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
+	DoneMeans   string   `json:"doneMeans,omitempty"`
+	WaitingNote string   `json:"waitingNote,omitempty"`
 	Status      string   `json:"status,omitempty"`
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId,omitempty"`

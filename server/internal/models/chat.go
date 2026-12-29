@@ -76,8 +76,9 @@ type BotOutputLine struct {
 
 // ProjectBotAsk is what the bot needs from a person.
 type ProjectBotAsk struct {
-	Status      string   `json:"status"`
-	Text        string   `json:"text"`
-	Options     []string `json:"options"`
-	Recommended int      `json:"recommended"`
+	Status      string               `json:"status"`
+	Text        string               `json:"text"`
+	Options     []string             `json:"options"`
+	Recommended int                  `json:"recommended"`
+	Questions   []StructuredQuestion `json:"questions,omitempty"`
 }

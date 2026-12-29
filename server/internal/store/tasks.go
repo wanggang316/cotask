@@ -19,6 +19,8 @@ type TaskInput struct {
 	SourceSeq   int64
 	Title       string
 	Description string
+	DoneMeans   string
+	WaitingNote string
 	Status      models.TaskStatus
 	StateID     *string // a state of the project; wins over Status
 	Priority    models.Priority
@@ -134,14 +136,19 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	now := nowStr()
 	// New tasks sort to the top of their status column.
 	pos := nowPosition()
-	var completedAt any
+	var completedAt, waitingSince any
 	if in.Status.Terminal() {
 		completedAt = now
 	}
+	in.DoneMeans = strings.TrimSpace(in.DoneMeans)
+	in.WaitingNote = strings.TrimSpace(in.WaitingNote)
+	if in.WaitingNote != "" && !in.Status.Terminal() {
+		waitingSince = now
+	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, team_id, number, identifier, title, description, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, teamID, number, identifier, in.Title, in.Description, string(in.Status), stateID, int(in.Priority),
+		`INSERT INTO tasks (id, team_id, number, identifier, title, description, done_means, waiting_note, waiting_since, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, teamID, number, identifier, in.Title, in.Description, in.DoneMeans, in.WaitingNote, waitingSince, string(in.Status), stateID, int(in.Priority),
 		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt, nullStr(in.ParentID), nullIfEmpty(in.CreatedBy))
 	if err != nil {
@@ -294,17 +301,49 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 	return out, nil
 }
 
+// VersionConflictError reports an optimistic-concurrency mismatch on a task update.
+type VersionConflictError struct {
+	CurrentVersion int64
+}
+
+func (e *VersionConflictError) Error() string {
+	return fmt.Sprintf("task version conflict (current version is %d)", e.CurrentVersion)
+}
+
+// UpdateTaskOpts carries optional preconditions for UpdateTaskWithOpts.
+type UpdateTaskOpts struct {
+	ExpectedVersion *int64
+}
+
 // UpdateTask applies the provided column map. When status transitions into or
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
 // The second result identifies the channel changed by a committed Draft move.
 func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, string, error) {
+	return s.UpdateTaskWithOpts(ctx, id, actor, fields, labelIDs, UpdateTaskOpts{})
+}
+
+// UpdateTaskWithOpts is UpdateTask with optimistic-concurrency checking and
+// wait-state tracking.
+func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string, opts UpdateTaskOpts) (*models.Task, string, error) {
 	owner, _ := ctx.Value(ownerWriteKey{}).(OwnerScope)
 	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	defer tx.Rollback()
+
+	var curVersion int64
+	var curWaitingNote string
+	if err := tx.QueryRowContext(ctx, `SELECT version, waiting_note FROM tasks WHERE id = ?`, id).Scan(&curVersion, &curWaitingNote); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, "", ErrNotFound
+		}
+		return nil, "", err
+	}
+	if opts.ExpectedVersion != nil && curVersion != *opts.ExpectedVersion {
+		return nil, "", &VersionConflictError{CurrentVersion: curVersion}
+	}
 
 	childStart := owner.TaskID != "" && owner.TaskID != id
 	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
@@ -328,19 +367,36 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	if err != nil {
 		return nil, "", err
 	}
+	now := nowStr()
+	if rawNote, hasWait := fields["waiting_note"]; hasWait {
+		note := strings.TrimSpace(fmt.Sprint(rawNote))
+		fields["waiting_note"] = note
+		if note == "" {
+			fields["waiting_since"] = nil
+			fields["waiting_checked_at"] = nil
+		} else if curWaitingNote == "" {
+			fields["waiting_since"] = now
+			fields["waiting_checked_at"] = nil
+		}
+	}
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
 		if st.Terminal() {
 			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, false); err != nil {
 				return nil, "", err
 			}
-			fields["completed_at"] = nowStr()
+			fields["completed_at"] = now
+			if _, hasWait := fields["waiting_note"]; !hasWait {
+				fields["waiting_note"] = ""
+				fields["waiting_since"] = nil
+				fields["waiting_checked_at"] = nil
+			}
 		} else {
 			fields["completed_at"] = nil
 		}
 	}
 
-	if len(fields) > 0 {
+	if len(fields) > 0 || labelIDs != nil {
 		set := ""
 		args := []any{}
 		for col, val := range fields {
@@ -350,8 +406,11 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 			set += col + " = ?"
 			args = append(args, val)
 		}
-		set += ", updated_at = ?"
-		args = append(args, nowStr(), id)
+		if set != "" {
+			set += ", "
+		}
+		set += "version = version + 1, updated_at = ?"
+		args = append(args, now, id)
 		res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+` WHERE id = ?`, args...)
 		if err != nil {
 			return nil, "", err
@@ -370,6 +429,149 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 	}
 	task, err := s.GetTask(ctx, id)
 	return task, channel, err
+}
+
+// TaskCloseBlockers returns human-readable descriptions of open work that
+// blocks closing a task (open PRs, active agent jobs other than excludeJobID,
+// attention-paused runs, and active wakeups).
+func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID string) ([]string, error) {
+	var blockers []string
+	prRows, err := s.db.QueryContext(ctx, `SELECT repo, number FROM pull_requests WHERE task_id = ? AND state = 'open' ORDER BY number`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for prRows.Next() {
+		var repo string
+		var num int
+		if err := prRows.Scan(&repo, &num); err != nil {
+			prRows.Close()
+			return nil, err
+		}
+		blockers = append(blockers, fmt.Sprintf("open PR %s#%d", repo, num))
+	}
+	prRows.Close()
+
+	jobRows, err := s.db.QueryContext(ctx,
+		`SELECT COALESCE(NULLIF(role, ''), kind), status FROM agent_tasks
+		  WHERE room_task_id = ? AND status IN ('queued', 'dispatched', 'running') AND id != ?
+		  ORDER BY created_at`, taskID, excludeJobID)
+	if err != nil {
+		return nil, err
+	}
+	for jobRows.Next() {
+		var role, status string
+		if err := jobRows.Scan(&role, &status); err != nil {
+			jobRows.Close()
+			return nil, err
+		}
+		blockers = append(blockers, fmt.Sprintf("active %s job (%s)", role, status))
+	}
+	jobRows.Close()
+
+	runRows, err := s.db.QueryContext(ctx,
+		`SELECT workflow FROM runs WHERE task_id = ? AND status = 'attention' ORDER BY started_at`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for runRows.Next() {
+		var wf string
+		if err := runRows.Scan(&wf); err != nil {
+			runRows.Close()
+			return nil, err
+		}
+		blockers = append(blockers, fmt.Sprintf("workflow run needs attention (%s)", wf))
+	}
+	runRows.Close()
+
+	wRows, err := s.db.QueryContext(ctx,
+		`SELECT instruction FROM task_wakeups WHERE task_id = ? AND status = 'active' ORDER BY created_at`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for wRows.Next() {
+		var instr string
+		if err := wRows.Scan(&instr); err != nil {
+			wRows.Close()
+			return nil, err
+		}
+		instr = strings.TrimSpace(instr)
+		if len(instr) > 60 {
+			instr = instr[:60] + "..."
+		}
+		if instr == "" {
+			blockers = append(blockers, "active wakeup")
+		} else {
+			blockers = append(blockers, fmt.Sprintf("active wakeup (%s)", instr))
+		}
+	}
+	wRows.Close()
+	return blockers, nil
+}
+
+// TaskHygieneWarnings reports live state-hygiene warnings for a non-terminal task.
+func (s *Store) TaskHygieneWarnings(ctx context.Context, taskID string) ([]string, error) {
+	var status, waitingNote string
+	if err := s.db.QueryRowContext(ctx, `SELECT status, waiting_note FROM tasks WHERE id = ?`, taskID).Scan(&status, &waitingNote); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if models.TaskStatus(status).Terminal() {
+		return nil, nil
+	}
+	var activeJobs, activeRuns, activeWakeups int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ? AND status IN ('queued', 'dispatched', 'running')`, taskID).Scan(&activeJobs)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE task_id = ? AND status IN ('running', 'attention')`, taskID).Scan(&activeRuns)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_wakeups WHERE task_id = ? AND status = 'active'`, taskID).Scan(&activeWakeups)
+
+	var warnings []string
+	if strings.TrimSpace(waitingNote) != "" && activeWakeups == 0 {
+		warnings = append(warnings, "Task is waiting with no linked wakeup or trigger (3-day checkback fallback applies).")
+	}
+	if status == string(models.StatusInProgress) && strings.TrimSpace(waitingNote) == "" && activeJobs == 0 && activeRuns == 0 && activeWakeups == 0 {
+		warnings = append(warnings, "Task is in progress with no active worker or linked wakeup.")
+	}
+	return warnings, nil
+}
+
+// StaleWaitingTask describes a waiting task eligible for the 3-day checkback.
+type StaleWaitingTask struct {
+	ID          string
+	WaitingNote string
+}
+
+// StaleWaitingTasks returns open waiting tasks whose waiting_since (or last
+// waiting_checked_at) is at or before cutoff and that have no active wakeup.
+func (s *Store) StaleWaitingTasks(ctx context.Context, cutoff string) ([]StaleWaitingTask, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT t.id, t.waiting_note
+		  FROM tasks t
+		 WHERE t.status NOT IN ('done', 'canceled')
+		   AND t.waiting_note != ''
+		   AND t.waiting_since IS NOT NULL
+		   AND COALESCE(t.waiting_checked_at, t.waiting_since) <= ?
+		   AND NOT EXISTS (SELECT 1 FROM task_wakeups w WHERE w.task_id = t.id AND w.status = 'active')
+		 ORDER BY t.waiting_since ASC`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StaleWaitingTask
+	for rows.Next() {
+		var item StaleWaitingTask
+		if err := rows.Scan(&item.ID, &item.WaitingNote); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// MarkWaitingChecked records when a stale-wait checkback last fired.
+func (s *Store) MarkWaitingChecked(ctx context.Context, taskID, checkedAt string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET waiting_checked_at = ? WHERE id = ?`, checkedAt, taskID)
+	return err
 }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
@@ -391,7 +593,8 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 // --- helpers ---
 
 const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
-       t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id, t.created_by
+       t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id, t.created_by,
+       t.version, t.done_means, t.waiting_note, t.waiting_since, t.close_reason
   FROM tasks t
   LEFT JOIN project_states ps ON ps.id = t.state_id
   LEFT JOIN task_contexts tc ON tc.task_id = t.id`
@@ -504,23 +707,26 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var t models.Task
 	var status string
 	var priority int
-	var projectID, assigneeID, dueDate, completedAt, stateID, parentID, createdBy sql.NullString
+	var projectID, assigneeID, dueDate, completedAt, stateID, parentID, createdBy, waitingSince sql.NullString
 	var estimate sql.NullInt64
 	var created, updated string
 	if err := scan(&t.ID, &t.TeamID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
 		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
-		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID, &createdBy); err != nil {
+		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID, &createdBy,
+		&t.Version, &t.DoneMeans, &t.WaitingNote, &waitingSince, &t.CloseReason); err != nil {
 		return nil, err
 	}
 	t.StateID = strPtr(stateID)
 	t.ParentID = strPtr(parentID)
 	t.CreatedBy = strPtr(createdBy)
-	// A task without a task context has an idle room, or a done one.
+	// A task without a task context has an idle room, or a waiting/done one.
 	if t.RoomStatus == "" {
 		t.RoomStatus = "idle"
 	}
 	if status == string(models.StatusDone) {
 		t.RoomStatus, t.RoomDetail = "done", ""
+	} else if t.RoomStatus == "idle" && t.WaitingNote != "" && !models.TaskStatus(status).Terminal() {
+		t.RoomStatus, t.RoomDetail = "waiting", t.WaitingNote
 	}
 	t.Status = models.TaskStatus(status)
 	t.Priority = models.Priority(priority)
@@ -531,6 +737,7 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	t.CreatedAt = parseTime(created)
 	t.UpdatedAt = parseTime(updated)
 	t.CompletedAt = parseTimePtr(completedAt)
+	t.WaitingSince = parseTimePtr(waitingSince)
 	t.Labels = []models.Label{}
 	return &t, nil
 }

@@ -86,6 +86,7 @@ const (
 const (
 	StatusIdle       = "idle"
 	StatusWorking    = "working"
+	StatusWaiting    = "waiting"
 	StatusNeedsInput = "needs_input"
 	StatusError      = "error"
 	StatusDone       = "done"
@@ -215,13 +216,35 @@ type OwnerState struct {
 	TransferGeneration int64  `json:"transferGeneration,omitempty"`
 }
 
+// StructuredQuestion is one structured decision prompt with optional choices.
+type StructuredQuestion struct {
+	ID          string   `json:"id"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended"` // 0-based index, or -1 when unset
+	Multi       bool     `json:"multi,omitempty"`
+	Answer      []string `json:"answer,omitempty"`
+	AnsweredBy  string   `json:"answeredBy,omitempty"`
+	AnsweredAt  string   `json:"answeredAt,omitempty"`
+}
+
+// QuestionAnswer is one answer submitted by a person for a StructuredQuestion.
+type QuestionAnswer struct {
+	QuestionID string   `json:"questionId"`
+	Values     []string `json:"values,omitempty"`
+	FreeText   string   `json:"freeText,omitempty"`
+}
+
 // OwnerAsk is what the owner needs from the person.
 type OwnerAsk struct {
-	Failed bool                       `json:"failed,omitempty"`
-	Status string                     `json:"status"` // waiting | escalate
-	Text   string                     `json:"text"`
-	State  string                     `json:"state"` // the task state when the owner asked
-	extra  map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+	Failed      bool                       `json:"failed,omitempty"`
+	Status      string                     `json:"status"` // waiting | escalate
+	Text        string                     `json:"text"`
+	State       string                     `json:"state"` // the task state when the owner asked
+	Options     []string                   `json:"options,omitempty"`
+	Recommended int                        `json:"recommended,omitempty"`
+	Questions   []StructuredQuestion       `json:"questions,omitempty"`
+	extra       map[string]json.RawMessage // unknown JSON fields preserved across round-trips
 }
 
 // Owner reply statuses.
@@ -271,6 +294,9 @@ type Task struct {
 	Identifier  string
 	Title       string
 	Description string
+	DoneMeans   string
+	WaitingNote string
+	Version     int64
 	State       string // state name; empty for a task without a project
 	Category    string
 	Labels      []string

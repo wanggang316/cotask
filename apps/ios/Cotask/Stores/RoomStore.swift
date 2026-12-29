@@ -247,6 +247,26 @@ final class RoomStore {
         await refresh()
     }
 
+    func answerOwnerAsk(_ answers: [QuestionAnswerInput]) async {
+        guard !isResolving else { return }
+        isResolving = true
+        defer { isResolving = false }
+        await run {
+            try await self.api.answerOwnerAsk(taskId: self.taskId, answers: answers)
+        }
+        await refresh()
+    }
+
+    func postQuickReply(_ text: String) async {
+        guard !isResolving else { return }
+        isResolving = true
+        defer { isResolving = false }
+        await run {
+            _ = try await self.api.postRoomMessage(taskId: self.taskId, id: UUID().uuidString.lowercased(), text: text, sessionID: UUID())
+        }
+        await refresh()
+    }
+
     func turnMessages(jobId: String) async -> [TaskMessage] {
         var list: [TaskMessage] = []
         await run { list = try await self.api.turnMessages(jobId: jobId) }

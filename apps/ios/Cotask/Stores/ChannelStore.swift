@@ -321,6 +321,17 @@ final class ChannelStore {
         return ok
     }
 
+    func answerAsk(_ answers: [QuestionAnswerInput]) async {
+        guard !isDeciding else { return }
+        isDeciding = true
+        defer { isDeciding = false }
+        errorMessage = nil
+        await run {
+            try await api.answerBotAsk(projectId: projectId, answers: answers)
+        }
+        await load()
+    }
+
     private func run(_ block: () async throws -> Void) async {
         do {
             try await block()

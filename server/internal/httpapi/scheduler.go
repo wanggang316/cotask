@@ -62,6 +62,42 @@ func (a *API) TickSchedules(ctx context.Context, now time.Time) error {
 	if err := a.tickWakeups(ctx, now); err != nil && first == nil {
 		first = err
 	}
+	if err := a.tickStaleWaits(ctx, now); err != nil && first == nil {
+		first = err
+	}
+	return first
+}
+
+const staleWaitCheckback = 72 * time.Hour
+
+// tickStaleWaits wakes the owner of any open task that has been in external
+// waiting state for 3+ days with no linked wakeup or event trigger.
+func (a *API) tickStaleWaits(ctx context.Context, now time.Time) error {
+	cutoff := now.UTC().Add(-staleWaitCheckback).Format("2006-01-02T15:04:05.000000000Z")
+	stale, err := a.store.StaleWaitingTasks(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	checkedAt := now.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	var first error
+	for _, item := range stale {
+		if err := a.store.MarkWaitingChecked(ctx, item.ID, checkedAt); err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		payload := map[string]any{
+			"wakeupId":    "stale-wait-checkback",
+			"instruction": fmt.Sprintf("3-day checkback: task has been waiting (%s) with no active wakeup. Verify current state, update the task, or link a wakeup.", item.WaitingNote),
+			"by":          "system",
+			"plannedAt":   now.UTC().Format(time.RFC3339),
+			"last":        true,
+		}
+		if err := a.engine.Emit(ctx, item.ID, engine.Event{Type: engine.EventWakeup, Payload: payload}); err != nil && first == nil {
+			first = err
+		}
+	}
 	return first
 }
 
