@@ -350,10 +350,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if closing && (by.By != "user" || checkBlockers) {
-		excludeJob := ""
-		if _, jid, ok := a.store.TurnActor(r.Context(), r.Header.Get("X-Cotask-Turn-Token")); ok {
-			excludeJob = jid
-		}
+		excludeJob := a.store.TurnJobID(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 		blockers, err := a.store.TaskCloseBlockers(r.Context(), id, excludeJob)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())

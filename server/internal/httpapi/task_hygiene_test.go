@@ -137,6 +137,30 @@ func TestTaskOptimisticConcurrencyWaitingHygieneAndCloseGuard(t *testing.T) {
 	if task.CloseReason != "Stripe approved out of band" || task.WaitingNote != "" {
 		t.Fatalf("closed task = %+v", task)
 	}
+
+	// Owner closing its own task during its own turn must NOT be blocked by its own active job.
+	resp, data = c.do(http.MethodPost, "/tasks", map[string]any{
+		"title":     "Owner self-close check",
+		"projectId": f.projectID,
+		"stateId":   f.states["Backlog"],
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create task2: %d %s", resp.StatusCode, data)
+	}
+	var task2 struct {
+		ID string `json:"id"`
+	}
+	c.mustJSON(data, &task2)
+	resp, data = c.do(http.MethodPost, "/tasks/"+task2.ID+"/room/messages", map[string]any{"text": "All done, please close."})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("post room msg: %d %s", resp.StatusCode, data)
+	}
+	oj := f.mustClaim("turn")
+	ownerAct := f.asAgent(oj)
+	resp, data = ownerAct.do(http.MethodPatch, "/tasks/"+task2.ID, map[string]any{"stateId": f.states["Done"]})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner closing own task with no other blockers: %d %s", resp.StatusCode, data)
+	}
 }
 
 func TestStructuredMultiQuestionBotAndOwnerAsks(t *testing.T) {
