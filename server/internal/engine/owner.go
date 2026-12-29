@@ -308,8 +308,8 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	if err != nil {
 		return err
 	}
-	if os.AgentID != agent.ID {
-		// A session belongs to the agent that opened it.
+	if os.AgentID != agent.ID || !os.sameProject(o.task) || os.Generation != set.OwnerGeneration {
+		// A session belongs to one project and owner grant.
 		os.AgentID, os.SessionID, os.WorkDir = agent.ID, "", ""
 	}
 	prompt, err := o.ownerPrompt(os, set, rows, events, wakes)
@@ -339,6 +339,12 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 			os.Handled[w.key]++
 		}
 	}
+	os.ProjectID = o.task.ProjectID
+	os.TransferGeneration = o.task.TransferGeneration
+	os.Generation = set.OwnerGeneration
+	// A new turn started by this binary must not inherit unknown metadata from
+	// an earlier turn written by a newer release.
+	os.extra = nil
 	os.JobID, os.Token, os.Replied = jobID, token, false
 	os.Attempts++
 	os.Turns++
@@ -368,7 +374,9 @@ func (o *op) ownerReply(ref *JobRef, status, body string) error {
 		return &IncompleteError{Problems: []string{"the verdict is handled, waiting or escalate"}}
 	}
 	os.Replied = true
-	return o.event(EventMessage, map[string]any{"text": body, "by": OwnerRole, "status": status})
+	return o.event(EventMessage, map[string]any{
+		"text": body, "by": OwnerRole, "status": status, "jobId": ref.JobID, "readSeq": os.ReadSeq,
+	})
 }
 
 // ownerPrompt writes the prompt of one owner turn. The first turn of a
@@ -508,6 +516,9 @@ func (o *op) digest(events []RoomEvent) string {
 			case BotRole:
 				who = "The bot of the project"
 			}
+			if ev.Payload["replyTo"] != nil && str(ev, "quote") != "" {
+				fmt.Fprintf(&b, "- Quoted channel message:\n%s\n\n", indent(clip(str(ev, "quote"))))
+			}
 			fmt.Fprintf(&b, "- %s wrote:\n\n%s\n\n", who, indent(clip(str(ev, "text"))))
 			if ev.Payload["sourceSeq"] != nil {
 				b.WriteString(channelFiles(ChannelEvent{Payload: ev.Payload}))
@@ -597,4 +608,9 @@ func firstLine(s string) string {
 		s = string(r[:max]) + "…"
 	}
 	return s
+}
+
+// The task can return to its original project before the turn ends.
+func (os *OwnerState) sameProject(task *Task) bool {
+	return os.ProjectID == task.ProjectID && os.TransferGeneration == task.TransferGeneration
 }

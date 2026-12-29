@@ -70,7 +70,7 @@ final class ChannelStore {
         while !_Concurrency.Task.isCancelled {
             do {
                 try await _Concurrency.Task.sleep(for: .seconds(4))
-                guard events.contains(where: { $0.payload.str("action") == "handoff" }) else { continue }
+                guard events.contains(where: { $0.payload.str("action") == "handoff" || !$0.parts.isEmpty }) else { continue }
                 let previous = bot
                 let fresh = try await api.projectBot(projectId: projectId)
                 if bot == previous, fresh != previous { bot = fresh }
@@ -162,8 +162,8 @@ final class ChannelStore {
     var isPosting: Bool { pending.contains { $0.status == .sending } }
 
     @discardableResult
-    func send(_ text: String, files: [PickedFile], id: UUID = UUID()) -> _Concurrency.Task<Void, Never>? {
-        let item = PendingMessage(id: id, createdAt: Date(), text: text, files: files, status: .sending)
+    func send(_ text: String, files: [PickedFile], replyTo: Int? = nil, replyPart: Int? = nil, id: UUID = UUID()) -> _Concurrency.Task<Void, Never>? {
+        let item = PendingMessage(id: id, createdAt: Date(), text: text, files: files, status: .sending, replyTo: replyTo, replyPart: replyPart)
         return start(item, checkReceipt: false)
     }
 
@@ -220,7 +220,7 @@ final class ChannelStore {
             let event: ChannelEvent
             do {
                 event = try await api.postChannelMessage(
-                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, sessionID: sessionID
+                    projectId: projectId, id: item.id, text: item.text, fileIds: ids, replyTo: item.replyTo, replyPart: item.replyPart, sessionID: sessionID
                 )
             } catch let error as APIError {
                 switch error {
@@ -283,6 +283,22 @@ final class ChannelStore {
         errorMessage = nil
         await run { try await api.stopBot(projectId: projectId, jobId: jobId) }
         await load()
+    }
+
+    func choose(seq: Int, part: Int, target: String) async {
+        guard !isDeciding else { return }
+        isDeciding = true
+        defer { isDeciding = false }
+        errorMessage = nil
+        await run {
+            try await api.chooseDestination(projectId: projectId, seq: seq, part: part, target: target)
+        }
+        // A timeout can occur after the server committed the choice.
+        await load()
+        if let result = events.first(where: { $0.seq == seq })?.parts.first(where: { $0.part == part }),
+           result.handling != "pending" {
+            errorMessage = nil
+        }
     }
 
     /// Applies or dismisses a proposal of the bot. Returns whether it worked.

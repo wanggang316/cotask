@@ -22,6 +22,7 @@ func newTaskCmd(st *appState) *cobra.Command {
 	cmd.AddCommand(
 		newTaskListCmd(st),
 		newTaskCreateCmd(st),
+		newTaskRouteCmd(st),
 		newTaskViewCmd(st),
 		newTaskUpdateCmd(st),
 		newTaskDoneCmd(st),
@@ -146,17 +147,19 @@ func newTaskListCmd(st *appState) *cobra.Command {
 
 func newTaskCreateCmd(st *appState) *cobra.Command {
 	var (
-		project   string
-		status    string
-		priority  string
-		desc      string
-		descFile  string
-		parent    string
-		state     string
-		due       string
-		labels    []string
-		sourceSeq int64
-		estimate  int
+		project    string
+		status     string
+		priority   string
+		desc       string
+		descFile   string
+		parent     string
+		state      string
+		due        string
+		labels     []string
+		sourceSeq  int64
+		part       int
+		sourceText string
+		estimate   int
 	)
 	cmd := &cobra.Command{
 		Use:   "create <title>",
@@ -172,7 +175,7 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 				return fmt.Errorf("title is required")
 			}
 
-			in := TaskInput{SourceSeq: sourceSeq, Title: title, Description: desc, LabelIDs: labels}
+			in := TaskInput{Part: part, SourceText: sourceText, SourceSeq: sourceSeq, Title: title, Description: desc, LabelIDs: labels}
 
 			if status != "" {
 				if !models.TaskStatus(status).Valid() {
@@ -250,6 +253,8 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "initial status (default backlog)")
 	cmd.Flags().StringVar(&priority, "priority", "", "priority: none|low|medium|high|urgent or 0-4")
 	cmd.Flags().StringVar(&desc, "desc", "", "description")
+	cmd.Flags().IntVar(&part, "part", 0, "request number in the source message, starting at 1")
+	cmd.Flags().StringVar(&sourceText, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().Int64Var(&sourceSeq, "source-seq", 0, "hand a channel message to the owner as a Draft (project bot only)")
 	cmd.Flags().StringVar(&descFile, "description-file", "", "read the description from a file, or from stdin with -")
 	cmd.Flags().StringVar(&parent, "parent", "", "the task that this task is a sub-task of (identifier or id)")
@@ -542,4 +547,40 @@ func printTaskDetail(cmd *cobra.Command, ctx context.Context, c *Client, t *mode
 		fmt.Fprintf(out, "\n%s\n", t.Description)
 	}
 	return nil
+}
+
+// A route uses the original channel input. The bot never supplies a replacement message.
+func newTaskRouteCmd(st *appState) *cobra.Command {
+	var project, excerpt string
+	var seq int64
+	var part int
+	var candidates []string
+	var ask bool
+	cmd := &cobra.Command{Use: "route", Short: "Route a channel follow-up (project bot only)", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			if project == "" || seq <= 0 || part <= 0 || len(candidates) == 0 {
+				return fmt.Errorf("specify --project, --source-seq and at least one --candidate")
+			}
+			id, err := resolveProjectID(cmd.Context(), st.client, project)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"sourceSeq": seq, "part": part, "sourceText": excerpt, "candidates": candidates, "ask": ask}
+			var result struct{ Handling, Identifier string }
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/projects/"+id+"/channel/routes", body, &result); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), strings.TrimSpace(result.Handling+" "+result.Identifier))
+			return nil
+		}}
+	cmd.Flags().StringVar(&project, "project", "", "project key, name or id")
+	cmd.Flags().Int64Var(&seq, "source-seq", 0, "original channel message number")
+	cmd.Flags().IntVar(&part, "part", 1, "request number in source order")
+	cmd.Flags().StringVar(&excerpt, "source-text", "", "exact excerpt for this request")
+	cmd.Flags().StringSliceVar(&candidates, "candidate", nil, "possible issue key (repeatable)")
+	cmd.Flags().BoolVar(&ask, "ask", false, "ask the author even for one candidate")
+	return cmd
 }

@@ -85,7 +85,7 @@ func TestOwnerTransferRestartBeforeReconcile(t *testing.T) {
 				}
 			}
 			// Stop at the store commit, before the HTTP handler can emit events or reconcile.
-			if _, err := st.UpdateTask(t.Context(), id, "", map[string]any{"project_id": dest}, nil); err != nil {
+			if _, _, err := st.UpdateTask(t.Context(), id, "", map[string]any{"project_id": dest}, nil); err != nil {
 				t.Fatal(err)
 			}
 			st = reopen()

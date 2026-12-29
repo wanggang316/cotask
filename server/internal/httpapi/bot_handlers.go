@@ -89,6 +89,11 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 }
 
 type channelMessageRequest struct {
+	ReplyTo *struct {
+		ProjectID string `json:"projectId"`
+		Seq       int64  `json:"seq"`
+		Part      int    `json:"part,omitempty"`
+	} `json:"replyTo"`
 	Text string `json:"text"`
 	// FileIDs are files of the channel that the person uploaded for this
 	// message (POST /projects/{id}/channel/files).
@@ -111,7 +116,7 @@ func (a *API) handleStopBot(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePostChannelMessage writes a message of a person in the channel and
-// wakes the bot. The bot itself answers with `cotask deliver`.
+// routes it to the quoted issue or the project bot.
 func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 	var req channelMessageRequest
 	if err := decode(r, &req); err != nil || (strings.TrimSpace(req.Text) == "" && len(req.FileIDs) == 0) {
@@ -137,7 +142,20 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
-	if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
+	if ref := req.ReplyTo; ref != nil {
+		if ref.ProjectID != projectID || ref.Seq <= 0 {
+			writeErr(w, http.StatusBadRequest, "invalid channel reference")
+			return
+		}
+		user := userIDFrom(r.Context())
+		task, err := a.store.ReplyChannel(r.Context(), projectID, user, ref.Seq, ref.Part, engine.ChannelPost(engine.Person(user), strings.TrimSpace(req.Text), files, clientID))
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		a.engine.OnBotChange(projectID, false)
+		a.reconcile(r, task)
+	} else if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -457,6 +475,9 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 
 		action := ""
 		switch {
+		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
+			next.ServeHTTP(w, r)
+			return
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -872,6 +893,40 @@ func sortedStrings(s []string) []string {
 		}
 	}
 	return s
+}
+
+func (a *API) handleChannelRoute(w http.ResponseWriter, r *http.Request) {
+	var req store.ChannelRoute
+	if err := decode(r, &req); err != nil || req.SourceSeq <= 0 {
+		writeErr(w, 400, "invalid route")
+		return
+	}
+	author := ""
+	switch a.actor(r).By {
+	case engine.BotRole:
+		if req.Target != "" {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	case "user":
+		author = userIDFrom(r.Context())
+		if author == "" || req.Target == "" || len(req.Candidates) > 0 {
+			writeStoreErr(w, store.ErrForbidden)
+			return
+		}
+	default:
+		writeStoreErr(w, store.ErrForbidden)
+		return
+	}
+	project := chi.URLParam(r, "id")
+	result, err := a.store.RouteChannel(r.Context(), teamIDFrom(r.Context()), project, author, req)
+	if err != nil {
+		writeTaskErr(w, err)
+		return
+	}
+	a.reconcile(r, result.TaskID)
+	a.hub.Publish(channelTopic(project), "changed", map[string]string{"projectId": project})
+	writeJSON(w, 200, result)
 }
 
 // validClientID accepts the id that a client gives a message to send it once

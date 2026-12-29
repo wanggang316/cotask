@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
@@ -94,19 +95,20 @@ func (e *engineTx) SaveBotState(ctx context.Context, projectID string, st *engin
 
 func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64) ([]engine.ChannelEvent, error) {
 	rows, err := e.tx.QueryContext(ctx,
-		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, ''),
-		        EXISTS (SELECT 1 FROM channel_parts p WHERE p.project_id=e.project_id AND p.source_seq=e.seq)
+		`SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 		   FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
-		  WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq`, projectID, seq)
+		  WHERE e.project_id = ? AND e.seq > ?
+            AND NOT (e.type='message' AND json_extract(e.payload,'$.sourceSeq') IS NOT NULL)
+            ORDER BY e.seq`, projectID, seq)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []engine.ChannelEvent
 	for rows.Next() {
 		var ev engine.ChannelEvent
 		var payload, created string
-		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author, &ev.HandedOff); err != nil {
+		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		ev.Payload = map[string]any{}
@@ -114,7 +116,65 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 		ev.At = parseTime(created)
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Type == engine.ChannelMessage && out[i].Payload["by"] == "user" {
+			routed, err := channelSourceFullyRouted(ctx, e.tx, projectID, out[i])
+			if err != nil {
+				return nil, err
+			}
+			out[i].HandedOff = routed
+		}
+	}
+	return out, nil
+}
+
+// channelSourceFullyRouted returns true when every part of a channel message
+// has a non-failed route and only punctuation or whitespace remains unrouted.
+func channelSourceFullyRouted(ctx context.Context, tx *sql.Tx, projectID string, ev engine.ChannelEvent) (bool, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT handling, source_text FROM channel_parts WHERE project_id = ? AND source_seq = ? ORDER BY part`,
+		projectID, ev.Seq)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	remaining, _ := ev.Payload["text"].(string)
+	count := 0
+	for rows.Next() {
+		var handling, excerpt string
+		if err := rows.Scan(&handling, &excerpt); err != nil {
+			return false, err
+		}
+		count++
+		if handling == "failed" {
+			return false, nil
+		}
+		offset := strings.Index(remaining, excerpt)
+		if offset < 0 {
+			return false, nil
+		}
+		if hasWordChar(remaining[:offset]) {
+			return false, nil
+		}
+		remaining = remaining[offset+len(excerpt):]
+	}
+	if err := rows.Err(); err != nil || count == 0 {
+		return false, err
+	}
+	return !hasWordChar(remaining), nil
+}
+
+func hasWordChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *engineTx) AppendChannel(ctx context.Context, projectID string, ev engine.Event) error {
@@ -147,6 +207,8 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 	// RFC 3339 with nanoseconds does not sort as text; the second is a lower
 	// bound that does, and the exact time is checked below.
 	from := since.UTC().Format("2006-01-02T15:04:05")
+	// Older deliveries have no project stamp. If the issue has a receipt,
+	// never replay an unscoped escalation in a different project.
 	type notice struct {
 		at   time.Time
 		text string
@@ -156,8 +218,15 @@ func (e *engineTx) BotNotices(ctx context.Context, projectID string, since time.
 		`SELECT t.identifier, t.title, e.type, e.payload, e.created_at
 		   FROM room_events e JOIN tasks t ON t.id = e.task_id
 		  WHERE t.project_id = ? AND e.created_at >= ?
+		    AND COALESCE(json_extract(e.payload, '$.projectId'), t.project_id) = t.project_id
+		    AND COALESCE(json_extract(e.payload, '$.transferGeneration'), 0) = t.transfer_generation
+		    AND COALESCE(json_extract(e.payload, '$.ownerGeneration'), 0) =
+		        (SELECT owner_generation FROM projects WHERE id=t.project_id)
 		    AND ((e.type = 'message' AND json_extract(e.payload, '$.by') = 'owner'
-		          AND json_extract(e.payload, '$.status') = 'escalate')
+		          AND json_extract(e.payload, '$.status') = 'escalate'
+		          AND json_extract(e.payload, '$.channelSourceSeq') IS NULL
+		          AND (json_extract(e.payload, '$.projectId') IS NOT NULL OR
+		               NOT EXISTS (SELECT 1 FROM channel_parts c WHERE c.task_id=t.id)))
 		      OR (e.type = 'attention' AND json_extract(e.payload, '$.kind') = 'owner'))
 		  ORDER BY e.created_at`, projectID, from)
 	if err != nil {
@@ -323,6 +392,7 @@ func (e *engineTx) BotProjectIDs(ctx context.Context) ([]string, error) {
 // ListChannelEvents returns the events of the channel of a project after
 // seq, oldest first.
 func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after int64, limit int) ([]models.ChannelEvent, error) {
+	wholeChannel := after == 0 && limit == 0
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
@@ -331,7 +401,20 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
 	        SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '') AS author
 	          FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 	         WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq DESC LIMIT ?) ORDER BY seq`
-	if after > 0 {
+	// Keep unresolved messages actionable. A recent action also needs its
+	// source so the sender can see the result immediately after selection.
+	if wholeChannel {
+		q = `WITH recent AS (
+ SELECT seq,type,payload FROM project_events WHERE project_id=?1 AND seq>?2 ORDER BY seq DESC LIMIT ?3
+ ), visible AS (
+ SELECT seq FROM recent
+ UNION SELECT source_seq FROM channel_parts WHERE project_id=?1 AND handling IN ('pending','failed')
+ UNION SELECT json_extract(payload,'$.sourceSeq') FROM recent WHERE type='action'
+ )
+ SELECT e.seq,e.type,e.payload,e.created_at,COALESCE(NULLIF(u.name,''),u.email,'')
+ FROM project_events e LEFT JOIN users u ON u.id=json_extract(e.payload,'$.userId')
+ WHERE e.project_id=?1 AND e.seq IN (SELECT seq FROM visible) ORDER BY e.seq`
+	} else if after > 0 {
 		q = `SELECT e.seq, e.type, e.payload, e.created_at, COALESCE(NULLIF(u.name, ''), u.email, '')
 	           FROM project_events e LEFT JOIN users u ON u.id = json_extract(e.payload, '$.userId')
 	          WHERE e.project_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`
@@ -352,7 +435,10 @@ func (s *Store) ListChannelEvents(ctx context.Context, projectID string, after i
 		ev.CreatedAt = parseTime(created)
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.attachChannelParts(ctx, projectID, out)
 }
 
 // AppendChannelEvent writes an event in the channel of a project without

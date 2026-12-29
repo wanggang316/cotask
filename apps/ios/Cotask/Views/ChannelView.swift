@@ -19,6 +19,8 @@ struct ChannelView: View {
 }
 
 private struct ChannelScreen: View {
+    @State private var replyingTo: ChannelEvent?
+    @State private var replyPart: ChannelEvent.ReplyTarget?
     @State private var editing: PendingMessage?
     @Environment(AppStore.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -154,8 +156,17 @@ private struct ChannelScreen: View {
     // message of a person or of the bot, a proposal). Every row shows the
     // time since, in one place.
 
+    // Keep the action as a fallback if its source is outside the channel page.
+    private var timelineEvents: [ChannelEvent] {
+        let sources = Set(store.events.filter { !$0.parts.isEmpty }.map(\.seq))
+        return store.events.filter {
+            $0.type != "action" || !sources.contains($0.payload.int("sourceSeq"))
+        }
+    }
+
     private var timeline: some View {
-        ScrollViewReader { proxy in
+        let events = timelineEvents
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.events.isEmpty && store.pending.isEmpty {
@@ -163,10 +174,10 @@ private struct ChannelScreen: View {
                             .font(.footnote)
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    ForEach(Array(store.events.enumerated()), id: \.element.seq) { index, event in
+                    ForEach(Array(events.enumerated()), id: \.element.seq) { index, event in
                         VStack(alignment: .leading, spacing: 14) {
                             if event.type == "message",
-                               ConversationTime.shows(event.createdAt, after: index > 0 ? store.events[index - 1].createdAt : nil) {
+                               ConversationTime.shows(event.createdAt, after: index > 0 ? events[index - 1].createdAt : nil) {
                                 ConversationTime(time: event.createdAt)
                             }
                             row(event)
@@ -206,7 +217,7 @@ private struct ChannelScreen: View {
     private static let bubbleID = -1
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
-        let serverEnd = store.workingLines != nil ? Self.bubbleID : store.events.last?.seq
+        let serverEnd = store.workingLines != nil ? Self.bubbleID : timelineEvents.last?.seq
         guard let last = store.pending.last.map({ AnyHashable($0.id) }) ?? serverEnd.map(AnyHashable.init) else { return }
         if animated {
             withAnimation { proxy.scrollTo(last, anchor: .bottom) }
@@ -231,6 +242,9 @@ private struct ChannelScreen: View {
                 botMessage(event)
             } else {
                 personMessage(event)
+                ForEach(event.parts) { part in
+                    destination(part, for: event)
+                }
             }
         case "notice":
             ActivityLine(time: event.createdAt) {
@@ -377,6 +391,7 @@ private struct ChannelScreen: View {
     /// of a person after it that says one of the options.
     private func chosenOption(after event: ChannelEvent, among options: [String]) -> Int? {
         for later in store.events where later.seq > event.seq && later.type == "message" {
+            if later.payload["replyTo"] != nil { continue }
             if later.payload.str("by") == "bot" { return nil }
             let text = later.payload.str("text").trimmingCharacters(in: .whitespacesAndNewlines)
             if let i = options.firstIndex(of: text) { return i }
@@ -392,10 +407,68 @@ private struct ChannelScreen: View {
         return store.events.last { $0.type == "message" && $0.payload.str("by") == "bot" }?.seq == event.seq
     }
 
+    private func personMessage(_ event: ChannelEvent) -> some View {
+        let p = event.payload
+        let owner = p.str("by") == "owner"
+        let mine = !owner && meId == p.str("userId")
+        return VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+            if owner {
+                Text("Owner · \(p.str("identifier"))")
+                    .font(.footnote.weight(.semibold))
+            }
+            if !p.str("quote").isEmpty {
+                quote(p.str("quote"))
+            }
+            if owner {
+                MarkdownText(content: p.str("text"), style: ActivityStyle.text)
+            } else {
+                personBubble(event)
+            }
+            Group {
+                if event.replyTargets.count > 1 {
+                    Menu {
+                        ForEach(event.replyTargets, id: \.part) { target in
+                            Button(target.label) { selectReply(event, part: target) }
+                        }
+                    } label: { replyLabel }
+                } else {
+                    Button { selectReply(event, part: event.replyTargets.first) } label: { replyLabel }
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.textSecondary)
+            .accessibilityIdentifier("reply-\(event.seq)")
+        }
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private var replyLabel: some View {
+        SwiftUI.Label("Reply", systemImage: "arrowshape.turn.up.left")
+            .font(.footnote.weight(.medium))
+            .padding(.vertical, 4)
+    }
+
+    private func selectReply(_ event: ChannelEvent, part: ChannelEvent.ReplyTarget?) {
+        replyingTo = event
+        replyPart = part
+        composerFocused = true
+    }
+
+    private func quote(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(2)
+            .padding(.leading, 8)
+            .overlay(alignment: .leading) {
+                Capsule().fill(Theme.border).frame(width: 3)
+            }
+    }
+
     /// A message of a person: yours as a bubble on the right, another
     /// person's as a bubble on the left under their name.
     @ViewBuilder
-    private func personMessage(_ event: ChannelEvent) -> some View {
+    private func personBubble(_ event: ChannelEvent) -> some View {
         let p = event.payload
         let mine = meId != nil && p.str("userId") == meId
         if mine {
@@ -407,6 +480,65 @@ private struct ChannelScreen: View {
                 messageFiles(event.files, trailing: false)
             }
         }
+    }
+
+    private func destination(_ part: ChannelPart, for event: ChannelEvent) -> some View {
+        let mine = meId != nil && event.payload.str("userId") == meId
+        let pending = part.handling == "pending"
+        let failed = part.handling == "failed"
+        return VStack(alignment: .leading, spacing: 6) {
+            if event.parts.count > 1 || part.sourceText != event.payload.str("text") {
+                Text("\(part.part). \(part.sourceText)")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            HStack(spacing: 6) {
+                if failed {
+                    Image(systemName: "exclamationmark.circle")
+                } else if pending {
+                    Image(systemName: "questionmark.circle")
+                } else {
+                    Image(systemName: "arrow.turn.down.right")
+                    Text(part.identifier.isEmpty ? "Issue unavailable" : part.identifier)
+                        .fontWeight(.semibold)
+                }
+                Text(part.status)
+            }
+            .font(.footnote)
+            .foregroundStyle(pending || failed ? Theme.warmAccent : Theme.textSecondary)
+            if let work = store.ownerWork(source: event.seq, part: part.part) {
+                SwiftUI.Label(work.label, systemImage: work.symbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(work == .failed ? Theme.danger : work == .active ? Theme.accent : Theme.textSecondary)
+            }
+            if failed {
+                Text("Ask the bot to retry message #\(event.seq), part \(part.part) when the owner is available.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            if pending && mine {
+                ForEach(part.candidates) { candidate in
+                    choice("\(candidate.identifier)  \(candidate.title)", target: candidate.id, seq: event.seq, part: part.part)
+                }
+                choice("New issue", target: "new", seq: event.seq, part: part.part)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private func choice(_ label: String, target: String, seq: Int, part: Int) -> some View {
+        Button {
+            _Concurrency.Task { await store.choose(seq: seq, part: part, target: target) }
+        } label: {
+            SwiftUI.Label(label, systemImage: target == "new" ? "plus" : "arrow.right")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12)
+                .background(Theme.chipFill, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isDeciding)
     }
 
     private func outgoing(_ item: PendingMessage) -> some View {
@@ -504,7 +636,7 @@ private struct ChannelScreen: View {
             }
             // A question with options is a card in the conversation; one
             // without options needs only the message box.
-            if let bot = store.bot, bot.agentId == nil {
+            if replyingTo == nil, let bot = store.bot, bot.agentId == nil {
                 Text("This project has no bot. Choose one in the workflow of the project.")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
@@ -515,6 +647,22 @@ private struct ChannelScreen: View {
                             .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4]))
                     )
             } else {
+                if let event = replyingTo {
+                    HStack {
+                        let text = replyPart?.sourceText ?? event.payload.str("text")
+                        quote(text.isEmpty ? event.files.first?.name ?? "Attachment" : text)
+                        Spacer()
+                        Button {
+                            replyingTo = nil
+                            replyPart = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Theme.textSecondary)
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel("Cancel reply")
+                    }
+                }
                 composer
             }
         }
@@ -550,7 +698,7 @@ private struct ChannelScreen: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 attachButton
-                ComposerBarField(placeholder: "Write to the bot…", text: $draft, focused: $composerFocused, lines: 1...8)
+                ComposerBarField(placeholder: replyingTo == nil ? "Write to the bot…" : "Reply…", text: $draft, focused: $composerFocused, lines: 1...8)
                 sendButton
             }
         }
@@ -572,7 +720,7 @@ private struct ChannelScreen: View {
 
     @ViewBuilder
     private var sendButton: some View {
-        if !hasInput, store.bot?.working == true, let jobId = store.bot?.jobId {
+        if !hasInput, replyingTo == nil, store.bot?.working == true, let jobId = store.bot?.jobId {
             Button {
                 _Concurrency.Task { await store.stop(jobId: jobId) }
             } label: {
@@ -583,7 +731,9 @@ private struct ChannelScreen: View {
             .accessibilityLabel("Stop turn")
         } else {
             Button {
-                if store.send(draft, files: files) != nil {
+                if store.send(draft, files: files, replyTo: replyingTo?.seq, replyPart: replyPart?.part ?? replyingTo?.pendingReplyPart) != nil {
+                    replyingTo = nil
+                    replyPart = nil
                     draft = ""
                     files = []
                 }

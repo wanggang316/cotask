@@ -86,6 +86,95 @@ if [[ -f "$RELEASE_DIR/deploy/cotask.caddy" ]]; then
 fi
 
 # ---------------------------------------------------------------
+# Pre-deploy backup
+#
+# The new binary may run one-way migrations on startup. Stop the old service
+# so nothing writes during the snapshot, copy the database with VACUUM INTO and
+# check the copy. On any failure, start the old release again and abort before
+# the switch, so the old binary never runs against a migrated database.
+#
+# Backups live at $ROOT/backups (outside $SHARED_DIR) so nanops-backup does not
+# re-snapshot and upload historical copies alongside the live database.
+# ---------------------------------------------------------------
+parse_env_var() {
+  local file="$1" key="$2" line val=""
+  local re_assign="^[[:space:]]*${key}=(.*)$"
+  local re_dquote='^"([^"]*)"([[:space:]]*(#.*)?)?$'
+  local re_squote="^'([^']*)'([[:space:]]*(#.*)?)?$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $re_assign ]]; then
+      val="${BASH_REMATCH[1]}"
+      if [[ "$val" =~ $re_dquote ]]; then
+        val="${BASH_REMATCH[1]}"
+      elif [[ "$val" =~ $re_squote ]]; then
+        val="${BASH_REMATCH[1]}"
+      else
+        val="${val%%#*}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+      fi
+    fi
+  done < "$file"
+  printf '%s' "$val"
+}
+
+BACKUP_DIR="$ROOT/backups"
+KEEP_BACKUPS=10
+DB_PATH="$(parse_env_var "$SHARED_DIR/.env" COTASK_DB)"
+DB_PATH="${DB_PATH:-${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/cotask/cotask.db}"
+BACKUP_FILE=""
+
+if [[ -n "$DB_PATH" && -f "$DB_PATH" ]]; then
+  command -v sqlite3 >/dev/null || { err "sqlite3 is required to back up $DB_PATH"; exit 1; }
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  BACKUP_FILE="$BACKUP_DIR/pre-$RELEASE_NAME.db"
+
+  restart_old() {
+    err "Backup failed; restarting the previous release and aborting"
+    rm -f "$BACKUP_FILE"
+    systemctl start cotask-api.service || true
+    exit 1
+  }
+
+  log "Stopping cotask-api for the pre-deploy backup"
+  systemctl stop cotask-api.service
+  if systemctl is-active --quiet cotask-api.service; then
+    err "cotask-api is still active after stop"
+    restart_old
+  fi
+
+  log "Backing up $DB_PATH -> $BACKUP_FILE"
+  rm -f "$BACKUP_FILE"
+  sqlite3 -cmd '.timeout 10000' "$DB_PATH" "VACUUM INTO '$BACKUP_FILE'" || restart_old
+
+  INTEGRITY="$(sqlite3 "$BACKUP_FILE" 'PRAGMA integrity_check;' 2>&1)" || restart_old
+  if [[ "$INTEGRITY" != "ok" ]]; then
+    err "integrity_check on the backup: $INTEGRITY"
+    restart_old
+  fi
+  FK="$(sqlite3 "$BACKUP_FILE" 'PRAGMA foreign_key_check;' 2>&1)" || restart_old
+  if [[ -n "$FK" ]]; then
+    err "foreign_key_check on the backup reported violations:"
+    printf '%s\n' "$FK" | head -20 >&2
+    restart_old
+  fi
+  LAST_MIGRATION="$(sqlite3 "$BACKUP_FILE" 'SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1;' 2>/dev/null || echo unknown)"
+  chmod 600 "$BACKUP_FILE"
+  log "Backup verified ($(du -h "$BACKUP_FILE" | cut -f1), last migration: ${LAST_MIGRATION:-none})"
+  echo "$BACKUP_FILE" > "$RELEASE_DIR/PRE_DEPLOY_BACKUP"
+
+  # shellcheck disable=SC2012
+  ls -1t "$BACKUP_DIR"/pre-*.db 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+elif [[ -L "$ROOT/current" ]]; then
+  err "Refusing to deploy without a backup: $ROOT/current exists but no database was found at '${DB_PATH:-<empty>}'"
+  exit 1
+else
+  log "No database at $DB_PATH yet; skipping backup (first install)"
+fi
+
+# ---------------------------------------------------------------
 # Atomic switch
 # ---------------------------------------------------------------
 log "Switching $ROOT/current -> $RELEASE_NAME"
@@ -120,6 +209,8 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   if [[ $i -eq 10 ]]; then
     err "Health check failed after 10s"
     systemctl --no-pager --lines=20 status cotask-api || true
+    err "Do not point current back at an older release if this one ran migrations."
+    [[ -n "$BACKUP_FILE" ]] && err "Pre-deploy backup: $BACKUP_FILE (see deploy/README.md, Rollback)"
     exit 1
   fi
   sleep 1

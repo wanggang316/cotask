@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches-ignore: [main]
+  # Build and Deploy calls this for main, so a push to main runs it once and
+  # deploys only after it passes.
+  workflow_call: {}
 
 jobs:
   server:
