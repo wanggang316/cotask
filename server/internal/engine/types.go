@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -174,11 +175,12 @@ type Context struct {
 	// Owner is the session of the task's owner and what it has seen.
 	Owner *OwnerState `json:"owner,omitempty"`
 	// Backs counts how many times the task went back from each state.
-	Backs        map[string]int `json:"backs,omitempty"`
-	ParkedState  string         `json:"parkedState,omitempty"`
-	ParkedReason string         `json:"parkedReason,omitempty"`
-	Status       string         `json:"-"` // room status, stored in its own column
-	StatusDetail string         `json:"-"`
+	Backs        map[string]int             `json:"backs,omitempty"`
+	ParkedState  string                     `json:"parkedState,omitempty"`
+	ParkedReason string                     `json:"parkedReason,omitempty"`
+	Status       string                     `json:"-"` // room status, stored in its own column
+	StatusDetail string                     `json:"-"`
+	extra        map[string]json.RawMessage // unknown JSON fields preserved across round-trips
 }
 
 // OwnerState is the owner's part of a task context. The owner is not a step
@@ -193,10 +195,11 @@ type OwnerState struct {
 	// ReadSeq is the last room event that an owner turn received. PrevSeq is
 	// the value before the running turn, to give the events again to a
 	// second attempt.
-	ReadSeq  int64 `json:"readSeq,omitempty"`
-	PrevSeq  int64 `json:"prevSeq,omitempty"`
-	Attempts int   `json:"attempts,omitempty"` // attempts of the running turn
-	Turns    int   `json:"turns,omitempty"`    // all turns on this task
+	ReadSeq  int64                      `json:"readSeq,omitempty"`
+	PrevSeq  int64                      `json:"prevSeq,omitempty"`
+	Attempts int                        `json:"attempts,omitempty"` // attempts of the running turn
+	Turns    int                        `json:"turns,omitempty"`    // all turns on this task
+	extra    map[string]json.RawMessage // unknown JSON fields preserved across round-trips
 	// Handled counts the takeovers for each problem. A problem that comes
 	// back goes to the person.
 	Handled map[string]int `json:"handled,omitempty"`
@@ -206,9 +209,10 @@ type OwnerState struct {
 
 // OwnerAsk is what the owner needs from the person.
 type OwnerAsk struct {
-	Status string `json:"status"` // waiting | escalate
-	Text   string `json:"text"`
-	State  string `json:"state"` // the task state when the owner asked
+	Status string                     `json:"status"` // waiting | escalate
+	Text   string                     `json:"text"`
+	State  string                     `json:"state"` // the task state when the owner asked
+	extra  map[string]json.RawMessage // unknown JSON fields preserved across round-trips
 }
 
 // Owner reply statuses.

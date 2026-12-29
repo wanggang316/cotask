@@ -58,7 +58,14 @@ Server, state table and owner (`server/e2e/table_flows_test.go`):
 
 Server, project channel (`server/e2e/bot_input_test.go`):
 
-- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
+- `TestDraftFromChannel` adds Draft only to its test project. A scripted bot answers a status question and handles a repeated receipt through the CLI. The owner receives the source text and moves the clarified issue to Backlog. The bot then routes a follow-up to the same room through the CLI. The HTTP tests cover repeated excerpts, partial retries, ambiguous approvals, stale candidates, sender-only selection, choices beyond the latest 500 events and channel notifications for an idle bot. The HTTP tests in `draft_test.go` cover owner restoration after a failed handoff, notification dismissal across retries, same-project edits, clarification before Backlog, cancellation and authorized entry into Todo.
+
+iOS project channel (use the fixture in `apps/ios/ui-tests.yml`):
+
+- `testPartialHandoffRecovery` captures a failed part and its restored destination. `testFailedPartSurvivesUntilRetry` checks that the successful binding stays intact.
+
+- `testChannelDestinations` shows the split and an ambiguous approval, selects an issue and checks the final status. `testChannelNewDestination` selects a new Draft. The fixture checks the message number, part and target of the request.
+- `testChoiceReloadsBoundPartsAfterLostResponse` checks the channel after a timeout with 500 newer events.
 
 Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 
@@ -130,3 +137,17 @@ The flows below were run by hand on 2026-11-20 with the workflow library (Claude
 | `COTASK_WORKSPACES` | Directory of the working directories of tasks (default `~/cotask_workspaces`) |
 | `COTASK_DAEMON_ADDR` | Address of the daemon's health and control server (default `127.0.0.1:19514`) |
 | `COTASK_DAEMON_POLL` | How often the daemon asks for jobs, as a Go duration (default `3s`) |
+
+### Channel migration 0035
+
+From `server`, run `go test -count=1 ./internal/db -run TestChannel`. The suite checks a fresh database, restart, bounded copying with legacy inserts, updates and deletes, interruption, and rejection of inconsistent schemas and bindings. A failed marker must leave the 0030 table and synchronized stage intact. Subsequent legacy writes must survive a retry on that same database.
+
+The server checks the migration ledger, channel DDL and live task bindings against the original room input on startup. Each completed handoff or forwarding action must still have its receipt. Match the task key within the original team so a project move remains valid. For a Draft, verify the first room input. Later owner replies cannot replace it. A receipt may outlive a deleted task. Pending choices require a nonempty JSON array of distinct, nonblank string IDs. Moved or deleted candidates can remain in the snapshot.
+
+New room inputs record the source project. For a forward, match the original user message in the target room by source project, channel sequence, part and excerpt. A quote cannot replace the original. An older forward without a project stamp needs a matching route action in the original channel. Match stamped inputs first. Each remaining receipt needs a distinct unstamped input. Two projects can share the same client ID or omit it. `TestChannelDistinctForwardInputs` checks both cases after a transfer. Room and channel sequences are independent. `TestChannelForwardedOriginal` checks the coordinator and startup against the COT-54 round 4 cases.
+
+The server copies up to 500 bindings per transaction. The original table remains authoritative until the swap and version record commit together. A compatibility trigger fills the source text on a five-field legacy insert. On a mismatch, preserve the database and WAL for reconciliation. Do not stamp the version, drop staging objects or restore an older snapshot over accepted writes. After a new-format write, recover with a compatible instance on the same database.
+
+For an isolated overlap test, run `cotask-server migrate-0035 DATABASE` against a copy of an existing database with every earlier migration applied, including `0034_push.sql`. The command refuses a database that lacks one, because recording 0035 before it would leave a gap in the ledger. This command never starts the HTTP server or scheduler. It prints a line before each transaction. `check` validates state and can copy the first batch. `copy` continues the scan. `swap` verifies the copy and commits the schema and ledger. On each prompt, drain outstanding writers, hold admission to **all** writers, send `step` followed by a newline on stdin, and release admission at the next prompt or successful `done`. Allow queued writes between steps. EOF pauses before the next transaction and returns a failure. Restart the command only after checking the cause. A completed database is checked without another swap.
+
+Ordinary startup runs these transactions without pauses and requires exclusive migration access. Never start it alongside the coordinator. During overlap, keep the old service available, fence background writers independently and track requests on old connections. Drain old turns before enabling new routing semantics. The command cannot fence another process or establish delivery authorization. A successful receipt does not prove owner publication.

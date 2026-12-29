@@ -6,6 +6,7 @@ import Foundation
 /// bot, something the bot did, a notice that woke it, a turn of the bot, or
 /// a change of the settings that the bot proposes.
 struct ChannelEvent: Decodable, Hashable, Identifiable {
+    let parts: [ChannelPart]
     let seq: Int
     let type: String
     let payload: [String: JSONValue]
@@ -30,15 +31,44 @@ struct ChannelEvent: Decodable, Hashable, Identifiable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case seq, type, payload, author, createdAt }
+    enum CodingKeys: String, CodingKey { case seq, type, payload, author, createdAt, parts }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        parts = try c.decodeIfPresent([ChannelPart].self, forKey: .parts) ?? []
         seq = try c.decode(Int.self, forKey: .seq)
         type = try c.decode(String.self, forKey: .type)
         payload = ((try? c.decodeIfPresent([String: JSONValue].self, forKey: .payload)) ?? nil) ?? [:]
         author = ((try? c.decodeIfPresent(String.self, forKey: .author)) ?? nil) ?? ""
         createdAt = ((try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil) ?? ""
+    }
+}
+
+struct ChannelPart: Decodable, Hashable, Identifiable {
+    struct Candidate: Decodable, Hashable, Identifiable {
+        let id: String
+        let identifier: String
+        let title: String
+    }
+
+    let part: Int
+    let sourceText: String
+    let identifier: String
+    let handling: String
+    let candidates: [Candidate]
+    var id: Int { part }
+
+    var status: String {
+        switch handling {
+        case "pending": "Needs a destination"
+        case "failed": "Owner unavailable"
+        case "handed_off": "Draft with owner"
+        case "forwarded": "Sent to issue"
+        case "backlog": "Backlog"
+        case "started": "Started"
+        case "canceled": "Canceled"
+        default: handling
+        }
     }
 }
 

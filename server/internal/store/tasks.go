@@ -13,6 +13,9 @@ import (
 // TaskInput carries fields for creating a task.
 type TaskInput struct {
 	ViaBot      bool
+	ChoiceBy    string
+	Part        int
+	SourceText  string
 	SourceSeq   int64
 	Title       string
 	Description string
@@ -85,6 +88,11 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 				return task, false, err
 			}
 		}
+		if in.SourceSeq != 0 && in.ChoiceBy == "" {
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT draft_creation"); err != nil {
+				return nil, false, err
+			}
+		}
 		number, err = s.nextTaskNumber(ctx, tx, *in.ProjectID)
 		if err != nil {
 			return nil, false, err
@@ -143,6 +151,12 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	}
 	if in.SourceSeq != 0 {
 		if err := recordDraft(ctx, tx, in, id, identifier); err != nil {
+			// A failed sender selection must leave its pending choices intact.
+			if errors.Is(err, ErrDraftOwnerUnavailable) && in.ChoiceBy == "" {
+				if saveErr := saveFailedDraft(ctx, tx, in); saveErr != nil {
+					return nil, false, saveErr
+				}
+			}
 			return nil, false, err
 		}
 	}
@@ -278,18 +292,20 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 // UpdateTask applies the provided column map. When status transitions into or
 // out of a terminal state, completed_at is maintained automatically. The
 // state rules keep state_id and status in agreement, see applyStateRules.
-func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, error) {
+// The second result identifies the channel changed by a committed Draft move.
+func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[string]any, labelIDs *[]string) (*models.Task, string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer tx.Rollback()
 
 	if err := applyStateRules(ctx, tx, id, fields); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if err := checkDraftMove(ctx, tx, id, actor, fields); err != nil {
-		return nil, err
+	channel, err := checkDraftMove(ctx, tx, id, actor, fields)
+	if err != nil {
+		return nil, "", err
 	}
 	if newStatus, ok := fields["status"]; ok {
 		st := models.TaskStatus(fmt.Sprint(newStatus))
@@ -314,21 +330,22 @@ func (s *Store) UpdateTask(ctx context.Context, id, actor string, fields map[str
 		args = append(args, nowStr(), id)
 		res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+` WHERE id = ?`, args...)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			return nil, ErrNotFound
+			return nil, "", ErrNotFound
 		}
 	}
 	if labelIDs != nil {
 		if err := setTaskLabelsTx(ctx, tx, id, *labelIDs); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.GetTask(ctx, id)
+	task, err := s.GetTask(ctx, id)
+	return task, channel, err
 }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error {

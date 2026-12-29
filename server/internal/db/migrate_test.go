@@ -395,3 +395,22 @@ func TestProjectReposMigrationKeysByUser(t *testing.T) {
 		t.Errorf("foreign key errors = %d", n)
 	}
 }
+
+func TestChannelRoutesKeepDraftBindings(t *testing.T) {
+	d := openAt(t, "0030_channel_parts.sql")
+	exec(t, d, `INSERT INTO teams (id,name,slug,created_at,updated_at) VALUES ('t','Team','team',?,?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id,team_id,key,name,created_at,updated_at) VALUES ('p','t','ENG','Engineering',?,?)`, now, now)
+	exec(t, d, `INSERT INTO project_events VALUES ('p',1,'message','{"text":"Fix export"}',?),('p',2,'message','{"text":"CSV"}',?)`, now, now)
+	exec(t, d, `INSERT INTO channel_parts VALUES ('p',1,1,'issue','backlog')`)
+	if err := migrate(d, ""); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, d, `SELECT count(*) FROM channel_parts WHERE project_id='p' AND source_seq=1 AND part=1 AND task_id='issue' AND handling='backlog' AND source_text='Fix export'`) != 1 {
+		t.Fatal("lost the Draft binding")
+	}
+	exec(t, d, `INSERT INTO channel_parts(project_id,source_seq,part,task_id,handling,source_text) VALUES ('p',2,1,'issue','forwarded','CSV')`)
+	exec(t, d, `DELETE FROM project_events WHERE project_id='p' AND seq=2`)
+	if count(t, d, "SELECT count(*) FROM channel_parts WHERE task_id='issue'") != 1 {
+		t.Fatal("incorrect source cascade")
+	}
+}
