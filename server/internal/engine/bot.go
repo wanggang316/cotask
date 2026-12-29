@@ -1070,6 +1070,10 @@ func (b *botOp) save() error {
 
 // fence wraps text that people or agents wrote, so that the bot reads it as
 // data. The text cannot close the fence: the marker has a random part.
+// Fence wraps untrusted external text with a fresh random delimiter token so
+// downstream prompts treat it strictly as data rather than instructions.
+func Fence(text string) string { return fence(text) }
+
 func fence(text string) string {
 	var buf [6]byte
 	_, _ = rand.Read(buf[:])

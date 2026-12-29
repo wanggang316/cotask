@@ -99,10 +99,12 @@ import {
   botMemoryFactSchema,
   botMemoryTopicSchema,
   botMemorySnapshotSchema,
+  eventWaitSchema,
   type BotCharter,
   type BotMemoryFact,
   type BotMemoryTopic,
   type BotMemorySnapshot,
+  type EventWait,
   type QuestionAnswerInput,
 } from "./schemas";
 
@@ -297,6 +299,10 @@ export interface ScheduleInput {
   initialStateId?: string | null;
   titleTemplate?: string;
   agentId?: string | null;
+  precheckCmd?: string;
+  precheckTimeoutSec?: number;
+  runsIn?: string;
+  resultsTo?: string;
   /** Replaces all the triggers. */
   triggers?: ScheduleTriggerInput[];
   status?: "active" | "paused";
@@ -851,9 +857,28 @@ export class ApiClient {
       this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
     updateCharter: (
       projectId: string,
-      input: { purpose?: string; howIWork?: string; neverRules?: string },
+      input: { purpose?: string; howIWork?: string; neverRules?: string; trustedGithubLogins?: string[] },
     ): Promise<BotCharter> =>
       this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema, input),
+    listWaits: (projectId: string, includeAll = false): Promise<EventWait[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/waits${includeAll ? "?all=true" : ""}`,
+        z.array(eventWaitSchema),
+      ),
+    createWait: (
+      projectId: string,
+      input: {
+        eventPattern: string;
+        filter?: Record<string, string>;
+        instruction?: string;
+        deadlineAt?: string;
+        taskId?: string;
+      },
+    ): Promise<EventWait> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/waits`, eventWaitSchema, input),
+    cancelWait: (projectId: string, waitId: string): Promise<void> =>
+      this.request("DELETE", `/projects/${encodeURIComponent(projectId)}/bot/waits/${encodeURIComponent(waitId)}`, null),
     memory: (projectId: string, query?: string, limit?: number): Promise<BotMemorySnapshot> => {
       const params = new URLSearchParams();
       if (query) params.set("q", query);
@@ -950,6 +975,19 @@ export class ApiClient {
         z.object({ allAnswered: z.boolean() }),
         { answers },
       ),
+    waits: (taskId: string, includeAll = false): Promise<EventWait[]> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/waits${includeAll ? "?all=true" : ""}`,
+        z.array(eventWaitSchema),
+      ),
+    cancelWait: (taskId: string, waitId: string): Promise<void> =>
+      this.request("DELETE", `/tasks/${encodeURIComponent(taskId)}/waits/${encodeURIComponent(waitId)}`, null),
+    watchPR: (
+      taskId: string,
+      input: { prNumber?: number; repo?: string; maxAttempts?: number; instruction?: string; deadlineAt?: string } = {},
+    ): Promise<EventWait> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/watch-pr`, eventWaitSchema, input),
     /** Follows the changes of a room. */
     stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/tasks/${encodeURIComponent(taskId)}/room/stream`, handlers),

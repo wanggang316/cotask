@@ -86,6 +86,10 @@ struct Schedule: Decodable, Hashable, Identifiable {
     let pausedReason: String
     let initialStateId: String?
     let titleTemplate: String
+    let precheckCmd: String
+    let precheckTimeoutSec: Int
+    let runsIn: String
+    let resultsTo: String
     let createdBy: String?
     let triggers: [ScheduleTrigger]
     let nextRunAt: String?
@@ -93,6 +97,7 @@ struct Schedule: Decodable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, projectId, name, instructions, mode, status, pausedReason, initialStateId, titleTemplate
+        case precheckCmd, precheckTimeoutSec, runsIn, resultsTo
         case createdBy, triggers, nextRunAt, lastRun
     }
 
@@ -108,6 +113,10 @@ struct Schedule: Decodable, Hashable, Identifiable {
         pausedReason = text(.pausedReason)
         initialStateId = (try? c.decodeIfPresent(String.self, forKey: .initialStateId)) ?? nil
         titleTemplate = text(.titleTemplate)
+        precheckCmd = text(.precheckCmd)
+        precheckTimeoutSec = (try? c.decodeIfPresent(Int.self, forKey: .precheckTimeoutSec)) ?? 30
+        runsIn = text(.runsIn).isEmpty ? "channel" : text(.runsIn)
+        resultsTo = text(.resultsTo).isEmpty ? "channel" : text(.resultsTo)
         createdBy = (try? c.decodeIfPresent(String.self, forKey: .createdBy)) ?? nil
         triggers = ((try? c.decodeIfPresent([ScheduleTrigger].self, forKey: .triggers)) ?? nil) ?? []
         nextRunAt = (try? c.decodeIfPresent(String.self, forKey: .nextRunAt)) ?? nil

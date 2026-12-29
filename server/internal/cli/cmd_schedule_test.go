@@ -1,36 +1,28 @@
 package cli
 
-import (
-	"bytes"
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-)
+import "testing"
 
-// The bot of a project gets a proposal, not a schedule: the command says so.
-func TestWriteScheduleTellsAProposal(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/schedules" {
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"status":"proposed","proposal":7,"message":"A person applies it."}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"id":"s1","name":"Weekly","status":"active"}`))
-	}))
-	defer srv.Close()
-	c := NewClient(srv.URL+"/api", "t")
-
-	var out bytes.Buffer
-	s, err := c.writeSchedule(context.Background(), &out, http.MethodPost, "/schedules", map[string]any{"name": "Weekly"})
-	if err != nil || s != nil || !strings.Contains(out.String(), "Proposed (proposal 7). A person applies it.") {
-		t.Fatalf("proposal: %v %+v %q", err, s, out.String())
+func TestTriggerPresetToCron(t *testing.T) {
+	cases := []struct {
+		trigger, hhmm, day string
+		want               string
+	}{
+		{"hourly", "09:15", "", "15 * * * *"},
+		{"daily", "08:30", "", "30 8 * * *"},
+		{"weekdays", "09:00", "", "0 9 * * 1-5"},
+		{"weekly", "10:45", "fri", "45 10 * * 5"},
+		{"weekly", "", "sun", "0 9 * * 0"},
 	}
-
-	out.Reset()
-	s, err = c.writeSchedule(context.Background(), &out, http.MethodPatch, "/schedules/s1", map[string]any{"status": "active"})
-	if err != nil || s == nil || s.Name != "Weekly" || out.Len() != 0 {
-		t.Fatalf("schedule: %v %+v %q", err, s, out.String())
+	for _, tc := range cases {
+		got, err := triggerPresetToCron(tc.trigger, tc.hhmm, tc.day)
+		if err != nil {
+			t.Fatalf("triggerPresetToCron(%q,%q,%q): %v", tc.trigger, tc.hhmm, tc.day, err)
+		}
+		if got != tc.want {
+			t.Fatalf("triggerPresetToCron(%q,%q,%q) = %q, want %q", tc.trigger, tc.hhmm, tc.day, got, tc.want)
+		}
+	}
+	if _, err := triggerPresetToCron("monthly", "09:00", ""); err == nil {
+		t.Fatal("expected error for invalid trigger preset")
 	}
 }

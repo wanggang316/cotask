@@ -412,9 +412,11 @@ var (
 	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
 	reBotMemFact  = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
 	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
+	reBotWait     = regexp.MustCompile(`^/bot/waits/[^/]+$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
+	reTaskWait    = regexp.MustCompile(`^/waits/[^/]+$`)
 	reState       = regexp.MustCompile(`^/states/([^/]+)$`)
 	reFileContent = regexp.MustCompile(`^/attachments/([^/]+)/content$`)
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
@@ -430,10 +432,10 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 	if match := reTask.FindStringSubmatch(path); match != nil {
 		// Only task routes that pass through teamTask can check the room.
 		switch match[2] {
-		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups":
+		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups", "/waits", "/watch-pr":
 			return true
 		}
-		return reWakeup.MatchString(match[2])
+		return reWakeup.MatchString(match[2]) || reTaskWait.MatchString(match[2])
 	}
 	if r.Method != http.MethodGet {
 		return false
@@ -558,12 +560,15 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				writeErr(w, http.StatusNotFound, "not found")
 				return
 			}
-			// Guardrail edits (neverRules) or autonomous edits without a human requester require proposal approval.
+			// Guardrail edits (neverRules, trustedGithubLogins) or autonomous edits without a human requester require proposal approval.
 			_, touchesNever := fields["neverRules"]
-			if touchesNever || bt.RequesterID == "" {
+			_, touchesTrusted := fields["trustedGithubLogins"]
+			if touchesNever || touchesTrusted || bt.RequesterID == "" {
 				summary := "update the project bot charter"
 				if touchesNever {
 					summary = "update the project bot charter (including Never guardrails)"
+				} else if touchesTrusted {
+					summary = "update the project bot charter (trusted GitHub logins)"
 				}
 				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
 					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
@@ -599,6 +604,16 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 				return
 			}
 			action = "memory_topic"
+		case r.Method == http.MethodPost && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/waits",
+			r.Method == http.MethodDelete && reProject.MatchString(path) && reBotWait.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "wait"
+			if r.Method == http.MethodDelete {
+				action = "cancel_wait"
+			}
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -639,6 +654,16 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			action = "wakeup"
 			if r.Method == http.MethodDelete {
 				action = "cancel_wakeup"
+			}
+		case r.Method == http.MethodPost && reTask.MatchString(path) && reTask.FindStringSubmatch(path)[2] == "/watch-pr",
+			r.Method == http.MethodDelete && reTask.MatchString(path) && reTaskWait.MatchString(reTask.FindStringSubmatch(path)[2]):
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "watch_pr"
+			if r.Method == http.MethodDelete {
+				action = "cancel_wait"
 			}
 		case r.Method == http.MethodPost && reSchedule.MatchString(path) && reSchedule.FindStringSubmatch(path)[2] == "/run":
 			// A run now, of a schedule of the project. The server checks

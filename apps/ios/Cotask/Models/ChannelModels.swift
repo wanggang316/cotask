@@ -224,11 +224,12 @@ struct BotCharter: Decodable, Hashable {
     let purpose: String
     let howIWork: String
     let neverRules: String
+    let trustedGithubLogins: [String]
     let version: Int
     let onboardingState: String
 
     enum CodingKeys: String, CodingKey {
-        case projectId, purpose, howIWork, neverRules, version, onboardingState
+        case projectId, purpose, howIWork, neverRules, trustedGithubLogins, version, onboardingState
     }
 
     init(from decoder: Decoder) throws {
@@ -237,6 +238,7 @@ struct BotCharter: Decodable, Hashable {
         purpose = ((try? c.decodeIfPresent(String.self, forKey: .purpose)) ?? nil) ?? ""
         howIWork = ((try? c.decodeIfPresent(String.self, forKey: .howIWork)) ?? nil) ?? ""
         neverRules = ((try? c.decodeIfPresent(String.self, forKey: .neverRules)) ?? nil) ?? ""
+        trustedGithubLogins = ((try? c.decodeIfPresent([String].self, forKey: .trustedGithubLogins)) ?? nil) ?? []
         version = ((try? c.decodeIfPresent(Int.self, forKey: .version)) ?? nil) ?? 1
         onboardingState = ((try? c.decodeIfPresent(String.self, forKey: .onboardingState)) ?? nil) ?? "done"
     }

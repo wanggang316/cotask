@@ -505,6 +505,25 @@ func (s *Store) TaskCloseBlockers(ctx context.Context, taskID, excludeJobID stri
 		}
 	}
 	wRows.Close()
+
+	ewRows, err := s.db.QueryContext(ctx,
+		`SELECT kind, event_pattern FROM event_waits WHERE task_id = ? AND status = 'active' ORDER BY created_at`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for ewRows.Next() {
+		var kind, pat string
+		if err := ewRows.Scan(&kind, &pat); err != nil {
+			ewRows.Close()
+			return nil, err
+		}
+		if kind == models.WaitKindWatchPR {
+			blockers = append(blockers, fmt.Sprintf("active watch-pr (%s)", pat))
+		} else {
+			blockers = append(blockers, fmt.Sprintf("active event wait (%s)", pat))
+		}
+	}
+	ewRows.Close()
 	return blockers, nil
 }
 
@@ -520,16 +539,17 @@ func (s *Store) TaskHygieneWarnings(ctx context.Context, taskID string) ([]strin
 	if models.TaskStatus(status).Terminal() {
 		return nil, nil
 	}
-	var activeJobs, activeRuns, activeWakeups int
+	var activeJobs, activeRuns, activeWakeups, activeWaits int
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ? AND status IN ('queued', 'dispatched', 'running')`, taskID).Scan(&activeJobs)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE task_id = ? AND status IN ('running', 'attention')`, taskID).Scan(&activeRuns)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_wakeups WHERE task_id = ? AND status = 'active'`, taskID).Scan(&activeWakeups)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_waits WHERE task_id = ? AND status = 'active'`, taskID).Scan(&activeWaits)
 
 	var warnings []string
-	if strings.TrimSpace(waitingNote) != "" && activeWakeups == 0 {
+	if strings.TrimSpace(waitingNote) != "" && activeWakeups == 0 && activeWaits == 0 {
 		warnings = append(warnings, "Task is waiting with no linked wakeup or trigger (3-day checkback fallback applies).")
 	}
-	if status == string(models.StatusInProgress) && strings.TrimSpace(waitingNote) == "" && activeJobs == 0 && activeRuns == 0 && activeWakeups == 0 {
+	if status == string(models.StatusInProgress) && strings.TrimSpace(waitingNote) == "" && activeJobs == 0 && activeRuns == 0 && activeWakeups == 0 && activeWaits == 0 {
 		warnings = append(warnings, "Task is in progress with no active worker or linked wakeup.")
 	}
 	return warnings, nil
@@ -552,6 +572,7 @@ func (s *Store) StaleWaitingTasks(ctx context.Context, cutoff string) ([]StaleWa
 		   AND t.waiting_since IS NOT NULL
 		   AND COALESCE(t.waiting_checked_at, t.waiting_since) <= ?
 		   AND NOT EXISTS (SELECT 1 FROM task_wakeups w WHERE w.task_id = t.id AND w.status = 'active')
+		   AND NOT EXISTS (SELECT 1 FROM event_waits ew WHERE ew.task_id = t.id AND ew.status = 'active')
 		 ORDER BY t.waiting_since ASC`, cutoff)
 	if err != nil {
 		return nil, err

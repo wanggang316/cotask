@@ -14,14 +14,18 @@ import (
 // ScheduleInput is a new schedule. The caller has validated the triggers and
 // computed their next run times.
 type ScheduleInput struct {
-	ProjectID      string
-	Name           string
-	Instructions   string
-	AgentID        *string
-	Mode           string
-	InitialStateID *string
-	TitleTemplate  string
-	CreatedBy      string
+	ProjectID          string
+	Name               string
+	Instructions       string
+	AgentID            *string
+	Mode               string
+	InitialStateID     *string
+	TitleTemplate      string
+	PrecheckCmd        string
+	PrecheckTimeoutSec int
+	RunsIn             string
+	ResultsTo          string
+	CreatedBy          string
 }
 
 // TriggerInput is a cron trigger of a schedule.
@@ -36,15 +40,19 @@ type TriggerInput struct {
 // the triggers. Next sets the next run time of existing triggers by id, for a
 // schedule that resumes.
 type SchedulePatch struct {
-	Name           *string
-	Instructions   *string
-	AgentID        **string
-	InitialStateID **string
-	TitleTemplate  *string
-	Status         *string
-	PausedReason   *string
-	Triggers       *[]TriggerInput
-	Next           map[string]*time.Time
+	Name               *string
+	Instructions       *string
+	AgentID            **string
+	InitialStateID     **string
+	TitleTemplate      *string
+	PrecheckCmd        *string
+	PrecheckTimeoutSec *int
+	RunsIn             *string
+	ResultsTo          *string
+	Status             *string
+	PausedReason       *string
+	Triggers           *[]TriggerInput
+	Next               map[string]*time.Time
 }
 
 // DueTrigger is a trigger whose next run time has come.
@@ -64,14 +72,14 @@ func nullTime(t *time.Time) any {
 }
 
 const scheduleSelect = `SELECT id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id,
-	title_template, status, paused_reason, failure_streak, created_by, last_run_at, created_at, updated_at FROM schedules`
+	title_template, precheck_cmd, precheck_timeout_sec, runs_in, results_to, status, paused_reason, failure_streak, created_by, last_run_at, created_at, updated_at FROM schedules`
 
 func scanSchedule(row interface{ Scan(...any) error }) (*models.Schedule, error) {
 	var s models.Schedule
 	var agentID, stateID, createdBy, lastRun sql.NullString
 	var created, updated string
 	if err := row.Scan(&s.ID, &s.TeamID, &s.ProjectID, &s.Name, &s.Instructions, &agentID, &s.Mode, &stateID,
-		&s.TitleTemplate, &s.Status, &s.PausedReason, &s.FailureStreak, &createdBy, &lastRun, &created, &updated); err != nil {
+		&s.TitleTemplate, &s.PrecheckCmd, &s.PrecheckTimeoutSec, &s.RunsIn, &s.ResultsTo, &s.Status, &s.PausedReason, &s.FailureStreak, &createdBy, &lastRun, &created, &updated); err != nil {
 		return nil, err
 	}
 	s.AgentID, s.InitialStateID, s.CreatedBy = strPtr(agentID), strPtr(stateID), strPtr(createdBy)
@@ -142,12 +150,21 @@ func (s *Store) CreateSchedule(ctx context.Context, teamID string, in ScheduleIn
 	if in.Mode == "" {
 		in.Mode = models.ScheduleCreateTask
 	}
+	if in.PrecheckTimeoutSec <= 0 {
+		in.PrecheckTimeoutSec = 30
+	}
+	if in.RunsIn == "" {
+		in.RunsIn = "channel"
+	}
+	if in.ResultsTo == "" {
+		in.ResultsTo = "channel"
+	}
 	id, now := newID(), nowStr()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schedules (id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id, title_template, status, created_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+		`INSERT INTO schedules (id, team_id, project_id, name, instructions, agent_id, mode, initial_state_id, title_template, precheck_cmd, precheck_timeout_sec, runs_in, results_to, status, created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
 		id, teamID, in.ProjectID, in.Name, in.Instructions, nullStr(in.AgentID), in.Mode, nullStr(in.InitialStateID),
-		in.TitleTemplate, nullIfEmpty(in.CreatedBy), now, now); err != nil {
+		in.TitleTemplate, strings.TrimSpace(in.PrecheckCmd), in.PrecheckTimeoutSec, in.RunsIn, in.ResultsTo, nullIfEmpty(in.CreatedBy), now, now); err != nil {
 		return nil, err
 	}
 	if err := insertTriggers(ctx, tx, id, triggers); err != nil {
@@ -203,6 +220,22 @@ func (s *Store) UpdateSchedule(ctx context.Context, teamID, id string, p Schedul
 	}
 	if p.TitleTemplate != nil {
 		add("title_template", *p.TitleTemplate)
+	}
+	if p.PrecheckCmd != nil {
+		add("precheck_cmd", strings.TrimSpace(*p.PrecheckCmd))
+	}
+	if p.PrecheckTimeoutSec != nil {
+		timeout := *p.PrecheckTimeoutSec
+		if timeout <= 0 {
+			timeout = 30
+		}
+		add("precheck_timeout_sec", timeout)
+	}
+	if p.RunsIn != nil {
+		add("runs_in", *p.RunsIn)
+	}
+	if p.ResultsTo != nil {
+		add("results_to", *p.ResultsTo)
 	}
 	if p.Status != nil {
 		add("status", *p.Status)
@@ -506,4 +539,114 @@ func (s *Store) ProjectArchived(ctx context.Context, projectID string) (bool, er
 		return true, nil
 	}
 	return status == string(models.ProjectArchived), err
+}
+
+// EvalBuiltinPrecheck evaluates a built-in SQL precheck gate for a schedule.
+// Supported gates: builtin:has_open_tasks, builtin:has_open_prs, builtin:has_stale_tasks.
+func (s *Store) EvalBuiltinPrecheck(ctx context.Context, teamID, projectID, cmd string, now time.Time) (bool, string, error) {
+	switch strings.TrimSpace(cmd) {
+	case "builtin:has_open_tasks":
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM tasks WHERE team_id = ? AND project_id = ? AND status NOT IN ('done', 'canceled')`,
+			teamID, projectID).Scan(&n); err != nil {
+			return false, "", err
+		}
+		if n == 0 {
+			return false, "no open tasks", nil
+		}
+		return true, "", nil
+	case "builtin:has_open_prs":
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
+			  WHERE t.team_id = ? AND t.project_id = ? AND pr.state = 'open'`,
+			teamID, projectID).Scan(&n); err != nil {
+			return false, "", err
+		}
+		if n == 0 {
+			return false, "no open pull requests", nil
+		}
+		return true, "", nil
+	case "builtin:has_stale_tasks":
+		cutoff := linkTime(now.Add(-24 * time.Hour))
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM tasks
+			  WHERE team_id = ? AND project_id = ? AND status NOT IN ('done', 'canceled')
+			    AND updated_at <= ?`,
+			teamID, projectID, cutoff).Scan(&n); err != nil {
+			return false, "", err
+		}
+		if n == 0 {
+			return false, "no stale tasks", nil
+		}
+		return true, "", nil
+	default:
+		return false, "unknown builtin precheck " + cmd, nil
+	}
+}
+
+// EnqueuePrecheckJob queues a shell precheck command as a daemon exec job on an
+// online runtime of the schedule's agent or the project's bot/owner agent.
+func (s *Store) EnqueuePrecheckJob(ctx context.Context, teamID, projectID string, preferredAgent *string, script string) (string, error) {
+	var agentID, runtimeID, userID, workDir string
+	candidates := []string{}
+	if preferredAgent != nil && *preferredAgent != "" {
+		candidates = append(candidates, *preferredAgent)
+	}
+	var botID, ownerID sql.NullString
+	_ = s.db.QueryRowContext(ctx, `SELECT bot_agent_id, owner_agent_id FROM projects WHERE id = ? AND team_id = ?`, projectID, teamID).Scan(&botID, &ownerID)
+	if botID.Valid && botID.String != "" {
+		candidates = append(candidates, botID.String)
+	}
+	if ownerID.Valid && ownerID.String != "" {
+		candidates = append(candidates, ownerID.String)
+	}
+	for _, cid := range candidates {
+		var rtStatus, daemonID string
+		err := s.db.QueryRowContext(ctx,
+			`SELECT a.id, a.runtime_id, a.user_id, r.status, r.daemon_id
+			   FROM agents a JOIN runtimes r ON r.id = a.runtime_id
+			  WHERE a.id = ? AND a.team_id = ? AND a.archived_at IS NULL`, cid, teamID).
+			Scan(&agentID, &runtimeID, &userID, &rtStatus, &daemonID)
+		if err == nil && rtStatus == "online" {
+			var root sql.NullString
+			_ = s.db.QueryRowContext(ctx, `SELECT root FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, projectID, userID, daemonID).Scan(&root)
+			workDir = root.String
+			break
+		}
+		agentID = ""
+	}
+	if agentID == "" {
+		return "", ErrNotFound
+	}
+	payload := fmt.Sprintf(`{"script":%q}`, script)
+	id := newID()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, work_dir, kind, project_id, payload, created_at)
+		 VALUES (?, ?, ?, ?, 'queued', '', ?, 'exec', ?, ?, ?)`,
+		id, userID, agentID, runtimeID, nullIfEmpty(workDir), projectID, payload, nowStr())
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// GetAgentTaskOutcome returns the status, output, and error of an agent_tasks row.
+func (s *Store) GetAgentTaskOutcome(ctx context.Context, id string) (status, output, errText string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT status, output, error FROM agent_tasks WHERE id = ?`, id).Scan(&status, &output, &errText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", ErrNotFound
+	}
+	return status, output, errText, err
+}
+
+// CancelAgentTask marks an unfinished agent_tasks row as cancelled.
+func (s *Store) CancelAgentTask(ctx context.Context, id, reason string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE agent_tasks SET status = 'cancelled', error = ?, completed_at = ?
+		  WHERE id = ? AND status IN ('queued', 'dispatched', 'running')`,
+		reason, nowStr(), id)
+	return err
 }

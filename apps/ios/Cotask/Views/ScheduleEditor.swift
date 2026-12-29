@@ -17,10 +17,13 @@ struct ScheduleInput: Encodable {
     var instructions: String
     var initialStateId: String?
     var titleTemplate: String
+    var precheckCmd: String
+    var runsIn: String
+    var resultsTo: String
     var triggers: [ScheduleTriggerInput]
 
     enum CodingKeys: String, CodingKey {
-        case projectId, mode, name, instructions, initialStateId, titleTemplate, triggers
+        case projectId, mode, name, instructions, initialStateId, titleTemplate, precheckCmd, runsIn, resultsTo, triggers
     }
 
     func encode(to encoder: Encoder) throws {
@@ -32,6 +35,9 @@ struct ScheduleInput: Encodable {
         // null means the first todo state of the project.
         if let initialStateId { try c.encode(initialStateId, forKey: .initialStateId) } else { try c.encodeNil(forKey: .initialStateId) }
         try c.encode(titleTemplate, forKey: .titleTemplate)
+        try c.encode(precheckCmd, forKey: .precheckCmd)
+        try c.encode(runsIn, forKey: .runsIn)
+        try c.encode(resultsTo, forKey: .resultsTo)
         try c.encode(triggers, forKey: .triggers)
     }
 }
@@ -171,6 +177,9 @@ struct ScheduleEditor: View {
     @State private var instructions = ""
     @State private var initialStateId = ""
     @State private var titleTemplate = ""
+    @State private var precheckCmd = ""
+    @State private var runsIn = "channel"
+    @State private var resultsTo = "channel"
     @State private var triggers: [TriggerForm] = [TriggerForm()]
     @State private var busy = false
     @State private var errorMessage: String?
@@ -255,6 +264,26 @@ struct ScheduleEditor: View {
                      : "What the agents do at each run. It becomes the description of the task.")
             }
 
+            GroupSection {
+                TextField("builtin:has_open_tasks or shell command", text: $precheckCmd)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if mode == "run_only" {
+                    Picker("Runs in", selection: $runsIn) {
+                        Text("Channel").tag("channel")
+                        Text("New turn").tag("new")
+                    }
+                    Picker("Results to", selection: $resultsTo) {
+                        Text("Channel").tag("channel")
+                        Text("Quiet").tag("quiet")
+                    }
+                }
+            } header: {
+                Text("Precheck & delivery")
+            } footer: {
+                Text("Optional precheck skips scheduled runs when false. Manual runs bypass prechecks.")
+            }
+
             if mode == "create_task" {
                 GroupSection {
                     Picker("State", selection: $initialStateId) {
@@ -289,6 +318,9 @@ struct ScheduleEditor: View {
             instructions = schedule.instructions
             initialStateId = schedule.initialStateId ?? ""
             titleTemplate = schedule.titleTemplate
+            precheckCmd = schedule.precheckCmd
+            runsIn = schedule.runsIn
+            resultsTo = schedule.resultsTo
             triggers = schedule.triggers.map { TriggerForm(cron: $0.cron, timezone: $0.timezone, enabled: $0.enabled) }
             if triggers.isEmpty { triggers = [TriggerForm()] }
         } else {
@@ -304,6 +336,9 @@ struct ScheduleEditor: View {
             instructions: instructions,
             initialStateId: initialStateId.isEmpty ? nil : initialStateId,
             titleTemplate: titleTemplate.trimmingCharacters(in: .whitespaces),
+            precheckCmd: precheckCmd.trimmingCharacters(in: .whitespaces),
+            runsIn: runsIn,
+            resultsTo: resultsTo,
             triggers: triggers.map {
                 ScheduleTriggerInput(
                     cron: $0.cronExpression,

@@ -283,20 +283,79 @@ func printRuns(cmd *cobra.Command, st *appState, id string, limit int) error {
 	return tw.Flush()
 }
 
+func triggerPresetToCron(trigger, hhmm, day string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(trigger))
+	hour, minute := 9, 0
+	if strings.TrimSpace(hhmm) != "" {
+		parts := strings.Split(strings.TrimSpace(hhmm), ":")
+		if len(parts) != 2 {
+			return "", fmt.Errorf("--time must be HH:MM (e.g. 09:00)")
+		}
+		var h, m int
+		if _, err := fmt.Sscanf(parts[0], "%d", &h); err != nil || h < 0 || h > 23 {
+			return "", fmt.Errorf("invalid hour in --time %q", hhmm)
+		}
+		if _, err := fmt.Sscanf(parts[1], "%d", &m); err != nil || m < 0 || m > 59 {
+			return "", fmt.Errorf("invalid minute in --time %q", hhmm)
+		}
+		hour, minute = h, m
+	}
+	switch t {
+	case "hourly":
+		return fmt.Sprintf("%d * * * *", minute), nil
+	case "daily":
+		return fmt.Sprintf("%d %d * * *", minute, hour), nil
+	case "weekdays":
+		return fmt.Sprintf("%d %d * * 1-5", minute, hour), nil
+	case "weekly":
+		dow := "1"
+		switch strings.ToLower(strings.TrimSpace(day)) {
+		case "", "mon", "monday", "1":
+			dow = "1"
+		case "tue", "tuesday", "2":
+			dow = "2"
+		case "wed", "wednesday", "3":
+			dow = "3"
+		case "thu", "thursday", "4":
+			dow = "4"
+		case "fri", "friday", "5":
+			dow = "5"
+		case "sat", "saturday", "6":
+			dow = "6"
+		case "sun", "sunday", "0", "7":
+			dow = "0"
+		default:
+			return "", fmt.Errorf("invalid --day %q (use mon..sun)", day)
+		}
+		return fmt.Sprintf("%d %d * * %s", minute, hour, dow), nil
+	default:
+		return "", fmt.Errorf("invalid --trigger %q (use hourly, daily, weekdays, or weekly)", trigger)
+	}
+}
+
 func newScheduleCreateCmd(st *appState) *cobra.Command {
 	var project, name, instructions, file, zone, state, title, mode string
+	var trigger, atTime, day, precheck, runsIn, resultsTo string
+	var precheckTimeout int
 	var crons []string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a schedule",
 		Example: `  cotask schedule create --project ENG --name "Weekly report" \
-    --cron "0 9 * * 1" --tz Asia/Shanghai --instructions-file weekly.md`,
+    --trigger weekly --day mon --time 09:00 --tz Asia/Shanghai --instructions-file weekly.md`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := st.requireToken(); err != nil {
 				return err
 			}
+			if trigger != "" {
+				c, err := triggerPresetToCron(trigger, atTime, day)
+				if err != nil {
+					return err
+				}
+				crons = append(crons, c)
+			}
 			if project == "" || strings.TrimSpace(name) == "" || len(crons) == 0 {
-				return fmt.Errorf("--project, --name and --cron are required")
+				return fmt.Errorf("--project, --name and --cron (or --trigger) are required")
 			}
 			ctx := cmd.Context()
 			projectID, err := resolveProjectID(ctx, st.client, project)
@@ -310,6 +369,18 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 			body := map[string]any{
 				"projectId": projectID, "name": name, "instructions": text, "titleTemplate": title,
 				"mode": mode, "triggers": triggerBodies(crons, zone),
+			}
+			if precheck != "" {
+				body["precheckCmd"] = precheck
+			}
+			if cmd.Flags().Changed("precheck-timeout") {
+				body["precheckTimeoutSec"] = precheckTimeout
+			}
+			if runsIn != "" {
+				body["runsIn"] = runsIn
+			}
+			if resultsTo != "" {
+				body["resultsTo"] = resultsTo
 			}
 			if state != "" {
 				sid, err := resolveStateID(ctx, st.client, projectID, state)
@@ -329,22 +400,31 @@ func newScheduleCreateCmd(st *appState) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&project, "project", "", "project (key, name or id; required)")
 	f.StringVar(&name, "name", "", "name of the schedule (required)")
-	f.StringArrayVar(&crons, "cron", nil, `cron expression, e.g. "0 9 * * 1-5" (required; repeat for more triggers)`)
+	f.StringArrayVar(&crons, "cron", nil, `cron expression, e.g. "0 9 * * 1-5" (repeat for more triggers)`)
+	f.StringVar(&trigger, "trigger", "", "preset trigger: hourly, daily, weekdays, or weekly")
+	f.StringVar(&atTime, "time", "09:00", "HH:MM time for --trigger preset")
+	f.StringVar(&day, "day", "mon", "weekday (mon..sun) for --trigger weekly")
 	f.StringVar(&zone, "tz", localZone(), "IANA time zone of the triggers")
 	f.StringVar(&instructions, "instructions", "", "what to do, in Markdown; the description of each task")
 	f.StringVar(&file, "instructions-file", "", `read the instructions from a file ("-" for the standard input)`)
 	f.StringVar(&state, "state", "", "state of the created tasks, by name (default: the first todo state)")
 	f.StringVar(&title, "title", "", "title of the created tasks; can use {{name}}, {{date}}, {{time}} (default: {{name}} · {{date}})")
 	f.StringVar(&mode, "mode", models.ScheduleCreateTask, "create_task: each run creates a task; run_only: each run wakes the bot of the project with the instructions, without a task")
+	f.StringVar(&precheck, "precheck", "", "optional precheck gate (builtin:has_open_tasks, builtin:has_open_prs, builtin:has_stale_tasks, or shell command)")
+	f.IntVar(&precheckTimeout, "precheck-timeout", 30, "precheck timeout in seconds (1-300)")
+	f.StringVar(&runsIn, "runs-in", "channel", "where a run_only turn runs: channel or new")
+	f.StringVar(&resultsTo, "results-to", "channel", "where a run_only turn reports: channel or quiet")
 	return cmd
 }
 
 func newScheduleUpdateCmd(st *appState) *cobra.Command {
 	var name, instructions, file, zone, state, title string
+	var trigger, atTime, day, precheck, runsIn, resultsTo string
+	var precheckTimeout int
 	var crons []string
 	cmd := &cobra.Command{
 		Use:   "update <schedule>",
-		Short: "Change a schedule; --cron replaces all its triggers",
+		Short: "Change a schedule; --cron or --trigger replaces all its triggers",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := st.requireToken(); err != nil {
@@ -354,6 +434,13 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 			id, err := resolveScheduleID(ctx, st.client, args[0])
 			if err != nil {
 				return err
+			}
+			if trigger != "" {
+				c, err := triggerPresetToCron(trigger, atTime, day)
+				if err != nil {
+					return err
+				}
+				crons = append(crons, c)
 			}
 			body := map[string]any{}
 			if cmd.Flags().Changed("name") {
@@ -366,6 +453,18 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 			}
 			if cmd.Flags().Changed("title") {
 				body["titleTemplate"] = title
+			}
+			if cmd.Flags().Changed("precheck") {
+				body["precheckCmd"] = precheck
+			}
+			if cmd.Flags().Changed("precheck-timeout") {
+				body["precheckTimeoutSec"] = precheckTimeout
+			}
+			if cmd.Flags().Changed("runs-in") {
+				body["runsIn"] = runsIn
+			}
+			if cmd.Flags().Changed("results-to") {
+				body["resultsTo"] = resultsTo
 			}
 			if len(crons) > 0 {
 				body["triggers"] = triggerBodies(crons, zone)
@@ -399,11 +498,18 @@ func newScheduleUpdateCmd(st *appState) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&name, "name", "", "new name")
 	f.StringArrayVar(&crons, "cron", nil, "new cron expressions; they replace all the triggers")
+	f.StringVar(&trigger, "trigger", "", "preset trigger: hourly, daily, weekdays, or weekly")
+	f.StringVar(&atTime, "time", "09:00", "HH:MM time for --trigger preset")
+	f.StringVar(&day, "day", "mon", "weekday (mon..sun) for --trigger weekly")
 	f.StringVar(&zone, "tz", localZone(), "IANA time zone of the new triggers")
 	f.StringVar(&instructions, "instructions", "", "new instructions")
 	f.StringVar(&file, "instructions-file", "", `read the new instructions from a file ("-" for the standard input)`)
 	f.StringVar(&state, "state", "", `state of the created tasks, by name ("" for the first todo state)`)
 	f.StringVar(&title, "title", "", "new title template")
+	f.StringVar(&precheck, "precheck", "", "precheck gate (empty string clears)")
+	f.IntVar(&precheckTimeout, "precheck-timeout", 30, "precheck timeout in seconds (1-300)")
+	f.StringVar(&runsIn, "runs-in", "", "where a run_only turn runs: channel or new")
+	f.StringVar(&resultsTo, "results-to", "", "where a run_only turn reports: channel or quiet")
 	return cmd
 }
 

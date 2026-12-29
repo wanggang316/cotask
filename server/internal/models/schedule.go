@@ -46,7 +46,12 @@ type Schedule struct {
 	// TitleTemplate makes the title of a created task. It can use {{name}},
 	// {{date}} and {{time}}, in the time zone of the trigger.
 	TitleTemplate string `json:"titleTemplate"`
-	Status        string `json:"status"`
+	// PrecheckCmd is an optional gate (builtin:* or shell command) skipped on manual runs.
+	PrecheckCmd        string `json:"precheckCmd"`
+	PrecheckTimeoutSec int    `json:"precheckTimeoutSec"`
+	RunsIn             string `json:"runsIn"`    // channel | new
+	ResultsTo          string `json:"resultsTo"` // channel | quiet
+	Status             string `json:"status"`
 	// PausedReason says why the server paused the schedule; empty when a
 	// person paused it.
 	PausedReason  string            `json:"pausedReason"`

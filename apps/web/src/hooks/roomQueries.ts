@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type {
   Attachment,
+  EventWait,
   GitHubConnection,
   ProjectRepo,
   ProjectState,
@@ -83,6 +84,7 @@ export function useRoomStream(taskId: string | null): void {
       void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
       void qc.invalidateQueries({ queryKey: ["wakeups", taskId] });
+      void qc.invalidateQueries({ queryKey: ["task-waits", taskId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
     return followStream(
@@ -100,6 +102,7 @@ function invalidateRoom(qc: ReturnType<typeof useQueryClient>, taskId: string) {
   void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
   void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
   void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
+  void qc.invalidateQueries({ queryKey: ["task-waits", taskId] });
   void qc.invalidateQueries({ queryKey: ["task", taskId] });
   void qc.invalidateQueries({ queryKey: ["tasks"] });
 }
@@ -162,6 +165,31 @@ export function useUnlinkPullRequest(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.pullRequests.unlink(id),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useTaskWaits(taskId: string | null): UseQueryResult<EventWait[]> {
+  return useQuery({
+    queryKey: ["task-waits", taskId ?? "none"],
+    queryFn: () => api.rooms.waits(taskId as string),
+    enabled: !!taskId,
+  });
+}
+
+export function useCancelTaskWait(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (waitId: string) => api.rooms.cancelWait(taskId, waitId),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useWatchPR(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { prNumber?: number; repo?: string; maxAttempts?: number } = {}) =>
+      api.rooms.watchPR(taskId, input),
     onSuccess: () => invalidateRoom(qc, taskId),
   });
 }

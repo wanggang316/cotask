@@ -1,6 +1,6 @@
 import { useState } from "react";
-import type { Wakeup, WakeupInput } from "@cotask/core";
-import { AlarmClock, X } from "lucide-react";
+import type { EventWait, Wakeup, WakeupInput } from "@cotask/core";
+import { AlarmClock, Eye, Radio, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Field";
 import {
@@ -8,6 +8,7 @@ import {
   useCreateWakeup,
   useWakeups,
 } from "@/hooks/scheduleQueries";
+import { useCancelTaskWait, useTaskWaits } from "@/hooks/roomQueries";
 import { browserZone, describeCron, formatInZone } from "@/lib/schedule";
 
 type When = "10m" | "1h" | "tomorrow" | "at" | "repeat";
@@ -110,8 +111,10 @@ function wakeupInput(
  */
 export function RoomWakeups({ taskId }: { taskId: string }) {
   const wakeups = useWakeups(taskId);
+  const waits = useTaskWaits(taskId);
   const create = useCreateWakeup(taskId);
   const cancel = useCancelWakeup(taskId);
+  const cancelWait = useCancelTaskWait(taskId);
   const [adding, setAdding] = useState(false);
   const [when, setWhen] = useState<When>("1h");
   const [at, setAt] = useState(() =>
@@ -126,6 +129,7 @@ export function RoomWakeups({ taskId }: { taskId: string }) {
   const [formError, setFormError] = useState("");
 
   const list = wakeups.data ?? [];
+  const waitList = waits.data ?? [];
 
   function close() {
     setAdding(false);
@@ -166,8 +170,8 @@ export function RoomWakeups({ taskId }: { taskId: string }) {
           </button>
         )}
       </div>
-      {list.length > 0 && (
-        <ul className="max-h-[104px] divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
+      {(list.length > 0 || waitList.length > 0) && (
+        <ul className="max-h-[140px] divide-y divide-[var(--color-hairline)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
           {list.map((w, i) => (
             <WakeupRow
               key={w.id}
@@ -175,6 +179,14 @@ export function RoomWakeups({ taskId }: { taskId: string }) {
               index={i + 1}
               busy={cancel.isPending}
               onCancel={() => cancel.mutate(w.id)}
+            />
+          ))}
+          {waitList.map((ew) => (
+            <EventWaitRow
+              key={ew.id}
+              wait={ew}
+              busy={cancelWait.isPending}
+              onCancel={() => cancelWait.mutate(ew.id)}
             />
           ))}
         </ul>
@@ -321,6 +333,43 @@ function WakeupRow({
         disabled={busy}
         aria-label={`Cancel wakeup ${index}`}
         title="Cancel"
+        className="rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+      >
+        <X size={11} />
+      </button>
+    </li>
+  );
+}
+
+function EventWaitRow({
+  wait: w,
+  busy,
+  onCancel,
+}: {
+  wait: EventWait;
+  busy: boolean;
+  onCancel: () => void;
+}) {
+  const isPR = w.kind === "watch_pr";
+  const label = isPR
+    ? `watch-pr (${w.attemptCount}/${w.maxAttempts})`
+    : w.eventPattern;
+  return (
+    <li className="flex items-center gap-2 px-2.5 py-1.5 text-[12px]">
+      {isPR ? (
+        <Eye size={12} className="shrink-0 text-[var(--color-accent)]" />
+      ) : (
+        <Radio size={12} className="shrink-0 text-[var(--color-accent)]" />
+      )}
+      <span className="shrink-0 font-mono text-[11px] text-[var(--color-fg)]">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-[var(--color-muted)]" title={w.instruction}>
+        {w.instruction || w.eventPattern}
+      </span>
+      <button
+        onClick={onCancel}
+        disabled={busy}
+        aria-label={`Cancel event wait ${w.id}`}
+        title="Cancel wait"
         className="rounded-[var(--radius-sm)] p-0.5 text-[var(--color-faint)] transition-colors hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
       >
         <X size={11} />

@@ -56,6 +56,39 @@ struct WakeupInput: Encodable {
     var until: String?
 }
 
+/// An active event-driven wait or bounded watch-pr loop on a task/project.
+struct EventWait: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let taskId: String?
+    let kind: String
+    let eventPattern: String
+    let instruction: String
+    let deadlineAt: String?
+    let status: String
+    let maxAttempts: Int
+    let attemptCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, taskId, kind, eventPattern, instruction, deadlineAt, status, maxAttempts, attemptCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String { ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil) ?? "" }
+        id = try c.decode(String.self, forKey: .id)
+        projectId = text(.projectId)
+        taskId = (try? c.decodeIfPresent(String.self, forKey: .taskId)) ?? nil
+        kind = text(.kind).isEmpty ? "event" : text(.kind)
+        eventPattern = text(.eventPattern)
+        instruction = text(.instruction)
+        deadlineAt = (try? c.decodeIfPresent(String.self, forKey: .deadlineAt)) ?? nil
+        status = text(.status).isEmpty ? "active" : text(.status)
+        maxAttempts = (try? c.decodeIfPresent(Int.self, forKey: .maxAttempts)) ?? 1
+        attemptCount = (try? c.decodeIfPresent(Int.self, forKey: .attemptCount)) ?? 0
+    }
+}
+
 extension APIClient {
     /// The active wakeups of a task.
     func wakeups(taskId: String) async throws -> [Wakeup] {
@@ -69,6 +102,22 @@ extension APIClient {
     func cancelWakeup(taskId: String, id: String) async throws {
         _ = try await send(.DELETE, "/tasks/\(taskId)/wakeups/\(id)", as: Wakeup.self)
     }
+
+    func taskWaits(taskId: String) async throws -> [EventWait] {
+        try await send(.GET, "/tasks/\(taskId)/waits", as: [EventWait].self)
+    }
+
+    func cancelTaskWait(taskId: String, id: String) async throws {
+        try await sendNoContent(.DELETE, "/tasks/\(taskId)/waits/\(id)")
+    }
+
+    func watchPR(taskId: String, prNumber: Int? = nil, maxAttempts: Int = 2) async throws -> EventWait {
+        struct Body: Encodable {
+            let prNumber: Int?
+            let maxAttempts: Int
+        }
+        return try await send(.POST, "/tasks/\(taskId)/watch-pr", body: Body(prNumber: prNumber, maxAttempts: maxAttempts), as: EventWait.self)
+    }
 }
 
 /// The wakeups of a task in its room. A person sets one here; the owner
@@ -79,13 +128,14 @@ struct RoomWakeups: View {
     let refresh: Int
 
     @State private var wakeups: [Wakeup] = []
+    @State private var waits: [EventWait] = []
     @State private var adding = false
     @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                if !wakeups.isEmpty { SectionTitle("Wakeups") }
+                if !wakeups.isEmpty || !waits.isEmpty { SectionTitle("Wakeups & waits") }
                 Button {
                     adding = true
                 } label: {
@@ -94,7 +144,7 @@ struct RoomWakeups: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
-            if !wakeups.isEmpty {
+            if !wakeups.isEmpty || !waits.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(wakeups) { w in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -123,7 +173,38 @@ struct RoomWakeups: View {
                         }
                         .padding(.horizontal, ActivityStyle.padding)
                         .padding(.vertical, 10)
-                        if w.id != wakeups.last?.id {
+                        if w.id != wakeups.last?.id || !waits.isEmpty {
+                            Divider().overlay(Theme.border)
+                        }
+                    }
+                    ForEach(waits) { ew in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: ew.kind == "watch_pr" ? "eye" : "dot.radiowaves.left.and.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ew.kind == "watch_pr" ? "watch-pr (\(ew.attemptCount)/\(ew.maxAttempts))" : ew.eventPattern)
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(ew.instruction.isEmpty ? ew.eventPattern : ew.instruction)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                cancelWait(ew)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Cancel event wait")
+                        }
+                        .padding(.horizontal, ActivityStyle.padding)
+                        .padding(.vertical, 10)
+                        if ew.id != waits.last?.id {
                             Divider().overlay(Theme.border)
                         }
                     }
@@ -153,6 +234,21 @@ struct RoomWakeups: View {
     private func load() async {
         if let list = try? await APIClient.shared.wakeups(taskId: taskId) {
             wakeups = list
+        }
+        if let waitList = try? await APIClient.shared.taskWaits(taskId: taskId) {
+            waits = waitList
+        }
+    }
+
+    private func cancelWait(_ ew: EventWait) {
+        _Concurrency.Task {
+            do {
+                try await APIClient.shared.cancelTaskWait(taskId: taskId, id: ew.id)
+                errorMessage = nil
+                await load()
+            } catch {
+                errorMessage = message(error)
+            }
         }
     }
 

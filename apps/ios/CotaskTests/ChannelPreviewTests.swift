@@ -59,4 +59,19 @@ final class ChannelPreviewTests: XCTestCase {
         XCTAssertEqual(room.owner?.ask?.questions.first?.multi, true)
         XCTAssertEqual(room.owner?.ask?.questions.first?.options, ["staging", "prod"])
     }
+
+    func testEventWaitAndSchedulePrecheckDecoding() throws {
+        let waitJSON = Data(#"{"id":"w1","projectId":"p1","taskId":"t1","kind":"watch_pr","eventPattern":"pr.*","instruction":"Fix CI","status":"active","maxAttempts":2,"attemptCount":1}"#.utf8)
+        let wait = try JSONDecoder().decode(EventWait.self, from: waitJSON)
+        XCTAssertEqual(wait.kind, "watch_pr")
+        XCTAssertEqual(wait.attemptCount, 1)
+        XCTAssertEqual(wait.maxAttempts, 2)
+
+        let schedJSON = Data(#"{"id":"s1","projectId":"p1","name":"Daily","instructions":"Check","mode":"run_only","status":"active","pausedReason":"","titleTemplate":"","precheckCmd":"builtin:has_open_prs","precheckTimeoutSec":20,"runsIn":"new","resultsTo":"quiet","triggers":[]}"#.utf8)
+        let sched = try JSONDecoder().decode(Schedule.self, from: schedJSON)
+        XCTAssertEqual(sched.precheckCmd, "builtin:has_open_prs")
+        XCTAssertEqual(sched.precheckTimeoutSec, 20)
+        XCTAssertEqual(sched.runsIn, "new")
+        XCTAssertEqual(sched.resultsTo, "quiet")
+    }
 }

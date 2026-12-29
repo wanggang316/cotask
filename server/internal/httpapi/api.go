@@ -198,6 +198,9 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/bot/memory/topics/{slug}", a.handleGetBotMemoryTopic)
 							r.Put("/bot/memory/topics/{slug}", a.handleUpsertBotMemoryTopic)
 							r.Delete("/bot/memory/topics/{slug}", a.handleDeleteBotMemoryTopic)
+							r.Get("/bot/waits", a.handleListProjectWaits)
+							r.Post("/bot/waits", a.handleCreateProjectWait)
+							r.Delete("/bot/waits/{wid}", a.handleCancelProjectWait)
 							r.Get("/channel", a.handleGetChannel)
 							r.Post("/channel/routes", a.handleChannelRoute)
 							r.Post("/channel/answer", a.handleAnswerBotAsk)
@@ -263,6 +266,10 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/{id}/wakeups", a.handleListWakeups)
 							r.Post("/{id}/wakeups", a.handleCreateWakeup)
 							r.Delete("/{id}/wakeups/{wid}", a.handleCancelWakeup)
+							// Event waits and watch-pr loops on the task.
+							r.Get("/{id}/waits", a.handleListTaskWaits)
+							r.Delete("/{id}/waits/{wid}", a.handleCancelTaskWait)
+							r.Post("/{id}/watch-pr", a.handleWatchPR)
 							// Whether the user follows the task in the inbox.
 							r.Get("/{id}/subscription", a.handleGetSubscription)
 							r.Put("/{id}/subscription", a.handleSetSubscription)

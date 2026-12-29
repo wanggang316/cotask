@@ -5,14 +5,15 @@ import "time"
 // BotCharter holds the durable per-project identity, operating habits, and
 // safety guardrails of a project bot.
 type BotCharter struct {
-	ProjectID       string     `json:"projectId"`
-	Purpose         string     `json:"purpose"`
-	HowIWork        string     `json:"howIWork"`
-	NeverRules      string     `json:"neverRules"`
-	Version         int64      `json:"version"`
-	OnboardingState string     `json:"onboardingState"` // pending | greeted | done
-	UpdatedAt       *time.Time `json:"updatedAt,omitempty"`
-	UpdatedBy       *string    `json:"updatedBy,omitempty"`
+	ProjectID           string     `json:"projectId"`
+	Purpose             string     `json:"purpose"`
+	HowIWork            string     `json:"howIWork"`
+	NeverRules          string     `json:"neverRules"`
+	TrustedGitHubLogins []string   `json:"trustedGithubLogins"`
+	Version             int64      `json:"version"`
+	OnboardingState     string     `json:"onboardingState"` // pending | greeted | done
+	UpdatedAt           *time.Time `json:"updatedAt,omitempty"`
+	UpdatedBy           *string    `json:"updatedBy,omitempty"`
 }
 
 // BotMemoryFact is a single dated durable fact stored for a project bot.

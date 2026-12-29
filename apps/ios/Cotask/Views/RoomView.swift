@@ -518,6 +518,16 @@ struct RoomView: View {
                     ForEach(task.pullRequests) { pr in
                         PullRequestRow(pr: pr)
                             .contextMenu {
+                                if pr.state == .open {
+                                    Button {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.watchPR(taskId: task.id, prNumber: pr.number)
+                                            await store.refresh()
+                                        }
+                                    } label: {
+                                        SwiftUI.Label("Watch PR", systemImage: "eye")
+                                    }
+                                }
                                 Button(role: .destructive) {
                                     _Concurrency.Task { await store.unlinkPullRequest(pr) }
                                 } label: {

@@ -21,10 +21,11 @@ func (a *API) handleGetBotCharter(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateBotCharterRequest struct {
-	Purpose         *string `json:"purpose"`
-	HowIWork        *string `json:"howIWork"`
-	NeverRules      *string `json:"neverRules"`
-	OnboardingState *string `json:"onboardingState"`
+	Purpose             *string   `json:"purpose"`
+	HowIWork            *string   `json:"howIWork"`
+	NeverRules          *string   `json:"neverRules"`
+	TrustedGitHubLogins *[]string `json:"trustedGithubLogins"`
+	OnboardingState     *string   `json:"onboardingState"`
 }
 
 func (a *API) handleUpdateBotCharter(w http.ResponseWriter, r *http.Request) {
@@ -38,16 +39,17 @@ func (a *API) handleUpdateBotCharter(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Purpose == nil && req.HowIWork == nil && req.NeverRules == nil && req.OnboardingState == nil {
+	if req.Purpose == nil && req.HowIWork == nil && req.NeverRules == nil && req.TrustedGitHubLogins == nil && req.OnboardingState == nil {
 		writeErr(w, http.StatusBadRequest, "at least one charter field is required")
 		return
 	}
 	projectID := chi.URLParam(r, "id")
 	ch, err := a.store.UpdateBotCharter(r.Context(), projectID, store.BotCharterPatch{
-		Purpose:         req.Purpose,
-		HowIWork:        req.HowIWork,
-		NeverRules:      req.NeverRules,
-		OnboardingState: req.OnboardingState,
+		Purpose:             req.Purpose,
+		HowIWork:            req.HowIWork,
+		NeverRules:          req.NeverRules,
+		TrustedGitHubLogins: req.TrustedGitHubLogins,
+		OnboardingState:     req.OnboardingState,
 	}, userIDFrom(r.Context()))
 	if err != nil {
 		writeStoreErr(w, err)

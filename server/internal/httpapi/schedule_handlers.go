@@ -26,14 +26,18 @@ type triggerRequest struct {
 }
 
 type scheduleCreateRequest struct {
-	ProjectID      string           `json:"projectId"`
-	Name           string           `json:"name"`
-	Instructions   string           `json:"instructions"`
-	AgentID        *string          `json:"agentId"`
-	Mode           string           `json:"mode"`
-	InitialStateID *string          `json:"initialStateId"`
-	TitleTemplate  string           `json:"titleTemplate"`
-	Triggers       []triggerRequest `json:"triggers"`
+	ProjectID          string           `json:"projectId"`
+	Name               string           `json:"name"`
+	Instructions       string           `json:"instructions"`
+	AgentID            *string          `json:"agentId"`
+	Mode               string           `json:"mode"`
+	InitialStateID     *string          `json:"initialStateId"`
+	TitleTemplate      string           `json:"titleTemplate"`
+	PrecheckCmd        string           `json:"precheckCmd"`
+	PrecheckTimeoutSec int              `json:"precheckTimeoutSec"`
+	RunsIn             string           `json:"runsIn"`
+	ResultsTo          string           `json:"resultsTo"`
+	Triggers           []triggerRequest `json:"triggers"`
 }
 
 // triggerInputs validates the triggers of a request and computes their next
@@ -140,16 +144,28 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.RunsIn != "" && req.RunsIn != "channel" && req.RunsIn != "new" {
+		writeErr(w, http.StatusBadRequest, "runsIn must be channel or new")
+		return
+	}
+	if req.ResultsTo != "" && req.ResultsTo != "channel" && req.ResultsTo != "quiet" {
+		writeErr(w, http.StatusBadRequest, "resultsTo must be channel or quiet")
+		return
+	}
 	ctx := r.Context()
 	sc, err := a.store.CreateSchedule(ctx, teamIDFrom(ctx), store.ScheduleInput{
-		ProjectID:      req.ProjectID,
-		Name:           req.Name,
-		Instructions:   req.Instructions,
-		AgentID:        agentID,
-		Mode:           req.Mode,
-		InitialStateID: stateID,
-		TitleTemplate:  strings.TrimSpace(req.TitleTemplate),
-		CreatedBy:      userIDFrom(ctx),
+		ProjectID:          req.ProjectID,
+		Name:               req.Name,
+		Instructions:       req.Instructions,
+		AgentID:            agentID,
+		Mode:               req.Mode,
+		InitialStateID:     stateID,
+		TitleTemplate:      strings.TrimSpace(req.TitleTemplate),
+		PrecheckCmd:        strings.TrimSpace(req.PrecheckCmd),
+		PrecheckTimeoutSec: req.PrecheckTimeoutSec,
+		RunsIn:             req.RunsIn,
+		ResultsTo:          req.ResultsTo,
+		CreatedBy:          userIDFrom(ctx),
 	}, triggers)
 	if err != nil {
 		writeStoreErr(w, err)
@@ -238,6 +254,35 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			}
 			v = strings.TrimSpace(v)
 			p.TitleTemplate = &v
+		case "precheckCmd":
+			v, ok := str(msg)
+			if !ok {
+				bad("precheckCmd must be a string")
+				return
+			}
+			v = strings.TrimSpace(v)
+			p.PrecheckCmd = &v
+		case "precheckTimeoutSec":
+			var v int
+			if err := json.Unmarshal(msg, &v); err != nil || v < 1 || v > 300 {
+				bad("precheckTimeoutSec must be between 1 and 300")
+				return
+			}
+			p.PrecheckTimeoutSec = &v
+		case "runsIn":
+			v, ok := str(msg)
+			if !ok || (v != "channel" && v != "new") {
+				bad("runsIn must be channel or new")
+				return
+			}
+			p.RunsIn = &v
+		case "resultsTo":
+			v, ok := str(msg)
+			if !ok || (v != "channel" && v != "quiet") {
+				bad("resultsTo must be channel or quiet")
+				return
+			}
+			p.ResultsTo = &v
 		case "initialStateId":
 			v, ok := optional(msg)
 			if !ok {

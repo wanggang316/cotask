@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -48,10 +49,11 @@ func containsSecret(s string) bool {
 
 // BotCharterPatch updates selected fields of a project's bot charter.
 type BotCharterPatch struct {
-	Purpose         *string
-	HowIWork        *string
-	NeverRules      *string
-	OnboardingState *string
+	Purpose             *string
+	HowIWork            *string
+	NeverRules          *string
+	TrustedGitHubLogins *[]string
+	OnboardingState     *string
 }
 
 func defaultOnboardingState(ctx context.Context, q dbtx, projectID string) (string, error) {
@@ -90,11 +92,13 @@ func ensureBotSettings(ctx context.Context, q dbtx, projectID string) error {
 func getBotCharter(ctx context.Context, q dbtx, projectID string) (*models.BotCharter, error) {
 	var c models.BotCharter
 	c.ProjectID = projectID
+	c.TrustedGitHubLogins = []string{}
 	var updatedAt, updatedBy sql.NullString
+	var trustedJSON string
 	err := q.QueryRowContext(ctx,
-		`SELECT purpose, how_i_work, never_rules, charter_version, onboarding_state, charter_updated_at, charter_updated_by
+		`SELECT purpose, how_i_work, never_rules, trusted_github_logins, charter_version, onboarding_state, charter_updated_at, charter_updated_by
 		   FROM project_bot_settings WHERE project_id = ?`, projectID).
-		Scan(&c.Purpose, &c.HowIWork, &c.NeverRules, &c.Version, &c.OnboardingState, &updatedAt, &updatedBy)
+		Scan(&c.Purpose, &c.HowIWork, &c.NeverRules, &trustedJSON, &c.Version, &c.OnboardingState, &updatedAt, &updatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		onboarding, oerr := defaultOnboardingState(ctx, q, projectID)
 		if oerr != nil {
@@ -106,6 +110,12 @@ func getBotCharter(ctx context.Context, q dbtx, projectID string) (*models.BotCh
 	}
 	if err != nil {
 		return nil, err
+	}
+	if trustedJSON != "" {
+		_ = json.Unmarshal([]byte(trustedJSON), &c.TrustedGitHubLogins)
+		if c.TrustedGitHubLogins == nil {
+			c.TrustedGitHubLogins = []string{}
+		}
 	}
 	c.UpdatedAt = parseTimePtr(updatedAt)
 	c.UpdatedBy = strPtr(updatedBy)
@@ -133,6 +143,7 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 		return nil, err
 	}
 	purpose, howIWork, neverRules, onboarding := cur.Purpose, cur.HowIWork, cur.NeverRules, cur.OnboardingState
+	trusted := append([]string{}, cur.TrustedGitHubLogins...)
 	changed := false
 	if patch.Purpose != nil {
 		v := strings.TrimSpace(*patch.Purpose)
@@ -161,6 +172,24 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 			neverRules, changed = v, true
 		}
 	}
+	if patch.TrustedGitHubLogins != nil {
+		seen := map[string]bool{}
+		clean := []string{}
+		for _, login := range *patch.TrustedGitHubLogins {
+			l := strings.TrimPrefix(strings.TrimSpace(login), "@")
+			if l == "" {
+				continue
+			}
+			low := strings.ToLower(l)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			clean = append(clean, l)
+		}
+		trusted = clean
+		changed = true
+	}
 	if patch.OnboardingState != nil {
 		v := strings.TrimSpace(*patch.OnboardingState)
 		if v != "pending" && v != "greeted" && v != "done" {
@@ -169,6 +198,7 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 		onboarding = v
 	}
 
+	trustedBytes, _ := json.Marshal(trusted)
 	now := nowStr()
 	nextVersion := cur.Version
 	if changed {
@@ -176,10 +206,10 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 	}
 	_, err = tx.ExecContext(ctx,
 		`UPDATE project_bot_settings
-		    SET purpose = ?, how_i_work = ?, never_rules = ?, charter_version = ?,
+		    SET purpose = ?, how_i_work = ?, never_rules = ?, trusted_github_logins = ?, charter_version = ?,
 		        onboarding_state = ?, charter_updated_at = ?, charter_updated_by = ?, updated_at = ?
 		  WHERE project_id = ?`,
-		purpose, howIWork, neverRules, nextVersion, onboarding, now, nullIfEmpty(userID), now, projectID)
+		purpose, howIWork, neverRules, string(trustedBytes), nextVersion, onboarding, now, nullIfEmpty(userID), now, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +218,45 @@ func (s *Store) UpdateBotCharter(ctx context.Context, projectID string, patch Bo
 		return nil, err
 	}
 	return out, tx.Commit()
+}
+
+// IsTrustedGitHubLogin reports whether login is explicitly listed in the
+// project's trusted_github_logins or matches a team member's name/email prefix.
+func (s *Store) IsTrustedGitHubLogin(ctx context.Context, teamID, projectID, login string) (bool, error) {
+	login = strings.TrimPrefix(strings.TrimSpace(login), "@")
+	if login == "" {
+		return false, nil
+	}
+	ch, err := s.GetBotCharter(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	for _, allowed := range ch.TrustedGitHubLogins {
+		if strings.EqualFold(allowed, login) {
+			return true, nil
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.name, u.email
+		  FROM members m JOIN users u ON u.id = m.user_id
+		 WHERE m.team_id = ?`, teamID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, email string
+		if err := rows.Scan(&name, &email); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(strings.TrimSpace(name), login) {
+			return true, nil
+		}
+		if local, _, ok := strings.Cut(email, "@"); ok && strings.EqualFold(local, login) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func bumpMemoryVersion(ctx context.Context, q dbtx, projectID string) error {

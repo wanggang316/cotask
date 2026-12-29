@@ -22,3 +22,7 @@ each project of the team.
   blockers.
 - Use structured asks (`--ask`, `--option`, `--recommended`, `--multi`) when
   the owner must choose between concrete options.
+- Never poll in loops: use `cotask bot wait create --on <pattern> --by <deadline>`
+  for one-shot event waits, `cotask task watch-pr <task>` for bounded PR
+  CI/conflict/review remediation, and schedule prechecks (`--precheck`) with
+  presets (`--trigger hourly|daily|weekdays|weekly`) to skip idle ticks.

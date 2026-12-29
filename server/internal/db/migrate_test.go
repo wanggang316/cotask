@@ -467,3 +467,32 @@ func TestTaskHygieneAndAsksMigration(t *testing.T) {
 		t.Fatalf("unexpected defaults: version=%d doneMeans=%q waitingNote=%q", version, doneMeans, waitingNote)
 	}
 }
+
+func TestEventWaitsAndPrechecksMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Wait task', 'in_progress', 2, 'p1', 1.0, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Daily', 'Check open PRs', 'run_only', 'active', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO event_waits (id, project_id, task_id, kind, event_pattern, instruction, max_attempts, created_at, updated_at) VALUES ('w1', 'p1', 'task1', 'watch_pr', 'pr.*', 'Fix CI or reviews', 2, ?, ?)`, now, now)
+	var precheck, runsIn, resultsTo string
+	var timeoutSec int
+	if err := d.QueryRow(`SELECT precheck_cmd, precheck_timeout_sec, runs_in, results_to FROM schedules WHERE id = 's1'`).
+		Scan(&precheck, &timeoutSec, &runsIn, &resultsTo); err != nil {
+		t.Fatalf("scan schedule defaults: %v", err)
+	}
+	if precheck != "" || timeoutSec != 30 || runsIn != "channel" || resultsTo != "channel" {
+		t.Fatalf("unexpected schedule defaults: %q %d %q %q", precheck, timeoutSec, runsIn, resultsTo)
+	}
+	exec(t, d, `DELETE FROM tasks WHERE id = 'task1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM event_waits`); n != 0 {
+		t.Fatalf("event_waits after task cascade delete = %d", n)
+	}
+}

@@ -43,6 +43,9 @@ interface Form {
   instructions: string;
   initialStateId: string;
   titleTemplate: string;
+  precheckCmd: string;
+  runsIn: string;
+  resultsTo: string;
   triggers: TriggerForm[];
 }
 
@@ -54,6 +57,9 @@ function formOf(s: Schedule | null, projectId: string): Form {
     instructions: s?.instructions ?? "",
     initialStateId: s?.initialStateId ?? "",
     titleTemplate: s?.titleTemplate ?? "",
+    precheckCmd: s?.precheckCmd ?? "",
+    runsIn: s?.runsIn ?? "channel",
+    resultsTo: s?.resultsTo ?? "channel",
     triggers: s ? s.triggers.map((t) => fromCron(t.cron, t.timezone, t.enabled)) : [newTrigger()],
   };
 }
@@ -298,6 +304,9 @@ export function ScheduleModal({
       instructions: form.instructions,
       initialStateId: form.initialStateId || null,
       titleTemplate: form.titleTemplate.trim(),
+      precheckCmd: form.precheckCmd.trim(),
+      runsIn: form.runsIn,
+      resultsTo: form.resultsTo,
       triggers,
     };
     if (schedule) updateSchedule.mutate({ id: schedule.id, input }, { onSuccess: onClose });
@@ -481,6 +490,57 @@ export function ScheduleModal({
             }
             className="text-[12.5px] leading-relaxed"
           />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <FieldLabel>Precheck gate (optional)</FieldLabel>
+            <Input
+              aria-label="Precheck gate"
+              list="cotask-precheck-builtins"
+              value={form.precheckCmd}
+              onChange={(e) => patch("precheckCmd", e.target.value)}
+              placeholder="builtin:has_open_tasks or shell command"
+              className="font-mono text-[12px]"
+              spellCheck={false}
+            />
+            <datalist id="cotask-precheck-builtins">
+              <option value="builtin:has_open_tasks" />
+              <option value="builtin:has_open_prs" />
+              <option value="builtin:has_stale_tasks" />
+            </datalist>
+            <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+              Skips scheduled ticks when false. Manual Run now bypasses prechecks.
+            </p>
+          </div>
+          {form.mode === "run_only" && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <FieldLabel>Runs in</FieldLabel>
+                <select
+                  aria-label="Runs in"
+                  value={form.runsIn}
+                  onChange={(e) => patch("runsIn", e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="channel">Channel</option>
+                  <option value="new">New turn</option>
+                </select>
+              </div>
+              <div>
+                <FieldLabel>Results to</FieldLabel>
+                <select
+                  aria-label="Results to"
+                  value={form.resultsTo}
+                  onChange={(e) => patch("resultsTo", e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="channel">Channel</option>
+                  <option value="quiet">Quiet</option>
+                </select>
+              </div>
+            </div>
+          )}
         </div>
 
         {form.mode === "create_task" && (

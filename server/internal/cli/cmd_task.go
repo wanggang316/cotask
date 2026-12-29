@@ -29,6 +29,7 @@ func newTaskCmd(st *appState) *cobra.Command {
 		newTaskStartCmd(st),
 		newTaskMoveCmd(st),
 		newTaskWakeupCmd(st),
+		newTaskWatchPRCmd(st),
 	)
 	return cmd
 }
@@ -613,5 +614,53 @@ func newTaskRouteCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&excerpt, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().StringSliceVar(&candidates, "candidate", nil, "possible issue key (repeatable)")
 	cmd.Flags().BoolVar(&ask, "ask", false, "ask the author even for one candidate")
+	return cmd
+}
+
+func newTaskWatchPRCmd(st *appState) *cobra.Command {
+	var prNumber, maxAttempts int
+	var repo, by, instruction string
+	cmd := &cobra.Command{
+		Use:   "watch-pr <task>",
+		Short: "Watch a task's pull request with bounded auto-remediation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			task, err := st.client.GetTask(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			taskID := task.ID
+			body := map[string]any{}
+			if prNumber > 0 {
+				body["prNumber"] = prNumber
+			}
+			if strings.TrimSpace(repo) != "" {
+				body["repo"] = strings.TrimSpace(repo)
+			}
+			if maxAttempts > 0 {
+				body["maxAttempts"] = maxAttempts
+			}
+			if strings.TrimSpace(instruction) != "" {
+				body["instruction"] = strings.TrimSpace(instruction)
+			}
+			if strings.TrimSpace(by) != "" {
+				body["deadlineAt"] = strings.TrimSpace(by)
+			}
+			var w models.EventWait
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/tasks/"+taskID+"/watch-pr", body, &w); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Watching PR on %s (wait %s, max %d attempts)\n", args[0], w.ID, w.MaxAttempts)
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "PR number (defaults to the task's open PR)")
+	cmd.Flags().StringVar(&repo, "repo", "", "optional repository owner/name")
+	cmd.Flags().IntVar(&maxAttempts, "max-attempts", 2, "bounded remediation attempts before escalating")
+	cmd.Flags().StringVar(&by, "by", "", "optional deadline (RFC3339 or duration like 24h)")
+	cmd.Flags().StringVar(&instruction, "instruction", "", "instruction for remediation turns")
 	return cmd
 }

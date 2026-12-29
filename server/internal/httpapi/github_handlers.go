@@ -122,17 +122,19 @@ type githubEvent struct {
 	Repositories        []githubRepo `json:"repositories"`
 	RepositoriesAdded   []githubRepo `json:"repositories_added"`
 	RepositoriesRemoved []githubRepo `json:"repositories_removed"`
-	PullRequest         *struct {
-		Number    int    `json:"number"`
-		HTMLURL   string `json:"html_url"`
-		Title     string `json:"title"`
-		Body      string `json:"body"`
-		State     string `json:"state"`
-		Draft     bool   `json:"draft"`
-		Merged    bool   `json:"merged"`
-		Additions int    `json:"additions"`
-		Deletions int    `json:"deletions"`
-		Head      struct {
+	PullRequest *struct {
+		Number         int           `json:"number"`
+		HTMLURL        string        `json:"html_url"`
+		Title          string        `json:"title"`
+		Body           string        `json:"body"`
+		State          string        `json:"state"`
+		Draft          bool          `json:"draft"`
+		Merged         bool          `json:"merged"`
+		MergeableState string        `json:"mergeable_state"`
+		Additions      int           `json:"additions"`
+		Deletions      int           `json:"deletions"`
+		User           githubAccount `json:"user"`
+		Head           struct {
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`
 		} `json:"head"`
@@ -140,12 +142,39 @@ type githubEvent struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
 	} `json:"pull_request"`
+	Sender   githubAccount `json:"sender"`
 	CheckRun *struct {
 		Name       string `json:"name"`
 		HeadSHA    string `json:"head_sha"`
 		Status     string `json:"status"`
 		Conclusion string `json:"conclusion"`
 	} `json:"check_run"`
+	Review *struct {
+		State   string        `json:"state"`
+		Body    string        `json:"body"`
+		HTMLURL string        `json:"html_url"`
+		User    githubAccount `json:"user"`
+	} `json:"review"`
+	Comment *struct {
+		Body    string        `json:"body"`
+		HTMLURL string        `json:"html_url"`
+		Path    string        `json:"path"`
+		User    githubAccount `json:"user"`
+	} `json:"comment"`
+	Issue *struct {
+		Number      int       `json:"number"`
+		Title       string    `json:"title"`
+		PullRequest *struct{} `json:"pull_request"`
+	} `json:"issue"`
+	WorkflowRun *struct {
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		HeadBranch string `json:"head_branch"`
+		HeadSHA    string `json:"head_sha"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+		HTMLURL    string `json:"html_url"`
+	} `json:"workflow_run"`
 	// status event
 	SHA     string `json:"sha"`
 	Context string `json:"context"`
@@ -199,7 +228,7 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	switch event := r.Header.Get("X-GitHub-Event"); event {
 	case "installation", "installation_repositories":
 		a.onInstallation(r, &ev)
-	case "pull_request", "check_run", "status":
+	case "pull_request", "check_run", "status", "pull_request_review", "pull_request_review_comment", "issue_comment", "workflow_run":
 		if event == "pull_request" {
 			a.learnInstallation(r, &ev)
 		}
@@ -217,6 +246,14 @@ func (a *API) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			a.onCheck(r, team, ev.Repository.FullName, c.HeadSHA, c.Name, checkStatus(c.Status, c.Conclusion))
 		case event == "status":
 			a.onCheck(r, team, ev.Repository.FullName, ev.SHA, ev.Context, statusState(ev.State))
+		case event == "pull_request_review" && ev.PullRequest != nil && ev.Review != nil:
+			a.onPullRequestReview(r, team, &ev)
+		case event == "pull_request_review_comment" && ev.PullRequest != nil && ev.Comment != nil:
+			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.PullRequest.Number, ev.Comment.User.Login, ev.Comment.Body, ev.Comment.Path, ev.Comment.HTMLURL)
+		case event == "issue_comment" && ev.Action == "created" && ev.Issue != nil && ev.Issue.PullRequest != nil && ev.Comment != nil:
+			a.onPullRequestComment(r, team, ev.Repository.FullName, ev.Issue.Number, ev.Comment.User.Login, ev.Comment.Body, "", ev.Comment.HTMLURL)
+		case event == "workflow_run" && ev.Action == "completed" && ev.WorkflowRun != nil:
+			a.onWorkflowRun(r, team, &ev)
 		}
 	}
 	// GitHub needs a 2xx also for an event that cotask does not use.
@@ -475,6 +512,111 @@ func (a *API) onPullRequest(r *http.Request, team string, ev *githubEvent) {
 	default:
 		a.reconcile(r, pr.TaskID)
 	}
+
+	task, terr := a.store.GetTask(ctx, pr.TaskID)
+	if terr != nil || task.ProjectID == nil || *task.ProjectID == "" {
+		return
+	}
+	attrs := map[string]string{
+		"repo":     pr.Repo,
+		"prNumber": strconv.Itoa(pr.Number),
+		"state":    pr.State,
+		"action":   ev.Action,
+	}
+	if pr.State == "merged" {
+		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.merged", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" merged: "+pr.Title, "")
+	} else if pr.State == "closed" && before != "closed" {
+		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.closed", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" closed: "+pr.Title, "")
+	} else if strings.EqualFold(p.MergeableState, "dirty") {
+		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.conflicted", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" has merge conflicts (mergeable_state=dirty): "+pr.Title, "")
+	} else if ev.Action == "synchronize" {
+		a.dispatchEventWaits(ctx, team, *task.ProjectID, pr.TaskID, "pr.synchronized", attrs, "PR "+pr.Repo+"#"+strconv.Itoa(pr.Number)+" updated with new commits ("+p.Head.SHA+")", "")
+	}
+}
+
+func (a *API) onPullRequestReview(r *http.Request, team string, ev *githubEvent) {
+	ctx := r.Context()
+	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, ev.Repository.FullName, ev.PullRequest.Number)
+	if err != nil || projectID == "" {
+		return
+	}
+	author := ev.Review.User.Login
+	state := strings.ToLower(strings.TrimSpace(ev.Review.State))
+	summary := "Review (" + state + ") by @" + author + " on " + pr.Repo + "#" + strconv.Itoa(pr.Number)
+	if body := strings.TrimSpace(ev.Review.Body); body != "" {
+		summary += ":\n" + body
+	}
+	_ = a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
+		Type: engine.EventPullRequest,
+		Payload: map[string]any{
+			"action": "review_" + state, "number": pr.Number, "url": ev.Review.HTMLURL,
+			"repo": pr.Repo, "author": author, "body": engine.Fence(ev.Review.Body),
+		},
+	})
+	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
+	attrs := map[string]string{
+		"repo":         pr.Repo,
+		"prNumber":     strconv.Itoa(pr.Number),
+		"review_state": state,
+		"author":       author,
+	}
+	a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.review", attrs, summary, author)
+}
+
+func (a *API) onPullRequestComment(r *http.Request, team, repo string, number int, author, body, path, htmlURL string) {
+	ctx := r.Context()
+	pr, projectID, err := a.store.FindPullRequestByRepoNumber(ctx, team, repo, number)
+	if err != nil || projectID == "" {
+		return
+	}
+	summary := "Comment by @" + author + " on " + pr.Repo + "#" + strconv.Itoa(pr.Number)
+	if path != "" {
+		summary += " (" + path + ")"
+	}
+	if b := strings.TrimSpace(body); b != "" {
+		summary += ":\n" + b
+	}
+	_ = a.store.AppendRoomEvent(ctx, pr.TaskID, engine.Event{
+		Type: engine.EventPullRequest,
+		Payload: map[string]any{
+			"action": "comment", "number": pr.Number, "url": htmlURL,
+			"repo": pr.Repo, "author": author, "path": path, "body": engine.Fence(body),
+		},
+	})
+	a.hub.Publish(roomTopic(pr.TaskID), "changed", map[string]string{"taskId": pr.TaskID})
+	attrs := map[string]string{
+		"repo":     pr.Repo,
+		"prNumber": strconv.Itoa(pr.Number),
+		"author":   author,
+	}
+	a.dispatchEventWaits(ctx, team, projectID, pr.TaskID, "pr.comment", attrs, summary, author)
+}
+
+func (a *API) onWorkflowRun(r *http.Request, team string, ev *githubEvent) {
+	ctx := r.Context()
+	wr := ev.WorkflowRun
+	repo := ev.Repository.FullName
+	if repo == "" || wr == nil {
+		return
+	}
+	projects, err := a.store.ProjectsForRepo(ctx, team, repo)
+	if err != nil {
+		return
+	}
+	summary := "Workflow " + wr.Name + " finished (" + wr.Conclusion + ") on " + repo + "@" + wr.HeadBranch
+	if wr.HTMLURL != "" {
+		summary += " " + wr.HTMLURL
+	}
+	attrs := map[string]string{
+		"repo":       repo,
+		"workflow":   wr.Name,
+		"branch":     wr.HeadBranch,
+		"conclusion": wr.Conclusion,
+		"sha":        wr.HeadSHA,
+	}
+	for _, projectID := range projects {
+		a.dispatchEventWaits(ctx, team, projectID, "", "workflow.finished", attrs, summary, "")
+	}
 }
 
 // finishMergedTask moves the task of a merged pull request to the first done
@@ -534,6 +676,21 @@ func (a *API) onCheck(r *http.Request, team, repo, sha, name, status string) {
 			a.emitPR(r, c.PR, "checks_passed")
 		default:
 			a.reconcile(r, c.PR.TaskID)
+		}
+		if c.PR.State == "open" && (c.PR.Checks == "success" || c.PR.Checks == "failure") && c.Before != c.PR.Checks {
+			if task, err := a.store.GetTask(r.Context(), c.PR.TaskID); err == nil && task.ProjectID != nil && *task.ProjectID != "" {
+				summary := "CI finished (" + c.PR.Checks + ") on " + c.PR.Repo + "#" + strconv.Itoa(c.PR.Number)
+				if len(c.PR.FailedChecks) > 0 {
+					summary += " failed: " + strings.Join(c.PR.FailedChecks, ", ")
+				}
+				attrs := map[string]string{
+					"repo":       c.PR.Repo,
+					"prNumber":   strconv.Itoa(c.PR.Number),
+					"checks":     c.PR.Checks,
+					"conclusion": c.PR.Checks,
+				}
+				a.dispatchEventWaits(r.Context(), team, *task.ProjectID, c.PR.TaskID, "pr.ci_finished", attrs, summary, "")
+			}
 		}
 	}
 }

@@ -44,9 +44,11 @@ the current state of the task.
   Start each sub-task whose blockers are now all done. When all sub-tasks
   are done, check the parent against its acceptance criteria and move it on.
 - **You need to look again later** (a deploy, a slow check, a reply that
-  takes days). Set a wakeup instead of waiting:
-  `cotask task wakeup create --after 2h --instruction "what to check"`, or
-  `--cron "0 9 * * 1-5" --until 2026-12-31` for a repeated check. A wakeup
+  takes days). Set a wakeup or an event wait instead of polling:
+  `cotask task wakeup create --after 2h --instruction "what to check"`,
+  `cotask task watch-pr <task> --max-attempts 2` for bounded PR CI/conflict/review
+  auto-remediation (unauthorized external reviewers always escalate to people),
+  or `--cron "0 9 * * 1-5" --until 2026-12-31` for a repeated check. A wakeup
   wakes you with its instruction. `cotask task wakeup list` and
   `cotask task wakeup cancel` manage them; they end with the task.
 

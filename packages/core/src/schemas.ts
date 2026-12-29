@@ -1329,6 +1329,19 @@ export const scheduleSchema = z.object({
   initialStateId: z.string().nullable(),
   /** The title of a created task; can use {{name}}, {{date}} and {{time}}. */
   titleTemplate: z.string(),
+  precheckCmd: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  precheckTimeoutSec: z.number().int().optional().default(30),
+  runsIn: z
+    .string()
+    .optional()
+    .transform((v) => v || "channel"),
+  resultsTo: z
+    .string()
+    .optional()
+    .transform((v) => v || "channel"),
   status: z.enum(SCHEDULE_STATUSES),
   /** Why the server paused the schedule; empty when a person paused it. */
   pausedReason: z.string(),
@@ -1455,11 +1468,67 @@ export type InboxCount = z.infer<typeof inboxCountSchema>;
 export const BOT_ONBOARDING_STATES = ["pending", "greeted", "done"] as const;
 export type BotOnboardingState = (typeof BOT_ONBOARDING_STATES)[number];
 
+export const EVENT_WAIT_KINDS = ["event", "watch_pr"] as const;
+export type EventWaitKind = (typeof EVENT_WAIT_KINDS)[number];
+
+export const EVENT_WAIT_STATUSES = ["active", "fired", "expired", "canceled"] as const;
+export type EventWaitStatus = (typeof EVENT_WAIT_STATUSES)[number];
+
+export const eventWaitSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  taskId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  kind: z.enum(EVENT_WAIT_KINDS).catch("event"),
+  eventPattern: z.string(),
+  filter: z
+    .record(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  instruction: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  deadlineAt: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  status: z.enum(EVENT_WAIT_STATUSES).catch("active"),
+  maxAttempts: z.number().int().optional().default(1),
+  attemptCount: z.number().int().optional().default(0),
+  lastEventSummary: z
+    .string()
+    .optional()
+    .transform((v) => v ?? ""),
+  createdRole: z
+    .string()
+    .optional()
+    .transform((v) => v ?? "user"),
+  createdBy: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type EventWait = z.infer<typeof eventWaitSchema>;
+
 export const botCharterSchema = z.object({
   projectId: z.string(),
   purpose: z.string().optional().transform((v) => v ?? ""),
   howIWork: z.string().optional().transform((v) => v ?? ""),
   neverRules: z.string().optional().transform((v) => v ?? ""),
+  trustedGithubLogins: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   version: z.number().int().optional().transform((v) => v ?? 1),
   onboardingState: z.enum(BOT_ONBOARDING_STATES).catch("done"),
   updatedAt: z.string().nullable().optional().transform((v) => v ?? null),
