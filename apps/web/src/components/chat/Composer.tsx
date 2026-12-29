@@ -71,6 +71,8 @@ export function Composer({
         />
         {busy && onCancel ? (
           <button
+            key="stop"
+            type="button"
             onClick={onCancel}
             title="Stop the running task"
             aria-label="Stop"
@@ -80,6 +82,8 @@ export function Composer({
           </button>
         ) : (
           <button
+            key="send"
+            type="button"
             onClick={submit}
             disabled={!canSend}
             title="Send"

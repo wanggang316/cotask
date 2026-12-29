@@ -49,19 +49,19 @@ test.describe("chat", () => {
     await page.getByPlaceholder(`Message ${world.agentName}…`).fill(first);
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page).toHaveURL(/\/chat\/[^/?]+$/);
+    await expect(page.getByRole("heading", { name: first })).toBeVisible();
+
+    // Wait for the first turn to finish so the composer is ready for a follow-up.
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await expect(send).toBeVisible();
 
     // The connection drops while the message is on its way: the server may have it.
     const drop = (route: import("@playwright/test").Route) =>
       route.request().method() === "POST" ? route.abort("connectionreset") : route.continue();
     await page.route("**/chat/sessions/*/messages/*", drop);
-    const box = page.getByRole("textbox").last();
+    const box = page.getByPlaceholder("Message the agent…");
     await box.fill("A follow-up through the outbox");
-    // The first message starts the agent: stop it, so the composer can send again.
-    const send = page.getByRole("button", { name: "Send", exact: true });
-    const stop = page.getByRole("button", { name: "Stop", exact: true });
-    await expect(send.or(stop)).toBeVisible();
-    if (await stop.isVisible()) await stop.click();
-    await expect(send).toBeEnabled({ timeout: 30_000 });
+    await expect(send).toBeEnabled();
     await send.click();
     const unsent = page.getByRole("list", { name: "Unsent messages" });
     await expect(unsent.getByText("May not have been sent")).toBeVisible();
