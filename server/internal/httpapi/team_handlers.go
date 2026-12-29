@@ -17,8 +17,9 @@ import (
 const teamHeader = "X-Cotask-Team"
 
 const (
-	teamIDKey ctxKey = "teamID"
-	taskIDKey ctxKey = "taskID"
+	teamIDKey    ctxKey = "teamID"
+	taskIDKey    ctxKey = "taskID"
+	ownerTaskKey ctxKey = "ownerTask"
 )
 
 func teamIDFrom(ctx context.Context) string {
@@ -103,6 +104,15 @@ func (a *API) inTeam(kind string) func(http.Handler) http.Handler {
 	}
 }
 
+func ownerScope(r *http.Request) store.OwnerScope {
+	scope, _ := r.Context().Value(ownerTaskKey).(store.OwnerScope)
+	return scope
+}
+
+func ownerWriteContext(r *http.Request) context.Context {
+	return store.WithOwnerWrite(r.Context(), ownerScope(r))
+}
+
 // teamTask finds the task of a /tasks/{id} route, by id or identifier, in
 // the team of the request, and puts its id into the context.
 func (a *API) teamTask(next http.Handler) http.Handler {
@@ -111,6 +121,15 @@ func (a *API) teamTask(next http.Handler) http.Handler {
 		if err != nil {
 			writeStoreErr(w, err)
 			return
+		}
+		if scope := ownerScope(r); scope.TaskID != "" && scope.TaskID != t.ID {
+			// A parent can inspect and start a direct child. Room routes stay private.
+			taskOnly := r.URL.Path == "/api/tasks/"+chi.URLParam(r, "id") && (r.Method == http.MethodGet || r.Method == http.MethodPatch)
+			if !taskOnly ||
+				t.ParentID == nil || *t.ParentID != scope.TaskID || t.ProjectID == nil || *t.ProjectID != scope.ProjectID {
+				writeErr(w, http.StatusForbidden, "the owner can only access its own room")
+				return
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), taskIDKey, t.ID)))
 	})

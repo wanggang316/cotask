@@ -76,8 +76,9 @@ func TestSweepPreservesTaskContextUnknownFieldsInSQLite(t *testing.T) {
 			"attempts":           1,
 			"turns":              1,
 			"projectId":          proj.ID,
-			"generation":         0,
-			"transferGeneration": 0,
+			"generation":         2,
+			"transferGeneration": 3,
+			"futureOwnerFlag":    "v2",
 		},
 	})
 	if err != nil {
@@ -108,20 +109,21 @@ func TestSweepPreservesTaskContextUnknownFieldsInSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var gotProject string
+	var gotProject, gotFutureOwner string
 	var gotGen, gotTransfer int64
 	var gotFuture int
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COALESCE(json_extract(state, '$.owner.projectId'), ''),
 		        COALESCE(json_extract(state, '$.owner.generation'), -1),
 		        COALESCE(json_extract(state, '$.owner.transferGeneration'), -1),
-		        COALESCE(json_extract(state, '$.futureFlag'), 0)
+		        COALESCE(json_extract(state, '$.futureFlag'), 0),
+		        COALESCE(json_extract(state, '$.owner.futureOwnerFlag'), '')
 		   FROM task_contexts WHERE task_id = ?`, task.ID,
-	).Scan(&gotProject, &gotGen, &gotTransfer, &gotFuture); err != nil {
+	).Scan(&gotProject, &gotGen, &gotTransfer, &gotFuture, &gotFutureOwner); err != nil {
 		t.Fatal(err)
 	}
-	if gotProject != proj.ID || gotGen != 0 || gotTransfer != 0 || gotFuture != 1 {
-		t.Fatalf("sweep stripped SQLite task_contexts.state fields: projectId=%q generation=%d transferGeneration=%d futureFlag=%d",
-			gotProject, gotGen, gotTransfer, gotFuture)
+	if gotProject != proj.ID || gotGen != 2 || gotTransfer != 3 || gotFuture != 1 || gotFutureOwner != "v2" {
+		t.Fatalf("sweep stripped SQLite task_contexts.state fields: projectId=%q generation=%d transferGeneration=%d futureFlag=%d futureOwnerFlag=%q",
+			gotProject, gotGen, gotTransfer, gotFuture, gotFutureOwner)
 	}
 }

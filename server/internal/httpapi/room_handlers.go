@@ -56,6 +56,8 @@ func (a *API) RunSweeper(ctx context.Context, interval time.Duration) {
 func writeEngineErr(w http.ResponseWriter, err error) {
 	var incomplete *engine.IncompleteError
 	switch {
+	case errors.Is(err, store.ErrForbidden):
+		writeStoreErr(w, err)
 	case errors.As(err, &incomplete):
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, engine.ErrNotFound), errors.Is(err, store.ErrNotFound):
@@ -124,7 +126,7 @@ func (a *API) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "only a person sends a message with a client id")
 		return
 	}
-	if err := a.engine.PostMessageOnce(r.Context(), taskIDFrom(r), by, strings.TrimSpace(req.Text), clientID); err != nil {
+	if err := a.engine.PostMessageOnce(ownerWriteContext(r), taskIDFrom(r), by, strings.TrimSpace(req.Text), clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -163,7 +165,7 @@ func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if err := a.engine.Resolve(r.Context(), taskIDFrom(r), a.actor(r), req.Action, req.Verdict); err != nil {
+	if err := a.engine.Resolve(ownerWriteContext(r), taskIDFrom(r), a.actor(r), req.Action, req.Verdict); err != nil {
 		writeEngineErr(w, err)
 		return
 	}

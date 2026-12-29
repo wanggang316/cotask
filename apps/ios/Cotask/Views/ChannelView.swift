@@ -120,6 +120,7 @@ private struct ChannelScreen: View {
         }
         .task { await store.load() }
         .task { await store.listen() }
+        .task { await store.watchOwnerWork() }
         .refreshable { await store.load() }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
@@ -323,6 +324,12 @@ private struct ChannelScreen: View {
                     strong(botName) + Text(" " + action.verb + action.rest)
                 }
             }
+            if let work = store.ownerWork(for: event) {
+                SwiftUI.Label(work.label, systemImage: work.symbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(work == .failed ? Theme.danger : work == .active ? Theme.accent : Theme.textSecondary)
+                    .padding(.leading, ActivityStyle.lineAvatar + 8)
+            }
             if !action.quote.isEmpty {
                 ChannelQuote(text: action.quote)
             }
@@ -499,6 +506,11 @@ private struct ChannelScreen: View {
             }
             .font(.footnote)
             .foregroundStyle(pending || failed ? Theme.warmAccent : Theme.textSecondary)
+            if let work = store.ownerWork(source: event.seq, part: part.part) {
+                SwiftUI.Label(work.label, systemImage: work.symbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(work == .failed ? Theme.danger : work == .active ? Theme.accent : Theme.textSecondary)
+            }
             if failed {
                 Text("Ask the bot to retry message #\(event.seq), part \(part.part) when the owner is available.")
                     .font(.caption)

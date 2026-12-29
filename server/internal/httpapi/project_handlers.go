@@ -27,6 +27,17 @@ func (a *API) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if scope := ownerScope(r); scope.TaskID != "" {
+		// The CLI resolves a project key before it creates a follow-up.
+		for _, project := range projects {
+			if project.ID == scope.ProjectID {
+				writeJSON(w, http.StatusOK, []models.Project{project})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, []models.Project{})
+		return
+	}
 	writeJSON(w, http.StatusOK, projects)
 }
 

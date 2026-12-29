@@ -59,10 +59,17 @@ export function useChatStream(sessionId: string | undefined): void {
       );
     };
 
+    const setPending = (next: PendingTask) => {
+      // Cancel any in-flight GET /pending-task (e.g. from mount or resyncOnFirstOpen)
+      // so a stale pre-completion response cannot overwrite an authoritative SSE update.
+      void qc.cancelQueries({ queryKey: chatKeys.pending(sessionId) });
+      qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), next);
+    };
+
     const onStatus = (ev: { data: string }) => {
       const data = safeParse<PendingTask>(ev.data);
       if (!data) return;
-      qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), data);
+      setPending(data);
     };
 
     const onDone = (ev: { data: string }) => {
@@ -76,7 +83,7 @@ export function useChatStream(sessionId: string | undefined): void {
           upsertMessage(old, message),
         );
       }
-      qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), {
+      setPending({
         taskId: null,
         status: null,
         createdAt: null,
@@ -89,7 +96,7 @@ export function useChatStream(sessionId: string | undefined): void {
       // Only act on server-sent `event: error` frames that include a payload.
       if (!ev.data) return;
       const data = safeParse<{ taskId?: string | null; reason?: string }>(ev.data);
-      qc.setQueryData<PendingTask>(chatKeys.pending(sessionId), {
+      setPending({
         taskId: data?.taskId ?? null,
         status: "failed",
         createdAt: null,

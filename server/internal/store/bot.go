@@ -9,23 +9,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
-
-// ExpireBotJob ends a claimed turn only while its runtime is still offline.
-func (e *engineTx) ExpireBotJob(ctx context.Context, jobID string, now time.Time) (bool, error) {
-	res, err := e.tx.ExecContext(ctx, `UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = 'heartbeat_expired', completed_at = ?
-		WHERE id = ? AND role = ? AND status IN ('running', 'dispatched') AND EXISTS
-		(SELECT 1 FROM runtimes WHERE id = agent_tasks.runtime_id AND (last_seen_at IS NULL OR julianday(last_seen_at) < julianday(?)))`,
-		engine.BotHeartbeatExpired, nowStr(), jobID, engine.BotRole, now.Add(-runtimeOnlineWindow).UTC().Format(rfc3339))
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n != 0, err
-}
 
 func (e *engineTx) BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error) {
 	msgs, err := botTurnMessages(ctx, e.tx, projectID, jobID)
@@ -115,12 +103,12 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []engine.ChannelEvent
 	for rows.Next() {
 		var ev engine.ChannelEvent
 		var payload, created string
 		if err := rows.Scan(&ev.Seq, &ev.Type, &payload, &created, &ev.Author); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		ev.Payload = map[string]any{}
@@ -128,7 +116,65 @@ func (e *engineTx) ChannelAfter(ctx context.Context, projectID string, seq int64
 		ev.At = parseTime(created)
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Type == engine.ChannelMessage && out[i].Payload["by"] == "user" {
+			routed, err := channelSourceFullyRouted(ctx, e.tx, projectID, out[i])
+			if err != nil {
+				return nil, err
+			}
+			out[i].HandedOff = routed
+		}
+	}
+	return out, nil
+}
+
+// channelSourceFullyRouted returns true when every part of a channel message
+// has a non-failed route and only punctuation or whitespace remains unrouted.
+func channelSourceFullyRouted(ctx context.Context, tx *sql.Tx, projectID string, ev engine.ChannelEvent) (bool, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT handling, source_text FROM channel_parts WHERE project_id = ? AND source_seq = ? ORDER BY part`,
+		projectID, ev.Seq)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	remaining, _ := ev.Payload["text"].(string)
+	count := 0
+	for rows.Next() {
+		var handling, excerpt string
+		if err := rows.Scan(&handling, &excerpt); err != nil {
+			return false, err
+		}
+		count++
+		if handling == "failed" {
+			return false, nil
+		}
+		offset := strings.Index(remaining, excerpt)
+		if offset < 0 {
+			return false, nil
+		}
+		if hasWordChar(remaining[:offset]) {
+			return false, nil
+		}
+		remaining = remaining[offset+len(excerpt):]
+	}
+	if err := rows.Err(); err != nil || count == 0 {
+		return false, err
+	}
+	return !hasWordChar(remaining), nil
+}
+
+func hasWordChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *engineTx) AppendChannel(ctx context.Context, projectID string, ev engine.Event) error {

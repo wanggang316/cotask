@@ -164,10 +164,10 @@ func (a *API) receiveFile(w http.ResponseWriter, r *http.Request, prefix string,
 			return nil, false
 		}
 		rec.ID, rec.Name, rec.ContentType, rec.Size, rec.StorageKey = id, name, contentType, counter.n, key
-		att, err := a.store.CreateAttachment(r.Context(), rec)
+		att, err := a.store.CreateAttachment(ownerWriteContext(r), rec)
 		if err != nil {
 			_ = a.files.Delete(r.Context(), key)
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeStoreErr(w, err)
 			return nil, false
 		}
 		return att, true
@@ -192,6 +192,17 @@ func (a *API) handleAttachmentContent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreErr(w, err)
 		return
+	}
+	if id := ownerScope(r).TaskID; id != "" && att.TaskID != id {
+		allowed, err := a.store.IsReceiptFile(r.Context(), id, att.ID)
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "the file is outside this room")
+			return
+		}
 	}
 	link, err := a.files.URL(r.Context(), att.StorageKey, att.Name, att.ContentType, attachmentLinkTTL)
 	if err != nil {

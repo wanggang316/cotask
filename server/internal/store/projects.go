@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -106,12 +107,32 @@ func (s *Store) UpdateProject(ctx context.Context, teamID, id string, fields map
 	}
 	set += ", updated_at = ?"
 	args = append(args, nowStr(), id, teamID)
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET `+set+` WHERE id = ? AND team_id = ?`, args...)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// End live turns with the grant. Reassigning the same agent later
+	// must never make its old tokens valid again.
+	if next, ok := fields["owner_agent_id"]; ok {
+		_, err = endJobsTx(ctx, tx, engine.JobCancelled, engine.OwnerRevoked,
+			`role='owner' AND room_task_id IN (
+				SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project_id
+				WHERE p.id=? AND p.team_id=? AND p.owner_agent_id IS NOT NULL AND p.owner_agent_id IS NOT ?
+			)`, id, teamID, next)
+		if err != nil {
+			return nil, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE projects SET `+set+` WHERE id = ? AND team_id = ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return s.GetProject(ctx, teamID, id)
 }

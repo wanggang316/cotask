@@ -68,7 +68,7 @@ func (s *Store) CreateWakeup(ctx context.Context, in WakeupInput) (*models.Wakeu
 		in.CreatedRole = "user"
 	}
 	id, now := newID(), nowStr()
-	if _, err := s.db.ExecContext(ctx,
+	if err := s.execTaskWrite(ctx,
 		`INSERT INTO task_wakeups (id, task_id, instruction, cron, timezone, until_at, status, next_run_at, created_role, created_by, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
 		id, in.TaskID, in.Instruction, in.Cron, in.Timezone, nullTime(in.Until), linkTime(in.NextRunAt),
@@ -114,7 +114,7 @@ func (s *Store) ListWakeups(ctx context.Context, taskID string, all bool) ([]mod
 // CancelWakeup cancels an active wakeup of the task. A wakeup that is no
 // longer active stays as it is.
 func (s *Store) CancelWakeup(ctx context.Context, taskID, id string) (*models.Wakeup, error) {
-	if _, err := s.db.ExecContext(ctx, `UPDATE task_wakeups SET status = 'canceled', next_run_at = NULL, updated_at = ?
+	if err := s.execTaskWrite(ctx, `UPDATE task_wakeups SET status = 'canceled', next_run_at = NULL, updated_at = ?
 		WHERE id = ? AND task_id = ? AND status = 'active'`, nowStr(), id, taskID); err != nil {
 		return nil, err
 	}

@@ -342,7 +342,7 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 	if err := o.stopJobs(); err != nil {
 		return result{}, err
 	}
-	if err := o.stopOwner(); err != nil {
+	if err := o.tc.StopOwner(o.ctx, o.tx); err != nil {
 		return result{}, err
 	}
 	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {

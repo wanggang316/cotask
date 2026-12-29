@@ -67,6 +67,21 @@ iOS project channel (use the fixture in `apps/ios/ui-tests.yml`):
 - `testChannelDestinations` shows the split and an ambiguous approval, selects an issue and checks the final status. `testChannelNewDestination` selects a new Draft. The fixture checks the message number, part and target of the request.
 - `testChoiceReloadsBoundPartsAfterLostResponse` checks the channel after a timeout with 500 newer events.
 
+Server, channel owners (`server/internal/httpapi/owner_queue_test.go` and `owner_recovery_test.go`):
+
+- `TestOwnerTransferRestartBeforeReconcile` reopens SQLite immediately after a transfer to a project with only an owner. Repeated sweeps restore one fresh turn for unanswered input or an unread follow-up. A reply without a follow-up starts no turn.
+- `TestOwnerRegrantDoesNotRestoreEdits` checks that revocation and regrant reject old edits and delivery while a fresh turn receives unfinished input.
+- `TestOwnerWorkPerSourcePart` and `testOwnerWorkSeparatesPartsOfOneReceipt` check independent work labels for two issues from the same receipt.
+- `TestProjectOwnerQueue` and `TestOwnerFailureAndProjectIsolation` check the three slots per project, the fourth queued turn, immediate release on a reply and a failed retry.
+- `TestParallelOwnerOrder` checks that B waits, C and A finish in order, and new B input reaches only B in room order.
+- `TestDraftRestart` reopens the SQLite database after receipt, atomic creation and handoff, interruption and delivery. `TestDraftRestartAfterHeartbeatExpiry` covers a longer outage. `TestOwnerTurnIsolation` checks room and job permissions, identifier search and expired turns.
+- `TestOwnerWriteRechecksTurn` delays the request body until after transfer, reply or replacement. `TestDraftExpiryAtRetryLimit` checks that only fresh input wakes the bot after two failed attempts, with and without a committed handoff.
+- `TestOwnerReplacementAfterHeartbeatExpiry` and `TestOwnerExpiryWithoutWorkflow` check claim expiry and replacement. `TestDraftExpiryAfterReplyPreservesUnreadInput` checks that only unread input wakes the bot after a reply and a disconnect.
+- `TestOwnerTerminalTasksReleaseCapacityWithoutWorkflow` checks cancellation of claimed and queued turns before a replacement takes the fourth task. `TestOwnerSweepRetiresPreviouslyClosedTask` checks cleanup of a claim left by an earlier version. `TestOwnerRetiredOnTerminalCategoryChange` checks bulk state changes. `TestOwnerCannotAcquireDestinationProject` checks that neither an owner edit nor a human transfer grants the old token access to a new project.
+- `TestOwnerReadsOnlyRoomAndReceiptFiles` checks attachment access and job history. `TestOwnerStartsDirectChildAndCreatesFollowUp` covers dependent children and independent follow-ups.
+
+On iOS, `ChannelSendTests.testOwnerWorkAfterRelaunchDoesNotRetryReceivedMessage` restores a lost receipt and checks all four work states without another send. `ProjectMenuTests.testOwnerWork` captures the four labels in the simulator.
+
 Web (`apps/web/e2e/*.spec.ts`), through Chromium:
 
 - A new project gets its state table, owner and repository in one step.

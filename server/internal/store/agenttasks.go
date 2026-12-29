@@ -10,16 +10,17 @@ import (
 	"github.com/gump/cotask/server/internal/models"
 )
 
+const projectOwnerLimit = 3
+
 // ClaimTask atomically dequeues the oldest queued job that a runtime can
 // start, marking it dispatched, then resolves the agent/runtime fields the
 // daemon needs to execute it. Returns nil when no job can start.
 //
 // The server decides how much runs at a time: a turn waits while its agent
 // already runs max_concurrent_tasks turns. A workspace or exec job needs the
-// machine, not the agent, so it never waits for a turn. A turn of the owner
-// of a task, or of the bot of a project, does not wait and does not count:
-// they must answer a person while a handler works, also when one agent is
-// both.
+// machine, not the agent, so it never waits for a turn. Owner and bot turns
+// bypass that limit. Count only outstanding owner turns in the
+// same project. A reply frees capacity before the daemon finishes cleanup.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	now := nowStr()
 	var taskID, agentID, prompt, kind, payload string
@@ -29,15 +30,25 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 		   WHERE id = (
 		     SELECT t.id FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
 		      WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
+		        AND (COALESCE(t.role, '') != 'owner' OR (
+		          SELECT COUNT(*) FROM agent_tasks r
+		          JOIN tasks issue ON issue.id = r.room_task_id
+		          JOIN task_contexts c ON c.task_id = issue.id
+		          WHERE r.role = 'owner' AND r.status IN ('dispatched','running')
+		            AND issue.project_id = (SELECT project_id FROM tasks WHERE id = t.room_task_id)
+		            AND json_extract(c.state,'$.owner.jobId') = r.id
+		            AND json_extract(c.state,'$.owner.replied') IS NOT TRUE
+		        ) < ?)
 		        AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
 		              SELECT COUNT(*) FROM agent_tasks r
 		               WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
 		                 AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
 		                 AND r.status IN ('dispatched', 'running')
 		            ) < MAX(a.max_concurrent_tasks, 1))
-		      ORDER BY t.created_at, t.id LIMIT 1)
+		      -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
+		      ORDER BY rtrim(t.created_at, 'Z'), t.id LIMIT 1)
 		 RETURNING id, agent_id, prompt, prior_session_id, work_dir, kind, payload, role`,
-		now, runtimeID, userID).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
+		now, runtimeID, userID, projectOwnerLimit).Scan(&taskID, &agentID, &prompt, &prior, &workDir, &kind, &payload, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

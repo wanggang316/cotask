@@ -23,18 +23,18 @@ func TestSweepPreservesUnknownOwnerFields(t *testing.T) {
 	turn := h.ownerJob()
 	h.s.jobs[turn.ID].Status = JobRunning
 
-	// Stamp unknown fields written by newer releases (e.g. PR #129 fields)
-	// directly into the persisted context JSON alongside native owner grant fields.
+	// Stamp unknown fields written by newer releases directly into the
+	// persisted context JSON alongside native owner grant and PR #129 fields.
 	doc := decodeContextJSON(t, h.s.contexts[taskID])
 	doc["futureFlag"] = true
 	owner := doc["owner"].(map[string]any)
-	owner["transferPending"] = true
 	owner["futureOwnerFlag"] = "v2"
 	owner["ask"] = map[string]any{
-		"status": OwnerWaiting,
-		"text":   "Need input",
-		"state":  "Backlog",
-		"failed": true,
+		"status":        OwnerWaiting,
+		"text":          "Need input",
+		"state":         "Backlog",
+		"failed":        true,
+		"futureAskFlag": "v2",
 	}
 	patched, err := json.Marshal(doc)
 	if err != nil {
@@ -58,11 +58,11 @@ func TestSweepPreservesUnknownOwnerFields(t *testing.T) {
 	if afterOwner["generation"] != float64(2) || afterOwner["transferGeneration"] != float64(3) {
 		t.Fatalf("sweep stripped owner grant generations: %v", afterOwner)
 	}
-	if afterOwner["transferPending"] != true || afterOwner["futureOwnerFlag"] != "v2" {
+	if afterOwner["futureOwnerFlag"] != "v2" {
 		t.Fatalf("sweep stripped unknown owner fields: %v", afterOwner)
 	}
-	if ask, ok := afterOwner["ask"].(map[string]any); !ok || ask["failed"] != true {
-		t.Fatalf("sweep stripped owner.ask.failed: %v", afterOwner["ask"])
+	if ask, ok := afterOwner["ask"].(map[string]any); !ok || ask["failed"] != true || ask["futureAskFlag"] != "v2" {
+		t.Fatalf("sweep stripped owner.ask fields: %v", afterOwner["ask"])
 	}
 
 	// Delivering the owner reply while the job stays running, followed by
@@ -79,7 +79,7 @@ func TestSweepPreservesUnknownOwnerFields(t *testing.T) {
 	if replyOwner["projectId"] != projectID || replyOwner["generation"] != float64(2) || replyOwner["transferGeneration"] != float64(3) {
 		t.Fatalf("deliver+sweep stripped owner grant fields: %v", replyOwner)
 	}
-	if replyOwner["transferPending"] != true || replyOwner["futureOwnerFlag"] != "v2" {
+	if replyOwner["futureOwnerFlag"] != "v2" {
 		t.Fatalf("deliver+sweep stripped unknown owner fields: %v", replyOwner)
 	}
 	if replyOwner["replied"] != true {
@@ -94,7 +94,7 @@ func TestSweepPreservesUnknownOwnerFields(t *testing.T) {
 	if doneOwner["projectId"] != projectID || doneOwner["generation"] != float64(2) || doneOwner["transferGeneration"] != float64(3) {
 		t.Fatalf("job completion stripped owner grant fields: %v", doneOwner)
 	}
-	if doneOwner["transferPending"] != true || doneOwner["futureOwnerFlag"] != "v2" {
+	if doneOwner["futureOwnerFlag"] != "v2" {
 		t.Fatalf("job completion stripped unknown owner fields: %v", doneOwner)
 	}
 	if _, stillActive := doneOwner["jobId"]; stillActive {

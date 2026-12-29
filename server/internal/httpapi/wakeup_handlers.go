@@ -113,7 +113,7 @@ func (a *API) handleCreateWakeup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.TaskID, in.CreatedRole, in.CreatedBy = t.ID, a.actor(r).By, userIDFrom(ctx)
-	wk, err := a.store.CreateWakeup(ctx, in)
+	wk, err := a.store.CreateWakeup(ownerWriteContext(r), in)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -122,7 +122,7 @@ func (a *API) handleCreateWakeup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleCancelWakeup(w http.ResponseWriter, r *http.Request) {
-	wk, err := a.store.CancelWakeup(r.Context(), taskIDFrom(r), chi.URLParam(r, "wid"))
+	wk, err := a.store.CancelWakeup(ownerWriteContext(r), taskIDFrom(r), chi.URLParam(r, "wid"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return

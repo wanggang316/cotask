@@ -234,6 +234,8 @@ func (s *fakeStore) Enqueue(_ context.Context, spec JobSpec) (string, error) {
 	return id, nil
 }
 
+func (s *fakeStore) ExpireTurn(context.Context, string, time.Time) (bool, error) { return false, nil }
+
 func (s *fakeStore) CancelJob(_ context.Context, id string) error {
 	if j, ok := s.jobs[id]; ok && j.Active() {
 		j.Status = JobCancelled

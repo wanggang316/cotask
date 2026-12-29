@@ -17,6 +17,7 @@ import (
 func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.TaskFilter{
+		Owner:   ownerScope(r),
 		Search:  q.Get("search"),
 		SortBy:  q.Get("sortBy"),
 		SortDir: q.Get("sortDir"),
@@ -123,7 +124,17 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			req.ProjectID = parent.ProjectID
 		}
 	}
-	t, created, err := a.store.CreateTask(r.Context(), team, store.TaskInput{
+	if scope := ownerScope(r); scope.TaskID != "" {
+		if req.ProjectID == nil || *req.ProjectID != scope.ProjectID || (parentID != nil && *parentID != scope.TaskID) {
+			writeErr(w, http.StatusForbidden, "the owner can only create work in its project under its own task")
+			return
+		}
+		if parentID == nil && (status != models.StatusBacklog || emptyToNil(req.StateID) != nil) {
+			writeErr(w, http.StatusForbidden, "create a separate follow-up in the default backlog")
+			return
+		}
+	}
+	t, created, err := a.store.CreateTask(ownerWriteContext(r), team, store.TaskInput{
 		ViaBot:      a.actor(r).By == engine.BotRole,
 		SourceSeq:   req.SourceSeq,
 		Part:        req.Part,
@@ -294,7 +305,7 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	t, channel, err := a.store.UpdateTask(r.Context(), id, by.By, fields, labelIDs)
+	t, channel, err := a.store.UpdateTask(ownerWriteContext(r), id, by.By, fields, labelIDs)
 	if channel != "" {
 		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})
 	}
@@ -339,7 +350,7 @@ func (a *API) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeForbidden(w)
 		return
 	}
-	if err := a.store.DeleteTask(r.Context(), taskIDFrom(r)); err != nil {
+	if err := a.store.DeleteTask(ownerWriteContext(r), taskIDFrom(r)); err != nil {
 		writeStoreErr(w, err)
 		return
 	}

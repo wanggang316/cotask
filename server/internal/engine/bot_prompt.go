@@ -8,6 +8,10 @@ import (
 	"github.com/gump/cotask/server/internal/workflow"
 )
 
+func draftIntake(p *BotProject, row workflow.Row) bool {
+	return row.State == "Draft" && row.Category == "backlog" && row.Handler != workflow.HandlerAgent && p.OwnerAgentID != ""
+}
+
 // The rules of the bot ship with cotask: each release updates every project.
 // The skill "bot" of the team holds the notes of the team, below them.
 const botRules = `## Your job
@@ -92,7 +96,7 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, error) {
 		return "", err
 	}
 	for _, row := range rows {
-		if row.State == "Draft" && row.Category == "backlog" && row.Handler != workflow.HandlerAgent && p.OwnerAgentID != "" {
+		if draftIntake(p, row) {
 			s.WriteString("## Draft intake overrides the requirement interview and task creation rules above\n\n")
 			s.WriteString("Answer status questions without creating a task. Split only clear, independently verifiable requests. Keep symptoms, constraints and steps of one problem together. For a split, add `--part <1-based number in source order> --source-text \"<exact non-overlapping excerpt>\"` to each command below. Retry failed parts with the original message number, part and excerpt.\n\n")
 			fmt.Fprintf(&s, "For each part, check the project and rooms for a direct reference or an answer to an open question. Similar wording alone never links unrelated problems. For a clear new problem run `cotask task create \"<title>\" --project %s --source-seq <message number>`. This sends a Draft to the owner. If the owner is unavailable, report the original number and ask for the owner to be restored or replaced.\n\n", p.Key)

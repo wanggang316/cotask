@@ -48,7 +48,7 @@ type PullRequestInput struct {
 // than the team of taskID has is ErrConflict; without a taskID, every stored
 // pull request is updated.
 func (s *Store) UpsertPullRequest(ctx context.Context, taskID string, in PullRequestInput) (pr *models.PullRequest, before string, created bool, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTaskWrite(ctx)
 	if err != nil {
 		return nil, "", false, err
 	}

@@ -181,6 +181,34 @@ func (s *Store) CreateState(ctx context.Context, projectID, name string, categor
 	return st, err
 }
 
+// A category change can close many tasks without individual room events.
+func retireStateOwners(ctx context.Context, tx *sql.Tx, stateID string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT t.id FROM tasks t JOIN task_contexts c ON c.task_id=t.id
+		WHERE t.state_id=? AND json_extract(c.state, '$.owner.jobId') IS NOT NULL`, stateID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	e := &engineTx{tx: tx}
+	for _, id := range ids {
+		if err := e.retireOwner(ctx, id, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // UpdateState renames or moves a state, or changes its category. A change of
 // category also changes the status of the tasks in the state.
 func (s *Store) UpdateState(ctx context.Context, id string, name *string, category *models.TaskStatus, position *float64) (*models.ProjectState, error) {
@@ -221,6 +249,9 @@ func (s *Store) UpdateState(ctx context.Context, id string, name *string, catego
 		now := nowStr()
 		var completed any
 		if cur.Category.Terminal() {
+			if err := retireStateOwners(ctx, tx, id); err != nil {
+				return nil, err
+			}
 			completed = now
 		}
 		if _, err := tx.ExecContext(ctx,

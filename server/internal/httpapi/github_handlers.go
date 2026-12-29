@@ -82,13 +82,13 @@ func (a *API) handleLinkPullRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	number, _ := strconv.Atoi(m[2])
-	pr, _, created, err := a.store.UpsertPullRequest(r.Context(), task.ID, store.PullRequestInput{Repo: m[1], Number: number, URL: m[0]})
+	pr, _, created, err := a.store.UpsertPullRequest(ownerWriteContext(r), task.ID, store.PullRequestInput{Repo: m[1], Number: number, URL: m[0]})
 	if errors.Is(err, store.ErrConflict) || (err == nil && !created && pr.TaskID != task.ID) {
 		writeErr(w, http.StatusConflict, "the pull request belongs to another task")
 		return
 	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	if created {
