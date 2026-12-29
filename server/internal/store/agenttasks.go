@@ -13,18 +13,15 @@ import (
 	"github.com/gump/cotask/server/internal/models"
 )
 
-const projectOwnerLimit = 3
-const runtimeExecLimit = 2
+const (
+	projectOwnerLimit      = 3
+	runtimeExecLimit       = 2
+	claimPageSize          = 64
+	maxQuarantinesPerClaim = 64
+	claimCommitReserve     = 50 * time.Millisecond
+)
 
-// ClaimTask atomically dequeues the oldest queued job that a runtime can
-// start, marking it dispatched, then resolves the agent/runtime fields the
-// daemon needs to execute it. Returns nil when no job can start.
-//
-// The server decides how much runs at a time: a turn waits while its agent
-// already runs max_concurrent_tasks turns. A workspace or exec job needs the
-// machine, not the agent, so it never waits for a turn. Owner and bot turns
-// bypass that limit. Count only outstanding owner turns in the
-// same project. A reply frees capacity before the daemon finishes cleanup.
+// taskPayloadJSON is the JSON object stored in agent_tasks.payload.
 type taskPayloadJSON struct {
 	Env           map[string]string   `json:"env"`
 	Script        string              `json:"script"`
@@ -37,6 +34,58 @@ type taskPayloadJSON struct {
 	Workspace     *models.WorkspaceOp `json:"workspace"`
 	Model         string              `json:"model"`
 	ThinkingLevel string              `json:"thinkingLevel"`
+}
+
+// decodeTaskPayload strictly decodes a JSON object payload into a fresh
+// taskPayloadJSON value. Empty strings, JSON null, arrays, and primitives are
+// rejected because agent_tasks.payload always stores a JSON object.
+func decodeTaskPayload(raw string) (taskPayloadJSON, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed[0] != '{' {
+		return taskPayloadJSON{}, fmt.Errorf("payload must be a JSON object")
+	}
+	var p taskPayloadJSON
+	if err := json.Unmarshal([]byte(trimmed), &p); err != nil {
+		return taskPayloadJSON{}, err
+	}
+	return p, nil
+}
+
+// validateBotScanInvariants enforces read-only isolation and directory policy
+// for proactive look-around scans (role == "bot_scan").
+func validateBotScanInvariants(role string, p taskPayloadJSON, workDir string) error {
+	if role != engine.BotScanRole {
+		return nil
+	}
+	if !p.ReadOnly {
+		return fmt.Errorf("bot_scan job requires readOnly=true")
+	}
+	wd := strings.TrimSpace(workDir)
+	switch p.ScanMode {
+	case "direct":
+		if wd == "" {
+			return fmt.Errorf("bot_scan direct mode requires a non-empty workDir")
+		}
+	case "delegate":
+		if wd != "" {
+			return fmt.Errorf("bot_scan delegate mode requires an empty workDir")
+		}
+	default:
+		return fmt.Errorf("bot_scan job requires scanMode direct or delegate, got %q", p.ScanMode)
+	}
+	return nil
+}
+
+// claimBudgetTight reports whether ctx is canceled or too close to its
+// deadline to safely stage additional quarantine writes before committing.
+func claimBudgetTight(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < claimCommitReserve {
+		return true
+	}
+	return false
 }
 
 // validatePrecheckDeadlines parses both job and run deadlines strictly in Go
@@ -56,7 +105,8 @@ func validatePrecheckDeadlines(now time.Time, jobDeadlineRaw, runStatus, runDead
 }
 
 // QuarantinedTask records an otherwise-eligible queued job that was failed in
-// place during claim because its stored payload JSON could not be decoded.
+// place during claim because its stored payload JSON or scan invariants were
+// invalid.
 type QuarantinedTask struct {
 	TaskID        string
 	ChatSessionID string
@@ -69,24 +119,34 @@ type QuarantinedTask struct {
 }
 
 // ClaimTask atomically dequeues the oldest eligible queued job that a runtime
-// can start, quarantining any eligible queued rows with malformed JSON
-// payloads so they never block valid work behind them.
+// can start, quarantining eligible queued rows with invalid payloads so they
+// never block valid work behind them.
 func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, error) {
 	ct, _, err := s.ClaimTaskWithQuarantine(ctx, userID, runtimeID)
 	return ct, err
 }
 
-// ClaimTaskWithQuarantine streams queued candidates with O(1) memory inside a
-// single write transaction, skips ineligible linked or past-deadline rows
-// before decoding payload JSON, quarantines eligible rows whose payload JSON
-// is malformed in the committed transaction, and samples time.Now().UTC()
-// immediately before each guarded state transition.
+// ClaimTaskWithQuarantine fetches bounded candidate pages (claimPageSize)
+// inside a single write transaction, skips ineligible linked or past-deadline
+// rows before decoding payload JSON, quarantines up to maxQuarantinesPerClaim
+// invalid rows per transaction (committing partial progress before ctx expires
+// so each poll bounds memory, notification count, and SQLite write-lock
+// duration), and samples time.Now().UTC() immediately before each guarded
+// state transition.
 func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, []QuarantinedTask, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback()
+
+	var activeExecs int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent_tasks
+		  WHERE runtime_id = ? AND kind = 'exec' AND status IN ('dispatched', 'running')`,
+		runtimeID).Scan(&activeExecs); err != nil {
+		return nil, nil, err
+	}
 
 	type claimCandidate struct {
 		id, sortKey, agentID, prompt, kind, payload string
@@ -95,12 +155,6 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 		botChatID                                   sql.NullString
 		runID, runStatus, runDeadline               sql.NullString
 	}
-	type scanAction int
-	const (
-		actionNone scanAction = iota
-		actionQuarantine
-		actionClaim
-	)
 
 	var (
 		picked         *claimCandidate
@@ -111,7 +165,16 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 		afterID        string
 	)
 
+	page := make([]claimCandidate, 0, claimPageSize)
+
 	for {
+		if len(quarantined) >= maxQuarantinesPerClaim {
+			break
+		}
+		if len(quarantined) > 0 && claimBudgetTight(ctx) {
+			break
+		}
+
 		rows, qerr := tx.QueryContext(ctx,
 			`SELECT t.id, rtrim(t.created_at, 'Z'), t.agent_id, t.prompt, t.prior_session_id, t.work_dir,
 			        t.kind, t.payload, t.role, t.deadline_at,
@@ -119,46 +182,52 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 			        sr.id, sr.status, sr.precheck_deadline_at
 			   FROM agent_tasks t
 			   JOIN agents a ON a.id = t.agent_id
+			   LEFT JOIN tasks rt ON rt.id = t.room_task_id
+			   LEFT JOIN (
+			     SELECT issue.project_id, COUNT(*) AS active_owners
+			       FROM agent_tasks r
+			       JOIN tasks issue ON issue.id = r.room_task_id
+			       JOIN task_contexts c ON c.task_id = issue.id
+			      WHERE r.role = 'owner'
+			        AND r.status IN ('dispatched', 'running')
+			        AND json_extract(c.state, '$.owner.jobId') = r.id
+			        AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
+			      GROUP BY issue.project_id
+			   ) aoc ON aoc.project_id = rt.project_id
+			   LEFT JOIN (
+			     SELECT agent_id, COUNT(*) AS active_turns
+			       FROM agent_tasks
+			      WHERE kind = 'turn'
+			        AND COALESCE(role, '') NOT IN ('owner', 'bot')
+			        AND status IN ('dispatched', 'running')
+			      GROUP BY agent_id
+			   ) atc ON atc.agent_id = t.agent_id
 			   LEFT JOIN schedule_runs sr ON sr.precheck_job_id = t.id
 			  WHERE t.runtime_id = ? AND t.user_id = ? AND t.status = 'queued'
 			    AND (? = '' OR rtrim(t.created_at, 'Z') > ? OR (rtrim(t.created_at, 'Z') = ? AND t.id > ?))
-			    AND (COALESCE(t.role, '') != 'owner' OR (
-			      SELECT COUNT(*) FROM agent_tasks r
-			      JOIN tasks issue ON issue.id = r.room_task_id
-			      JOIN task_contexts c ON c.task_id = issue.id
-			      WHERE r.role = 'owner' AND r.status IN ('dispatched','running')
-			        AND issue.project_id = (SELECT project_id FROM tasks WHERE id = t.room_task_id)
-			        AND json_extract(c.state,'$.owner.jobId') = r.id
-			        AND json_extract(c.state,'$.owner.replied') IS NOT TRUE
-			    ) < ?)
-			    AND (t.kind != 'exec' OR (
-			          SELECT COUNT(*) FROM agent_tasks r
-			           WHERE r.runtime_id = t.runtime_id AND r.kind = 'exec'
-			             AND r.status IN ('dispatched', 'running')
-			        ) < ?)
-			    AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot') OR (
-			          SELECT COUNT(*) FROM agent_tasks r
-			           WHERE r.agent_id = t.agent_id AND r.kind = 'turn'
-			             AND COALESCE(r.role, '') NOT IN ('owner', 'bot')
-			             AND r.status IN ('dispatched', 'running')
-			        ) < MAX(a.max_concurrent_tasks, 1))
+			    AND (COALESCE(t.role, '') != 'owner' OR COALESCE(aoc.active_owners, 0) < ?)
+			    AND (t.kind != 'exec' OR ? < ?)
+			    AND (t.kind != 'turn' OR COALESCE(t.role, '') IN ('owner', 'bot')
+			         OR COALESCE(atc.active_turns, 0) < MAX(a.max_concurrent_tasks, 1))
 			  -- RFC3339Nano trims trailing zeros. Sort .1 before .101 by removing the UTC suffix.
-			  ORDER BY rtrim(t.created_at, 'Z'), t.id`,
+			  ORDER BY rtrim(t.created_at, 'Z'), t.id
+			  LIMIT ?`,
 			runtimeID, userID,
 			afterID, afterSortKey, afterSortKey, afterID,
-			projectOwnerLimit, runtimeExecLimit)
+			projectOwnerLimit, activeExecs, runtimeExecLimit,
+			claimPageSize)
 		if qerr != nil {
+			if len(quarantined) > 0 && ctx.Err() != nil {
+				break
+			}
 			return nil, nil, qerr
 		}
 
-		action := actionNone
-		var target claimCandidate
-		var targetPayload taskPayloadJSON
-		var targetPrecheck bool
-		var quarantineErr error
+		page = page[:0]
+		rawRowCount := 0
 		lastID := ""
-
 		for rows.Next() {
+			rawRowCount++
 			var c claimCandidate
 			if serr := rows.Scan(
 				&c.id, &c.sortKey, &c.agentID, &c.prompt, &c.prior, &c.workDir,
@@ -169,11 +238,28 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 				rows.Close()
 				return nil, nil, serr
 			}
+			afterSortKey, afterID = c.sortKey, c.id
 			if c.id == lastID {
 				continue
 			}
 			lastID = c.id
-			afterSortKey, afterID = c.sortKey, c.id
+			page = append(page, c)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			if len(quarantined) > 0 && ctx.Err() != nil {
+				break
+			}
+			return nil, nil, rowsErr
+		}
+		if len(page) == 0 {
+			break
+		}
+
+		budgetStopped := false
+		for i := range page {
+			c := page[i]
 
 			// Check linked precheck and explicit deadline eligibility before
 			// decoding payload JSON so expired or ineligible rows are skipped
@@ -190,88 +276,84 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 				}
 			}
 
-			// Decode payload into a fresh zeroed struct so no partial decode
-			// can leak across candidates.
-			var p taskPayloadJSON
-			if c.payload != "" {
-				if uerr := json.Unmarshal([]byte(c.payload), &p); uerr != nil {
-					action = actionQuarantine
-					target = c
-					quarantineErr = uerr
-					break
+			// Strictly decode payload into a fresh JSON object struct so empty
+			// strings, JSON null, non-objects, and partial decodes are rejected.
+			var quarantineReason string
+			p, uerr := decodeTaskPayload(c.payload)
+			if uerr != nil {
+				quarantineReason = fmt.Sprintf("malformed job payload: %v", uerr)
+			} else {
+				// Skip unlinked valid-JSON precheck payloads that lack a live pending run.
+				if !c.runID.Valid && p.IsPrecheck {
+					continue
+				}
+				if verr := validateBotScanInvariants(c.role.String, p, c.workDir.String); verr != nil {
+					quarantineReason = fmt.Sprintf("invalid scan job payload: %v", verr)
 				}
 			}
-			// Skip unlinked precheck payloads that lack a live pending run.
-			if !c.runID.Valid && p.IsPrecheck {
+
+			if quarantineReason != "" {
+				if len(quarantined) >= maxQuarantinesPerClaim {
+					budgetStopped = true
+					break
+				}
+				if len(quarantined) > 0 && claimBudgetTight(ctx) {
+					budgetStopped = true
+					break
+				}
+				nowStrVal := time.Now().UTC().Format(rfc3339)
+				res, uerr := tx.ExecContext(ctx,
+					`UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = ?, completed_at = ?
+					  WHERE id = ? AND status = 'queued'`,
+					quarantineReason, quarantineReason, nowStrVal, c.id)
+				if uerr != nil {
+					return nil, nil, uerr
+				}
+				if n, _ := res.RowsAffected(); n == 1 {
+					q := QuarantinedTask{
+						TaskID:        c.id,
+						ChatSessionID: c.chatSessionID.String,
+						RoomTaskID:    c.roomTaskID.String,
+						Error:         quarantineReason,
+						FailureReason: quarantineReason,
+					}
+					if c.projectID.Valid && c.role.String == engine.BotRole {
+						q.BotProjectID = c.projectID.String
+						q.BotChatID = c.botChatID.String
+					}
+					if c.chatSessionID.Valid {
+						msgID := newID()
+						if _, ierr := tx.ExecContext(ctx,
+							`INSERT INTO chat_messages (id, chat_session_id, role, content, task_id, failure_reason, elapsed_ms, created_at)
+							 VALUES (?, ?, 'assistant', '', ?, ?, 0, ?)`,
+							msgID, c.chatSessionID.String, c.id, quarantineReason, nowStrVal); ierr != nil {
+							return nil, nil, ierr
+						}
+						if _, serr := tx.ExecContext(ctx,
+							`UPDATE chat_sessions SET unread_since = COALESCE(unread_since, ?), updated_at = ? WHERE id = ?`,
+							nowStrVal, nowStrVal, c.chatSessionID.String); serr != nil {
+							return nil, nil, serr
+						}
+						q.MessageID = msgID
+					}
+					quarantined = append(quarantined, q)
+				}
+				if len(quarantined) >= maxQuarantinesPerClaim {
+					budgetStopped = true
+					break
+				}
 				continue
 			}
 
-			action = actionClaim
-			target = c
-			targetPayload = p
-			targetPrecheck = c.runID.Valid
-			break
-		}
-		rowsErr := rows.Err()
-		rows.Close()
-		if rowsErr != nil {
-			return nil, nil, rowsErr
-		}
-
-		switch action {
-		case actionNone:
-			goto doneScan
-		case actionQuarantine:
-			nowStrVal := time.Now().UTC().Format(rfc3339)
-			reason := fmt.Sprintf("malformed job payload: %v", quarantineErr)
-			res, uerr := tx.ExecContext(ctx,
-				`UPDATE agent_tasks SET status = 'failed', error = ?, failure_reason = ?, completed_at = ?
-				  WHERE id = ? AND status = 'queued'`,
-				reason, reason, nowStrVal, target.id)
-			if uerr != nil {
-				return nil, nil, uerr
-			}
-			if n, _ := res.RowsAffected(); n == 1 {
-				q := QuarantinedTask{
-					TaskID:        target.id,
-					ChatSessionID: target.chatSessionID.String,
-					RoomTaskID:    target.roomTaskID.String,
-					Error:         reason,
-					FailureReason: reason,
-				}
-				if target.projectID.Valid && target.role.String == engine.BotRole {
-					q.BotProjectID = target.projectID.String
-					q.BotChatID = target.botChatID.String
-				}
-				if target.chatSessionID.Valid {
-					msgID := newID()
-					if _, ierr := tx.ExecContext(ctx,
-						`INSERT INTO chat_messages (id, chat_session_id, role, content, task_id, failure_reason, elapsed_ms, created_at)
-						 VALUES (?, ?, 'assistant', '', ?, ?, 0, ?)`,
-						msgID, target.chatSessionID.String, target.id, reason, nowStrVal); ierr != nil {
-						return nil, nil, ierr
-					}
-					if _, serr := tx.ExecContext(ctx,
-						`UPDATE chat_sessions SET unread_since = COALESCE(unread_since, ?), updated_at = ? WHERE id = ?`,
-						nowStrVal, nowStrVal, target.chatSessionID.String); serr != nil {
-						return nil, nil, serr
-					}
-					q.MessageID = msgID
-				}
-				quarantined = append(quarantined, q)
-			}
-			continue
-		case actionClaim:
-			// Re-sample the clock after closing the cursor and immediately
-			// before the guarded transition so pool waits or long scans cannot
-			// admit a deadline that expired in flight.
+			// Re-sample the clock immediately before the guarded transition so
+			// pool waits or earlier page scans cannot admit an expired deadline.
 			dispatchNow := time.Now().UTC()
-			if targetPrecheck {
-				if !validatePrecheckDeadlines(dispatchNow, target.deadlineAt.String, target.runStatus.String, target.runDeadline.String) {
+			if c.runID.Valid {
+				if !validatePrecheckDeadlines(dispatchNow, c.deadlineAt.String, c.runStatus.String, c.runDeadline.String) {
 					continue
 				}
-			} else if target.deadlineAt.Valid && strings.TrimSpace(target.deadlineAt.String) != "" {
-				dl, perr := parseStrictTime(target.deadlineAt.String)
+			} else if c.deadlineAt.Valid && strings.TrimSpace(c.deadlineAt.String) != "" {
+				dl, perr := parseStrictTime(c.deadlineAt.String)
 				if perr != nil || !dl.After(dispatchNow) {
 					continue
 				}
@@ -279,21 +361,24 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 			res, uerr := tx.ExecContext(ctx,
 				`UPDATE agent_tasks SET status = 'dispatched', dispatched_at = ?
 				  WHERE id = ? AND status = 'queued'`,
-				dispatchNow.Format(rfc3339), target.id)
+				dispatchNow.Format(rfc3339), c.id)
 			if uerr != nil {
 				return nil, nil, uerr
 			}
 			if n, _ := res.RowsAffected(); n == 1 {
-				cCopy := target
+				cCopy := c
 				picked = &cCopy
-				pickedPayload = targetPayload
-				pickedPrecheck = targetPrecheck
-				goto doneScan
+				pickedPayload = p
+				pickedPrecheck = c.runID.Valid
+				break
 			}
+		}
+
+		if picked != nil || budgetStopped || rawRowCount < claimPageSize {
+			break
 		}
 	}
 
-doneScan:
 	if picked == nil && len(quarantined) == 0 {
 		return nil, nil, nil
 	}
@@ -312,6 +397,7 @@ doneScan:
 		PriorSessionID: picked.prior.String,
 		WorkDir:        picked.workDir.String,
 		Kind:           kind,
+		Role:           role.String,
 		DeadlineAt:     picked.deadlineAt.String,
 		Env:            pickedPayload.Env,
 		Script:         pickedPayload.Script,
@@ -389,7 +475,7 @@ doneScan:
 		ct.Env["COTASK_TEAM"] = team.String
 	}
 	ct.CustomArgs = []string{}
-	if !ct.ReadOnly && customArgs != "" {
+	if !ct.ReadOnly && ct.Role != engine.BotScanRole && customArgs != "" {
 		_ = json.Unmarshal([]byte(customArgs), &ct.CustomArgs)
 		if ct.CustomArgs == nil {
 			ct.CustomArgs = []string{}
@@ -432,10 +518,11 @@ func (s *Store) TaskStatus(ctx context.Context, userID, taskID string) (string, 
 }
 
 // StartTask transitions a claimed task to running inside a write transaction.
-// It samples time.Now().UTC() after checking out the DB connection and reading
+// It strictly validates the JSON object payload and bot_scan invariants, then
+// samples time.Now().UTC() after checking out the DB connection and reading
 // the candidate row, immediately before checking deadlines and persisting
-// started_at. Precheck jobs require strictly parsed, matching, unexpired job
-// and pending-run deadlines; on expiry no rows are modified.
+// started_at. Any decode error, invalid scan invariant, unlinked precheck, or
+// expired deadline fails closed with ErrConflict without modifying the row.
 func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -444,13 +531,13 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	defer tx.Rollback()
 
 	var status, payload string
-	var deadline, runID, runStatus, runDeadline sql.NullString
+	var role, workDir, deadline, runID, runStatus, runDeadline sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT t.status, t.payload, t.deadline_at, sr.id, sr.status, sr.precheck_deadline_at
+		`SELECT t.status, t.payload, t.role, t.work_dir, t.deadline_at, sr.id, sr.status, sr.precheck_deadline_at
 		   FROM agent_tasks t
 		   LEFT JOIN schedule_runs sr ON sr.precheck_job_id = t.id
 		  WHERE t.id = ? AND t.user_id = ?`,
-		taskID, userID).Scan(&status, &payload, &deadline, &runID, &runStatus, &runDeadline)
+		taskID, userID).Scan(&status, &payload, &role, &workDir, &deadline, &runID, &runStatus, &runDeadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -461,13 +548,14 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 		return ErrNotFound
 	}
 
-	isPrecheck := runID.Valid
-	if !isPrecheck && payload != "" {
-		var p taskPayloadJSON
-		if json.Unmarshal([]byte(payload), &p) == nil && p.IsPrecheck {
-			isPrecheck = true
-		}
+	p, derr := decodeTaskPayload(payload)
+	if derr != nil {
+		return ErrConflict
 	}
+	if verr := validateBotScanInvariants(role.String, p, workDir.String); verr != nil {
+		return ErrConflict
+	}
+	isPrecheck := runID.Valid || p.IsPrecheck
 
 	// Sample the clock after acquiring the transaction and reading the row,
 	// immediately before checking expiry and writing started_at.

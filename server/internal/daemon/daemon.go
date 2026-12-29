@@ -415,6 +415,10 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 			d.logger.Printf("task %s: cleanup scan workspace: %v", t.ID, cerr)
 		}
 	}()
+	if t.Role == "bot_scan" && (!t.ReadOnly || (strings.TrimSpace(t.ScanMode) != "direct" && strings.TrimSpace(t.ScanMode) != "delegate")) {
+		d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: invalid bot_scan task (readOnly=%t, scanMode=%q)", t.ReadOnly, t.ScanMode))
+		return
+	}
 	if t.ReadOnly {
 		scanMode := strings.TrimSpace(t.ScanMode)
 		switch scanMode {
@@ -493,7 +497,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 
 	customArgs := t.CustomArgs
-	if t.ReadOnly {
+	if t.ReadOnly || t.Role == "bot_scan" {
 		// Omit user custom arguments on read-only scans as defense in depth.
 		customArgs = nil
 	}

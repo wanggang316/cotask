@@ -1090,3 +1090,73 @@ func TestReviewR5_06_DaemonRejectsEmptyAndUnknownScanModes(t *testing.T) {
 		t.Fatal("executor must never run for rejected scan modes")
 	}
 }
+
+func TestReviewR7_01_DaemonRejectsDamagedBotScanRole(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+
+	sentinel := filepath.Join(tmp, "should-not-run")
+	bin := filepath.Join(tmp, "fake-bin")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+sentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	starts := 0
+	failedCh := make(chan models.FailRequest, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			starts++
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedCh <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "opencode", execPath: bin}
+
+	cases := []struct {
+		id       string
+		readOnly bool
+		scanMode string
+		workDir  string
+	}{
+		{id: "scan-role-not-ro-empty", readOnly: false, scanMode: "", workDir: repo},
+		{id: "scan-role-not-ro-direct", readOnly: false, scanMode: "direct", workDir: repo},
+		{id: "scan-role-not-ro-delegate", readOnly: false, scanMode: "delegate", workDir: ""},
+		{id: "scan-role-ro-bad-mode", readOnly: true, scanMode: "unknown", workDir: repo},
+	}
+	for _, tc := range cases {
+		d.runTask(t.Context(), rt, &models.ClaimedTask{
+			ID:       tc.id,
+			Kind:     "turn",
+			Role:     "bot_scan",
+			ReadOnly: tc.readOnly,
+			ScanMode: tc.scanMode,
+			WorkDir:  tc.workDir,
+			Prompt:   "scan",
+		})
+		select {
+		case f := <-failedCh:
+			if !strings.Contains(f.Error, "invalid bot_scan task") {
+				t.Fatalf("%s: expected invalid bot_scan task error, got %+v", tc.id, f)
+			}
+		default:
+			t.Fatalf("%s: expected fail callback for damaged bot_scan task", tc.id)
+		}
+	}
+	if starts != 0 {
+		t.Fatalf("expected 0 /start calls for damaged bot_scan tasks, got %d", starts)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("executor must never run for damaged bot_scan tasks")
+	}
+}

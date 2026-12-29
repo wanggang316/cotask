@@ -96,7 +96,7 @@ func (f *roomFixture) task(id string) taskView {
 }
 
 type claimedJob struct {
-	ID, Kind, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt, ScanMode string
+	ID, Kind, Role, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt, ScanMode string
 	AcceptsInput, ReadOnly, Scratch, IsPrecheck                             bool
 	TimeoutSec                                                              int
 	Env                                                                     map[string]string

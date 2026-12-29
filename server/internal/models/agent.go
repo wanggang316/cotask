@@ -209,6 +209,7 @@ type ClaimedTask struct {
 	// Kind is turn (default), exec or workspace. A job of a run carries the
 	// environment for its process; exec adds a script, workspace an operation.
 	Kind       string            `json:"kind"`
+	Role       string            `json:"role,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	Script     string            `json:"script,omitempty"`
 	TimeoutSec int               `json:"timeoutSec,omitempty"`
