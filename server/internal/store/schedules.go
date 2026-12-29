@@ -618,10 +618,16 @@ func scanRun(row interface{ Scan(...any) error }) (*models.ScheduleRun, error) {
 	return &r, nil
 }
 
-// BeginRun records a pending run, capturing the schedule's current revision
-// and shell-precheck gate requirement atomically. A run of a trigger is unique
-// by its run time: when the run exists, BeginRun returns it with created false.
+// BeginRun records a pending run at the current UTC wall clock.
 func (s *Store) BeginRun(ctx context.Context, scheduleID string, triggerID *string, source string, plannedAt *time.Time, startedBy *string) (*models.ScheduleRun, bool, error) {
+	return s.BeginRunAt(ctx, scheduleID, triggerID, source, plannedAt, startedBy, time.Now())
+}
+
+// BeginRunAt records a pending run stamped with now, capturing the schedule's
+// current revision and shell-precheck gate requirement atomically. A run of a
+// trigger is unique by its run time: when the run exists, BeginRunAt returns
+// it with created false.
+func (s *Store) BeginRunAt(ctx context.Context, scheduleID string, triggerID *string, source string, plannedAt *time.Time, startedBy *string, now time.Time) (*models.ScheduleRun, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
@@ -646,7 +652,7 @@ func (s *Store) BeginRun(ctx context.Context, scheduleID string, triggerID *stri
 		`INSERT INTO schedule_runs (id, schedule_id, trigger_id, source, planned_at, status, started_by, expected_revision, requires_precheck, created_at)
 		 VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
 		 ON CONFLICT DO NOTHING`,
-		id, scheduleID, nullStr(triggerID), source, nullTime(plannedAt), nullStr(startedBy), rev, requiresPrecheck, linkTime(time.Now()))
+		id, scheduleID, nullStr(triggerID), source, nullTime(plannedAt), nullStr(startedBy), rev, requiresPrecheck, linkTime(now))
 	if err != nil {
 		return nil, false, err
 	}

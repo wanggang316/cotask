@@ -260,12 +260,12 @@ func (a *API) fireSchedule(ctx context.Context, sc *models.Schedule, tr *models.
 	if tr != nil {
 		source, triggerID = "schedule", &tr.ID
 	}
-	run, created, err := a.store.BeginRun(ctx, sc.ID, triggerID, source, planned, startedBy)
-	if err != nil || !created {
-		return run, err
-	}
 	if err := a.store.SettleRuns(ctx, now); err != nil {
 		return nil, err
+	}
+	run, created, err := a.store.BeginRunAt(ctx, sc.ID, triggerID, source, planned, startedBy, now)
+	if err != nil || !created {
+		return run, err
 	}
 	return a.runScheduleAttempt(ctx, sc, run, tr, planned, startedBy, now)
 }

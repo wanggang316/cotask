@@ -521,14 +521,7 @@ func FinishMergedTaskTx(ctx context.Context, tx *sql.Tx, pr *models.PullRequest)
 		doneRef.id, string(doneRef.category), now, now, pr.TaskID); err != nil {
 		return "", false, err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE task_wakeups SET status = 'canceled', fired_at = ?
-		  WHERE task_id = ? AND status = 'pending'`, now, pr.TaskID); err != nil {
-		return "", false, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE event_waits SET status = 'cancelled', resolved_at = ?
-		  WHERE task_id = ? AND status = 'active'`, now, pr.TaskID); err != nil {
+	if err := cancelTerminalTaskWaitsTx(ctx, tx, pr.TaskID, now); err != nil {
 		return "", false, err
 	}
 	ev := engine.Event{Type: engine.EventStateChanged, Payload: map[string]any{
