@@ -640,7 +640,10 @@ private struct ChannelScreen: View {
                         let text = replyPart?.sourceText ?? event.payload.str("text")
                         quote(text.isEmpty ? event.files.first?.name ?? "Attachment" : text)
                         Spacer()
-                        Button { replyingTo = nil } label: {
+                        Button {
+                            replyingTo = nil
+                            replyPart = nil
+                        } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(Theme.textSecondary)
                                 .frame(width: 36, height: 36)
@@ -718,6 +721,7 @@ private struct ChannelScreen: View {
             Button {
                 if store.send(draft, files: files, replyTo: replyingTo?.seq, replyPart: replyPart?.part ?? replyingTo?.pendingReplyPart) != nil {
                     replyingTo = nil
+                    replyPart = nil
                     draft = ""
                     files = []
                 }

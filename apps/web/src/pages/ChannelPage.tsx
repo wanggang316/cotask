@@ -506,12 +506,15 @@ function Event({
       if (str(p.by) === "bot") return <BotMessage projectId={projectId} ev={ev} bot={bot} events={events} open={open} />;
       if (str(p.by) === "owner") {
         const label = `Owner · ${str(p.identifier)}`;
+        const quote = str(p.quote);
         return (
           <article aria-label={label} className="space-y-2 text-[13px] [overflow-wrap:anywhere]">
             <h3 className="text-[12px] font-semibold text-[var(--color-fg-strong)]">{label}</h3>
-            <blockquote className="line-clamp-2 border-l-2 border-current pl-2 text-[var(--color-muted)]">
-              {str(p.quote)}
-            </blockquote>
+            {quote && (
+              <blockquote className="line-clamp-2 border-l-2 border-current pl-2 text-[var(--color-muted)]">
+                {quote}
+              </blockquote>
+            )}
             <Markdown content={str(p.text)} />
           </article>
         );
