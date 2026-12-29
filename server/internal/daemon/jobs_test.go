@@ -1160,3 +1160,81 @@ func TestReviewR7_01_DaemonRejectsDamagedBotScanRole(t *testing.T) {
 		t.Fatal("executor must never run for damaged bot_scan tasks")
 	}
 }
+
+func TestReviewR8_01_DaemonRejectsBotScanMachineKinds(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COTASK_WORKSPACES", filepath.Join(tmp, "ws"))
+
+	sentinel := filepath.Join(tmp, "should-not-run")
+	bin := filepath.Join(tmp, "fake-bin")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+sentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	starts := 0
+	completed := 0
+	failedCh := make(chan models.FailRequest, 12)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			starts++
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			completed++
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			var req models.FailRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			failedCh <- req
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	rt := managedRuntime{provider: "opencode", execPath: bin}
+
+	cases := []models.ClaimedTask{
+		{ID: "scan-exec-valid-flags", Kind: "exec", Role: "bot_scan", ReadOnly: true, ScanMode: "delegate", Script: "touch " + sentinel},
+		{ID: "scan-exec-damaged-flags", Kind: "exec", Role: "bot_scan", ReadOnly: false, ScanMode: "", Script: "touch " + sentinel},
+		{ID: "scan-ws-valid-flags", Kind: "workspace", Role: "bot_scan", ReadOnly: true, ScanMode: "delegate", Workspace: &models.WorkspaceOp{Op: "provision", Root: repo, Name: "bad-ws"}},
+		{ID: "scan-ws-damaged-flags", Kind: "workspace", Role: "bot_scan", ReadOnly: false, ScanMode: "direct", WorkDir: repo, Workspace: &models.WorkspaceOp{Op: "provision", Root: repo, Name: "bad-ws-2"}},
+		{ID: "scan-turn-direct-empty-dir", Kind: "turn", Role: "bot_scan", ReadOnly: true, ScanMode: "direct", WorkDir: ""},
+		{ID: "scan-turn-delegate-nonempty-dir", Kind: "turn", Role: "bot_scan", ReadOnly: true, ScanMode: "delegate", WorkDir: repo},
+	}
+	for i := range cases {
+		tc := cases[i]
+		d.runTask(t.Context(), rt, &tc)
+		select {
+		case f := <-failedCh:
+			if !strings.Contains(f.Error, "invalid bot_scan task") {
+				t.Fatalf("%s: expected invalid bot_scan task error, got %+v", tc.ID, f)
+			}
+		default:
+			t.Fatalf("%s: expected fail callback", tc.ID)
+		}
+	}
+	if starts != 0 {
+		t.Fatalf("expected 0 /start calls for bot_scan machine kinds, got %d", starts)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("executor/script must never run for rejected bot_scan machine kinds")
+	}
+
+	// Ordinary non-scan exec job (Role == "") continues to run normally.
+	ordinaryDone := filepath.Join(tmp, "ordinary-exec-ok")
+	d.runTask(t.Context(), rt, &models.ClaimedTask{
+		ID:      "ordinary-exec",
+		Kind:    "exec",
+		WorkDir: repo,
+		Script:  "touch " + ordinaryDone,
+	})
+	if starts != 1 || completed != 1 {
+		t.Fatalf("expected ordinary exec to call /start and /complete once, got starts=%d completed=%d", starts, completed)
+	}
+	if _, err := os.Stat(ordinaryDone); err != nil {
+		t.Fatalf("expected ordinary exec script to execute: %v", err)
+	}
+}

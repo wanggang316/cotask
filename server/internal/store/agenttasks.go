@@ -51,27 +51,37 @@ func decodeTaskPayload(raw string) (taskPayloadJSON, error) {
 	return p, nil
 }
 
-// validateBotScanInvariants enforces read-only isolation and directory policy
-// for proactive look-around scans (role == "bot_scan").
-func validateBotScanInvariants(role string, p taskPayloadJSON, workDir string) error {
-	if role != engine.BotScanRole {
+// validateBotScanInvariants enforces kind, read-only isolation, directory
+// policy, and non-precheck separation for proactive look-around scans
+// (role == "bot_scan"), and rejects contradictory scan/precheck markers.
+func validateBotScanInvariants(role, kind string, p taskPayloadJSON, workDir string, hasLinkedRun bool) error {
+	if role == engine.BotScanRole {
+		if kind != "turn" {
+			return fmt.Errorf("bot_scan job requires kind=turn, got %q", kind)
+		}
+		if p.IsPrecheck || hasLinkedRun {
+			return fmt.Errorf("bot_scan job must not carry precheck markers")
+		}
+		if !p.ReadOnly {
+			return fmt.Errorf("bot_scan job requires readOnly=true")
+		}
+		wd := strings.TrimSpace(workDir)
+		switch p.ScanMode {
+		case "direct":
+			if wd == "" {
+				return fmt.Errorf("bot_scan direct mode requires a non-empty workDir")
+			}
+		case "delegate":
+			if wd != "" {
+				return fmt.Errorf("bot_scan delegate mode requires an empty workDir")
+			}
+		default:
+			return fmt.Errorf("bot_scan job requires scanMode direct or delegate, got %q", p.ScanMode)
+		}
 		return nil
 	}
-	if !p.ReadOnly {
-		return fmt.Errorf("bot_scan job requires readOnly=true")
-	}
-	wd := strings.TrimSpace(workDir)
-	switch p.ScanMode {
-	case "direct":
-		if wd == "" {
-			return fmt.Errorf("bot_scan direct mode requires a non-empty workDir")
-		}
-	case "delegate":
-		if wd != "" {
-			return fmt.Errorf("bot_scan delegate mode requires an empty workDir")
-		}
-	default:
-		return fmt.Errorf("bot_scan job requires scanMode direct or delegate, got %q", p.ScanMode)
+	if (p.ReadOnly || strings.TrimSpace(p.ScanMode) != "") && (p.IsPrecheck || hasLinkedRun) {
+		return fmt.Errorf("job must not combine scan and precheck markers")
 	}
 	return nil
 }
@@ -129,10 +139,12 @@ func (s *Store) ClaimTask(ctx context.Context, userID, runtimeID string) (*model
 // ClaimTaskWithQuarantine fetches bounded candidate pages (claimPageSize)
 // inside a single write transaction, skips ineligible linked or past-deadline
 // rows before decoding payload JSON, quarantines up to maxQuarantinesPerClaim
-// invalid rows per transaction (committing partial progress before ctx expires
-// so each poll bounds memory, notification count, and SQLite write-lock
-// duration), and samples time.Now().UTC() immediately before each guarded
-// state transition.
+// invalid rows per transaction so each poll bounds candidate memory,
+// notification count, and SQLite write-lock duration, and samples
+// time.Now().UTC() immediately before each guarded state transition. The 50ms
+// deadline reserve makes a best-effort attempt to commit partial quarantine
+// progress before deadline expiry, whereas explicit context cancellation still
+// rolls back uncommitted work.
 func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID string) (*models.ClaimedTask, []QuarantinedTask, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -190,8 +202,16 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 			       JOIN task_contexts c ON c.task_id = issue.id
 			      WHERE r.role = 'owner'
 			        AND r.status IN ('dispatched', 'running')
-			        AND json_extract(c.state, '$.owner.jobId') = r.id
-			        AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
+			        AND CASE
+			              WHEN json_valid(c.state) THEN
+			                CASE
+			                  WHEN json_extract(c.state, '$.owner.jobId') = r.id
+			                   AND json_extract(c.state, '$.owner.replied') IS NOT TRUE
+			                  THEN 1
+			                  ELSE 0
+			                END
+			              ELSE 1
+			            END = 1
 			      GROUP BY issue.project_id
 			   ) aoc ON aoc.project_id = rt.project_id
 			   LEFT JOIN (
@@ -278,18 +298,18 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 
 			// Strictly decode payload into a fresh JSON object struct so empty
 			// strings, JSON null, non-objects, and partial decodes are rejected.
+			// Validate scan and precheck marker invariants before skipping
+			// unlinked prechecks so damaged scan rows are quarantined instead
+			// of staying queued.
 			var quarantineReason string
 			p, uerr := decodeTaskPayload(c.payload)
 			if uerr != nil {
 				quarantineReason = fmt.Sprintf("malformed job payload: %v", uerr)
-			} else {
-				// Skip unlinked valid-JSON precheck payloads that lack a live pending run.
-				if !c.runID.Valid && p.IsPrecheck {
-					continue
-				}
-				if verr := validateBotScanInvariants(c.role.String, p, c.workDir.String); verr != nil {
-					quarantineReason = fmt.Sprintf("invalid scan job payload: %v", verr)
-				}
+			} else if verr := validateBotScanInvariants(c.role.String, c.kind, p, c.workDir.String, c.runID.Valid); verr != nil {
+				quarantineReason = fmt.Sprintf("invalid scan job payload: %v", verr)
+			} else if !c.runID.Valid && p.IsPrecheck {
+				// Skip ordinary unlinked valid-JSON precheck payloads that lack a live pending run.
+				continue
 			}
 
 			if quarantineReason != "" {
@@ -530,14 +550,14 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	}
 	defer tx.Rollback()
 
-	var status, payload string
+	var status, kind, payload string
 	var role, workDir, deadline, runID, runStatus, runDeadline sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT t.status, t.payload, t.role, t.work_dir, t.deadline_at, sr.id, sr.status, sr.precheck_deadline_at
+		`SELECT t.status, t.kind, t.payload, t.role, t.work_dir, t.deadline_at, sr.id, sr.status, sr.precheck_deadline_at
 		   FROM agent_tasks t
 		   LEFT JOIN schedule_runs sr ON sr.precheck_job_id = t.id
 		  WHERE t.id = ? AND t.user_id = ?`,
-		taskID, userID).Scan(&status, &payload, &role, &workDir, &deadline, &runID, &runStatus, &runDeadline)
+		taskID, userID).Scan(&status, &kind, &payload, &role, &workDir, &deadline, &runID, &runStatus, &runDeadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -552,7 +572,7 @@ func (s *Store) StartTask(ctx context.Context, userID, taskID string) error {
 	if derr != nil {
 		return ErrConflict
 	}
-	if verr := validateBotScanInvariants(role.String, p, workDir.String); verr != nil {
+	if verr := validateBotScanInvariants(role.String, kind, p, workDir.String, runID.Valid); verr != nil {
 		return ErrConflict
 	}
 	isPrecheck := runID.Valid || p.IsPrecheck
