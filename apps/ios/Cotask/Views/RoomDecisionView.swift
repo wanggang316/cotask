@@ -17,13 +17,19 @@ struct RoomDecisionView: View {
     private func content(room: Room, task: Task) -> some View {
         let line = store.line
         let ask = room.owner?.ask
+        let pendingQuestions = room.pendingWorkerQuestions
+        let ownerWorking = room.owner?.working ?? false
         if let attention = room.run?.attention {
             VStack(spacing: 8) {
                 if let ask { ownerCard(ask, line: line) }
+                workerQuestionCards(pendingQuestions, ownerWorking: ownerWorking)
                 attentionCard(attention)
             }
-        } else if let ask {
-            ownerCard(ask, line: line)
+        } else if ask != nil || !pendingQuestions.isEmpty {
+            VStack(spacing: 8) {
+                if let ask { ownerCard(ask, line: line) }
+                workerQuestionCards(pendingQuestions, ownerWorking: ownerWorking)
+            }
         } else if room.parked == "failed" || room.parked == "finished" {
             Card(
                 title: room.parked == "failed" ? "The last run failed" : "The workflow finished",
@@ -67,6 +73,21 @@ struct RoomDecisionView: View {
             }
             .padding(10)
             .panel()
+        }
+    }
+
+    @ViewBuilder
+    private func workerQuestionCards(_ questions: [RoomWorkerQuestion], ownerWorking: Bool) -> some View {
+        ForEach(questions) { question in
+            let roleName = store.role(question.role)?.name ?? (question.role.isEmpty ? "Worker" : question.role)
+            WorkerQuestionCard(
+                question: question,
+                roleName: roleName,
+                ownerWorking: ownerWorking,
+                isResolving: store.isResolving
+            ) { answer in
+                await store.replyWorker(questionId: question.id, answer: answer)
+            }
         }
     }
 
@@ -176,6 +197,64 @@ struct RoomDecisionView: View {
         }
         .buttonStyle(.plain)
         .disabled(store.isResolving)
+    }
+}
+
+/// A card for a pending question raised by a workflow handler.
+private struct WorkerQuestionCard: View {
+    let question: RoomWorkerQuestion
+    let roleName: String
+    let ownerWorking: Bool
+    let isResolving: Bool
+    let onSubmit: (String) async -> Bool
+
+    @State private var answer = ""
+
+    private var trimmed: String {
+        answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        Card(title: "\(roleName) asks you", text: question.question) {
+            if ownerWorking {
+                Text("The owner is reviewing this question, or you can answer directly.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Answer this worker…", text: $answer, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.footnote)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Theme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.border)
+                    )
+                    .disabled(isResolving)
+                Button {
+                    let reply = trimmed
+                    guard !reply.isEmpty else { return }
+                    _Concurrency.Task {
+                        if await onSubmit(reply) {
+                            answer = ""
+                        }
+                    }
+                } label: {
+                    Text("Reply")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Theme.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isResolving || trimmed.isEmpty)
+            }
+        }
     }
 }
 
