@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Link, useParams } from "react-router-dom";
@@ -46,8 +46,21 @@ import { ChoiceCard, StructuredAskCard } from "@/components/chat/ChoiceCard";
 import { ConversationTime, MyBubble, PersonBubble, WorkingLine, showsTime } from "@/components/chat/Conversation";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
 import { ImageViewer } from "@/components/ui/ImageViewer";
-import { useProjects } from "@/hooks/queries";
+import { useProjects, useTasks } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
+import { useChooseChannelRoute, useWatchOwnerWork } from "@/hooks/useChannelRoutes";
+import {
+  ChannelPartList,
+  OwnerWorkBadge,
+  ReplyControl,
+  ReplyPreviewBanner,
+  ReplyQuote,
+  replyPreviewText,
+  resolveOwnerWork,
+  resolveReplyPart,
+  type ChannelReplyTarget,
+  type ChannelRouteMutation,
+} from "@/components/channel/ChannelRouting";
 import {
   useAcceptBotSuggestion,
   useAnswerBotAsk,
@@ -123,11 +136,15 @@ export function ChannelPage() {
   const projects = useProjects();
   const project = (projects.data ?? []).find((p) => p.id === projectId);
   const [chatId, setChatId] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ChannelReplyTarget | null>(null);
+  const [replyFocusTick, setReplyFocusTick] = useState(0);
   const [creatingChat, setCreatingChat] = useState(false);
   const [newChatTitle, setNewChatTitle] = useState("");
   const [showArchivedChats, setShowArchivedChats] = useState(false);
   const bot = useProjectBot(projectId, chatId);
   const channel = useChannel(projectId, chatId);
+  const projectTasks = useTasks(projectId ? { projectId } : {});
+  const chooseRoute = useChooseChannelRoute(projectId);
   const chats = useBotChats(projectId, true);
   const createChat = useCreateBotChat(projectId);
   const closeChat = useCloseBotChat(projectId);
@@ -140,11 +157,22 @@ export function ChannelPage() {
   const snoozeSuggestion = useSnoozeBotSuggestion(projectId);
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   useChannelStream(projectId, chatId);
+  useWatchOwnerWork(projectId, chatId, channel.data, bot.data);
   const outbox = useChannelOutbox(projectId, channel.data, chatId);
   const setScope = useFilterStore((s) => s.setScope);
   const view = useFilterStore((s) => s.view);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
+  const openRoom = useUIStore((s) => s.openRoom);
   const closeRoom = useUIStore((s) => s.closeRoom);
+  const taskIdByIdentifier = useMemo(
+    () => new Map((projectTasks.data ?? []).map((t) => [t.identifier, t.id])),
+    [projectTasks.data],
+  );
+  const handleReply = useCallback((target: ChannelReplyTarget) => {
+    setReplyTarget(target);
+    setReplyFocusTick((n) => n + 1);
+  }, []);
+  const clearReply = useCallback(() => setReplyTarget(null), []);
   // A small screen shows one pane at a time; a wide one shows the bot on
   // the left and the issues or the schedules on the right.
   const [pane, setPane] = useState<ProjectPane>("bot");
@@ -156,10 +184,16 @@ export function ChannelPage() {
   useEffect(() => {
     if (projectId) setScope({ kind: "project", id: projectId });
     setChatId(null);
+    setReplyTarget(null);
     setCreatingChat(false);
     setNewChatTitle("");
     setShowArchivedChats(false);
   }, [projectId, setScope]);
+
+  // Quoted replies belong to Home Channel; clear reply state when switching chats.
+  useEffect(() => {
+    setReplyTarget(null);
+  }, [chatId]);
 
   const openChats = (chats.data ?? []).filter((c) => c.status === "open");
   const closedChats = (chats.data ?? []).filter((c) => c.status === "closed");
@@ -486,10 +520,14 @@ export function ChannelPage() {
             outbox={outbox.box}
             pending={outbox.items}
             showActivityLog={showActivityLog}
+            taskIdByIdentifier={taskIdByIdentifier}
+            onOpenRoom={openRoom}
+            chooseRoute={chooseRoute}
+            onReply={handleReply}
           />
 
           <div className="shrink-0 px-4 pb-4">
-            {bot.data && !bot.data.agentId ? (
+            {bot.data && !bot.data.agentId && !replyTarget ? (
               <NoBot project={project} />
             ) : (
               <Composer
@@ -498,6 +536,9 @@ export function ChannelPage() {
                 jobId={bot.data?.working ? bot.data.jobId : undefined}
                 projectId={projectId}
                 chatId={chatId}
+                replyTarget={replyTarget}
+                replyFocusTick={replyFocusTick}
+                onClearReply={clearReply}
               />
             )}
           </div>
@@ -686,6 +727,10 @@ function Timeline({
   outbox,
   pending,
   showActivityLog,
+  taskIdByIdentifier,
+  onOpenRoom,
+  chooseRoute,
+  onReply,
 }: {
   projectId: string;
   chatId: string | null;
@@ -695,6 +740,10 @@ function Timeline({
   outbox: ChannelOutbox | null;
   pending: readonly OutboxItem[];
   showActivityLog: boolean;
+  taskIdByIdentifier: ReadonlyMap<string, string>;
+  onOpenRoom: (taskId: string) => void;
+  chooseRoute: ChannelRouteMutation;
+  onReply: (target: ChannelReplyTarget) => void;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -737,9 +786,14 @@ function Timeline({
                   ev={ev}
                   me={me}
                   bot={who}
+                  botData={bot}
                   activeAskQuestions={ev.seq === lastBotMessage ? (bot?.ask?.questions ?? []) : []}
                   events={visibleEvents}
                   open={!!bot?.ask && ev.seq === lastBotMessage}
+                  taskIdByIdentifier={taskIdByIdentifier}
+                  onOpenRoom={onOpenRoom}
+                  chooseRoute={chooseRoute}
+                  onReply={onReply}
                 />
               </li>
             ))}
@@ -827,21 +881,32 @@ function Event({
   ev,
   me,
   bot,
+  botData,
   activeAskQuestions,
   events,
   open,
+  taskIdByIdentifier,
+  onOpenRoom,
+  chooseRoute,
+  onReply,
 }: {
   projectId: string;
   chatId: string | null;
   ev: ChannelEvent;
   me: string | undefined;
   bot: BotWho;
+  botData: ProjectBot | undefined;
   activeAskQuestions: StructuredQuestion[];
   events: ChannelEvent[];
   /** Whether the bot still waits on this message, a question. */
   open: boolean;
+  taskIdByIdentifier: ReadonlyMap<string, string>;
+  onOpenRoom: (taskId: string) => void;
+  chooseRoute: ChannelRouteMutation;
+  onReply: (target: ChannelReplyTarget) => void;
 }) {
   const p = ev.payload;
+  const canReply = !chatId;
   switch (ev.type) {
     case "message":
       if (str(p.by) === "bot") {
@@ -858,21 +923,63 @@ function Event({
         );
       }
       if (str(p.by) === "owner") {
-        const label = `Owner · ${str(p.identifier)}`;
+        const identifier = str(p.identifier);
+        const label = `Owner · ${identifier}`;
         const quote = str(p.quote);
+        const taskId = identifier ? taskIdByIdentifier.get(identifier) : undefined;
         return (
-          <article aria-label={label} className="space-y-2 text-[13px] [overflow-wrap:anywhere]">
-            <h3 className="text-[12px] font-semibold text-[var(--color-fg-strong)]">{label}</h3>
-            {quote && (
-              <blockquote className="line-clamp-2 border-l-2 border-current pl-2 text-[var(--color-muted)]">
-                {quote}
-              </blockquote>
-            )}
-            <Markdown content={str(p.text)} />
-          </article>
+          <div className="flex flex-col gap-1.5">
+            <article aria-label={label} className="space-y-2 text-[13px] [overflow-wrap:anywhere]">
+              <h3 className="text-[12px] font-semibold text-[var(--color-fg-strong)]">
+                Owner ·{" "}
+                {taskId && identifier ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenRoom(taskId)}
+                    className="font-mono text-[var(--color-accent)] hover:underline focus-ring"
+                  >
+                    {identifier}
+                  </button>
+                ) : (
+                  identifier
+                )}
+              </h3>
+              {quote && <ReplyQuote text={quote} />}
+              <Markdown content={str(p.text)} />
+              {canReply && (
+                <div>
+                  <ReplyControl event={ev} onReply={onReply} />
+                </div>
+              )}
+            </article>
+            <ChannelPartList
+              event={ev}
+              isMine={false}
+              bot={botData}
+              taskIdByIdentifier={taskIdByIdentifier}
+              onOpenRoom={onOpenRoom}
+              chooseRoute={chooseRoute}
+              canReply={canReply}
+              onReply={onReply}
+            />
+          </div>
         );
       }
-      return <PersonMessage ev={ev} me={me} />;
+      return (
+        <div className="flex flex-col">
+          <PersonMessage ev={ev} me={me} canReply={canReply} onReply={onReply} />
+          <ChannelPartList
+            event={ev}
+            isMine={!!me && str(p.userId) === me}
+            bot={botData}
+            taskIdByIdentifier={taskIdByIdentifier}
+            onOpenRoom={onOpenRoom}
+            chooseRoute={chooseRoute}
+            canReply={canReply}
+            onReply={onReply}
+          />
+        </div>
+      );
     case "notice":
       if (str(p.mailId) || str(p.mailKind)) {
         const kind = str(p.mailKind) || "mail";
@@ -917,7 +1024,15 @@ function Event({
         </div>
       );
     case "action":
-      return <ActionLine ev={ev} bot={bot} />;
+      return (
+        <ActionLine
+          ev={ev}
+          bot={bot}
+          botData={botData}
+          taskIdByIdentifier={taskIdByIdentifier}
+          onOpenRoom={onOpenRoom}
+        />
+      );
     case "quiet":
       return (
         <div className="flex flex-col gap-1.5">
@@ -1001,8 +1116,25 @@ export function channelAction(p: Record<string, unknown>): {
   return { verb: text, ref: "", rest: "", quote };
 }
 
-function ActionLine({ ev, bot }: { ev: ChannelEvent; bot: BotWho }) {
+function ActionLine({
+  ev,
+  bot,
+  botData,
+  taskIdByIdentifier,
+  onOpenRoom,
+}: {
+  ev: ChannelEvent;
+  bot: BotWho;
+  botData: ProjectBot | undefined;
+  taskIdByIdentifier: ReadonlyMap<string, string>;
+  onOpenRoom: (taskId: string) => void;
+}) {
   const a = channelAction(ev.payload);
+  const taskId = a.ref ? taskIdByIdentifier.get(a.ref) : undefined;
+  const work =
+    str(ev.payload.action) === "handoff"
+      ? resolveOwnerWork(botData, num(ev.payload.sourceSeq), num(ev.payload.part) || 1)
+      : null;
   return (
     <div className="flex flex-col gap-1.5">
       <Line icon={<BotMark bot={bot} size={18} />} time={ev.createdAt}>
@@ -1010,11 +1142,26 @@ function ActionLine({ ev, bot }: { ev: ChannelEvent; bot: BotWho }) {
         {a.ref && (
           <>
             {" "}
-            <Strong>{a.ref}</Strong>
+            {taskId ? (
+              <button
+                type="button"
+                onClick={() => onOpenRoom(taskId)}
+                className="font-mono font-medium text-[var(--color-accent)] hover:underline focus-ring"
+              >
+                {a.ref}
+              </button>
+            ) : (
+              <Strong>{a.ref}</Strong>
+            )}
           </>
         )}
         {a.rest}
       </Line>
+      {work && (
+        <div className="pl-[26px]">
+          <OwnerWorkBadge status={work} taskId={taskId} identifier={a.ref} onOpenRoom={onOpenRoom} />
+        </div>
+      )}
       {a.quote && <ClippedQuote text={a.quote} />}
     </div>
   );
@@ -1122,17 +1269,38 @@ function chosenOption(ev: ChannelEvent, events: ChannelEvent[], options: string[
 }
 
 /** A message of a person: yours as a bubble on the right, another person's as a bubble on the left under their name. */
-function PersonMessage({ ev, me }: { ev: ChannelEvent; me: string | undefined }) {
+function PersonMessage({
+  ev,
+  me,
+  canReply,
+  onReply,
+}: {
+  ev: ChannelEvent;
+  me: string | undefined;
+  canReply: boolean;
+  onReply: (target: ChannelReplyTarget) => void;
+}) {
   const userId = str(ev.payload.userId);
   const text = str(ev.payload.text);
+  const quote = str(ev.payload.quote);
   const files = messageFiles(ev.payload);
   if (me && userId === me) {
-    return <MyBubble text={text}>{files.length > 0 && <MessageFiles files={files} align="end" />}</MyBubble>;
+    return (
+      <div className="flex flex-col items-end gap-1">
+        {quote && <ReplyQuote text={quote} align="end" />}
+        <MyBubble text={text}>{files.length > 0 && <MessageFiles files={files} align="end" />}</MyBubble>
+        {canReply && <ReplyControl event={ev} onReply={onReply} />}
+      </div>
+    );
   }
   return (
-    <PersonBubble name={ev.author || "A person"} userId={userId} text={text}>
-      {files.length > 0 && <MessageFiles files={files} align="start" />}
-    </PersonBubble>
+    <div className="flex flex-col items-start gap-1">
+      {quote && <ReplyQuote text={quote} align="start" />}
+      <PersonBubble name={ev.author || "A person"} userId={userId} text={text}>
+        {files.length > 0 && <MessageFiles files={files} align="start" />}
+      </PersonBubble>
+      {canReply && <ReplyControl event={ev} onReply={onReply} />}
+    </div>
   );
 }
 
@@ -1283,12 +1451,18 @@ function Composer({
   outbox,
   sending,
   jobId,
+  replyTarget,
+  replyFocusTick,
+  onClearReply,
 }: {
   projectId: string;
   chatId: string | null;
   outbox: ChannelOutbox | null;
   sending: boolean;
   jobId?: string | null;
+  replyTarget: ChannelReplyTarget | null;
+  replyFocusTick: number;
+  onClearReply: () => void;
 }) {
   const me = useAuth().user?.id ?? "anon";
   const scopeKey = `${me}:${projectId}:${chatId ?? "home"}`;
@@ -1328,6 +1502,10 @@ function Composer({
   }, [scopeKey]);
 
   useEffect(() => {
+    if (replyFocusTick > 0) ref.current?.focus();
+  }, [replyFocusTick]);
+
+  useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
@@ -1340,22 +1518,33 @@ function Composer({
   }
 
   const hasInput = draft.trim() !== "" || files.length > 0;
-  const stopJobId = hasInput ? undefined : jobId;
+  const stopJobId = hasInput || replyTarget ? undefined : jobId;
   const canSend = hasInput && !!outbox && !sending;
 
   function submit() {
     if (!canSend || !outbox) return;
+    const replyPayload =
+      !chatId && replyTarget
+        ? {
+            seq: replyTarget.event.seq,
+            part: resolveReplyPart(replyTarget.event, replyTarget.part),
+            quote: replyPreviewText(replyTarget.event, replyTarget.part),
+          }
+        : undefined;
     // The message shows at once in the channel; the outbox sends it.
     const started = outbox.send(
       draft,
       files.map((f) => ({ blob: f.file, name: f.file.name, type: f.file.type })),
+      replyPayload,
     );
     if (!started) return;
     setDraftsByScope((prev) => ({ ...prev, [scopeKey]: { draft: "", files: [] } }));
+    if (replyTarget) onClearReply();
   }
 
   return (
     <div className="mx-auto max-w-[760px]">
+      {!chatId && replyTarget && <ReplyPreviewBanner target={replyTarget} onCancel={onClearReply} />}
       <div
         className={cn(
           "rounded-[22px] border bg-[var(--color-panel)] px-2 py-2 shadow-[var(--shadow-sm)] focus-within:border-[var(--color-accent)]",
@@ -1439,7 +1628,7 @@ function Composer({
             }}
             rows={1}
             aria-label="Message the bot"
-            placeholder="Write to the bot…"
+            placeholder={replyTarget ? "Reply…" : "Write to the bot…"}
             className="max-h-[min(160px,20dvh)] min-h-[24px] flex-1 resize-none self-center bg-transparent px-1 text-[13px] leading-relaxed text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
           />
           <button

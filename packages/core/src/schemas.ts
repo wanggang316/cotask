@@ -1189,7 +1189,106 @@ export const CHANNEL_EVENT_TYPES = [
 ] as const;
 export type ChannelEventType = (typeof CHANNEL_EVENT_TYPES)[number];
 
+export const OWNER_WORK_STATUSES = ["queued", "active", "waiting", "failed"] as const;
+export type OwnerWorkStatus = (typeof OWNER_WORK_STATUSES)[number];
+export const ownerWorkStatusSchema = z.enum(OWNER_WORK_STATUSES);
+
+/**
+ * Unfinished owner handoffs keyed by `"<sourceSeq>"` (part 1) or
+ * `"<sourceSeq>:<part>"` (part > 1). Unknown values are omitted.
+ */
+export const ownerWorkSchema = z
+  .record(z.string())
+  .nullable()
+  .optional()
+  .transform((raw): Record<string, OwnerWorkStatus> => {
+    if (!raw) return {};
+    const out: Record<string, OwnerWorkStatus> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const parsed = ownerWorkStatusSchema.safeParse(value);
+      if (parsed.success) out[key] = parsed.data;
+    }
+    return out;
+  });
+export type OwnerWorkMap = z.infer<typeof ownerWorkSchema>;
+
+export const channelPartCandidateSchema = z.object({
+  id: z.string(),
+  identifier: z.string(),
+  title: z.string(),
+});
+export type ChannelPartCandidate = z.infer<typeof channelPartCandidateSchema>;
+
+export const CHANNEL_PART_HANDLINGS = [
+  "pending",
+  "failed",
+  "handed_off",
+  "forwarded",
+  "backlog",
+  "started",
+  "canceled",
+] as const;
+export type ChannelPartHandling = (typeof CHANNEL_PART_HANDLINGS)[number];
+
+export const channelPartSchema = z.object({
+  part: z.number(),
+  sourceText: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  handling: z.string(),
+  taskId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  identifier: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  title: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  candidates: z
+    .array(channelPartCandidateSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  ownerWork: ownerWorkStatusSchema
+    .nullable()
+    .optional()
+    .catch(null)
+    .transform((v) => v ?? null),
+});
+export type ChannelPart = z.infer<typeof channelPartSchema>;
+
+export const channelReplyRefSchema = z.object({
+  projectId: z.string(),
+  seq: z.number(),
+  part: z.number().optional(),
+});
+export type ChannelReplyRef = z.infer<typeof channelReplyRefSchema>;
+
+export const channelRouteResultSchema = z.object({
+  handling: z.string(),
+  identifier: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+});
+export type ChannelRouteResult = z.infer<typeof channelRouteResultSchema>;
+
 export const channelEventSchema = z.object({
+  parts: z
+    .array(channelPartSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   seq: z.number(),
   type: z.string(),
   payload: z
@@ -1204,6 +1303,7 @@ export const channelEventSchema = z.object({
     .optional()
     .transform((v) => v ?? ""),
   createdAt: z.string(),
+  replyTo: channelReplyRefSchema.nullable().optional(),
 });
 export type ChannelEvent = z.infer<typeof channelEventSchema>;
 
@@ -1253,6 +1353,7 @@ export const projectBotSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? null),
+  ownerWork: ownerWorkSchema,
 });
 export type ProjectBot = z.infer<typeof projectBotSchema>;
 

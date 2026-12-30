@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, ChannelOutbox, MemoryOutboxStorage, sentClientIds, type ChannelEvent, type OutboxApi } from "../src";
 
 const event = (clientId: string, userId = "u1", seq = 1): ChannelEvent => ({
+  parts: [],
   seq,
   type: "message",
   payload: { userId, clientId, by: "person", text: "hi" },
@@ -150,5 +151,27 @@ describe("ChannelOutbox", () => {
     expect(s.box.getSnapshot()).toHaveLength(1);
     s.box.reconcile(sentClientIds([event("id0")], "u1"));
     expect(s.box.getSnapshot()).toHaveLength(0);
+  });
+
+  it("preserves replyTo metadata across retries and reloads", async () => {
+    const storage = new MemoryOutboxStorage();
+    let fail = true;
+    const send = vi.fn(async (_p: string, id: string) => {
+      if (fail) throw new ApiError(400, "retryable");
+      return event(id);
+    });
+    const s = setup({ send }, { storage });
+    await s.box.send("CSV only", [], { seq: 12, part: 2, quote: "Which format?" });
+    expect(send).toHaveBeenCalledWith("p", "id0", "CSV only", [], { seq: 12, part: 2, quote: "Which format?" });
+    expect(s.box.getSnapshot()[0].replyTo).toEqual({ seq: 12, part: 2, quote: "Which format?" });
+
+    const reloaded = setup({ send }, { storage });
+    await reloaded.box.restore();
+    expect(reloaded.box.getSnapshot()[0].replyTo).toEqual({ seq: 12, part: 2, quote: "Which format?" });
+
+    fail = false;
+    await reloaded.box.retry("id0");
+    expect(send).toHaveBeenLastCalledWith("p", "id0", "CSV only", [], { seq: 12, part: 2, quote: "Which format?" });
+    expect(reloaded.box.getSnapshot()).toEqual([]);
   });
 });
