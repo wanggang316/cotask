@@ -283,6 +283,8 @@ type BotTx interface {
 	Job(ctx context.Context, jobID string) (*Job, error)
 	JobByToken(ctx context.Context, token string) (*JobRef, error)
 	EnqueueBot(ctx context.Context, spec BotJobSpec) (string, error)
+	SweepOrphanBotScans(ctx context.Context, projectID string, now time.Time) (int64, error)
+	ActiveBotScanJob(ctx context.Context, projectID string) (string, error)
 	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 	BotPartialOutput(ctx context.Context, projectID, jobID string) (string, error)
 	CancelJob(ctx context.Context, jobID string) error
@@ -1465,6 +1467,15 @@ func (e *Engine) TriggerLookAround(ctx context.Context, projectID, focus string)
 		agent, err := tx.Agent(ctx, p.BotAgentID)
 		if err != nil || agent.Archived || !agent.Online {
 			return ErrNoAgent
+		}
+		if _, err := tx.SweepOrphanBotScans(ctx, p.ID, e.Now()); err != nil {
+			return err
+		}
+		if existing, err := tx.ActiveBotScanJob(ctx, p.ID); err != nil {
+			return err
+		} else if existing != "" {
+			jobID = existing
+			return nil
 		}
 		prompt, err := e.buildLookAroundPrompt(ctx, tx, p, focus)
 		if err != nil {

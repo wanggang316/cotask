@@ -301,4 +301,56 @@ final class RoomTimelineAndCloseGuardTests: XCTestCase {
         let clearPatch = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(LarkBindingPatch(projectId: nil))) as? [String: Any]
         XCTAssertTrue(clearPatch?["projectId"] is NSNull)
     }
+
+    @MainActor
+    func testBotOutputChatIdDecodingMergingAndChannelStoreFiltering() throws {
+        let homeDecoded = try JSONDecoder().decode(BotOutput.self, from: Data(
+            #"{"jobId":"j-home","lines":[{"seq":1,"kind":"text","text":"Home line"}]}"#.utf8
+        ))
+        XCTAssertEqual(homeDecoded.jobId, "j-home")
+        XCTAssertNil(homeDecoded.chatId)
+
+        let emptyChatDecoded = try JSONDecoder().decode(BotOutput.self, from: Data(
+            #"{"jobId":"j-home","chatId":"","lines":[{"seq":2,"kind":"step","text":"Check"}]}"#.utf8
+        ))
+        XCTAssertNil(emptyChatDecoded.chatId)
+
+        let topicDecoded = try JSONDecoder().decode(BotOutput.self, from: Data(
+            #"{"jobId":"j-topic","chatId":"chat-a","lines":[{"seq":1,"kind":"text","text":"Topic line"}]}"#.utf8
+        ))
+        XCTAssertEqual(topicDecoded.jobId, "j-topic")
+        XCTAssertEqual(topicDecoded.chatId, "chat-a")
+
+        // Merging matching chatId appends lines; foreign chatId leaves output unchanged.
+        let mergedHome = homeDecoded.merging(emptyChatDecoded)
+        XCTAssertEqual(mergedHome.lines.map(\.seq), [1, 2])
+        XCTAssertEqual(homeDecoded.merging(topicDecoded), homeDecoded)
+        XCTAssertEqual(topicDecoded.merging(homeDecoded), topicDecoded)
+
+        // ChannelStore.addOutput ignores SSE frames whose chatId does not match the store's chatId.
+        let tempRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let homeStore = ChannelStore(projectId: "p1", userId: "u1", chatId: nil, root: tempRoot)
+        let topicStore = ChannelStore(projectId: "p1", userId: "u1", chatId: "chat-a", root: tempRoot)
+
+        let homeFrame = #"{"jobId":"j-home","lines":[{"seq":1,"kind":"text","text":"Home"}]}"#
+        let topicAFrame = #"{"jobId":"j-topic-a","chatId":"chat-a","lines":[{"seq":1,"kind":"text","text":"Topic A"}]}"#
+        let topicBFrame = #"{"jobId":"j-topic-b","chatId":"chat-b","lines":[{"seq":1,"kind":"text","text":"Topic B"}]}"#
+
+        homeStore.addOutput(topicAFrame)
+        XCTAssertNil(homeStore.output)
+        homeStore.addOutput(homeFrame)
+        XCTAssertEqual(homeStore.output?.jobId, "j-home")
+        homeStore.addOutput(topicBFrame)
+        XCTAssertEqual(homeStore.output?.jobId, "j-home")
+        XCTAssertEqual(homeStore.output?.lines.map(\.text), ["Home"])
+
+        topicStore.addOutput(homeFrame)
+        XCTAssertNil(topicStore.output)
+        topicStore.addOutput(topicBFrame)
+        XCTAssertNil(topicStore.output)
+        topicStore.addOutput(topicAFrame)
+        XCTAssertEqual(topicStore.output?.jobId, "j-topic-a")
+        XCTAssertEqual(topicStore.output?.chatId, "chat-a")
+        XCTAssertEqual(topicStore.output?.lines.map(\.text), ["Topic A"])
+    }
 }

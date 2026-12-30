@@ -474,6 +474,141 @@ func (e *engineTx) EnqueueBot(ctx context.Context, spec engine.BotJobSpec) (stri
 	return id, err
 }
 
+// botScanTTL bounds how long a proactive bot_scan job may stay active before
+// the sweeper marks it failed.
+const botScanTTL = 30 * time.Minute
+
+func (e *engineTx) SweepOrphanBotScans(ctx context.Context, projectID string, now time.Time) (int64, error) {
+	return sweepOrphanBotScansTx(ctx, e.tx, projectID, now)
+}
+
+func (e *engineTx) ActiveBotScanJob(ctx context.Context, projectID string) (string, error) {
+	var id string
+	err := e.tx.QueryRowContext(ctx,
+		`SELECT id FROM agent_tasks
+		  WHERE project_id = ? AND role = ? AND status IN ('queued', 'dispatched', 'running')
+		  ORDER BY rtrim(created_at, 'Z'), id
+		  LIMIT 1`,
+		projectID, engine.BotScanRole).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// SweepOrphanBotScans marks stuck or orphaned proactive look-around scan jobs
+// (role = 'bot_scan') as failed without modifying interactive project_bots or
+// project_bot_chats state.
+func (s *Store) SweepOrphanBotScans(ctx context.Context, now time.Time) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	swept, err := sweepOrphanBotScansTx(ctx, tx, "", now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return swept, nil
+}
+
+func sweepOrphanBotScansTx(ctx context.Context, tx *sql.Tx, projectID string, now time.Time) (int64, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT t.id, t.status, t.created_at, r.id, r.last_seen_at
+		   FROM agent_tasks t
+		   LEFT JOIN runtimes r ON r.id = t.runtime_id
+		  WHERE t.role = ?
+		    AND t.status IN ('queued', 'dispatched', 'running')
+		    AND (? = '' OR t.project_id = ?)`,
+		engine.BotScanRole, projectID, projectID)
+	if err != nil {
+		return 0, err
+	}
+	type staleScan struct {
+		id         string
+		errMsg     string
+		reason     string
+		claimedOnly bool
+	}
+	var stale []staleScan
+	for rows.Next() {
+		var id, status, createdAt string
+		var runtimeID, lastSeen sql.NullString
+		if err := rows.Scan(&id, &status, &createdAt, &runtimeID, &lastSeen); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var errMsg, reason string
+		claimedOnly := false
+		if status == "dispatched" || status == "running" {
+			if !runtimeID.Valid {
+				errMsg = "look-around scan failed: bound runtime is missing"
+				reason = "runtime_missing"
+				claimedOnly = true
+			} else if !lastSeen.Valid {
+				errMsg = engine.HeartbeatExpired
+				reason = "heartbeat_expired"
+				claimedOnly = true
+			} else {
+				seenAt, perr := parseStrictTime(lastSeen.String)
+				if perr != nil || now.Sub(seenAt) > runtimeOnlineWindow {
+					errMsg = engine.HeartbeatExpired
+					reason = "heartbeat_expired"
+					claimedOnly = true
+				}
+			}
+		}
+		if reason == "" {
+			created, perr := parseStrictTime(createdAt)
+			if perr != nil || now.Sub(created) > botScanTTL {
+				errMsg = "look-around scan timed out"
+				reason = "scan_ttl_expired"
+			}
+		}
+		if reason != "" {
+			stale = append(stale, staleScan{
+				id:          id,
+				errMsg:      errMsg,
+				reason:      reason,
+				claimedOnly: claimedOnly,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	completedAt := now.Format(rfc3339)
+	var swept int64
+	for _, s := range stale {
+		q := `UPDATE agent_tasks
+		         SET status = 'failed', error = ?, failure_reason = ?, completed_at = ?
+		       WHERE id = ? AND role = ? AND status IN ('queued', 'dispatched', 'running')`
+		if s.claimedOnly {
+			q = `UPDATE agent_tasks
+			        SET status = 'failed', error = ?, failure_reason = ?, completed_at = ?
+			      WHERE id = ? AND role = ? AND status IN ('dispatched', 'running')`
+		}
+		res, err := tx.ExecContext(ctx, q, s.errMsg, s.reason, completedAt, s.id, engine.BotScanRole)
+		if err != nil {
+			return swept, err
+		}
+		n, _ := res.RowsAffected()
+		swept += n
+	}
+	return swept, nil
+}
+
 func (e *engineTx) BotProjectIDs(ctx context.Context) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT id FROM projects WHERE bot_agent_id IS NOT NULL
@@ -735,22 +870,6 @@ func (s *Store) GetJobTarget(ctx context.Context, userID, jobID string) (*JobTar
 		RoomTaskID: roomTaskID.String,
 		Role:       role.String,
 	}, nil
-}
-
-// BotJobProject returns the project of a job of the daemon of a user when the
-// job is a turn of a bot, else "". It returns ErrNotFound for a job of
-// another user.
-func (s *Store) BotJobProject(ctx context.Context, userID, jobID string) (string, error) {
-	var project, role sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT project_id, role FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&project, &role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	if err != nil || role.String != engine.BotRole {
-		return "", err
-	}
-	return project.String, nil
 }
 
 // TaskProject returns the project of a task, or "".

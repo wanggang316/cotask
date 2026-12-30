@@ -61,8 +61,10 @@ type ProjectBot struct {
 // history of the channel does not keep it.
 type BotOutput struct {
 	// JobID is the running turn, empty when no turn runs.
-	JobID string          `json:"jobId"`
-	Lines []BotOutputLine `json:"lines"`
+	JobID string `json:"jobId"`
+	// ChatID is the topic chat of the running turn, empty for Home Channel.
+	ChatID string          `json:"chatId,omitempty"`
+	Lines  []BotOutputLine `json:"lines"`
 }
 
 // BotOutputLine is one entry of the output of a turn. Kind is "text" (Markdown
