@@ -32,6 +32,12 @@ export interface OutboxFile {
   uploadedId?: string;
 }
 
+export interface OutboxReplyTo {
+  seq: number;
+  part?: number;
+  quote?: string;
+}
+
 export interface OutboxItem {
   id: string;
   kind?: OutboxKind;
@@ -43,6 +49,8 @@ export interface OutboxItem {
   text: string;
   files: OutboxFile[];
   status: OutboxStatus;
+  /** Quoted-reply target for a Home Channel message, preserved across retries. */
+  replyTo?: OutboxReplyTo;
 }
 
 export interface OutboxStorage {
@@ -54,7 +62,7 @@ export interface OutboxStorage {
 export interface OutboxApi<E = ChannelEvent> {
   /** Uploads a file; a conversation without files leaves it out. */
   upload?(target: string, blob: Blob, name: string): Promise<{ id: string }>;
-  send(target: string, clientId: string, text: string, fileIds: string[]): Promise<E>;
+  send(target: string, clientId: string, text: string, fileIds: string[], replyTo?: OutboxReplyTo): Promise<E>;
   receipt(target: string, clientId: string): Promise<E | null>;
 }
 
@@ -135,7 +143,11 @@ export class Outbox<E = ChannelEvent> {
   }
 
   /** Starts a message. Returns null when nothing is to be sent or another message is sending. */
-  send(text: string, files: { blob: Blob; name: string; type?: string }[] = []): Promise<void> | null {
+  send(
+    text: string,
+    files: { blob: Blob; name: string; type?: string }[] = [],
+    replyTo?: OutboxReplyTo,
+  ): Promise<void> | null {
     const trimmed = text.trim();
     if (this.isSending || (trimmed === "" && files.length === 0)) return null;
     if (files.length > 0 && !this.o.api.upload) return null;
@@ -155,6 +167,7 @@ export class Outbox<E = ChannelEvent> {
         blob: f.blob,
       })),
       status: "sending",
+      ...(replyTo ? { replyTo } : {}),
     };
     this.set([...this.items, item]);
     return this.deliver(item, false);
@@ -217,7 +230,9 @@ export class Outbox<E = ChannelEvent> {
       failure = "unknown";
       let event: E;
       try {
-        event = await this.o.api.send(item.projectId, item.id, item.text, ids);
+        event = item.replyTo
+          ? await this.o.api.send(item.projectId, item.id, item.text, ids, item.replyTo)
+          : await this.o.api.send(item.projectId, item.id, item.text, ids);
       } catch (e) {
         if (surelyNotSent(e, this.o.isOnline())) failure = "failed";
         throw e;

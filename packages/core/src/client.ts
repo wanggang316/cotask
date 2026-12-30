@@ -24,6 +24,7 @@ import {
   projectWorkflowSchema,
   roomEventSchema,
   channelEventSchema,
+  channelRouteResultSchema,
   projectBotSchema,
   botOutputSchema,
   lookAroundSettingsSchema,
@@ -31,6 +32,8 @@ import {
   teamBotSchema,
   agentMailSchema,
   type ChannelEvent,
+  type ChannelReplyRef,
+  type ChannelRouteResult,
   type ProjectBot,
   type BotOutput,
   type LookAroundSettings,
@@ -384,6 +387,32 @@ export interface AgentInput {
 export interface CreateLabelInput {
   name: string;
   color?: string;
+}
+
+export interface ChannelReplyInput {
+  projectId?: string;
+  seq: number;
+  part?: number;
+}
+
+export interface ChooseChannelRouteInput {
+  sourceSeq: number;
+  part?: number;
+  target: string;
+}
+
+function serializeChannelReplyTo(
+  projectId: string,
+  replyTo: ChannelReplyInput | null | undefined,
+  chatId?: string,
+): ChannelReplyRef | undefined {
+  // Quoted replies are scoped to the Home Channel; topic chats ignore replyTo.
+  if (!replyTo || chatId) return undefined;
+  return {
+    projectId: replyTo.projectId ?? projectId,
+    seq: replyTo.seq,
+    ...(replyTo.part != null && replyTo.part > 0 ? { part: replyTo.part } : {}),
+  };
 }
 
 /**
@@ -838,13 +867,26 @@ export class ApiClient {
       );
     },
     /** Writes a message; fileIds are files uploaded with `uploadFile` for it. */
-    post: (projectId: string, text: string, fileIds: string[] = [], chatId?: string): Promise<void> =>
-      this.request(
+    post: (
+      projectId: string,
+      text: string,
+      fileIds: string[] = [],
+      chatId?: string,
+      replyTo?: ChannelReplyInput | null,
+    ): Promise<void> => {
+      const ref = serializeChannelReplyTo(projectId, replyTo, chatId);
+      return this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages`,
         null,
-        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
-      ),
+        {
+          text,
+          ...(fileIds.length > 0 ? { fileIds } : {}),
+          ...(chatId ? { chatId } : {}),
+          ...(ref ? { replyTo: ref } : {}),
+        },
+      );
+    },
     /**
      * Writes a message once (ADR 0015): the first message of the user with
      * this client id wins, and a repeat returns the same event.
@@ -855,16 +897,35 @@ export class ApiClient {
       text: string,
       fileIds: string[] = [],
       chatId?: string,
+      replyTo?: ChannelReplyInput | null,
     ): Promise<ChannelEvent> => {
+      const ref = serializeChannelReplyTo(projectId, replyTo, chatId);
       const r = await this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
         channelReceiptSchema,
-        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
+        {
+          text,
+          ...(fileIds.length > 0 ? { fileIds } : {}),
+          ...(chatId ? { chatId } : {}),
+          ...(ref ? { replyTo: ref } : {}),
+        },
       );
       if (!r.accepted || !r.event) throw new ApiError(500, "The server did not keep the message.");
       return r.event;
     },
+    /** Selects a destination issue (or `"new"`) for a pending channel message part. */
+    chooseRoute: (projectId: string, input: ChooseChannelRouteInput): Promise<ChannelRouteResult> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/routes`,
+        channelRouteResultSchema,
+        {
+          sourceSeq: input.sourceSeq,
+          ...(input.part != null ? { part: input.part } : {}),
+          target: input.target,
+        },
+      ),
     /** The message of the user with this client id, or null when the server has none. */
     receipt: async (projectId: string, clientId: string, chatId?: string): Promise<ChannelEvent | null> => {
       const r = await this.request(

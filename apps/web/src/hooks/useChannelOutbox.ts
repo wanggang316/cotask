@@ -19,7 +19,15 @@ export function useChannelOutbox(
   return useOutbox<ChannelEvent>("channel", scopeTarget, sent, () => ({
     api: {
       upload: (_p, blob, name) => api.channel.uploadFile(projectId, blob, name),
-      send: (_p, id, text, fileIds) => api.channel.send(projectId, id, text, fileIds, chatId || undefined),
+      send: (_p, id, text, fileIds, replyTo) =>
+        api.channel.send(
+          projectId,
+          id,
+          text,
+          fileIds,
+          chatId || undefined,
+          !chatId && replyTo ? { projectId, seq: replyTo.seq, part: replyTo.part } : undefined,
+        ),
       receipt: (_p, id) => api.channel.receipt(projectId, id, chatId || undefined),
     },
     make: (opts) => new ChannelOutbox(opts),
