@@ -59,7 +59,7 @@ func noticeFor(ctx context.Context, q dbtx, taskID string, ev engine.Event) (not
 		}
 	case engine.EventAttention:
 		n.typ, n.text = NotifyNeedsInput, snippet(payloadString(p, "reason"))
-	case engine.EventInputAsked:
+	case engine.EventInputAsked, engine.EventWorkerQuestionNeedsInput:
 		n.typ, n.text = NotifyNeedsInput, snippet(payloadString(p, "text"))
 	case engine.EventStateChanged:
 		to := payloadString(p, "to")

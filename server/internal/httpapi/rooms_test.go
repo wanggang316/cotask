@@ -501,3 +501,87 @@ func TestWorkflowValidationAndBindingRules(t *testing.T) {
 		t.Fatalf("invalid workflow: %d", resp.StatusCode)
 	}
 }
+
+func TestWorkerQuestionWithoutOwnerExposesPendingQuestionsAndNotifies(t *testing.T) {
+	f := newRoomFixture(t)
+	c := f.c
+
+	resp, data := c.do(http.MethodPost, "/tasks", map[string]any{
+		"title": "CSV quoting", "description": "Export rows.", "projectId": f.projectID, "stateId": f.states["Todo"],
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create task: %d %s", resp.StatusCode, data)
+	}
+	var created taskView
+	c.mustJSON(data, &created)
+	f.complete(f.mustClaim("workspace"), `{"path":"/tmp/ws/ENG-1"}`, "")
+
+	turn := f.mustClaim("turn")
+	if code, body := f.deliver(turn, "question", "Should empty fields be quoted?"); code != http.StatusOK {
+		t.Fatalf("deliver question: %d %s", code, body)
+	}
+	f.complete(turn, "", "sess-worker-1")
+
+	_, data = c.do(http.MethodGet, "/tasks/"+created.ID+"/room", nil)
+	var room struct {
+		Status                 string `json:"status"`
+		Detail                 string `json:"detail"`
+		PendingWorkerQuestions []struct {
+			ID       string `json:"id"`
+			Role     string `json:"role"`
+			StepID   string `json:"stepId"`
+			Question string `json:"question"`
+			AskedAt  string `json:"askedAt"`
+		} `json:"pendingWorkerQuestions"`
+	}
+	c.mustJSON(data, &room)
+	if room.Status != "needs_input" {
+		t.Fatalf("room status = %q, want needs_input (room=%s)", room.Status, data)
+	}
+	if len(room.PendingWorkerQuestions) != 1 {
+		t.Fatalf("pendingWorkerQuestions = %+v, want 1 (room=%s)", room.PendingWorkerQuestions, data)
+	}
+	q := room.PendingWorkerQuestions[0]
+	if q.ID == "" || q.Role == "" || q.StepID == "" || q.Question != "Should empty fields be quoted?" || q.AskedAt == "" {
+		t.Fatalf("unexpected pending worker question payload: %+v", q)
+	}
+
+	// Verify a needs_input notification was created in the subscriber inbox.
+	_, notifData := c.do(http.MethodGet, "/notifications", nil)
+	var notifs []struct {
+		TaskID string `json:"taskId"`
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+	}
+	c.mustJSON(notifData, &notifs)
+	found := false
+	for _, n := range notifs {
+		if n.TaskID == created.ID && n.Type == "needs_input" && strings.Contains(n.Text, "Should empty fields be quoted?") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected needs_input notification for worker question, got %s", notifData)
+	}
+
+	// Answering via reply-worker with questionId resumes the worker and clears pendingWorkerQuestions.
+	resp, data = c.do(http.MethodPost, "/tasks/"+created.ID+"/room/reply-worker", map[string]any{
+		"questionId": q.ID,
+		"answer":     "Leave empty fields unquoted.",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reply-worker: %d %s", resp.StatusCode, data)
+	}
+	resumed := f.mustClaim("turn")
+	if resumed.PriorSessionID != "sess-worker-1" || !strings.Contains(resumed.Prompt, "Leave empty fields unquoted.") {
+		t.Fatalf("resumed turn = prior=%q prompt=%s", resumed.PriorSessionID, resumed.Prompt)
+	}
+
+	_, data = c.do(http.MethodGet, "/tasks/"+created.ID+"/room", nil)
+	room.PendingWorkerQuestions = nil
+	c.mustJSON(data, &room)
+	if room.Status != "working" || len(room.PendingWorkerQuestions) != 0 {
+		t.Fatalf("after reply-worker: status=%q pending=%+v", room.Status, room.PendingWorkerQuestions)
+	}
+}

@@ -101,6 +101,20 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 			if et, ok := tx.(*engineTx); ok {
 				room.Run.Waiting = et.whyQueued(ctx, room.Run.JobID)
 			}
+			if tc != nil {
+				if wqs := tc.ActiveWorkerQuestions(run.ID); len(wqs) > 0 {
+					room.PendingWorkerQuestions = make([]models.RoomWorkerQuestion, len(wqs))
+					for i, q := range wqs {
+						room.PendingWorkerQuestions[i] = models.RoomWorkerQuestion{
+							ID:       q.ID,
+							Role:     q.Role,
+							StepID:   q.StepID,
+							Question: q.Question,
+							AskedAt:  q.AskedAt,
+						}
+					}
+				}
+			}
 		}
 
 		if task.ProjectID == nil {

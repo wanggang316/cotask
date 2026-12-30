@@ -223,7 +223,13 @@ export function useSteerRoom(taskId: string) {
 export function useReplyWorker(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (answer: string) => api.rooms.replyWorker(taskId, answer),
+    mutationFn: (input: string | { answer: string; questionId?: string; role?: string }) =>
+      typeof input === "string"
+        ? api.rooms.replyWorker(taskId, input)
+        : api.rooms.replyWorker(taskId, input.answer, {
+            questionId: input.questionId,
+            role: input.role,
+          }),
     onSettled: () => invalidateRoom(qc, taskId),
   });
 }

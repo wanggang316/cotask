@@ -187,17 +187,27 @@ type RoomOwnerAsk struct {
 	Questions   []StructuredQuestion `json:"questions,omitempty"`
 }
 
+// RoomWorkerQuestion is a pending question raised by a workflow handler.
+type RoomWorkerQuestion struct {
+	ID       string    `json:"id"`
+	Role     string    `json:"role"`
+	StepID   string    `json:"stepId"`
+	Question string    `json:"question"`
+	AskedAt  time.Time `json:"askedAt"`
+}
+
 // Room is the state of one task's room without its timeline.
 type Room struct {
-	TaskID          string     `json:"taskId"`
-	Status          string     `json:"status"`
-	Detail          string     `json:"detail"`
-	Parked          string     `json:"parked"` // "", cancelled, failed, finished
-	Run             *RoomRun   `json:"run"`
-	Roles           []RoomRole `json:"roles"`
-	Owner           *RoomOwner `json:"owner"`
-	HygieneWarnings []string   `json:"hygieneWarnings,omitempty"`
-	Workspace *struct {
+	TaskID                 string               `json:"taskId"`
+	Status                 string               `json:"status"`
+	Detail                 string               `json:"detail"`
+	Parked                 string               `json:"parked"` // "", cancelled, failed, finished
+	Run                    *RoomRun             `json:"run"`
+	Roles                  []RoomRole           `json:"roles"`
+	Owner                  *RoomOwner           `json:"owner"`
+	PendingWorkerQuestions []RoomWorkerQuestion `json:"pendingWorkerQuestions,omitempty"`
+	HygieneWarnings        []string             `json:"hygieneWarnings,omitempty"`
+	Workspace              *struct {
 		Path   string `json:"path"`
 		Branch string `json:"branch"`
 		Base   string `json:"base"`

@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+private struct WorkerReplyRequest: Encodable, Sendable {
+    let answer: String
+    let questionId: String
+}
+
+private struct WorkerReplyResponse: Decodable, Sendable {
+    let status: String
+}
+
 /// Pending force-close confirmation returned when the server's close guard
 /// blocks transitioning an issue to a terminal state.
 struct CloseGuardPrompt: Identifiable, Equatable {
@@ -278,13 +287,42 @@ final class RoomStore {
     }
 
     func postQuickReply(_ text: String) async {
-        guard !isResolving else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isResolving else { return }
         isResolving = true
         defer { isResolving = false }
+        let sessionID = api.sessionID
         await run {
-            _ = try await self.api.postRoomMessage(taskId: self.taskId, id: UUID().uuidString.lowercased(), text: text, sessionID: UUID())
+            _ = try await self.api.postRoomMessage(
+                taskId: self.taskId,
+                id: UUID().uuidString.lowercased(),
+                text: trimmed,
+                sessionID: sessionID
+            )
         }
         await refresh()
+    }
+
+    @discardableResult
+    func replyWorker(questionId: String, answer: String) async -> Bool {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isResolving else { return false }
+        isResolving = true
+        defer { isResolving = false }
+        let sessionID = api.sessionID
+        var ok = false
+        await run {
+            _ = try await self.api.send(
+                .POST,
+                "/tasks/\(self.taskId)/room/reply-worker",
+                body: WorkerReplyRequest(answer: trimmed, questionId: questionId),
+                sessionID: sessionID,
+                as: WorkerReplyResponse.self
+            )
+            ok = true
+        }
+        if ok { await refresh() }
+        return ok
     }
 
     func turnMessages(jobId: String) async -> [TaskMessage] {
@@ -344,6 +382,8 @@ final class RoomStore {
             try await block()
         } catch APIError.unauthorized {
             sessionExpired = true
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }

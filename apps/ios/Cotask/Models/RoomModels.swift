@@ -99,12 +99,13 @@ struct Room: Decodable, Hashable {
     let roles: [RoomRole]
     /// The owner of the task; nil when the project has no owner.
     let owner: RoomOwner?
+    let pendingWorkerQuestions: [RoomWorkerQuestion]
     let workspace: RoomWorkspace?
     let hygieneWarnings: [String]
     let lastSeq: Int
 
     enum CodingKeys: String, CodingKey {
-        case taskId, status, detail, parked, run, roles, owner, workspace, hygieneWarnings, lastSeq
+        case taskId, status, detail, parked, run, roles, owner, pendingWorkerQuestions, workspace, hygieneWarnings, lastSeq
     }
 
     init(from decoder: Decoder) throws {
@@ -116,6 +117,7 @@ struct Room: Decodable, Hashable {
         run = try? c.decodeIfPresent(RoomRun.self, forKey: .run)
         roles = c.list(RoomRole.self, .roles)
         owner = try? c.decodeIfPresent(RoomOwner.self, forKey: .owner)
+        pendingWorkerQuestions = c.list(RoomWorkerQuestion.self, .pendingWorkerQuestions)
         workspace = try? c.decodeIfPresent(RoomWorkspace.self, forKey: .workspace)
         hygieneWarnings = c.list(String.self, .hygieneWarnings)
         lastSeq = (try? c.decode(Int.self, forKey: .lastSeq)) ?? 0
@@ -241,6 +243,27 @@ struct RoomAsk: Decodable, Hashable {
         options = c.list(String.self, .options)
         recommended = (try? c.decodeIfPresent(Int.self, forKey: .recommended)) ?? 0
         questions = c.list(StructuredQuestion.self, .questions)
+    }
+}
+
+struct RoomWorkerQuestion: Decodable, Hashable, Identifiable {
+    let id: String
+    let role: String
+    let stepId: String
+    let question: String
+    let askedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, stepId, question, askedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.text(.id)
+        role = c.text(.role)
+        stepId = c.text(.stepId)
+        question = c.text(.question)
+        askedAt = c.text(.askedAt)
     }
 }
 
