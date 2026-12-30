@@ -838,3 +838,67 @@ test("an uncertain comment is checked and sent once on retry", async ({ page }) 
   await expect(room(page).getByRole("list", { name: "Unsent comments" })).toHaveCount(0);
   await expect(room(page).getByText("Check the header row")).toHaveCount(1);
 });
+
+test("pending worker questions render reply cards and submit questionId", async ({ page }) => {
+  const title = "Pending worker questions in decision area";
+  const task = await createTask(title, "Backlog");
+
+  let pending = [
+    {
+      id: "wq-work-a1",
+      role: "implementer",
+      stepId: "work_a",
+      question: "Should empty CSV fields be quoted?",
+      askedAt: new Date().toISOString(),
+    },
+    {
+      id: "wq-review-b2",
+      role: "reviewer",
+      stepId: "work_b",
+      question: "Require strict UTF-8 BOM?",
+      askedAt: new Date().toISOString(),
+    },
+  ];
+  const submitted: Array<{ answer: string; questionId?: string }> = [];
+
+  await page.route(`**/tasks/${task.id}/room`, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.status = pending.length > 0 ? "needs_input" : "working";
+    body.detail = pending.length > 0 ? "implementer waits for your answer" : "implementer is working";
+    body.pendingWorkerQuestions = pending;
+    await route.fulfill({ response: res, json: body });
+  });
+
+  await page.route(`**/tasks/${task.id}/room/reply-worker`, async (route) => {
+    const payload = route.request().postDataJSON() as { answer: string; questionId?: string };
+    submitted.push(payload);
+    pending = pending.filter((q) => q.id !== payload.questionId);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: "replied" }),
+    });
+  });
+
+  await openBoard(page);
+  await openRoom(page, title);
+  const panel = room(page);
+
+  await expect(panel.getByText("Should empty CSV fields be quoted?")).toBeVisible();
+  await expect(panel.getByText("Require strict UTF-8 BOM?")).toBeVisible();
+
+  const cards = panel.getByRole("region", { name: "Decision" });
+  await expect(cards).toHaveCount(2);
+
+  await cards.nth(0).getByPlaceholder("Answer this worker…").fill("Leave empty fields unquoted.");
+  await cards.nth(0).getByRole("button", { name: "Reply" }).click();
+
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0]).toEqual({
+    questionId: "wq-work-a1",
+    answer: "Leave empty fields unquoted.",
+  });
+  await expect(panel.getByText("Should empty CSV fields be quoted?")).toHaveCount(0);
+  await expect(panel.getByText("Require strict UTF-8 BOM?")).toBeVisible();
+});

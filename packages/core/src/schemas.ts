@@ -1039,6 +1039,15 @@ const stringList = z
   .optional()
   .transform((v) => v ?? []);
 
+export const roomWorkerQuestionSchema = z.object({
+  id: z.string(),
+  role: z.string(),
+  stepId: z.string(),
+  question: z.string(),
+  askedAt: z.string(),
+});
+export type RoomWorkerQuestion = z.infer<typeof roomWorkerQuestionSchema>;
+
 export const roomSchema = z.object({
   taskId: z.string(),
   status: roomStatusSchema,
@@ -1128,6 +1137,11 @@ export const roomSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? null),
+  pendingWorkerQuestions: z
+    .array(roomWorkerQuestionSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   workspace: z
     .object({
       path: z.string(),

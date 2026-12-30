@@ -1,14 +1,15 @@
 import { useState } from "react";
-import type { ProjectState, Room, RoomResolveAction, Task } from "@cotask/core";
+import type { ProjectState, Room, RoomResolveAction, RoomWorkerQuestion, Task } from "@cotask/core";
 import { ChoiceCard, StructuredAskCard } from "@/components/chat/ChoiceCard";
 import { Button } from "@/components/ui/Button";
-import { useAnswerOwnerAsk, useResolveRoom } from "@/hooks/roomQueries";
+import { useAnswerOwnerAsk, useReplyWorker, useResolveRoom } from "@/hooks/roomQueries";
 import { SCROLL_FADE, useScrollFade } from "@/hooks/useScrollFade";
 import { cn } from "@/lib/cn";
 import { hasHandlers } from "@/lib/workflow";
 import { api } from "@/lib/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { roomKeys } from "@/hooks/roomQueries";
+import { roleInfo } from "./roles";
 
 const ACTION_LABEL: Record<string, string> = {
   retry: "Try again",
@@ -36,6 +37,8 @@ export function RoomDecision({
 }) {
   const resolve = useResolveRoom(room.taskId);
   const answerOwner = useAnswerOwnerAsk(room.taskId);
+  const replyWorker = useReplyWorker(room.taskId);
+  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const qc = useQueryClient();
   const postReply = useMutation({
     mutationFn: (text: string) => api.rooms.postMessage(room.taskId, text),
@@ -97,11 +100,33 @@ export function RoomDecision({
     </Card>
   );
 
+  const roles = roleInfo(room.roles);
+  const pendingQuestions = room.pendingWorkerQuestions ?? [];
+  const ownerWorking = room.owner?.working ?? false;
+  const workerQuestionCards = pendingQuestions.map((q) => {
+    const roleLabel = roles.get(q.role)?.name || q.role || "Worker";
+    return (
+      <WorkerQuestionCard
+        key={q.id}
+        question={q}
+        roleLabel={roleLabel}
+        ownerWorking={ownerWorking}
+        pending={replyWorker.isPending}
+        error={activeQuestionId === q.id ? replyWorker.error : null}
+        onSubmit={(answer, onSuccess) => {
+          setActiveQuestionId(q.id);
+          replyWorker.mutate({ questionId: q.id, answer }, { onSuccess });
+        }}
+      />
+    );
+  });
+
   if (attention) {
     const needsVerdict = attention.verdicts.length > 0 && attention.actions.includes("accept");
     return (
       <>
         {ownerCard}
+        {workerQuestionCards}
         <Card title="Needs your decision" text={attention.reason} error={resolve.error}>
           {needsVerdict && (
             <label className="flex items-center gap-2 text-[12px] text-[var(--color-muted)]">
@@ -138,7 +163,14 @@ export function RoomDecision({
     );
   }
 
-  if (ownerCard) return ownerCard;
+  if (ownerCard || pendingQuestions.length > 0) {
+    return (
+      <>
+        {ownerCard}
+        {workerQuestionCards}
+      </>
+    );
+  }
 
   if (room.parked === "failed" || room.parked === "finished") {
     return (
@@ -225,6 +257,56 @@ export function RoomDecision({
   }
 
   return null;
+}
+
+function WorkerQuestionCard({
+  question,
+  roleLabel,
+  ownerWorking,
+  pending,
+  error,
+  onSubmit,
+}: {
+  question: RoomWorkerQuestion;
+  roleLabel: string;
+  ownerWorking: boolean;
+  pending: boolean;
+  error: Error | null;
+  onSubmit: (answer: string, onSuccess: () => void) => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const trimmed = answer.trim();
+
+  return (
+    <Card
+      title={`${roleLabel} asks you`}
+      text={question.question}
+      note={ownerWorking ? "The owner is reviewing this question, or you can answer directly." : undefined}
+      error={error}
+    >
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!trimmed || pending) return;
+          onSubmit(trimmed, () => setAnswer(""));
+        }}
+      >
+        <input
+          type="text"
+          value={answer}
+          onChange={(e) => setAnswer(e.target.value)}
+          disabled={pending}
+          placeholder="Answer this worker…"
+          aria-label={`Answer ${roleLabel}`}
+          className="h-8 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] focus-ring"
+        />
+        <Button size="sm" variant="primary" type="submit" disabled={pending || !trimmed}>
+          Reply
+        </Button>
+      </form>
+    </Card>
+  );
 }
 
 /** The moves that the line of a state offers: to its next and its back state. */
