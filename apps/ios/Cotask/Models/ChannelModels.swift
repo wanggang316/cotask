@@ -190,30 +190,37 @@ struct BotOutputLine: Decodable, Hashable, Identifiable {
 struct BotOutput: Decodable, Hashable {
     /// The running turn; empty when no turn runs.
     var jobId: String
+    /// The topic chat of the running turn; nil for Home Channel.
+    var chatId: String?
     var lines: [BotOutputLine]
 
-    enum CodingKeys: String, CodingKey { case jobId, lines }
+    enum CodingKeys: String, CodingKey { case jobId, chatId, lines }
 
-    init(jobId: String, lines: [BotOutputLine]) {
+    init(jobId: String, chatId: String? = nil, lines: [BotOutputLine]) {
         self.jobId = jobId
+        self.chatId = (chatId?.isEmpty == false) ? chatId : nil
         self.lines = lines
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         jobId = ((try? c.decodeIfPresent(String.self, forKey: .jobId)) ?? nil) ?? ""
+        let rawChatId = (try? c.decodeIfPresent(String.self, forKey: .chatId)) ?? nil
+        chatId = (rawChatId?.isEmpty == false) ? rawChatId : nil
         lines = ((try? c.decodeIfPresent([BotOutputLine].self, forKey: .lines)) ?? nil) ?? []
     }
 
     /// Adds the new lines of a turn. Lines of another turn replace the
-    /// output; a line with a known seq replaces the earlier one.
+    /// output; a line with a known seq replaces the earlier one. Frames for a
+    /// different chat scope are ignored.
     func merging(_ next: BotOutput) -> BotOutput {
+        guard (next.chatId ?? "") == (chatId ?? "") else { return self }
         guard next.jobId == jobId else {
-            return BotOutput(jobId: next.jobId, lines: next.lines.sorted { $0.seq < $1.seq })
+            return BotOutput(jobId: next.jobId, chatId: next.chatId, lines: next.lines.sorted { $0.seq < $1.seq })
         }
         var bySeq = Dictionary(lines.map { ($0.seq, $0) }, uniquingKeysWith: { _, new in new })
         for line in next.lines { bySeq[line.seq] = line }
-        return BotOutput(jobId: jobId, lines: bySeq.values.sorted { $0.seq < $1.seq })
+        return BotOutput(jobId: jobId, chatId: chatId ?? next.chatId, lines: bySeq.values.sorted { $0.seq < $1.seq })
     }
 }
 

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/models"
@@ -15,7 +16,7 @@ const botOutputEvent = "bot_output"
 // publishBotOutput sends the new output of a turn of a bot to the clients of
 // the channel of its project. The output of other jobs goes nowhere.
 func (a *API) publishBotOutput(r *http.Request, jobID string, msgs []models.TaskMessage) {
-	projectID, err := a.store.JobBotProject(r.Context(), userIDFrom(r.Context()), jobID)
+	projectID, chatID, err := a.store.JobBotProject(r.Context(), userIDFrom(r.Context()), jobID)
 	if err != nil {
 		slog.Warn("bot output", "job", jobID, "err", err)
 		return
@@ -27,7 +28,11 @@ func (a *API) publishBotOutput(r *http.Request, jobID string, msgs []models.Task
 	if len(lines) == 0 {
 		return
 	}
-	a.hub.Publish(channelTopic(projectID), botOutputEvent, models.BotOutput{JobID: jobID, Lines: lines})
+	a.hub.Publish(channelTopic(projectID), botOutputEvent, models.BotOutput{
+		JobID:  jobID,
+		ChatID: chatID,
+		Lines:  lines,
+	})
 }
 
 // handleGetBotOutput returns the output of the running turn of the bot of a
@@ -36,8 +41,15 @@ func (a *API) publishBotOutput(r *http.Request, jobID string, msgs []models.Task
 // turn runs: the history keeps only the final reply.
 func (a *API) handleGetBotOutput(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
-	out := models.BotOutput{Lines: []models.BotOutputLine{}}
-	st, err := a.store.GetBotState(r.Context(), projectID)
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	if chatID != "" {
+		if _, err := a.store.GetBotChat(r.Context(), projectID, chatID); err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+	}
+	out := models.BotOutput{ChatID: chatID, Lines: []models.BotOutputLine{}}
+	st, err := a.store.GetBotStateForChat(r.Context(), projectID, chatID)
 	if err != nil {
 		writeStoreErr(w, err)
 		return

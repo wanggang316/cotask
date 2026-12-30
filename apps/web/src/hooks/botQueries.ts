@@ -73,15 +73,27 @@ export function useBotOutput(projectId: string | null, working: boolean, chatId?
 
 /**
  * Adds new lines of a turn to the output. Lines of another turn replace the
- * output; a line with a known seq replaces the earlier one.
+ * output; a line with a known seq replaces the earlier one. Frames for a
+ * different chat scope are ignored.
  */
 export function mergeBotOutput(old: BotOutput | undefined, next: BotOutput): BotOutput {
+  if (old && (old.chatId ?? "") !== (next.chatId ?? "")) {
+    return old;
+  }
   if (!old || old.jobId !== next.jobId) {
-    return { jobId: next.jobId, lines: [...next.lines].sort((a, b) => a.seq - b.seq) };
+    return {
+      jobId: next.jobId,
+      chatId: next.chatId ?? undefined,
+      lines: [...next.lines].sort((a, b) => a.seq - b.seq),
+    };
   }
   const bySeq = new Map(old.lines.map((l) => [l.seq, l]));
   for (const l of next.lines) bySeq.set(l.seq, l);
-  return { jobId: next.jobId, lines: [...bySeq.values()].sort((a, b) => a.seq - b.seq) };
+  return {
+    jobId: next.jobId,
+    chatId: next.chatId ?? old.chatId ?? undefined,
+    lines: [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+  };
 }
 
 /**
@@ -107,6 +119,7 @@ export function useChannelStream(projectId: string | null, chatId?: string | nul
       void qc.invalidateQueries({ queryKey: ["project-bot-memory", projectId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
+    const activeChatId = chatId ?? "";
     const onOutput = (data: string) => {
       let next: BotOutput;
       try {
@@ -114,6 +127,7 @@ export function useChannelStream(projectId: string | null, chatId?: string | nul
       } catch {
         return;
       }
+      if ((next.chatId ?? "") !== activeChatId) return;
       qc.setQueryData<BotOutput>(botKeys.output(projectId, chatId), (old) => mergeBotOutput(old, next));
     };
     return followStream(

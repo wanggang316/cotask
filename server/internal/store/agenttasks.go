@@ -703,16 +703,24 @@ func botTurnMessages(ctx context.Context, db interface {
 	return scanTaskMessages(rows)
 }
 
-// JobBotProject returns the project of a job of a bot of the user, or "" for
-// another job.
-func (s *Store) JobBotProject(ctx context.Context, userID, jobID string) (string, error) {
-	var projectID sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT CASE WHEN status IN ('queued', 'running', 'dispatched') THEN project_id END FROM agent_tasks WHERE id = ? AND user_id = ?`, jobID, userID).Scan(&projectID)
+// JobBotProject returns the project and topic chat of an active interactive bot
+// job (role = 'bot') of the user, or ("", "") for other jobs or inactive rows.
+func (s *Store) JobBotProject(ctx context.Context, userID, jobID string) (projectID, chatID string, err error) {
+	var pid sql.NullString
+	var cid string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT CASE WHEN role = ? AND status IN ('queued', 'dispatched', 'running') THEN project_id END,
+		        CASE WHEN role = ? AND status IN ('queued', 'dispatched', 'running') THEN COALESCE(bot_chat_id, '') ELSE '' END
+		   FROM agent_tasks
+		  WHERE id = ? AND user_id = ?`,
+		engine.BotRole, engine.BotRole, jobID, userID).Scan(&pid, &cid)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
-	return projectID.String, err
+	if err != nil || pid.String == "" {
+		return "", "", err
+	}
+	return pid.String, cid, nil
 }
 
 func scanTaskMessages(rows *sql.Rows) ([]models.TaskMessage, error) {

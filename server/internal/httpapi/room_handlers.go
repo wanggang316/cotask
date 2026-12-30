@@ -50,6 +50,9 @@ func (a *API) RunSweeper(ctx context.Context, interval time.Duration) {
 			if err := a.engine.SweepBots(ctx); err != nil {
 				slog.Warn("sweep bots", "err", err)
 			}
+			if _, err := a.store.SweepOrphanBotScans(ctx, time.Now().UTC()); err != nil {
+				slog.Warn("sweep orphan bot scans", "err", err)
+			}
 		}
 	}
 }

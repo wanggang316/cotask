@@ -1272,6 +1272,7 @@ export type BotOutputLine = z.infer<typeof botOutputLineSchema>;
 export const botOutputSchema = z.object({
   /** The running turn; empty when no turn runs. */
   jobId: z.string().optional().transform((v) => v ?? ""),
+  chatId: z.string().nullish(),
   lines: z
     .array(botOutputLineSchema)
     .nullable()

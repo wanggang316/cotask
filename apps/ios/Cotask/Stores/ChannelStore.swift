@@ -106,9 +106,14 @@ final class ChannelStore {
             if loaded.working {
                 // The bubble is extra: a failed read keeps the channel and
                 // the lines that the stream brings.
-                if let fresh = try? await api.botOutput(projectId: id, chatId: chat) {
-                    // Lines that the stream brought during the read stay.
-                    self.output = self.output?.merging(fresh) ?? fresh
+                if var fresh = try? await api.botOutput(projectId: id, chatId: chat) {
+                    if fresh.chatId == nil, let chat {
+                        fresh.chatId = chat
+                    }
+                    if (fresh.chatId ?? "") == (chat ?? "") {
+                        // Lines that the stream brought during the read stay.
+                        self.output = self.output?.merging(fresh) ?? fresh
+                    }
                 }
             } else {
                 self.output = nil
@@ -136,8 +141,9 @@ final class ChannelStore {
     }
 
     /// Adds the output of a turn that the stream brought.
-    private func addOutput(_ data: String) {
+    func addOutput(_ data: String) {
         guard let next = try? JSONDecoder().decode(BotOutput.self, from: Data(data.utf8)) else { return }
+        guard (next.chatId ?? "") == (chatId ?? "") else { return }
         output = output?.merging(next) ?? next
     }
 

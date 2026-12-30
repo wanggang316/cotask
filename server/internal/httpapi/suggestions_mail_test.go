@@ -2,15 +2,23 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gump/cotask/server/internal/auth"
+	"github.com/gump/cotask/server/internal/config"
+	"github.com/gump/cotask/server/internal/db"
 	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/httpapi"
 	"github.com/gump/cotask/server/internal/models"
+	"github.com/gump/cotask/server/internal/store"
 )
 
 func doWithTurnToken(t *testing.T, c *client, turnToken, method, path string, body any) (int, []byte) {
@@ -375,5 +383,140 @@ func TestCrossBotDiscoveryAndTypedMail(t *testing.T) {
 		"kind": "status", "toTaskId": alphaTask.ID, "body": "closed task",
 	}); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status mail to terminal task = %d (%s), want 400", resp.StatusCode, data)
+	}
+}
+
+func TestLookAroundDeduplicatesInFlightScanAndSweepsOrphans(t *testing.T) {
+	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	st := store.New(database)
+	api := httpapi.New(st, auth.NewIssuer("test-secret"), config.Config{CORSOrigin: "*", UploadDir: t.TempDir()})
+	srv := httptest.NewServer(api.Router())
+	t.Cleanup(srv.Close)
+
+	f := newTableFixtureOn(t, srv)
+	c := f.c
+	projectID := f.projectID
+
+	// 1. Trigger look-around twice while queued: second call returns existing jobId without duplicates.
+	runScan := func() string {
+		t.Helper()
+		resp, data := c.do(http.MethodPost, "/projects/"+projectID+"/bot/look-around/run", map[string]any{"focus": "hygiene"})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("run look-around: %d %s", resp.StatusCode, data)
+		}
+		var out struct {
+			JobID string `json:"jobId"`
+		}
+		c.mustJSON(data, &out)
+		if out.JobID == "" {
+			t.Fatalf("empty jobId: %s", data)
+		}
+		return out.JobID
+	}
+
+	firstID := runScan()
+	secondID := runScan()
+	if secondID != firstID {
+		t.Fatalf("dedupe while queued: got %q, want existing %q", secondID, firstID)
+	}
+	var activeScans int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE project_id = ? AND role = ? AND status IN ('queued', 'dispatched', 'running')`,
+		projectID, engine.BotScanRole).Scan(&activeScans); err != nil {
+		t.Fatal(err)
+	}
+	if activeScans != 1 {
+		t.Fatalf("active bot_scan rows = %d, want 1", activeScans)
+	}
+
+	// Claim the scan (moves to dispatched) and verify another trigger still returns the same jobId.
+	scanJob := f.mustClaim("turn")
+	if scanJob.ID != firstID {
+		t.Fatalf("claimed job %q != %q", scanJob.ID, firstID)
+	}
+	if thirdID := runScan(); thirdID != firstID {
+		t.Fatalf("dedupe while dispatched: got %q, want %q", thirdID, firstID)
+	}
+
+	// Queue a direct chat turn on the same agent (max_concurrent_tasks = 1).
+	// While the dispatched bot_scan occupies the agent slot, ClaimTask must not dequeue the chat turn.
+	resp, data := c.do(http.MethodPost, "/chat/sessions", map[string]any{"agentId": f.agentID, "title": "Direct check"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create chat: %d %s", resp.StatusCode, data)
+	}
+	var chatSess struct {
+		ID string `json:"id"`
+	}
+	c.mustJSON(data, &chatSess)
+	resp, data = c.do(http.MethodPost, "/chat/sessions/"+chatSess.ID+"/messages", map[string]any{"content": "Are you free?"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("send chat msg: %d %s", resp.StatusCode, data)
+	}
+	if blocked := f.claim(); blocked != nil {
+		t.Fatalf("expected chat turn blocked while bot_scan occupies slot, got %+v", blocked)
+	}
+
+	// Simulate the runtime going offline past runtimeOnlineWindow and run RunSweeper.
+	staleSeen := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := database.Exec(`UPDATE runtimes SET last_seen_at = ? WHERE id = ?`, staleSeen, f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	sweepCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		api.RunSweeper(sweepCtx, 15*time.Millisecond)
+		close(done)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	var scanStatus, scanReason string
+	for time.Now().Before(deadline) {
+		_ = database.QueryRow(`SELECT status, COALESCE(failure_reason, '') FROM agent_tasks WHERE id = ?`, scanJob.ID).Scan(&scanStatus, &scanReason)
+		if scanStatus == "failed" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if scanStatus != "failed" || scanReason != "heartbeat_expired" {
+		t.Fatalf("swept scan status=%q reason=%q, want failed/heartbeat_expired", scanStatus, scanReason)
+	}
+
+	// Bring runtime back online: ClaimTask must now dequeue the waiting chat turn.
+	freshSeen := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := database.Exec(`UPDATE runtimes SET last_seen_at = ? WHERE id = ?`, freshSeen, f.runtimeID); err != nil {
+		t.Fatal(err)
+	}
+	unblocked := f.mustClaim("turn")
+	if unblocked.ID == scanJob.ID {
+		t.Fatalf("claimed swept scan instead of waiting chat turn")
+	}
+
+	// A new TriggerLookAround now enqueues a fresh bot_scan job.
+	freshScanID := runScan()
+	if freshScanID == firstID {
+		t.Fatalf("expected fresh bot_scan after previous orphan was swept, got same %q", freshScanID)
+	}
+
+	// Age the newly queued scan past the 30-minute TTL: TriggerLookAround must
+	// sweep it first and enqueue a replacement rather than returning the stale ID.
+	staleCreated := time.Now().UTC().Add(-31 * time.Minute).Format(time.RFC3339Nano)
+	if _, err := database.Exec(`UPDATE agent_tasks SET created_at = ? WHERE id = ?`, staleCreated, freshScanID); err != nil {
+		t.Fatal(err)
+	}
+	replacementID := runScan()
+	if replacementID == freshScanID {
+		t.Fatalf("expected TriggerLookAround to replace TTL-expired scan %q", freshScanID)
+	}
+	var expiredStatus, expiredReason string
+	if err := database.QueryRow(`SELECT status, COALESCE(failure_reason, '') FROM agent_tasks WHERE id = ?`, freshScanID).Scan(&expiredStatus, &expiredReason); err != nil {
+		t.Fatal(err)
+	}
+	if expiredStatus != "failed" || expiredReason != "scan_ttl_expired" {
+		t.Fatalf("expired scan status=%q reason=%q, want failed/scan_ttl_expired", expiredStatus, expiredReason)
 	}
 }

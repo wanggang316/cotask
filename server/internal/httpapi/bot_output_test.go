@@ -17,8 +17,9 @@ type botOutputLine struct {
 }
 
 type botOutput struct {
-	JobID string
-	Lines []botOutputLine
+	JobID  string
+	ChatID string
+	Lines  []botOutputLine
 }
 
 // streamEvents subscribes to an SSE stream and sends the data of each event
@@ -55,9 +56,18 @@ func streamEvents(t *testing.T, ctx context.Context, url, name string) <-chan []
 
 func (f *roomFixture) botOutput() botOutput {
 	f.t.Helper()
-	resp, data := f.c.do(http.MethodGet, "/projects/"+f.projectID+"/bot/output", nil)
+	return f.botOutputForChat("")
+}
+
+func (f *roomFixture) botOutputForChat(chatID string) botOutput {
+	f.t.Helper()
+	path := "/projects/" + f.projectID + "/bot/output"
+	if chatID != "" {
+		path += "?chatId=" + chatID
+	}
+	resp, data := f.c.do(http.MethodGet, path, nil)
 	if resp.StatusCode != http.StatusOK {
-		f.t.Fatalf("bot output: %d %s", resp.StatusCode, data)
+		f.t.Fatalf("bot output (%q): %d %s", chatID, resp.StatusCode, data)
 	}
 	var out botOutput
 	f.c.mustJSON(data, &out)
@@ -202,5 +212,114 @@ func TestStopBotTurn(t *testing.T) {
 	resp, _ := f.c.do(http.MethodPost, "/projects/"+f.projectID+"/bot/stop", map[string]string{"jobId": next.ID})
 	if ev := f.lastOf("message"); resp.StatusCode != http.StatusNoContent || ev.Payload["text"] != "Done" {
 		t.Fatalf("stop after delivery changed the reply: %+v", ev)
+	}
+}
+
+func TestBotOutputScopedByChatIDAndExcludesBotScan(t *testing.T) {
+	f := newTableFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events := streamEvents(t, ctx,
+		f.c.base+"/projects/"+f.projectID+"/channel/stream?token="+f.c.token+"&team="+f.c.team, "bot_output")
+
+	// Create a topic chat on this project and another project's topic chat for ownership checks.
+	resp, data := f.c.do(http.MethodPost, "/projects/"+f.projectID+"/bot/chats", map[string]any{"title": "Topic A"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create topic chat: %d %s", resp.StatusCode, data)
+	}
+	var topicChat struct {
+		ID string `json:"id"`
+	}
+	f.c.mustJSON(data, &topicChat)
+
+	resp, data = f.c.do(http.MethodPost, "/projects", map[string]any{"name": "Other", "key": "OTH"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create other project: %d %s", resp.StatusCode, data)
+	}
+	var otherProj struct {
+		ID string `json:"id"`
+	}
+	f.c.mustJSON(data, &otherProj)
+	resp, data = f.c.do(http.MethodPost, "/projects/"+otherProj.ID+"/bot/chats", map[string]any{"title": "Foreign Topic"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create foreign topic chat: %d %s", resp.StatusCode, data)
+	}
+	var foreignChat struct {
+		ID string `json:"id"`
+	}
+	f.c.mustJSON(data, &foreignChat)
+
+	// Unknown or cross-project chatId must return 404.
+	if r, body := f.c.do(http.MethodGet, "/projects/"+f.projectID+"/bot/output?chatId=nonexistent", nil); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown chatId status = %d (%s), want 404", r.StatusCode, body)
+	}
+	if r, body := f.c.do(http.MethodGet, "/projects/"+f.projectID+"/bot/output?chatId="+foreignChat.ID, nil); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign chatId status = %d (%s), want 404", r.StatusCode, body)
+	}
+
+	// Start concurrent Home Channel and Topic Chat turns.
+	f.say("Home question")
+	homeJob := f.mustClaim("turn")
+
+	resp, data = f.c.do(http.MethodPost, "/projects/"+f.projectID+"/channel/messages", map[string]any{
+		"chatId": topicChat.ID,
+		"text":   "Topic question",
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("post topic msg: %d %s", resp.StatusCode, data)
+	}
+	topicJob := f.mustClaim("turn")
+
+	f.postOutput(homeJob, map[string]any{"seq": 1, "type": "text", "content": "Home progress"})
+	select {
+	case raw := <-events:
+		var got botOutput
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal home sse: %v", err)
+		}
+		if got.JobID != homeJob.ID || got.ChatID != "" {
+			t.Fatalf("home sse = %+v, want jobId=%s chatId=''", got, homeJob.ID)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for home bot_output sse")
+	}
+
+	f.postOutput(topicJob, map[string]any{"seq": 1, "type": "text", "content": "Topic progress"})
+	select {
+	case raw := <-events:
+		var got botOutput
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal topic sse: %v", err)
+		}
+		if got.JobID != topicJob.ID || got.ChatID != topicChat.ID {
+			t.Fatalf("topic sse = %+v, want jobId=%s chatId=%s", got, topicJob.ID, topicChat.ID)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for topic bot_output sse")
+	}
+
+	// HTTP GET returns each chat's own active turn output and chatId.
+	homeOut := f.botOutput()
+	if homeOut.JobID != homeJob.ID || homeOut.ChatID != "" || len(homeOut.Lines) != 1 || homeOut.Lines[0].Text != "Home progress" {
+		t.Fatalf("home GET output = %+v", homeOut)
+	}
+	topicOut := f.botOutputForChat(topicChat.ID)
+	if topicOut.JobID != topicJob.ID || topicOut.ChatID != topicChat.ID || len(topicOut.Lines) != 1 || topicOut.Lines[0].Text != "Topic progress" {
+		t.Fatalf("topic GET output = %+v", topicOut)
+	}
+
+	// Trigger a bot_scan job and post messages for it: MUST NOT emit bot_output SSE frames.
+	resp, data = f.c.do(http.MethodPost, "/projects/"+f.projectID+"/bot/look-around/run", map[string]any{"focus": "audit"})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("run look-around: %d %s", resp.StatusCode, data)
+	}
+	scanJob := f.mustClaim("turn")
+	f.postOutput(scanJob, map[string]any{"seq": 1, "type": "text", "content": "Scanning repository"})
+	select {
+	case raw, ok := <-events:
+		if ok {
+			t.Fatalf("bot_scan must not emit bot_output SSE frame: %s", raw)
+		}
+	case <-time.After(250 * time.Millisecond):
 	}
 }
