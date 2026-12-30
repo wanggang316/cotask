@@ -180,6 +180,7 @@ type WorkerQuestion struct {
 	JobID    string    `json:"jobId"`
 	Question string    `json:"question"`
 	AskedAt  time.Time `json:"askedAt"`
+	Notified bool      `json:"notified,omitempty"`
 }
 
 // AmbiguousWorkerQuestionError is returned when multiple parallel cursors are
@@ -519,8 +520,9 @@ const (
 	EventPullRequest  = "pull_request"
 	EventWakeup             = "wakeup"              // a wakeup of the task fired
 	EventQuiet              = "quiet"               // the owner had nothing to report to people
-	EventMailStatus         = "mail_status"         // passive cross-bot or role status note; never wakes
-	EventExternalEscalation = "external_escalation" // passive human-only escalation (e.g., untrusted PR actor); never wakes owner
+	EventMailStatus               = "mail_status"                 // passive cross-bot or role status note; never wakes
+	EventExternalEscalation       = "external_escalation"         // passive human-only escalation (e.g., untrusted PR actor); never wakes owner
+	EventWorkerQuestionNeedsInput = "worker_question_needs_input" // worker question escalated to a person when no owner mediates
 	// EventFieldChanged records a change of one field of the task other than
 	// its state: priority, assignee, labels, project, due date, estimate,
 	// title, or the status of a task without a project.

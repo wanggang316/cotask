@@ -200,6 +200,7 @@ func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err
 		return false, true, nil
 	}
 	os.Ask = &OwnerAsk{Failed: true, Status: OwnerEscalate, State: o.task.State, Text: "the owner could not work: " + reason}
+	o.markActiveWorkerQuestionsNotified(true)
 	return false, false, o.event(EventAttention, map[string]any{"kind": "owner", "reason": os.Ask.Text})
 }
 
@@ -215,8 +216,11 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 	for _, ev := range events {
 		switch ev.Type {
 		case EventMessage:
-			// Direct handler steer messages target the running handler, not the task owner.
+			// Direct handler steer messages and worker replies target the handler, not the task owner.
 			if steer, _ := ev.Payload["steer"].(bool); steer {
+				continue
+			}
+			if workerReply, _ := ev.Payload["workerReply"].(bool); workerReply {
 				continue
 			}
 			switch str(ev, "by") {
@@ -364,6 +368,8 @@ func (o *op) startOwner(os *OwnerState, set *Settings, rows []workflow.Row, even
 	os.Turns++
 	os.PrevSeq, os.ReadSeq = os.ReadSeq, events[len(events)-1].Seq
 	os.Ask = nil
+	// A fresh owner turn re-arms worker-question escalation if the owner finishes without answering.
+	o.markActiveWorkerQuestionsNotified(false)
 	return o.event(EventTurnStarted, map[string]any{
 		"role": OwnerRole, "agentId": agent.ID, "jobId": jobID, "stepId": OwnerRole, "attempt": os.Attempts,
 	})
@@ -404,6 +410,7 @@ func (o *op) ownerReply(ref *JobRef, status, body string, options []string, reco
 		if len(qs) > 0 {
 			payload["questions"] = qs
 		}
+		o.markActiveWorkerQuestionsNotified(true)
 	case OwnerQuiet:
 		os.Ask = nil
 		os.Replied = true

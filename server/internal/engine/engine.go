@@ -151,7 +151,8 @@ func (e *Engine) reconcile(ctx context.Context, tx Tx, taskID string) error {
 	return o.finishOp()
 }
 
-// finishOp moves the run, gives the owner its turn, and saves.
+// finishOp moves the run, gives the owner its turn, notifies people about
+// unmediated worker questions, and saves.
 func (o *op) finishOp() error {
 	if err := o.settle(); err != nil {
 		return err
@@ -159,7 +160,63 @@ func (o *op) finishOp() error {
 	if err := o.owner(); err != nil {
 		return err
 	}
+	if err := o.notifyUnmediatedWorkerQuestions(); err != nil {
+		return err
+	}
 	return o.save()
+}
+
+// notifyUnmediatedWorkerQuestions emits a needs-input event for each pending
+// worker question when no owner turn is active to mediate it.
+func (o *op) notifyUnmediatedWorkerQuestions() error {
+	if o.task.Category == "done" || o.task.Category == "canceled" {
+		return nil
+	}
+	if o.run == nil || o.tc == nil {
+		return nil
+	}
+	if o.tc.Owner != nil && o.tc.Owner.JobID != "" {
+		return nil
+	}
+	o.tc.normalizeWorkerQuestions()
+	for i := range o.tc.PendingWorkerQuestions {
+		q := &o.tc.PendingWorkerQuestions[i]
+		if q.RunID != "" && q.RunID != o.run.ID {
+			continue
+		}
+		if q.ID == "" {
+			q.ID = makeWorkerQuestionID(q.StepID, q.JobID)
+		}
+		if q.Notified {
+			continue
+		}
+		text := strings.TrimSpace(q.Question)
+		if text == "" && o.tc.Owner != nil && o.tc.Owner.Ask != nil {
+			text = strings.TrimSpace(o.tc.Owner.Ask.Text)
+		}
+		if err := o.event(EventWorkerQuestionNeedsInput, map[string]any{
+			"by":         q.Role,
+			"role":       q.Role,
+			"stepId":     q.StepID,
+			"questionId": q.ID,
+			"text":       text,
+		}); err != nil {
+			return err
+		}
+		q.Notified = true
+	}
+	return nil
+}
+
+func (o *op) markActiveWorkerQuestionsNotified(notified bool) {
+	if o.tc == nil {
+		return
+	}
+	runID := ""
+	if o.run != nil {
+		runID = o.run.ID
+	}
+	o.tc.setWorkerQuestionsNotified(runID, notified)
 }
 
 // settle is the body of Reconcile on a loaded operation.
@@ -366,6 +423,10 @@ func (o *op) finish(status RunStatus, detail string) error {
 	for i := range o.run.State.Cursors {
 		o.run.State.Cursors[i].Wait = nil
 	}
+	if o.tc != nil {
+		o.tc.PendingWorkerQuestion = nil
+		o.tc.PendingWorkerQuestions = nil
+	}
 	payload := map[string]any{"workflow": o.run.Workflow, "status": string(status)}
 	if detail != "" {
 		payload["detail"] = detail
@@ -436,6 +497,7 @@ func (o *op) roomStatus() (status, detail string) {
 			}
 			return StatusNeedsInput, ""
 		}
+		var workingStatus, workingDetail string
 		for _, c := range o.run.State.Cursors {
 			if c.Wait == nil {
 				continue
@@ -451,18 +513,39 @@ func (o *op) roomStatus() (status, detail string) {
 			case WaitUntil, WaitRetry:
 				return StatusIdle, ""
 			case WaitTurn:
-				return StatusWorking, o.roleName(c.Wait.Role) + " is working"
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, o.roleName(c.Wait.Role)+" is working"
+				}
 			case WaitWorkerAnswer:
-				return StatusWorking, "owner is evaluating a worker question"
+				if os != nil && os.Ask != nil {
+					return StatusNeedsInput, firstLine(os.Ask.Text)
+				}
+				if !ownerBusy {
+					return StatusNeedsInput, o.workerQuestionDetail(c.Wait.Role)
+				}
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, "owner is evaluating a worker question"
+				}
 			case WaitBusy:
-				return StatusWorking, o.roleName(c.Wait.Role) + " finishes its last turn"
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, o.roleName(c.Wait.Role)+" finishes its last turn"
+				}
 			case WaitWorkspace:
-				return StatusWorking, "preparing the workspace"
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, "preparing the workspace"
+				}
 			case WaitExec:
-				return StatusWorking, "running a command"
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, "running a command"
+				}
 			default:
-				return StatusWorking, ""
+				if workingStatus == "" {
+					workingStatus, workingDetail = StatusWorking, ""
+				}
 			}
+		}
+		if workingStatus != "" {
+			return workingStatus, workingDetail
 		}
 		return StatusWorking, ""
 	}
@@ -486,4 +569,11 @@ func (o *op) roomStatus() (status, detail string) {
 		return StatusWaiting, firstLine(wn)
 	}
 	return StatusIdle, ""
+}
+
+func (o *op) workerQuestionDetail(role string) string {
+	if name := strings.TrimSpace(o.roleName(role)); name != "" {
+		return name + " waits for your answer"
+	}
+	return "a worker waits for your answer"
 }

@@ -654,9 +654,9 @@ func makeWorkerQuestionID(stepID, jobID string) string {
 	return fmt.Sprintf("wq-%s-%s", stepID, suffix)
 }
 
-// activeWorkerQuestions returns all pending worker questions for runID
+// ActiveWorkerQuestions returns all pending worker questions for runID
 // (migrating any legacy single PendingWorkerQuestion on read).
-func (tc *Context) activeWorkerQuestions(runID string) []WorkerQuestion {
+func (tc *Context) ActiveWorkerQuestions(runID string) []WorkerQuestion {
 	if tc == nil {
 		return nil
 	}
@@ -688,6 +688,40 @@ func (tc *Context) activeWorkerQuestions(runID string) []WorkerQuestion {
 		}
 	}
 	return out
+}
+
+func (tc *Context) activeWorkerQuestions(runID string) []WorkerQuestion {
+	return tc.ActiveWorkerQuestions(runID)
+}
+
+func (tc *Context) normalizeWorkerQuestions() {
+	if tc == nil || tc.PendingWorkerQuestion == nil {
+		return
+	}
+	leg := *tc.PendingWorkerQuestion
+	if leg.ID == "" {
+		leg.ID = makeWorkerQuestionID(leg.StepID, leg.JobID)
+	}
+	tc.PendingWorkerQuestion = nil
+	for _, existing := range tc.PendingWorkerQuestions {
+		if existing.ID == leg.ID || (existing.StepID == leg.StepID && existing.Role == leg.Role) {
+			return
+		}
+	}
+	tc.PendingWorkerQuestions = append(tc.PendingWorkerQuestions, leg)
+}
+
+func (tc *Context) setWorkerQuestionsNotified(runID string, notified bool) {
+	if tc == nil {
+		return
+	}
+	tc.normalizeWorkerQuestions()
+	for i := range tc.PendingWorkerQuestions {
+		q := &tc.PendingWorkerQuestions[i]
+		if runID == "" || q.RunID == "" || q.RunID == runID {
+			q.Notified = notified
+		}
+	}
 }
 
 func (tc *Context) upsertWorkerQuestion(wq WorkerQuestion) {

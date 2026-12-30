@@ -238,3 +238,150 @@ func TestParallelWorkerQuestionsTrackedPerCursorAndResumedIndividually(t *testin
 		t.Fatalf("expected 0 pending worker questions after answering both, got %+v", tc.PendingWorkerQuestions)
 	}
 }
+
+func countEventsOfType(events []Event, typ string) int {
+	n := 0
+	for _, ev := range events {
+		if ev.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func TestWorkerQuestionWithoutOwnerNeedsInputAndNotifiesOnce(t *testing.T) {
+	h := newTableHarness(t, "Todo", "")
+	h.reconcile()
+	h.workspace()
+
+	worker := h.workJob()
+	h.deliver(worker, "question", "Should empty cells be quoted?")
+
+	h.wantStatus(StatusNeedsInput)
+	if detail := h.s.status[taskID][1]; !strings.Contains(detail, "waits for your answer") {
+		t.Fatalf("status detail = %q, want role waits for your answer", detail)
+	}
+	if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+		t.Fatalf("worker question needs-input events = %d, want 1 (events: %v)", got, h.eventTypes())
+	}
+
+	// Sweeping again must not emit duplicate notifications.
+	h.reconcile()
+	if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+		t.Fatalf("duplicate notification after sweep: got %d, want 1", got)
+	}
+}
+
+func TestWorkerQuestionOwnerMediationLifecycleAndFallbacks(t *testing.T) {
+	t.Run("owner finishes handled without answering", func(t *testing.T) {
+		h := newTableHarness(t, "Todo", "boss")
+		h.reconcile()
+		h.workspace()
+
+		worker := h.workJob()
+		if _, err := h.e.Deliver(h.ctx, worker.Spec.Token, "question", "Use RFC 4180 escaping?"); err != nil {
+			t.Fatalf("deliver question: %v", err)
+		}
+		worker.Status, worker.SessionID = JobCompleted, "sess-worker"
+		h.reconcile()
+
+		// While the owner is actively mediating, status is working and no human escalation event fires.
+		h.wantStatus(StatusWorking)
+		if detail := h.s.status[taskID][1]; detail != "owner is evaluating a worker question" {
+			t.Fatalf("status detail while owner busy = %q", detail)
+		}
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 0 {
+			t.Fatalf("unexpected early notification while owner busy: %d", got)
+		}
+
+		// Owner finishes handled without calling reply-worker.
+		ownerTurn := h.ownerJob()
+		h.deliver(ownerTurn, OwnerHandled, "Reviewed the note.")
+
+		h.wantStatus(StatusNeedsInput)
+		if detail := h.s.status[taskID][1]; !strings.Contains(detail, "waits for your answer") {
+			t.Fatalf("status detail after owner ignored question = %q", detail)
+		}
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+			t.Fatalf("expected 1 needs-input event after owner finished without answering, got %d", got)
+		}
+
+		h.reconcile()
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+			t.Fatalf("duplicate notification after sweep: got %d", got)
+		}
+	})
+
+	t.Run("owner escalates avoids duplicate notification", func(t *testing.T) {
+		h := newTableHarness(t, "Todo", "boss")
+		h.reconcile()
+		h.workspace()
+
+		worker := h.workJob()
+		h.deliver(worker, "question", "Which format?")
+		ownerTurn := h.ownerJob()
+		h.deliver(ownerTurn, OwnerEscalate, "Please choose CSV or JSON.")
+
+		h.wantStatus(StatusNeedsInput)
+		if detail := h.s.status[taskID][1]; detail != "Please choose CSV or JSON." {
+			t.Fatalf("status detail = %q, want owner ask summary", detail)
+		}
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 0 {
+			t.Fatalf("owner escalate already notified; expected 0 extra worker question events, got %d", got)
+		}
+	})
+
+	t.Run("owner archived falls back to needs input and human reply resumes worker", func(t *testing.T) {
+		h := newTableHarness(t, "Todo", "boss")
+		h.s.agents["boss"].Archived = true
+		h.reconcile()
+		h.workspace()
+
+		worker := h.workJob()
+		h.deliver(worker, "question", "Include header row?")
+
+		h.wantStatus(StatusNeedsInput)
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+			t.Fatalf("expected 1 needs-input event when owner archived, got %d", got)
+		}
+
+		tc, err := h.s.Context(h.ctx, taskID)
+		if err != nil || len(tc.PendingWorkerQuestions) != 1 {
+			t.Fatalf("pending questions = %+v, err=%v", tc, err)
+		}
+		qid := tc.PendingWorkerQuestions[0].ID
+
+		// Person replies directly: worker resumes and archived owner must not re-raise Ask.
+		if err := h.e.ReplyWorker(h.ctx, taskID, Person("u1"), "Yes, include headers.", qid, ""); err != nil {
+			t.Fatalf("ReplyWorker: %v", err)
+		}
+		h.wantStatus(StatusWorking)
+		resumed := h.workJob()
+		if !strings.Contains(resumed.Spec.Prompt, "Yes, include headers.") {
+			t.Fatalf("resumed prompt missing answer: %s", resumed.Spec.Prompt)
+		}
+	})
+
+	t.Run("owner at max turns falls back to needs input and notifies once", func(t *testing.T) {
+		h := newTableHarness(t, "Todo", "boss")
+		h.reconcile()
+		h.workspace()
+
+		tc, err := h.s.Context(h.ctx, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.Owner = &OwnerState{AgentID: "boss", Turns: ownerMaxTurns}
+		if err := h.s.SaveContext(h.ctx, tc); err != nil {
+			t.Fatal(err)
+		}
+
+		worker := h.workJob()
+		h.deliver(worker, "question", "Should we keep trailing newlines?")
+
+		h.wantStatus(StatusNeedsInput)
+		if got := countEventsOfType(h.s.events[taskID], EventWorkerQuestionNeedsInput); got != 1 {
+			t.Fatalf("expected 1 needs-input event at owner max turns, got %d", got)
+		}
+	})
+}
