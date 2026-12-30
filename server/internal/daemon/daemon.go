@@ -390,14 +390,19 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	d.logger.Printf("task %s (%s) claimed for %s", t.ID, firstNonEmptyStr(t.Kind, "turn"), rt.provider)
 
 	// Enforce read-only scan invariants before routing by kind so a damaged
-	// bot_scan task can never enter exec or workspace handlers or call /start.
+	// bot_scan task or contradictory scan/precheck combination can never enter
+	// exec or workspace handlers, prepare directories, or call /start.
 	if t.Role == "bot_scan" {
 		wd := strings.TrimSpace(t.WorkDir)
 		validDir := (t.ScanMode == "direct" && wd != "") || (t.ScanMode == "delegate" && wd == "")
-		if t.Kind != "turn" || !t.ReadOnly || !validDir {
-			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: invalid bot_scan task (kind=%q, readOnly=%t, scanMode=%q)", t.Kind, t.ReadOnly, t.ScanMode))
+		if t.Kind != "turn" || t.IsPrecheck || !t.ReadOnly || !validDir {
+			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: invalid bot_scan task (kind=%q, isPrecheck=%t, readOnly=%t, scanMode=%q)", t.Kind, t.IsPrecheck, t.ReadOnly, t.ScanMode))
 			return
 		}
+	}
+	if (t.ReadOnly || strings.TrimSpace(t.ScanMode) != "") && t.IsPrecheck {
+		d.failTask(t.ID, "", "", "prepare read-only scan workspace: scan flags conflict with precheck marker")
+		return
 	}
 
 	// A run step and a workspace operation need the machine, not the agent.
@@ -480,6 +485,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)
+		if t.ReadOnly || t.Role == "bot_scan" {
+			return
+		}
 	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)

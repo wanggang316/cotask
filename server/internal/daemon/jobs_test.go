@@ -1203,6 +1203,8 @@ func TestReviewR8_01_DaemonRejectsBotScanMachineKinds(t *testing.T) {
 		{ID: "scan-ws-damaged-flags", Kind: "workspace", Role: "bot_scan", ReadOnly: false, ScanMode: "direct", WorkDir: repo, Workspace: &models.WorkspaceOp{Op: "provision", Root: repo, Name: "bad-ws-2"}},
 		{ID: "scan-turn-direct-empty-dir", Kind: "turn", Role: "bot_scan", ReadOnly: true, ScanMode: "direct", WorkDir: ""},
 		{ID: "scan-turn-delegate-nonempty-dir", Kind: "turn", Role: "bot_scan", ReadOnly: true, ScanMode: "delegate", WorkDir: repo},
+		{ID: "scan-turn-precheck-delegate", Kind: "turn", Role: "bot_scan", IsPrecheck: true, ReadOnly: true, ScanMode: "delegate", WorkDir: ""},
+		{ID: "scan-turn-precheck-direct", Kind: "turn", Role: "bot_scan", IsPrecheck: true, ReadOnly: true, ScanMode: "direct", WorkDir: repo},
 	}
 	for i := range cases {
 		tc := cases[i]
@@ -1236,5 +1238,277 @@ func TestReviewR8_01_DaemonRejectsBotScanMachineKinds(t *testing.T) {
 	}
 	if _, err := os.Stat(ordinaryDone); err != nil {
 		t.Fatalf("expected ordinary exec script to execute: %v", err)
+	}
+}
+
+func TestReviewR9_01_RejectedOrCancelledScanStartAbortsBeforeExecuteAndCleansUp(t *testing.T) {
+	readOnlyProvider := agentBinaries[1].provider
+
+	initRepo := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "git", "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "git", "add", "README.md")
+		run(t, dir, "git", "commit", "-q", "-m", "init")
+	}
+
+	scanCases := []struct {
+		name        string
+		role        string
+		scanMode    string
+		useRepo     bool
+		startStatus int
+	}{
+		{name: "delegate_bot_scan_409", role: "bot_scan", scanMode: "delegate", useRepo: false, startStatus: http.StatusConflict},
+		{name: "delegate_bot_scan_404", role: "bot_scan", scanMode: "delegate", useRepo: false, startStatus: http.StatusNotFound},
+		{name: "direct_bot_scan_409", role: "bot_scan", scanMode: "direct", useRepo: true, startStatus: http.StatusConflict},
+		{name: "direct_bot_scan_404", role: "bot_scan", scanMode: "direct", useRepo: true, startStatus: http.StatusNotFound},
+		{name: "delegate_readonly_no_role_409", role: "", scanMode: "delegate", useRepo: false, startStatus: http.StatusConflict},
+		{name: "direct_readonly_no_role_404", role: "", scanMode: "direct", useRepo: true, startStatus: http.StatusNotFound},
+	}
+
+	for _, tc := range scanCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			wsDir := filepath.Join(tmp, "ws")
+			scanTmp := filepath.Join(tmp, "scan-tmp")
+			if err := os.MkdirAll(wsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(scanTmp, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("COTASK_WORKSPACES", wsDir)
+			t.Setenv("TMPDIR", scanTmp)
+
+			workDir := ""
+			if tc.useRepo {
+				workDir = filepath.Join(tmp, "repo")
+				initRepo(t, workDir)
+			}
+
+			sentinel := filepath.Join(tmp, "executor-ran")
+			bin := filepath.Join(tmp, "fake-agent.sh")
+			body := fmt.Sprintf("#!/bin/sh\ntouch %q\necho '{\"type\":\"turn.completed\",\"usage\":{}}'\n", sentinel)
+			if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			starts, completes, fails := 0, 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/start"):
+					starts++
+					w.WriteHeader(tc.startStatus)
+					return
+				case strings.HasSuffix(r.URL.Path, "/complete"):
+					completes++
+				case strings.HasSuffix(r.URL.Path, "/fail"):
+					fails++
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+
+			d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+			rt := managedRuntime{provider: readOnlyProvider, execPath: bin}
+			d.runTask(t.Context(), rt, &models.ClaimedTask{
+				ID:       "r9-start-" + tc.name,
+				Kind:     "turn",
+				Role:     tc.role,
+				ReadOnly: true,
+				ScanMode: tc.scanMode,
+				WorkDir:  workDir,
+				Prompt:   "scan",
+			})
+
+			if starts != 1 {
+				t.Fatalf("expected 1 /start call, got %d", starts)
+			}
+			if completes != 0 || fails != 0 {
+				t.Fatalf("expected 0 /complete and 0 /fail callbacks on rejected scan start, got completes=%d fails=%d", completes, fails)
+			}
+			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+				t.Fatal("executor must not run when scan /start is rejected")
+			}
+
+			// Verify every directory lock acquired during runTask was released.
+			d.mu.Lock()
+			dirs := make([]string, 0, len(d.dirs))
+			for dir := range d.dirs {
+				dirs = append(dirs, dir)
+			}
+			d.mu.Unlock()
+			if len(dirs) == 0 {
+				t.Fatal("expected scan directory lock to have been acquired before /start")
+			}
+			for _, dir := range dirs {
+				lockCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				unlock, lerr := d.lockDirCtx(lockCtx, dir)
+				cancel()
+				if lerr != nil {
+					t.Fatalf("directory lock for %s remained held after rejected scan start: %v", dir, lerr)
+				}
+				unlock()
+			}
+
+			// Verify delegate scratch and direct snapshot temp directories were cleaned up.
+			wsEntries, err := os.ReadDir(wsDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range wsEntries {
+				if strings.HasPrefix(e.Name(), "cotask-delegate-scan-") {
+					t.Fatalf("delegate scan temp dir leaked: %s", e.Name())
+				}
+			}
+			tmpEntries, err := os.ReadDir(scanTmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range tmpEntries {
+				if strings.HasPrefix(e.Name(), "cotask-scan-") {
+					t.Fatalf("direct scan snapshot temp dir leaked: %s", e.Name())
+				}
+			}
+		})
+	}
+
+	// Ordinary non-scan turn preserves existing start-error behavior.
+	t.Run("ordinary_non_scan_turn_preserves_existing_start_behavior", func(t *testing.T) {
+		tmp := t.TempDir()
+		workDir := filepath.Join(tmp, "work")
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(tmp, "ordinary-ran")
+		bin := filepath.Join(tmp, "fake-agent.sh")
+		body := fmt.Sprintf("#!/bin/sh\ntouch %q\necho '{\"type\":\"turn.completed\",\"usage\":{}}'\n", sentinel)
+		if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		starts, completes := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/start"):
+				starts++
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			case strings.HasSuffix(r.URL.Path, "/complete"):
+				completes++
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv.Close()
+
+		d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+		rt := managedRuntime{provider: readOnlyProvider, execPath: bin}
+		d.runTask(t.Context(), rt, &models.ClaimedTask{
+			ID:       "r9-ordinary-turn",
+			Kind:     "turn",
+			Role:     "",
+			ReadOnly: false,
+			WorkDir:  workDir,
+			Prompt:   "hello",
+		})
+		if starts != 1 || completes != 1 {
+			t.Fatalf("expected ordinary turn to call /start and /complete once, got starts=%d completes=%d", starts, completes)
+		}
+		if _, err := os.Stat(sentinel); err != nil {
+			t.Fatalf("expected ordinary turn executor to run: %v", err)
+		}
+	})
+}
+
+func TestReviewR9_02_DaemonRejectsContradictoryPrecheckAndScanFlags(t *testing.T) {
+	readOnlyProvider := agentBinaries[1].provider
+
+	for _, startStatus := range []int{http.StatusNoContent, http.StatusConflict} {
+		t.Run(fmt.Sprintf("start_%d", startStatus), func(t *testing.T) {
+			tmp := t.TempDir()
+			wsDir := filepath.Join(tmp, "ws")
+			scanTmp := filepath.Join(tmp, "scan-tmp")
+			repo := filepath.Join(tmp, "repo")
+			for _, dir := range []string{wsDir, scanTmp, repo} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("COTASK_WORKSPACES", wsDir)
+			t.Setenv("TMPDIR", scanTmp)
+
+			sentinel := filepath.Join(tmp, "should-not-run")
+			bin := filepath.Join(tmp, "fake-agent.sh")
+			body := fmt.Sprintf("#!/bin/sh\ntouch %q\necho '{\"type\":\"turn.completed\",\"usage\":{}}'\n", sentinel)
+			if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			starts := 0
+			failedCh := make(chan models.FailRequest, 8)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/start"):
+					starts++
+					w.WriteHeader(startStatus)
+					return
+				case strings.HasSuffix(r.URL.Path, "/fail"):
+					var req models.FailRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					failedCh <- req
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+
+			d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+			rt := managedRuntime{provider: readOnlyProvider, execPath: bin}
+
+			cases := []models.ClaimedTask{
+				{ID: "r9-bot-scan-precheck-delegate", Kind: "turn", Role: "bot_scan", IsPrecheck: true, ReadOnly: true, ScanMode: "delegate", WorkDir: ""},
+				{ID: "r9-bot-scan-precheck-direct", Kind: "turn", Role: "bot_scan", IsPrecheck: true, ReadOnly: true, ScanMode: "direct", WorkDir: repo},
+				{ID: "r9-norole-precheck-readonly", Kind: "turn", Role: "", IsPrecheck: true, ReadOnly: true, ScanMode: "delegate", WorkDir: ""},
+				{ID: "r9-norole-precheck-scanmode", Kind: "turn", Role: "", IsPrecheck: true, ReadOnly: false, ScanMode: "direct", WorkDir: repo},
+			}
+			for i := range cases {
+				tc := cases[i]
+				d.runTask(t.Context(), rt, &tc)
+				select {
+				case f := <-failedCh:
+					if f.Error == "" {
+						t.Fatalf("%s: expected non-empty fail error", tc.ID)
+					}
+				default:
+					t.Fatalf("%s: expected fail callback before /start or setup", tc.ID)
+				}
+			}
+
+			if starts != 0 {
+				t.Fatalf("expected 0 /start calls for contradictory precheck+scan flags, got %d", starts)
+			}
+			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+				t.Fatal("executor must never run for contradictory precheck+scan flags")
+			}
+			wsEntries, err := os.ReadDir(wsDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(wsEntries) != 0 {
+				t.Fatalf("expected 0 workspace dirs created, found %d", len(wsEntries))
+			}
+			tmpEntries, err := os.ReadDir(scanTmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tmpEntries) != 0 {
+				t.Fatalf("expected 0 scan temp dirs created, found %d", len(tmpEntries))
+			}
+		})
 	}
 }
