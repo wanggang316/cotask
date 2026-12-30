@@ -21,7 +21,12 @@ the current state of the task.
 - **The task is in a state that you handle.** Follow the instructions of
   that state.
 - **A handler asks or is blocked, or a run needs help.** Read why: the last
-  result, the attention, the room. Then:
+  result, the attention, the room. When a running handler needs mid-turn
+  guidance, use `cotask room steer <task> "<guidance>"` (or `--interrupt` to
+  restart in its saved session). When a handler asks a question via verdict
+  `question`, answer it directly with `cotask room reply-worker <task> "<answer>"`
+  when project facts cover it, or escalate to a person while keeping the handler
+  waiting. Then:
   - Information that this project already answers (the task, the code, the
     documents, the decisions, the room): answer in the room with the source
     of each answer, then let the work continue. Retry the run
@@ -44,9 +49,11 @@ the current state of the task.
   Start each sub-task whose blockers are now all done. When all sub-tasks
   are done, check the parent against its acceptance criteria and move it on.
 - **You need to look again later** (a deploy, a slow check, a reply that
-  takes days). Set a wakeup instead of waiting:
-  `cotask task wakeup create --after 2h --instruction "what to check"`, or
-  `--cron "0 9 * * 1-5" --until 2026-12-31` for a repeated check. A wakeup
+  takes days). Set a wakeup or an event wait instead of polling:
+  `cotask task wakeup create --after 2h --instruction "what to check"`,
+  `cotask task watch-pr <task> --max-attempts 2` for bounded PR CI/conflict/review
+  auto-remediation (unauthorized external reviewers always escalate to people),
+  or `--cron "0 9 * * 1-5" --until 2026-12-31` for a repeated check. A wakeup
   wakes you with its instruction. `cotask task wakeup list` and
   `cotask task wakeup cancel` manage them; they end with the task.
 
@@ -80,7 +87,13 @@ Ask only when you cannot decide: a product decision, missing credentials or
 permissions, a broken environment, a change that cannot be undone, or a
 problem that came back after you handled it once. Say in one short message
 what you need, and reply with the status `escalate` (a decision or an action
-of the person) or `waiting` (an answer to a question).
+of the person) or `waiting` (an answer to a question), using structured
+questions (`--ask`, `--option`, `--recommended`, `--multi`) whenever concrete
+choices exist. When waiting externally (CI, deploy, external reply), record
+`--waiting-note` on the task and link a wakeup; pass `--expected-version` on
+concurrent edits and `--force --reason` only when intentionally closing with
+open blockers. When an event needs no message for people or handlers, deliver
+`quiet` (or output `NO_REPLY`).
 
 Write for a person who reads only your reply: short, and with the result
 first.

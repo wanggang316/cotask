@@ -24,13 +24,15 @@ type claudeBackend struct {
 	execPath string
 }
 
-func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (<-chan Msg, <-chan Result, error) {
+func claudeArgs(opts ExecOptions) []string {
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--verbose",
-		"--permission-mode", "bypassPermissions",
+	}
+	if !opts.ReadOnly {
+		args = append(args, "--permission-mode", "bypassPermissions")
 	}
 	if opts.Input != nil {
 		args = append(args, "--replay-user-messages")
@@ -47,7 +49,24 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	if strings.TrimSpace(opts.Instructions) != "" {
 		args = append(args, "--append-system-prompt", opts.Instructions)
 	}
-	args = append(args, opts.CustomArgs...)
+	if opts.ReadOnly {
+		// Omit all user custom arguments on read-only scans so directory,
+		// output, tool, permission, and option-terminator flags cannot weaken
+		// or redirect execution.
+		args = append(args,
+			"--permission-mode", "default",
+			"--tools", "Read,Glob,Grep",
+			"--allowedTools", "Read,Glob,Grep",
+			"--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit",
+		)
+	} else {
+		args = append(args, opts.CustomArgs...)
+	}
+	return args
+}
+
+func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (<-chan Msg, <-chan Result, error) {
+	args := claudeArgs(opts)
 
 	cmd := exec.CommandContext(ctx, b.execPath, args...)
 	if opts.WorkDir != "" {
@@ -168,7 +187,7 @@ scanLoop:
 				break scanLoop
 			}
 		case "control_request":
-			in.write(buildControlResponse(env))
+			in.write(buildControlResponse(env, opts.ReadOnly))
 		}
 	}
 
@@ -443,16 +462,31 @@ type controlResponse struct {
 	} `json:"response"`
 }
 
-// buildControlResponse auto-approves a tool-permission control request.
-func buildControlResponse(env streamEnvelope) controlResponse {
+// buildControlResponse answers a tool-permission control request. In read-only
+// mode only Read, Glob, and Grep are permitted; all other tools are denied.
+func buildControlResponse(env streamEnvelope, readOnly bool) controlResponse {
 	inner := map[string]any{"behavior": "allow"}
+	var rq struct {
+		ToolName string          `json:"tool_name"`
+		Input    json.RawMessage `json:"input"`
+	}
 	if len(env.Request) > 0 {
-		var rq struct {
-			Input json.RawMessage `json:"input"`
+		_ = json.Unmarshal(env.Request, &rq)
+	}
+	if readOnly {
+		switch rq.ToolName {
+		case "Read", "Glob", "Grep":
+			if len(rq.Input) > 0 {
+				inner["updatedInput"] = rq.Input
+			}
+		default:
+			inner = map[string]any{
+				"behavior": "deny",
+				"message":  "read-only scan denies non-read tools",
+			}
 		}
-		if json.Unmarshal(env.Request, &rq) == nil && len(rq.Input) > 0 {
-			inner["updatedInput"] = rq.Input
-		}
+	} else if len(rq.Input) > 0 {
+		inner["updatedInput"] = rq.Input
 	}
 	var cr controlResponse
 	cr.Type = "control_response"

@@ -5,6 +5,8 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -45,27 +47,43 @@ func nowStr() string { return time.Now().UTC().Format(rfc3339) }
 // between neighbours, so the absolute value only matters for initial order.
 func nowPosition() float64 { return float64(time.Now().UnixMicro()) }
 
+// parseStrictTime parses a required RFC3339/RFC3339Nano timestamp and rejects
+// empty, unparseable, or zero values.
+func parseStrictTime(s string) (time.Time, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return time.Time{}, fmt.Errorf("empty timestamp")
+	}
+	t, err := time.Parse(rfc3339, trimmed)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, trimmed)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid timestamp %q: %w", s, err)
+		}
+	}
+	if t.IsZero() || t.Year() <= 1 {
+		return time.Time{}, fmt.Errorf("zero timestamp %q", s)
+	}
+	return t, nil
+}
+
 // parseTime parses a stored timestamp; zero value on empty/invalid input.
 func parseTime(s string) time.Time {
-	if s == "" {
-		return time.Time{}
-	}
-	t, err := time.Parse(rfc3339, s)
+	t, err := parseStrictTime(s)
 	if err != nil {
-		// Fall back to plain RFC3339 (no sub-second) for resilience.
-		if t2, err2 := time.Parse(time.RFC3339, s); err2 == nil {
-			return t2
-		}
 		return time.Time{}
 	}
 	return t
 }
 
 func parseTimePtr(ns sql.NullString) *time.Time {
-	if !ns.Valid || ns.String == "" {
+	if !ns.Valid {
 		return nil
 	}
-	t := parseTime(ns.String)
+	t, err := parseStrictTime(ns.String)
+	if err != nil {
+		return nil
+	}
 	return &t
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gump/cotask/server/internal/lark"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/secretbox"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -41,6 +42,7 @@ type larkCreateRequest struct {
 	DefaultChatID     string  `json:"defaultChatId"`
 	Region            string  `json:"region"`
 	AgentID           *string `json:"agentId"`
+	ProjectID         *string `json:"projectId"`
 }
 
 func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
@@ -67,11 +69,25 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "region must be feishu or lark")
 		return
 	}
-	if req.AgentID != nil && *req.AgentID == "" {
+	if req.AgentID != nil && strings.TrimSpace(*req.AgentID) == "" {
 		req.AgentID = nil
 	}
-	if req.AgentID != nil && !a.mayAnswerLarkWith(w, r, *req.AgentID) {
-		return
+	if req.ProjectID != nil && strings.TrimSpace(*req.ProjectID) == "" {
+		req.ProjectID = nil
+	}
+	if req.AgentID != nil {
+		trimmed := strings.TrimSpace(*req.AgentID)
+		req.AgentID = &trimmed
+		if !a.mayAnswerLarkWith(w, r, trimmed) {
+			return
+		}
+	}
+	if req.ProjectID != nil {
+		trimmed := strings.TrimSpace(*req.ProjectID)
+		req.ProjectID = &trimmed
+		if !a.validateLarkProjectAgent(w, r, trimmed, req.AgentID) {
+			return
+		}
 	}
 	if a.larkKey == nil {
 		writeErr(w, http.StatusInternalServerError, "lark secret key is not configured")
@@ -101,13 +117,14 @@ func (a *API) handleCreateLarkBinding(w http.ResponseWriter, r *http.Request) {
 		DefaultChatID:      strings.TrimSpace(req.DefaultChatID),
 		Region:             region,
 		AgentID:            req.AgentID,
+		ProjectID:          req.ProjectID,
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			writeErr(w, http.StatusConflict, "a binding for that appId already exists")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	binding.WebhookURL = a.larkWebhookURL()
@@ -134,6 +151,84 @@ func (a *API) mayAnswerLarkWith(w http.ResponseWriter, r *http.Request, agentID 
 		return false
 	}
 	return true
+}
+
+// validateLarkProjectAgent confirms that projectID is an active project in the
+// team whose configured bot agent matches agentID.
+func (a *API) validateLarkProjectAgent(w http.ResponseWriter, r *http.Request, projectID string, agentID *string) bool {
+	if agentID == nil || strings.TrimSpace(*agentID) == "" {
+		writeErr(w, http.StatusBadRequest, "a pinned project requires an agentId")
+		return false
+	}
+	p, err := a.store.GetProject(r.Context(), teamIDFrom(r.Context()), projectID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusBadRequest, "the project does not exist in this team")
+		return false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if p.Status != models.ProjectActive {
+		writeErr(w, http.StatusBadRequest, "the project is archived")
+		return false
+	}
+	if p.BotAgentID == nil || *p.BotAgentID != *agentID {
+		writeErr(w, http.StatusBadRequest, "the selected agent is not the bot of this project")
+		return false
+	}
+	return true
+}
+
+func (a *API) handleUpdateLarkBinding(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	teamID := teamIDFrom(r.Context())
+	var raw map[string]json.RawMessage
+	if err := decode(r, &raw); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var namePtr *string
+	var agentPatch **string
+	var projectPatch **string
+	for k, v := range raw {
+		switch k {
+		case "name":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "name must be a string")
+				return
+			}
+			s = strings.TrimSpace(s)
+			namePtr = &s
+		case "agentId":
+			var s *string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "agentId must be a string or null")
+				return
+			}
+			s = emptyToNil(s)
+			agentPatch = &s
+		case "projectId":
+			var s *string
+			if err := json.Unmarshal(v, &s); err != nil {
+				writeErr(w, http.StatusBadRequest, "projectId must be a string or null")
+				return
+			}
+			s = emptyToNil(s)
+			projectPatch = &s
+		default:
+			writeErr(w, http.StatusBadRequest, "unknown field "+k)
+			return
+		}
+	}
+	updated, err := a.store.UpdateLarkBinding(r.Context(), teamID, id, namePtr, agentPatch, projectPatch)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	updated.WebhookURL = a.larkWebhookURL()
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (a *API) handleDeleteLarkBinding(w http.ResponseWriter, r *http.Request) {
@@ -245,8 +340,19 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	var msg struct {
 		Message struct {
 			ChatID      string `json:"chat_id"`
+			ThreadID    string `json:"thread_id"`
+			RootID      string `json:"root_id"`
 			Content     string `json:"content"`
 			MessageType string `json:"message_type"`
+			Mentions    []struct {
+				Key  string `json:"key"`
+				Name string `json:"name"`
+				ID   struct {
+					OpenID  string `json:"open_id"`
+					UnionID string `json:"union_id"`
+					UserID  string `json:"user_id"`
+				} `json:"id"`
+			} `json:"mentions"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
@@ -256,12 +362,38 @@ func (a *API) enqueueLarkMessage(ctx context.Context, row *store.LarkBindingRow,
 	if text == "" {
 		return
 	}
-	sessionID, err := a.store.FindOrCreateAgentSession(ctx, row.UserID, *row.AgentID, "Lark")
+	chatID := strings.TrimSpace(msg.Message.ChatID)
+	if chatID == "" {
+		slog.Warn("lark: inbound message missing chat_id", "binding", row.ID)
+		return
+	}
+	threadID := strings.TrimSpace(msg.Message.ThreadID)
+	if threadID == "" {
+		threadID = strings.TrimSpace(msg.Message.RootID)
+	}
+	mentionedBot := false
+	if strings.TrimSpace(row.BotOpenID) != "" {
+		for _, m := range msg.Message.Mentions {
+			if m.ID.OpenID != "" && m.ID.OpenID == row.BotOpenID {
+				mentionedBot = true
+				break
+			}
+		}
+	}
+	ownerUserID, agentID, allowed, err := a.store.ConsumeLarkInboundMute(ctx, row.ID, chatID, threadID, mentionedBot)
+	if err != nil {
+		slog.Warn("lark: validate binding or consume mute", "binding", row.ID, "err", err)
+		return
+	}
+	if !allowed {
+		return
+	}
+	sessionID, err := a.store.FindOrCreateAgentSession(ctx, ownerUserID, agentID, "Lark")
 	if err != nil {
 		slog.Error("lark: find/create session", "err", err)
 		return
 	}
-	if _, err := a.store.SendChatMessage(ctx, row.UserID, sessionID, text); err != nil {
+	if _, err := a.store.SendChatMessage(ctx, ownerUserID, sessionID, text); err != nil {
 		slog.Error("lark: enqueue chat turn", "err", err)
 	}
 }

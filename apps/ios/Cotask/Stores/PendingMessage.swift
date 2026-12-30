@@ -18,8 +18,12 @@ struct PendingMessage: Identifiable, Codable {
         try data.write(to: directory.appending(path: id.uuidString), options: [.atomic, .completeFileProtection])
     }
 
-    static func directory(root: URL, userId: String, projectId: String) -> URL {
-        root.appending(path: "ChannelOutbox").appending(component: userId).appending(component: projectId)
+    static func directory(root: URL, userId: String, projectId: String, chatId: String? = nil) -> URL {
+        let base = root.appending(path: "ChannelOutbox").appending(component: userId).appending(component: projectId)
+        if let chatId, !chatId.isEmpty {
+            return base.appending(component: "chats").appending(component: chatId)
+        }
+        return base
     }
 
     static func restore(from directory: URL) throws -> (messages: [Self], hasUnreadableFiles: Bool) {

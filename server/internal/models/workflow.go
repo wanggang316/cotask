@@ -180,19 +180,23 @@ type RoomOwner struct {
 
 // RoomOwnerAsk is what the owner needs from the person.
 type RoomOwnerAsk struct {
-	Status string `json:"status"` // waiting | escalate
-	Text   string `json:"text"`
+	Status      string               `json:"status"` // waiting | escalate
+	Text        string               `json:"text"`
+	Options     []string             `json:"options,omitempty"`
+	Recommended int                  `json:"recommended,omitempty"`
+	Questions   []StructuredQuestion `json:"questions,omitempty"`
 }
 
 // Room is the state of one task's room without its timeline.
 type Room struct {
-	TaskID    string     `json:"taskId"`
-	Status    string     `json:"status"`
-	Detail    string     `json:"detail"`
-	Parked    string     `json:"parked"` // "", cancelled, failed, finished
-	Run       *RoomRun   `json:"run"`
-	Roles     []RoomRole `json:"roles"`
-	Owner     *RoomOwner `json:"owner"`
+	TaskID          string     `json:"taskId"`
+	Status          string     `json:"status"`
+	Detail          string     `json:"detail"`
+	Parked          string     `json:"parked"` // "", cancelled, failed, finished
+	Run             *RoomRun   `json:"run"`
+	Roles           []RoomRole `json:"roles"`
+	Owner           *RoomOwner `json:"owner"`
+	HygieneWarnings []string   `json:"hygieneWarnings,omitempty"`
 	Workspace *struct {
 		Path   string `json:"path"`
 		Branch string `json:"branch"`

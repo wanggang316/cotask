@@ -101,8 +101,9 @@ struct ProjectBotAsk: Decodable, Hashable {
     let text: String
     let options: [String]
     let recommended: Int
+    let questions: [StructuredQuestion]
 
-    enum CodingKeys: String, CodingKey { case status, text, options, recommended }
+    enum CodingKeys: String, CodingKey { case status, text, options, recommended, questions }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -110,6 +111,7 @@ struct ProjectBotAsk: Decodable, Hashable {
         text = ((try? c.decodeIfPresent(String.self, forKey: .text)) ?? nil) ?? ""
         options = ((try? c.decodeIfPresent([String].self, forKey: .options)) ?? nil) ?? []
         recommended = ((try? c.decodeIfPresent(Int.self, forKey: .recommended)) ?? nil) ?? 0
+        questions = ((try? c.decodeIfPresent([StructuredQuestion].self, forKey: .questions)) ?? nil) ?? []
     }
 }
 
@@ -213,4 +215,277 @@ struct BotOutput: Decodable, Hashable {
         for line in next.lines { bySeq[line.seq] = line }
         return BotOutput(jobId: jobId, lines: bySeq.values.sorted { $0.seq < $1.seq })
     }
+}
+
+// MARK: - Bot Charter & Durable Memory
+
+struct BotCharter: Decodable, Hashable {
+    let projectId: String
+    let purpose: String
+    let howIWork: String
+    let neverRules: String
+    let trustedGithubLogins: [String]
+    let version: Int
+    let onboardingState: String
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, purpose, howIWork, neverRules, trustedGithubLogins, version, onboardingState
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        purpose = ((try? c.decodeIfPresent(String.self, forKey: .purpose)) ?? nil) ?? ""
+        howIWork = ((try? c.decodeIfPresent(String.self, forKey: .howIWork)) ?? nil) ?? ""
+        neverRules = ((try? c.decodeIfPresent(String.self, forKey: .neverRules)) ?? nil) ?? ""
+        trustedGithubLogins = ((try? c.decodeIfPresent([String].self, forKey: .trustedGithubLogins)) ?? nil) ?? []
+        version = ((try? c.decodeIfPresent(Int.self, forKey: .version)) ?? nil) ?? 1
+        onboardingState = ((try? c.decodeIfPresent(String.self, forKey: .onboardingState)) ?? nil) ?? "done"
+    }
+}
+
+struct BotMemoryFact: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let content: String
+    let sourceRef: String
+    let createdByRole: String
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, content, sourceRef, createdByRole, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        content = ((try? c.decodeIfPresent(String.self, forKey: .content)) ?? nil) ?? ""
+        sourceRef = ((try? c.decodeIfPresent(String.self, forKey: .sourceRef)) ?? nil) ?? ""
+        createdByRole = ((try? c.decodeIfPresent(String.self, forKey: .createdByRole)) ?? nil) ?? "user"
+        createdAt = ((try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil) ?? ""
+    }
+}
+
+struct BotMemoryTopicSummary: Decodable, Hashable, Identifiable {
+    let slug: String
+    let title: String
+    let updatedAt: String
+    var id: String { slug }
+}
+
+struct BotMemoryTopic: Decodable, Hashable, Identifiable {
+    let id: String
+    let slug: String
+    let title: String
+    let content: String
+    let updatedAt: String
+}
+
+struct BotMemorySnapshot: Decodable, Hashable {
+    let version: Int
+    let facts: [BotMemoryFact]
+    let topics: [BotMemoryTopicSummary]
+
+    enum CodingKeys: String, CodingKey { case version, facts, topics }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = ((try? c.decodeIfPresent(Int.self, forKey: .version)) ?? nil) ?? 0
+        facts = ((try? c.decodeIfPresent([BotMemoryFact].self, forKey: .facts)) ?? nil) ?? []
+        topics = ((try? c.decodeIfPresent([BotMemoryTopicSummary].self, forKey: .topics)) ?? nil) ?? []
+    }
+}
+
+// MARK: - Bot Settings, Work Dispatches & Topic Chats
+
+struct BotSettings: Decodable, Hashable {
+    let projectId: String
+    let codeWorkMode: String
+    let askMode: String
+    let defaultModel: String
+    let defaultThinkingLevel: String
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, codeWorkMode, askMode, defaultModel, defaultThinkingLevel
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        codeWorkMode = ((try? c.decodeIfPresent(String.self, forKey: .codeWorkMode)) ?? nil) ?? "delegate"
+        askMode = ((try? c.decodeIfPresent(String.self, forKey: .askMode)) ?? nil) ?? "structured"
+        defaultModel = ((try? c.decodeIfPresent(String.self, forKey: .defaultModel)) ?? nil) ?? ""
+        defaultThinkingLevel = ((try? c.decodeIfPresent(String.self, forKey: .defaultThinkingLevel)) ?? nil) ?? ""
+    }
+}
+
+struct BotWorkItem: Decodable, Hashable, Identifiable {
+    let taskId: String
+    let identifier: String
+    let title: String
+    let status: String
+    let state: String
+    let roomStatus: String
+    let role: String
+    let jobStatus: String
+    let agentName: String
+    let prUrl: String
+    let prState: String
+
+    var id: String { taskId }
+
+    enum CodingKeys: String, CodingKey {
+        case taskId, identifier, title, status, state, roomStatus, role, jobStatus, agentName, prUrl, prState
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try c.decode(String.self, forKey: .taskId)
+        identifier = ((try? c.decodeIfPresent(String.self, forKey: .identifier)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? ""
+        state = ((try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil) ?? ""
+        roomStatus = ((try? c.decodeIfPresent(String.self, forKey: .roomStatus)) ?? nil) ?? "idle"
+        role = ((try? c.decodeIfPresent(String.self, forKey: .role)) ?? nil) ?? ""
+        jobStatus = ((try? c.decodeIfPresent(String.self, forKey: .jobStatus)) ?? nil) ?? ""
+        agentName = ((try? c.decodeIfPresent(String.self, forKey: .agentName)) ?? nil) ?? ""
+        prUrl = ((try? c.decodeIfPresent(String.self, forKey: .prUrl)) ?? nil) ?? ""
+        prState = ((try? c.decodeIfPresent(String.self, forKey: .prState)) ?? nil) ?? ""
+    }
+}
+
+struct BotChat: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let title: String
+    let status: String
+    let resultsTo: String
+    let lastAsk: String
+    let lastSaid: String
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, title, status, resultsTo, lastAsk, lastSaid, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "open"
+        resultsTo = ((try? c.decodeIfPresent(String.self, forKey: .resultsTo)) ?? nil) ?? "none"
+        lastAsk = ((try? c.decodeIfPresent(String.self, forKey: .lastAsk)) ?? nil) ?? ""
+        lastSaid = ((try? c.decodeIfPresent(String.self, forKey: .lastSaid)) ?? nil) ?? ""
+        updatedAt = ((try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? nil) ?? ""
+    }
+}
+
+struct MutedThread: Decodable, Hashable, Identifiable {
+    let id: String
+    let source: String
+    let externalChatId: String
+    let threadId: String
+    let reason: String
+    let createdAt: String
+}
+
+// MARK: - Proactive Look-Around, Suggestions & Cross-Bot Mail
+
+struct LookAroundSettings: Decodable, Hashable {
+    let projectId: String
+    let enabled: Bool
+    let intervalMin: Int
+    let focus: String
+    let lastAt: String?
+    let nextAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case projectId, enabled, intervalMin, focus, lastAt, nextAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        enabled = ((try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? nil) ?? false
+        intervalMin = ((try? c.decodeIfPresent(Int.self, forKey: .intervalMin)) ?? nil) ?? 1440
+        focus = ((try? c.decodeIfPresent(String.self, forKey: .focus)) ?? nil) ?? ""
+        lastAt = (try? c.decodeIfPresent(String.self, forKey: .lastAt)) ?? nil
+        nextAt = (try? c.decodeIfPresent(String.self, forKey: .nextAt)) ?? nil
+    }
+}
+
+struct ProposedTask: Decodable, Hashable {
+    let title: String
+    let description: String
+    let priority: Int
+    let doneMeans: String
+
+    enum CodingKeys: String, CodingKey { case title, description, priority, doneMeans }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        description = ((try? c.decodeIfPresent(String.self, forKey: .description)) ?? nil) ?? ""
+        priority = ((try? c.decodeIfPresent(Int.self, forKey: .priority)) ?? nil) ?? 0
+        doneMeans = ((try? c.decodeIfPresent(String.self, forKey: .doneMeans)) ?? nil) ?? ""
+    }
+}
+
+struct BotSuggestion: Decodable, Hashable, Identifiable {
+    let id: String
+    let projectId: String
+    let dedupeKey: String
+    let title: String
+    let rationale: String
+    let status: String
+    let taskId: String?
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, dedupeKey, title, rationale, status, taskId, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = ((try? c.decodeIfPresent(String.self, forKey: .projectId)) ?? nil) ?? ""
+        dedupeKey = ((try? c.decodeIfPresent(String.self, forKey: .dedupeKey)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil) ?? ""
+        rationale = ((try? c.decodeIfPresent(String.self, forKey: .rationale)) ?? nil) ?? ""
+        status = ((try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "open"
+        taskId = (try? c.decodeIfPresent(String.self, forKey: .taskId)) ?? nil
+        createdAt = ((try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil) ?? ""
+    }
+}
+
+struct TeamBot: Decodable, Hashable, Identifiable {
+    let projectId: String
+    let projectKey: String
+    let projectName: String
+    let agentId: String
+    let agentName: String
+    let purpose: String
+    let status: String
+
+    var id: String { projectId }
+}
+
+struct MailReply: Decodable, Hashable {
+    let body: String
+    let byRole: String
+    let createdAt: String
+}
+
+struct AgentMail: Decodable, Hashable, Identifiable {
+    let id: String
+    let teamId: String
+    let kind: String
+    let fromRole: String
+    let subject: String
+    let body: String
+    let status: String
+    let replies: [MailReply]
+    let createdAt: String
 }

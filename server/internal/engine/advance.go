@@ -221,6 +221,8 @@ func (o *op) poll(c *Cursor, step *workflow.Step) (result, error) {
 		return o.startAgent(c, step)
 	case WaitTurn:
 		return o.pollTurn(c, step)
+	case WaitWorkerAnswer:
+		return wait(), nil
 	}
 	return fail("unknown wait kind %q", c.Wait.Kind), nil
 }

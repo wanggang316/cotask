@@ -145,11 +145,15 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	def := o.binding.Def
 	rs := o.role(step.Role)
 
+	priorSession := rs.SessionID
+	if step.FreshSession {
+		priorSession = ""
+	}
 	var prompt string
 	if step.Skill != "" {
 		// A step of the state table: the engine writes the prompt around
 		// the skill of the state.
-		text, problem, err := o.skillPrompt(step, rs.SessionID != "" || attempt > 1)
+		text, problem, err := o.skillPrompt(step, priorSession != "" || attempt > 1)
 		if err != nil {
 			return result{}, err
 		}
@@ -160,7 +164,7 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	} else {
 		// A launch continues an existing session with the resume prompt.
 		text := def.PromptText(step.Prompt, step.PromptRef)
-		if step.Kind == workflow.KindLaunch && (rs.SessionID != "" || attempt > 1) {
+		if step.Kind == workflow.KindLaunch && (priorSession != "" || attempt > 1) {
 			if resume := def.PromptText(step.ResumePrompt, step.ResumePromptRef); resume != "" {
 				text = resume
 			}
@@ -212,7 +216,7 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobTurn, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID, Role: step.Role,
 		DaemonID: o.tc.DaemonID, AgentID: rs.AgentID,
-		Prompt: b.String(), PriorSessionID: rs.SessionID, Token: token,
+		Prompt: b.String(), PriorSessionID: priorSession, Token: token,
 		WorkDir: o.tc.Workspace.Path, Env: env,
 	})
 	if err != nil {
@@ -439,7 +443,7 @@ func (o *op) filesSection() (string, error) {
 	var b strings.Builder
 	b.WriteString("\n## Files of the task\n\n")
 	for _, f := range files {
-		fmt.Fprintf(&b, "- `%s` %s (%s, %d bytes)\n", f.ID, f.Name, f.ContentType, f.Size)
+		fmt.Fprintf(&b, "- `%s` %s (%s, %d bytes)\n", f.ID, fence(f.Name), f.ContentType, f.Size)
 	}
 	b.WriteString("\nDownload one with `cotask files get <id>`. Add one with `cotask attach <file>`.\n")
 	return b.String(), nil

@@ -46,7 +46,19 @@ type Schedule struct {
 	// TitleTemplate makes the title of a created task. It can use {{name}},
 	// {{date}} and {{time}}, in the time zone of the trigger.
 	TitleTemplate string `json:"titleTemplate"`
-	Status        string `json:"status"`
+	// PrecheckCmd is an optional gate (builtin:* or shell command) skipped on manual runs.
+	PrecheckCmd           string `json:"precheckCmd"`
+	PrecheckTimeoutSec    int    `json:"precheckTimeoutSec"`
+	PrecheckAgentID       string `json:"-"`
+	PrecheckRuntimeID     string `json:"-"`
+	PrecheckDaemonID      string `json:"-"`
+	PrecheckOwnerID       string `json:"-"`
+	PrecheckRepo          string `json:"-"`
+	PrecheckWorkdirPolicy string `json:"-"`
+	RunsIn                string `json:"runsIn"`    // channel | new
+	ResultsTo             string `json:"resultsTo"` // channel | quiet
+	Revision              int    `json:"revision"`
+	Status                string `json:"status"`
 	// PausedReason says why the server paused the schedule; empty when a
 	// person paused it.
 	PausedReason  string            `json:"pausedReason"`
@@ -85,7 +97,12 @@ type ScheduleRun struct {
 	// TaskIdentifier is the identifier of the task, e.g. ENG-12.
 	TaskIdentifier string     `json:"taskIdentifier"`
 	Reason         string     `json:"reason"`
-	StartedBy      *string    `json:"startedBy"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	CompletedAt    *time.Time `json:"completedAt"`
+	StartedBy        *string    `json:"startedBy"`
+	ExpectedRevision int        `json:"-"`
+	RequiresPrecheck bool       `json:"-"`
+	PrecheckJobID    *string    `json:"-"`
+	PrecheckDeadline *time.Time `json:"-"`
+	PrecheckSnapshot string     `json:"-"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	CompletedAt      *time.Time `json:"completedAt"`
 }

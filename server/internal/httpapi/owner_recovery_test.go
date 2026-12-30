@@ -569,7 +569,7 @@ func TestOwnerTerminalTasksReleaseCapacityWithoutWorkflow(t *testing.T) {
 		if status == "" {
 			continue
 		}
-		if code := f.c.status("PATCH", "/tasks/"+ids[i], map[string]string{"status": status}); code != 200 {
+		if code := f.c.status("PATCH", "/tasks/"+ids[i], map[string]any{"status": status, "force": true, "closeReason": "test close"}); code != 200 {
 			t.Fatal(code)
 		}
 		var got string
@@ -604,7 +604,10 @@ func TestOwnerRetiredOnTerminalCategoryChange(t *testing.T) {
 	id := f.c.mustCreate("/tasks", map[string]string{"title": "Pending task", "projectId": f.projectID, "stateId": state})
 	f.c.do("POST", "/tasks/"+id+"/room/messages", map[string]string{"text": "Clarify"})
 	job := f.mustClaim("turn")
-	if code := f.c.status("PATCH", "/states/"+state, map[string]string{"category": "canceled"}); code != 200 {
+	if code := f.c.status("PATCH", "/states/"+state, map[string]any{"category": "canceled"}); code != 409 {
+		t.Fatalf("expected 409 for unforced terminal category change with active owner, got %d", code)
+	}
+	if code := f.c.status("PATCH", "/states/"+state, map[string]any{"category": "canceled", "force": true, "closeReason": "retiring pending state"}); code != 200 {
 		t.Fatal(code)
 	}
 	if f.jobStatus(job) != "cancelled" {

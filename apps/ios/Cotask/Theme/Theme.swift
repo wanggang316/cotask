@@ -128,6 +128,7 @@ enum Theme {
         switch s {
         case .idle: return Color(hex: "#8A92A3")
         case .working: return accent
+        case .waiting: return Color(hex: "#8A92A3")
         case .needsInput: return warmAccent
         case .error: return danger
         case .done: return success

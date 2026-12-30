@@ -20,7 +20,11 @@ test("the room names a second member of the team; You is only the current user",
   await expect(panel.getByRole("listitem").filter({ hasText: "I agree with Ann." })).not.toContainText("Ann Lee");
 
   // A move by Ann names her, not You.
-  await callAs(ann, "PATCH", `/tasks/${task.id}`, { stateId: engineering().states["Canceled"] });
+  await callAs(ann, "PATCH", `/tasks/${task.id}`, {
+    stateId: engineering().states["Canceled"],
+    force: true,
+    closeReason: "cancel test issue",
+  });
   await expect(panel.getByText(/Ann Lee moved the issue from Backlog/)).toBeVisible();
   await expect(panel.getByText(/You moved the issue/)).toHaveCount(0);
 

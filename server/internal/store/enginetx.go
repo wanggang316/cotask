@@ -43,13 +43,15 @@ func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error
 	var t engine.Task
 	var projectID, key, name, parent sql.NullString
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT t.id, t.identifier, t.title, t.description, COALESCE(ps.name, ''), t.status, t.priority,
+		`SELECT t.id, t.identifier, t.title, t.description, t.done_means, t.waiting_note, t.version,
+		        COALESCE(ps.name, ''), t.status, t.priority,
 		        t.project_id, p.key, p.name, t.parent_id, t.transfer_generation
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
-		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
+		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.DoneMeans, &t.WaitingNote, &t.Version,
+			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -286,11 +288,11 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, engine.ErrNotFound
 	}
 	var ref engine.JobRef
-	var taskID, projectID, runID, stepID, role sql.NullString
+	var taskID, projectID, chatID, runID, stepID, role sql.NullString
 	var status string
 	err := e.tx.QueryRowContext(ctx,
-		`SELECT id, room_task_id, project_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
-		Scan(&ref.JobID, &taskID, &projectID, &runID, &stepID, &role, &status)
+		`SELECT id, room_task_id, project_id, bot_chat_id, run_id, step_id, role, status FROM agent_tasks WHERE token = ?`, token).
+		Scan(&ref.JobID, &taskID, &projectID, &chatID, &runID, &stepID, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -301,15 +303,23 @@ func (e *engineTx) JobByToken(ctx context.Context, token string) (*engine.JobRef
 		return nil, engine.ErrNotExpecting
 	}
 	ref.TaskID, ref.RunID, ref.StepID, ref.Role = taskID.String, runID.String, stepID.String, role.String
-	ref.ProjectID = projectID.String
+	ref.ProjectID, ref.ChatID = projectID.String, chatID.String
 	return &ref, nil
 }
 
 // jobPayload is the part of a job that only the daemon reads.
 type jobPayload struct {
-	Env       map[string]string   `json:"env,omitempty"`
-	Script    string              `json:"script,omitempty"`
-	Workspace *engine.WorkspaceOp `json:"workspace,omitempty"`
+	Env           map[string]string   `json:"env,omitempty"`
+	Script        string              `json:"script,omitempty"`
+	TimeoutSec    int                 `json:"timeoutSec,omitempty"`
+	DeadlineAt    string              `json:"deadlineAt,omitempty"`
+	IsPrecheck    bool                `json:"isPrecheck,omitempty"`
+	Scratch       bool                `json:"scratch,omitempty"`
+	ReadOnly      bool                `json:"readOnly,omitempty"`
+	ScanMode      string              `json:"scanMode,omitempty"`
+	Workspace     *engine.WorkspaceOp `json:"workspace,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	ThinkingLevel string              `json:"thinkingLevel,omitempty"`
 }
 
 // Enqueue adds a job to the queue of a runtime on the task's daemon. A turn
@@ -567,19 +577,47 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 		return engine.ErrUnknownState
 	}
 	now := nowStr()
-	var completed any
 	if st.category.Terminal() {
-		completed = now
-	}
-	_, err = e.tx.ExecContext(ctx,
-		`UPDATE tasks SET state_id = ?, status = ?, completed_at = ?, updated_at = ? WHERE id = ?`,
-		st.id, string(st.category), completed, now, taskID)
-	if err != nil {
-		return err
+		_, err = e.tx.ExecContext(ctx,
+			`UPDATE tasks
+			    SET state_id = ?, status = ?, completed_at = ?,
+			        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+			        version = version + 1, updated_at = ?
+			  WHERE id = ?`,
+			st.id, string(st.category), now, now, taskID)
+		if err != nil {
+			return err
+		}
+		if err := cancelTerminalTaskWaitsTx(ctx, e.tx, taskID, now); err != nil {
+			return err
+		}
+	} else {
+		_, err = e.tx.ExecContext(ctx,
+			`UPDATE tasks SET state_id = ?, status = ?, completed_at = NULL, version = version + 1, updated_at = ? WHERE id = ?`,
+			st.id, string(st.category), now, taskID)
+		if err != nil {
+			return err
+		}
 	}
 	// The sweep gives the owner of the parent its turn.
 	_, err = noteParent(ctx, e.tx, taskID)
 	return err
+}
+
+// cancelTerminalTaskWaitsTx cancels active task wakeups and event waits when a
+// task enters a terminal state (done or canceled).
+func cancelTerminalTaskWaitsTx(ctx context.Context, q dbtx, taskID, now string) error {
+	if _, err := q.ExecContext(ctx,
+		`UPDATE task_wakeups SET status = 'canceled', next_run_at = NULL, updated_at = ?
+		  WHERE task_id = ? AND status = 'active'`, now, taskID); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx,
+		`UPDATE event_waits SET status = 'canceled', updated_at = ?
+		  WHERE task_id = ? AND status = 'active'`, now, taskID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (e *engineTx) AppendEvent(ctx context.Context, taskID string, ev engine.Event) error {

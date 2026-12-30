@@ -232,7 +232,7 @@ func TestPullRequestIsLinkedKeptCurrentAndEndsTheTask(t *testing.T) {
 	}
 	// Failed checks wake the owner.
 	wake := f.mustClaim("turn")
-	if wake.Env["COTASK_ROLE"] != "owner" || !strings.Contains(wake.Prompt, "The checks of the pull request https://github.com/acme/app/pull/7 failed.") {
+	if wake.Env["COTASK_ROLE"] != "owner" || !strings.Contains(wake.Prompt, "The checks of the pull request <<COTASK_TEXT_") || !strings.Contains(wake.Prompt, "\nhttps://github.com/acme/app/pull/7\n") {
 		t.Fatalf("the owner must wake for the failed checks:\n%s", wake.Prompt)
 	}
 	f.deliver(wake, "handled", "I saw the failed check.")

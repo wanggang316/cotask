@@ -120,7 +120,13 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 			if ownerState != nil {
 				room.Owner.Working, room.Owner.JobID = ownerState.JobID != "", ownerState.JobID
 				if ask := ownerState.Ask; ask != nil && !room.Owner.Working {
-					room.Owner.Ask = &models.RoomOwnerAsk{Status: ask.Status, Text: ask.Text}
+					room.Owner.Ask = &models.RoomOwnerAsk{
+						Status:      ask.Status,
+						Text:        ask.Text,
+						Options:     append([]string{}, ask.Options...),
+						Recommended: ask.Recommended,
+						Questions:   toModelQuestions(ask.Questions),
+					}
 				}
 			}
 			room.Roles = append(room.Roles, models.RoomRole{
@@ -187,7 +193,33 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		})
 		return nil
 	})
-	return room, err
+	if err != nil {
+		return nil, err
+	}
+	if warnings, werr := s.TaskHygieneWarnings(ctx, taskID); werr == nil && len(warnings) > 0 {
+		room.HygieneWarnings = warnings
+	}
+	return room, nil
+}
+
+func toModelQuestions(qs []engine.StructuredQuestion) []models.StructuredQuestion {
+	if len(qs) == 0 {
+		return nil
+	}
+	out := make([]models.StructuredQuestion, len(qs))
+	for i, q := range qs {
+		out[i] = models.StructuredQuestion{
+			ID:          q.ID,
+			Question:    q.Question,
+			Options:     append([]string{}, q.Options...),
+			Recommended: q.Recommended,
+			Multi:       q.Multi,
+			Answer:      append([]string{}, q.Answer...),
+			AnsweredBy:  q.AnsweredBy,
+			AnsweredAt:  q.AnsweredAt,
+		}
+	}
+	return out
 }
 
 // containsLabel reports whether a list of labels, joined by ", ", has label.

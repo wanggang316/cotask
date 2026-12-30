@@ -110,6 +110,11 @@ type Task struct {
 	Identifier  string     `json:"identifier"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
+	Version     int64      `json:"version"`
+	DoneMeans   string     `json:"doneMeans"`
+	WaitingNote string     `json:"waitingNote"`
+	WaitingSince *time.Time `json:"waitingSince,omitempty"`
+	CloseReason string     `json:"closeReason,omitempty"`
 	Status      TaskStatus `json:"status"` // category of the state
 	StateID     *string    `json:"stateId"`
 	State       string     `json:"state"` // state name; empty without a project
@@ -174,4 +179,24 @@ type Notification struct {
 	SortAt       time.Time  `json:"sortAt"`
 	SnoozedUntil *time.Time `json:"snoozedUntil"`
 	ReadAt       *time.Time `json:"readAt"`
+}
+
+// StructuredQuestion is one decision question with optional quick-reply choices
+// asked by a project bot or task owner.
+type StructuredQuestion struct {
+	ID          string   `json:"id"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended"` // 0-based index, or -1 when unset
+	Multi       bool     `json:"multi,omitempty"`
+	Answer      []string `json:"answer,omitempty"`
+	AnsweredBy  string   `json:"answeredBy,omitempty"`
+	AnsweredAt  string   `json:"answeredAt,omitempty"`
+}
+
+// QuestionAnswer records a person's answer to one structured question.
+type QuestionAnswer struct {
+	QuestionID string   `json:"questionId"`
+	Values     []string `json:"values,omitempty"`
+	FreeText   string   `json:"freeText,omitempty"`
 }

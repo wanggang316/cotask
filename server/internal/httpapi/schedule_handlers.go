@@ -11,10 +11,63 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/schedule"
 	"github.com/gump/cotask/server/internal/store"
 )
+
+func isShellPrecheck(cmd string) bool {
+	c := strings.TrimSpace(cmd)
+	return c != "" && !strings.HasPrefix(c, "builtin:")
+}
+
+type precheckApproval struct {
+	AgentID       string
+	RuntimeID     string
+	DaemonID      string
+	OwnerID       string
+	Repo          string
+	WorkdirPolicy string
+}
+
+// authorizeShellPrecheck enforces explicit runtime-owner authorization and
+// binds an approved shell precheck command to its exact agent, runtime,
+// daemon, owner, and working-directory policy.
+func (a *API) authorizeShellPrecheck(r *http.Request, projectID string, agentID *string, precheckCmd string) (precheckApproval, int, string) {
+	if !isShellPrecheck(precheckCmd) {
+		return precheckApproval{}, 0, ""
+	}
+	by := a.actor(r)
+	if by.By == engine.BotRole || by.By == engine.OwnerRole {
+		return precheckApproval{}, http.StatusForbidden, "only the owner of the target agent runtime can approve a shell precheck"
+	}
+	if agentID == nil || strings.TrimSpace(*agentID) == "" {
+		return precheckApproval{}, http.StatusBadRequest, "shell precheckCmd requires an explicit agentId owned by you"
+	}
+	aid := strings.TrimSpace(*agentID)
+	rtID, daemonID, ownerID, repoRoot, policy, err := a.store.AgentRuntimeBinding(r.Context(), teamIDFrom(r.Context()), projectID, aid)
+	if errors.Is(err, store.ErrNotFound) {
+		return precheckApproval{}, http.StatusBadRequest, "the agent is not an agent of the team"
+	}
+	if errors.Is(err, store.ErrInvalid) {
+		return precheckApproval{}, http.StatusConflict, err.Error()
+	}
+	if err != nil {
+		return precheckApproval{}, http.StatusInternalServerError, err.Error()
+	}
+	if ownerID != userIDFrom(r.Context()) {
+		return precheckApproval{}, http.StatusForbidden, "only the owner of the selected agent runtime can configure a shell precheck"
+	}
+	return precheckApproval{
+		AgentID:       aid,
+		RuntimeID:     rtID,
+		DaemonID:      daemonID,
+		OwnerID:       ownerID,
+		Repo:          repoRoot,
+		WorkdirPolicy: policy,
+	}, 0, ""
+}
 
 // maxTriggers bounds the triggers of one schedule.
 const maxTriggers = 10
@@ -26,14 +79,18 @@ type triggerRequest struct {
 }
 
 type scheduleCreateRequest struct {
-	ProjectID      string           `json:"projectId"`
-	Name           string           `json:"name"`
-	Instructions   string           `json:"instructions"`
-	AgentID        *string          `json:"agentId"`
-	Mode           string           `json:"mode"`
-	InitialStateID *string          `json:"initialStateId"`
-	TitleTemplate  string           `json:"titleTemplate"`
-	Triggers       []triggerRequest `json:"triggers"`
+	ProjectID          string           `json:"projectId"`
+	Name               string           `json:"name"`
+	Instructions       string           `json:"instructions"`
+	AgentID            *string          `json:"agentId"`
+	Mode               string           `json:"mode"`
+	InitialStateID     *string          `json:"initialStateId"`
+	TitleTemplate      string           `json:"titleTemplate"`
+	PrecheckCmd        string           `json:"precheckCmd"`
+	PrecheckTimeoutSec *int             `json:"precheckTimeoutSec"`
+	RunsIn             string           `json:"runsIn"`
+	ResultsTo          string           `json:"resultsTo"`
+	Triggers           []triggerRequest `json:"triggers"`
 }
 
 // triggerInputs validates the triggers of a request and computes their next
@@ -82,13 +139,14 @@ func (a *API) checkScheduleAgent(r *http.Request, agentID *string) error {
 }
 
 // checkMode checks the mode of a schedule and its agent. A run_only
-// schedule wakes the bot of the project: it takes no other agent yet.
-func checkMode(mode string, agentID *string) error {
+// schedule wakes the bot of the project and takes no agent unless it binds an
+// explicit runtime for a shell precheck command.
+func checkMode(mode string, agentID *string, precheckCmd string) error {
 	switch mode {
 	case "", models.ScheduleCreateTask:
 		return nil
 	case models.ScheduleRunOnly:
-		if agentID != nil {
+		if agentID != nil && !isShellPrecheck(precheckCmd) {
 			return errors.New("a run_only schedule wakes the bot of the project; leave the agent empty")
 		}
 		return nil
@@ -98,7 +156,6 @@ func checkMode(mode string, agentID *string) error {
 
 func (a *API) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	_ = a.store.SettleRuns(ctx, time.Now())
 	archived := r.URL.Query().Get("archived") == "true"
 	list, err := a.store.ListSchedules(ctx, teamIDFrom(ctx), r.URL.Query().Get("projectId"), archived)
 	if err != nil {
@@ -127,8 +184,22 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentID, stateID := emptyToNil(req.AgentID), emptyToNil(req.InitialStateID)
-	if err := checkMode(req.Mode, agentID); err != nil {
+	precheckCmd := strings.TrimSpace(req.PrecheckCmd)
+	if err := checkMode(req.Mode, agentID, precheckCmd); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	precheckTimeout := 30
+	if req.PrecheckTimeoutSec != nil {
+		if *req.PrecheckTimeoutSec < 1 || *req.PrecheckTimeoutSec > 300 {
+			writeErr(w, http.StatusBadRequest, "precheckTimeoutSec must be between 1 and 300")
+			return
+		}
+		precheckTimeout = *req.PrecheckTimeoutSec
+	}
+	approval, errStatus, errMsg := a.authorizeShellPrecheck(r, req.ProjectID, agentID, precheckCmd)
+	if errStatus != 0 {
+		writeErr(w, errStatus, errMsg)
 		return
 	}
 	if err := a.checkScheduleAgent(r, agentID); err != nil {
@@ -140,16 +211,34 @@ func (a *API) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.RunsIn != "" && req.RunsIn != "channel" && req.RunsIn != "new" && req.RunsIn != "new_chat" {
+		writeErr(w, http.StatusBadRequest, "runsIn must be channel or new_chat")
+		return
+	}
+	if req.ResultsTo != "" && req.ResultsTo != "channel" && req.ResultsTo != "none" && req.ResultsTo != "quiet" {
+		writeErr(w, http.StatusBadRequest, "resultsTo must be channel or none")
+		return
+	}
 	ctx := r.Context()
 	sc, err := a.store.CreateSchedule(ctx, teamIDFrom(ctx), store.ScheduleInput{
-		ProjectID:      req.ProjectID,
-		Name:           req.Name,
-		Instructions:   req.Instructions,
-		AgentID:        agentID,
-		Mode:           req.Mode,
-		InitialStateID: stateID,
-		TitleTemplate:  strings.TrimSpace(req.TitleTemplate),
-		CreatedBy:      userIDFrom(ctx),
+		ProjectID:             req.ProjectID,
+		Name:                  req.Name,
+		Instructions:          req.Instructions,
+		AgentID:               agentID,
+		Mode:                  req.Mode,
+		InitialStateID:        stateID,
+		TitleTemplate:         strings.TrimSpace(req.TitleTemplate),
+		PrecheckCmd:           precheckCmd,
+		PrecheckTimeoutSec:    precheckTimeout,
+		PrecheckAgentID:       approval.AgentID,
+		PrecheckRuntimeID:     approval.RuntimeID,
+		PrecheckDaemonID:      approval.DaemonID,
+		PrecheckOwnerID:       approval.OwnerID,
+		PrecheckRepo:          approval.Repo,
+		PrecheckWorkdirPolicy: approval.WorkdirPolicy,
+		RunsIn:                req.RunsIn,
+		ResultsTo:             req.ResultsTo,
+		CreatedBy:             userIDFrom(ctx),
 	}, triggers)
 	if err != nil {
 		writeStoreErr(w, err)
@@ -183,7 +272,6 @@ func (a *API) manageableSchedule(w http.ResponseWriter, r *http.Request) (*model
 }
 
 func (a *API) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
-	_ = a.store.SettleRuns(r.Context(), time.Now())
 	if sc, ok := a.teamSchedule(w, r); ok {
 		writeJSON(w, http.StatusOK, sc)
 	}
@@ -238,6 +326,35 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			}
 			v = strings.TrimSpace(v)
 			p.TitleTemplate = &v
+		case "precheckCmd":
+			v, ok := str(msg)
+			if !ok {
+				bad("precheckCmd must be a string")
+				return
+			}
+			v = strings.TrimSpace(v)
+			p.PrecheckCmd = &v
+		case "precheckTimeoutSec":
+			var v int
+			if err := json.Unmarshal(msg, &v); err != nil || v < 1 || v > 300 {
+				bad("precheckTimeoutSec must be between 1 and 300")
+				return
+			}
+			p.PrecheckTimeoutSec = &v
+		case "runsIn":
+			v, ok := str(msg)
+			if !ok || (v != "channel" && v != "new" && v != "new_chat") {
+				bad("runsIn must be channel or new_chat")
+				return
+			}
+			p.RunsIn = &v
+		case "resultsTo":
+			v, ok := str(msg)
+			if !ok || (v != "channel" && v != "none" && v != "quiet") {
+				bad("resultsTo must be channel or none")
+				return
+			}
+			p.ResultsTo = &v
 		case "initialStateId":
 			v, ok := optional(msg)
 			if !ok {
@@ -251,10 +368,6 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 				bad("agentId must be an agent id or null")
 				return
 			}
-			if err := a.checkScheduleAgent(r, v); err != nil {
-				bad(err.Error())
-				return
-			}
 			p.AgentID = &v
 		case "status":
 			v, ok := str(msg)
@@ -263,6 +376,13 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			status = v
+		case "expectedRevision":
+			var v int
+			if err := json.Unmarshal(msg, &v); err != nil || v < 1 {
+				bad("expectedRevision must be a positive integer")
+				return
+			}
+			p.ExpectedRevision = &v
 		case "triggers":
 			if err := json.Unmarshal(msg, &triggers); err != nil {
 				bad("triggers must be a list of {cron, timezone, enabled}")
@@ -279,12 +399,6 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if sc.Status == models.ScheduleArchived {
 		writeErr(w, http.StatusConflict, "the schedule is archived")
 		return
-	}
-	if p.AgentID != nil {
-		if err := checkMode(sc.Mode, *p.AgentID); err != nil {
-			bad(err.Error())
-			return
-		}
 	}
 	now := time.Now()
 	active := status == models.ScheduleActive
@@ -315,7 +429,15 @@ func (a *API) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			p.Next[tr.ID] = next
 		}
 	}
-	out, err := a.store.UpdateSchedule(r.Context(), teamIDFrom(r.Context()), sc.ID, p)
+	by := a.actor(r)
+	out, err := a.store.UpdateScheduleWithAuth(r.Context(), teamIDFrom(r.Context()), sc.ID, p, store.ScheduleAuthOpts{
+		Enforce:      true,
+		CallerUserID: userIDFrom(r.Context()),
+		CallerRole:   by.By,
+		CanBindAgent: func(ownerID, visibility string) bool {
+			return canBindAgent(r.Context(), &models.Agent{OwnerID: ownerID, Visibility: visibility})
+		},
+	})
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -362,7 +484,6 @@ func (a *API) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
-	_ = a.store.SettleRuns(r.Context(), time.Now())
 	sc, ok := a.teamSchedule(w, r)
 	if !ok {
 		return

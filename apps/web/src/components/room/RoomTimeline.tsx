@@ -345,6 +345,31 @@ function TimelineEvent({
       );
     }
 
+    case "mail_status": {
+      const subject = str(p.subject);
+      const body = str(p.body);
+      return (
+        <div className="flex flex-col gap-1">
+          <Line time={ev.createdAt} icon={<AlarmClock size={13} />}>
+            Status note{subject ? `: ${subject}` : ""}
+          </Line>
+          {body && <Quote>{body}</Quote>}
+        </div>
+      );
+    }
+
+    case "external_escalation": {
+      const text = str(p.text);
+      return (
+        <div className="flex flex-col gap-1">
+          <Line time={ev.createdAt} icon={<AlarmClock size={13} />} tone="danger">
+            Human review required
+          </Line>
+          {text && <Quote>{text}</Quote>}
+        </div>
+      );
+    }
+
     case "wakeup": {
       const by = str(p.by);
       return (

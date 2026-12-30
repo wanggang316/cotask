@@ -64,6 +64,7 @@ struct LarkBinding: Decodable, Hashable, Identifiable {
     /// "feishu" or "lark".
     let region: String
     let agentId: String?
+    let projectId: String?
     /// "active" or "revoked".
     let status: String
     /// The address to set as the Request URL of the app's event subscription.
@@ -79,6 +80,24 @@ struct LarkBindingInput: Encodable {
     var defaultChatId: String?
     var region: String
     var agentId: String?
+    var projectId: String?
+}
+
+struct LarkBindingPatch: Encodable {
+    var projectId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case projectId
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let projectId {
+            try c.encode(projectId, forKey: .projectId)
+        } else {
+            try c.encodeNil(forKey: .projectId)
+        }
+    }
 }
 
 private struct JoinLinkRequest: Encodable {
@@ -164,6 +183,10 @@ extension APIClient {
 
     func createLarkBinding(_ input: LarkBindingInput) async throws -> LarkBinding {
         try await send(.POST, "/integrations/lark/bindings", body: input, as: LarkBinding.self)
+    }
+
+    func updateLarkBinding(id: String, projectId: String?) async throws -> LarkBinding {
+        try await send(.PATCH, "/integrations/lark/bindings/\(id)", body: LarkBindingPatch(projectId: projectId), as: LarkBinding.self)
     }
 
     func deleteLarkBinding(id: String) async throws {
@@ -513,7 +536,10 @@ struct IntegrationsView: View {
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $connectingLark) {
-            NewLarkBindingSheet(agents: agents.filter { $0.ownerId == meId && !$0.isArchived }) { input in
+            NewLarkBindingSheet(
+                agents: agents.filter { $0.ownerId == meId && !$0.isArchived },
+                projects: app.data.projects.filter { !$0.isArchived }
+            ) { input in
                 do {
                     lark.append(try await api.createLarkBinding(input))
                     return nil
@@ -582,6 +608,38 @@ struct IntegrationsView: View {
                         Text("\(binding.region == "lark" ? "Lark" : "Feishu") · \(binding.status) · \(binding.appId)")
                             .font(.subheadline)
                             .foregroundStyle(Theme.textSecondary)
+                        let eligible = app.data.projects.filter { !$0.isArchived && binding.agentId != nil && $0.botAgentId == binding.agentId }
+                        let pinned = binding.projectId.flatMap { pid in app.data.projects.first { $0.id == pid } }
+                        let stalePin = binding.projectId != nil && (pinned == nil || pinned?.isArchived == true || pinned?.botAgentId != binding.agentId)
+                        let ambiguous = binding.projectId == nil && eligible.count > 1
+                        if stalePin {
+                            Text("Pinned project no longer uses this bot agent; reassign to resume.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else if ambiguous {
+                            Text("Shared across multiple projects; pin a project to allow unmuting.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.warmAccent)
+                        } else if let pinned {
+                            Text("Project: \(pinned.name) (\(pinned.key))")
+                                .font(.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        if app.canManageTeam && binding.agentId != nil && !eligible.isEmpty {
+                            Menu {
+                                Button("Unpinned") {
+                                    assignProject(binding: binding, projectId: nil)
+                                }
+                                ForEach(eligible) { project in
+                                    Button("\(project.name) (\(project.key))") {
+                                        assignProject(binding: binding, projectId: project.id)
+                                    }
+                                }
+                            } label: {
+                                Text(binding.projectId == nil ? "Pin project…" : "Change project…")
+                                    .font(.caption)
+                            }
+                        }
                         if let url = binding.webhookUrl, !url.isEmpty {
                             Text(url)
                                 .font(.caption.monospaced())
@@ -634,6 +692,19 @@ struct IntegrationsView: View {
         github = try? await api.github()
         lark = (try? await api.larkBindings()) ?? []
         if app.canManageTeam { agents = (try? await api.agents()) ?? [] }
+    }
+
+    private func assignProject(binding: LarkBinding, projectId: String?) {
+        _Concurrency.Task {
+            do {
+                let updated = try await api.updateLarkBinding(id: binding.id, projectId: projectId)
+                if let idx = lark.firstIndex(where: { $0.id == updated.id }) {
+                    lark[idx] = updated
+                }
+            } catch {
+                errorMessage = message(error)
+            }
+        }
     }
 }
 
@@ -689,6 +760,7 @@ private struct NewLarkBindingSheet: View {
     /// The agents of the user: a message from the bot goes to a chat of the
     /// user with the agent.
     let agents: [Agent]
+    let projects: [Project]
     /// Returns the error, or nil when the bot is connected.
     let onCreate: (LarkBindingInput) async -> String?
 
@@ -701,8 +773,14 @@ private struct NewLarkBindingSheet: View {
     @State private var defaultChatId = ""
     @State private var region = "feishu"
     @State private var agentId = ""
+    @State private var projectId = ""
     @State private var busy = false
     @State private var errorMessage: String?
+
+    private var eligibleProjects: [Project] {
+        guard !agentId.isEmpty else { return [] }
+        return projects.filter { !$0.isArchived && $0.botAgentId == agentId }
+    }
 
     private static let steps = [
         "Create a custom app in the Feishu/Lark developer console.",
@@ -765,7 +843,18 @@ private struct NewLarkBindingSheet: View {
             GroupSection {
                 AgentPicker(title: "Agent", agents: agents, selection: $agentId,
                             emptyTitle: "No agent (route manually)")
+                if !eligibleProjects.isEmpty {
+                    Picker("Project", selection: $projectId) {
+                        Text("Auto (single project)").tag("")
+                        ForEach(eligibleProjects) { project in
+                            Text("\(project.name) (\(project.key))").tag(project.id)
+                        }
+                    }
+                }
             }
+        }
+        .onChange(of: agentId) { _, _ in
+            projectId = ""
         }
     }
 
@@ -779,7 +868,8 @@ private struct NewLarkBindingSheet: View {
             encryptKey: encryptKey.trimmed.nilIfEmpty,
             defaultChatId: defaultChatId.trimmed.nilIfEmpty,
             region: region,
-            agentId: agentId.nilIfEmpty
+            agentId: agentId.nilIfEmpty,
+            projectId: projectId.nilIfEmpty
         )
         _Concurrency.Task {
             errorMessage = await onCreate(input)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
@@ -67,7 +68,22 @@ func (a *API) handleDaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDaemonClaim(w http.ResponseWriter, r *http.Request) {
-	task, err := a.store.ClaimTask(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	task, quarantined, err := a.store.ClaimTaskWithQuarantine(r.Context(), userIDFrom(r.Context()), chi.URLParam(r, "rid"))
+	for _, q := range quarantined {
+		slog.Warn("claim: quarantined malformed job", "task", q.TaskID, "err", q.Error)
+		a.hub.Publish(q.TaskID, "error", map[string]any{
+			"taskId":        q.TaskID,
+			"failureReason": q.FailureReason,
+			"error":         q.Error,
+			"messageId":     q.MessageID,
+		})
+		a.reconcile(r, q.RoomTaskID)
+		if q.BotProjectID != "" {
+			if rerr := a.engine.ReconcileBotChat(r.Context(), q.BotProjectID, q.BotChatID); rerr != nil && !errors.Is(rerr, engine.ErrNotFound) {
+				slog.Warn("reconcile bot", "project", q.BotProjectID, "chat", q.BotChatID, "err", rerr)
+			}
+		}
+	}
 	var failed *store.JobFailedError
 	if errors.As(err, &failed) {
 		// The job could not run and is failed; its run tells why.
@@ -136,18 +152,28 @@ func (a *API) handleDaemonStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, models.StatusResponse{Status: status})
 }
 
-// handleDaemonInputs lists the messages of people for a running turn of the
-// bot. Another job has none.
+// handleDaemonInputs lists live mid-turn inputs for a running bot turn (Home
+// Channel or topic chat) or a steered workflow handler turn.
 func (a *API) handleDaemonInputs(w http.ResponseWriter, r *http.Request) {
 	tid := chi.URLParam(r, "tid")
-	projectID, err := a.store.BotJobProject(r.Context(), userIDFrom(r.Context()), tid)
+	target, err := a.store.GetJobTarget(r.Context(), userIDFrom(r.Context()), tid)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
 	out := models.TurnInputsResponse{Inputs: []models.TurnInput{}}
-	if projectID != "" {
-		inputs, err := a.engine.BotInputs(r.Context(), projectID, tid)
+	switch {
+	case target.Role == engine.BotRole && target.ProjectID != "":
+		inputs, err := a.engine.BotInputsForChat(r.Context(), target.ProjectID, target.ChatID, tid)
+		if err != nil {
+			writeEngineErr(w, err)
+			return
+		}
+		for _, in := range inputs {
+			out.Inputs = append(out.Inputs, models.TurnInput{ID: strconv.FormatInt(in.Seq, 10), Text: in.Text})
+		}
+	case target.RoomTaskID != "" && target.Role != engine.OwnerRole:
+		inputs, err := a.engine.RoomSteerInputs(r.Context(), target.RoomTaskID, tid)
 		if err != nil {
 			writeEngineErr(w, err)
 			return
@@ -160,8 +186,7 @@ func (a *API) handleDaemonInputs(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDaemonAckInputs records the inputs that the agent of a running turn
-// accepted. A turn that ended refuses them with 409; the messages then wake
-// the next turn.
+// accepted. A turn that ended or has no matching input refuses them with 409.
 func (a *API) handleDaemonAckInputs(w http.ResponseWriter, r *http.Request) {
 	tid := chi.URLParam(r, "tid")
 	var req models.TurnInputAck
@@ -178,17 +203,24 @@ func (a *API) handleDaemonAckInputs(w http.ResponseWriter, r *http.Request) {
 		}
 		seqs = append(seqs, seq)
 	}
-	projectID, err := a.store.BotJobProject(r.Context(), userIDFrom(r.Context()), tid)
+	target, err := a.store.GetJobTarget(r.Context(), userIDFrom(r.Context()), tid)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	if projectID == "" {
+	switch {
+	case target.Role == engine.BotRole && target.ProjectID != "":
+		if err := a.engine.AcceptBotInputsForChat(r.Context(), target.ProjectID, target.ChatID, tid, seqs); err != nil {
+			writeEngineErr(w, err)
+			return
+		}
+	case target.RoomTaskID != "" && target.Role != engine.OwnerRole:
+		if err := a.engine.AcceptRoomSteerInputs(r.Context(), target.RoomTaskID, tid, seqs); err != nil {
+			writeEngineErr(w, err)
+			return
+		}
+	default:
 		writeErr(w, http.StatusConflict, "the job takes no input")
-		return
-	}
-	if err := a.engine.AcceptBotInputs(r.Context(), projectID, tid, seqs); err != nil {
-		writeEngineErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -233,7 +265,11 @@ func (a *API) handleDaemonComplete(w http.ResponseWriter, r *http.Request) {
 		"elapsedMs": res.ElapsedMs,
 	})
 	a.reconcile(r, res.RoomTaskID)
-	a.reconcileBot(r, res.BotProjectID)
+	if res.BotProjectID != "" {
+		if err := a.engine.ReconcileBotChat(r.Context(), res.BotProjectID, res.BotChatID); err != nil && !errors.Is(err, engine.ErrNotFound) {
+			slog.Warn("reconcile bot", "project", res.BotProjectID, "chat", res.BotChatID, "err", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -256,6 +292,10 @@ func (a *API) handleDaemonFail(w http.ResponseWriter, r *http.Request) {
 		"messageId":     res.MessageID,
 	})
 	a.reconcile(r, res.RoomTaskID)
-	a.reconcileBot(r, res.BotProjectID)
+	if res.BotProjectID != "" {
+		if err := a.engine.ReconcileBotChat(r.Context(), res.BotProjectID, res.BotChatID); err != nil && !errors.Is(err, engine.ErrNotFound) {
+			slog.Warn("reconcile bot", "project", res.BotProjectID, "chat", res.BotChatID, "err", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

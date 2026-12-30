@@ -280,7 +280,7 @@ func TestSubtaskOfTheOwnerTellsTheParentWhenItIsDone(t *testing.T) {
 		t.Fatalf("finish the sub-task: %d %s", code, body)
 	}
 	wake := f.mustClaim("turn")
-	if wake.Env["COTASK_TASK_IDENTIFIER"] != parent.Identifier || !strings.Contains(wake.Prompt, child.Identifier) || !strings.Contains(wake.Prompt, "is now Done") {
+	if wake.Env["COTASK_TASK_IDENTIFIER"] != parent.Identifier || !strings.Contains(wake.Prompt, child.Identifier) || !strings.Contains(wake.Prompt, "is now <<COTASK_TEXT_") || !strings.Contains(wake.Prompt, "\nDone\n") {
 		t.Fatalf("the owner of the parent must wake:\n%s", wake.Prompt)
 	}
 }

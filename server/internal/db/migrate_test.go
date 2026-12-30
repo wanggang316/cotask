@@ -414,3 +414,326 @@ func TestChannelRoutesKeepDraftBindings(t *testing.T) {
 		t.Fatal("incorrect source cascade")
 	}
 }
+
+func TestBotCharterMemoryMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, password_hash, created_at, updated_at) VALUES ('u1', 'a@x.io', 'A', 'h', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO project_bot_settings (project_id, purpose, created_at, updated_at) VALUES ('p1', 'Track engineering work', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_bot_memories (id, project_id, kind, content, created_at, updated_at) VALUES ('m1', 'p1', 'fact', 'Deploy freeze on Fridays', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_bot_memories (id, project_id, kind, topic_slug, title, content, created_at, updated_at) VALUES ('m2', 'p1', 'topic', 'deploy', 'Deployments', 'Use staging first.', ?, ?)`, now, now)
+	// Duplicate active topic slug in the same project must fail.
+	if _, err := d.Exec(`INSERT INTO project_bot_memories (id, project_id, kind, topic_slug, title, content, created_at, updated_at) VALUES ('m3', 'p1', 'topic', 'deploy', 'Dup', 'Dup', ?, ?)`, now, now); err == nil {
+		t.Fatal("duplicate active topic slug was accepted")
+	}
+	// Cascade delete with project.
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_bot_settings`); n != 0 {
+		t.Fatalf("project_bot_settings after delete = %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_bot_memories`); n != 0 {
+		t.Fatalf("project_bot_memories after delete = %d", n)
+	}
+}
+
+func TestTaskHygieneAndAsksMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Existing task', 'todo', 2, 'p1', 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var version int64
+	var doneMeans, waitingNote, closeReason string
+	var waitingSince, waitingChecked sql.NullString
+	if err := d.QueryRow(`SELECT version, done_means, waiting_note, waiting_since, waiting_checked_at, close_reason FROM tasks WHERE id = 'task1'`).
+		Scan(&version, &doneMeans, &waitingNote, &waitingSince, &waitingChecked, &closeReason); err != nil {
+		t.Fatalf("scan migrated task: %v", err)
+	}
+	if version != 1 || doneMeans != "" || waitingNote != "" || waitingSince.Valid || waitingChecked.Valid || closeReason != "" {
+		t.Fatalf("unexpected defaults: version=%d doneMeans=%q waitingNote=%q", version, doneMeans, waitingNote)
+	}
+}
+
+func TestEventWaitsAndPrechecksMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Wait task', 'in_progress', 2, 'p1', 1.0, ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Daily', 'Check open PRs', 'run_only', 'active', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0037: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO event_waits (id, project_id, task_id, kind, event_pattern, instruction, max_attempts, created_at, updated_at) VALUES ('w1', 'p1', 'task1', 'watch_pr', 'pr.*', 'Fix CI or reviews', 2, ?, ?)`, now, now)
+	var precheck, runsIn, resultsTo string
+	var timeoutSec int
+	if err := d.QueryRow(`SELECT precheck_cmd, precheck_timeout_sec, runs_in, results_to FROM schedules WHERE id = 's1'`).
+		Scan(&precheck, &timeoutSec, &runsIn, &resultsTo); err != nil {
+		t.Fatalf("scan schedule defaults: %v", err)
+	}
+	if precheck != "" || timeoutSec != 30 || runsIn != "channel" || resultsTo != "channel" {
+		t.Fatalf("unexpected schedule defaults: %q %d %q %q", precheck, timeoutSec, runsIn, resultsTo)
+	}
+	exec(t, d, `DELETE FROM tasks WHERE id = 'task1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM event_waits`); n != 0 {
+		t.Fatalf("event_waits after task cascade delete = %d", n)
+	}
+}
+
+func TestBotChatsAndModesMigration(t *testing.T) {
+	d := openAt(t, "0037_revoke_owner_relays.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, created_at) VALUES ('p1', 1, 'message', '{"by":"user","text":"Home msg"}', ?)`, now)
+	exec(t, d, `INSERT INTO channel_parts (project_id, source_seq, part, task_id, handling, source_text) VALUES ('p1', 1, 1, 'task-home', 'backlog', 'Home msg')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate to 0041: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	// Existing Home Channel events keep chat_id IS NULL and channel_parts intact.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 1 AND chat_id IS NULL`); n != 1 {
+		t.Fatalf("existing home event lost chat_id IS NULL")
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM channel_parts WHERE project_id = 'p1' AND source_seq = 1 AND task_id = 'task-home'`); n != 1 {
+		t.Fatalf("existing channel_parts binding lost")
+	}
+	// Topic chat + scoped event + muted thread + cascade delete.
+	exec(t, d, `INSERT INTO project_bot_chats (id, project_id, title, status, state, results_to, created_at, updated_at) VALUES ('c1', 'p1', 'Release prep', 'open', '{}', 'channel', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, chat_id, created_at) VALUES ('p1', 2, 'message', '{"by":"user","text":"Topic msg"}', 'c1', ?)`, now)
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, created_at) VALUES ('mt1', 't1', 'p1', 'lark', 'oc_1', 'omt_1', 'left thread', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, created_at) VALUES ('mt2', 't1', 'p1', 'lark', 'oc_1', 'omt_1', 'dup', ?)`, now); err == nil {
+		t.Fatal("duplicate muted thread should violate unique constraint")
+	}
+	exec(t, d, `DELETE FROM project_bot_chats WHERE id = 'c1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 2`); n != 0 {
+		t.Fatalf("topic event should cascade delete with chat, got %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_events WHERE project_id = 'p1' AND seq = 1`); n != 1 {
+		t.Fatalf("home event must survive topic chat delete")
+	}
+}
+
+func TestSuggestionsAndMailMigration(t *testing.T) {
+	d := openAt(t, "0041_bot_chats_and_modes.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, project_id, position, created_at, updated_at) VALUES ('task1', 't1', 1, 'ENG-1', 'Work', 'in_progress', 2, 'p1', 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0041 to 0042: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	exec(t, d, `INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s1', 'p1', 'flaky-ci', 'Fix flaky CI', 'Fails 20% of runs', 'open', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s2', 'p1', 'flaky-ci', 'Duplicate open', 'dup', 'open', ?)`, now); err == nil {
+		t.Fatal("duplicate open suggestion with same dedupe_key should violate uq_bot_suggestions_open")
+	}
+	// Dismissed suggestion allows a new open suggestion later if unsuppressed.
+	exec(t, d, `UPDATE bot_suggestions SET status = 'dismissed', decided_at = ? WHERE id = 's1'`, now)
+	exec(t, d, `INSERT INTO bot_suggestions (id, project_id, dedupe_key, title, rationale, status, created_at) VALUES ('s2', 'p1', 'flaky-ci', 'Reopened', 'fresh', 'open', ?)`, now)
+
+	exec(t, d, `INSERT INTO agent_mail (id, team_id, kind, from_role, from_project_id, to_project_id, to_task_id, subject, body, status, created_at) VALUES ('m1', 't1', 'question', 'bot', 'p1', 'p1', 'task1', 'Need status', 'Are tests green?', 'open', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO agent_mail (id, team_id, kind, from_role, to_project_id, body, created_at) VALUES ('m2', 't1', 'invalid', 'bot', 'p1', 'bad', ?)`, now); err == nil {
+		t.Fatal("invalid mail kind should violate CHECK constraint")
+	}
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM bot_suggestions`); n != 0 {
+		t.Fatalf("bot_suggestions should cascade delete with project, got %d", n)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM agent_mail`); n != 0 {
+		t.Fatalf("agent_mail should cascade delete with target project, got %d", n)
+	}
+}
+
+func TestPrecheckApprovalMigration(t *testing.T) {
+	d := openAt(t, "0042_suggestions_and_mail.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'create_task', 'active', ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0042 to 0043: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var approvedAgent, approvedRepo string
+	if err := d.QueryRow(`SELECT precheck_agent_id, precheck_repo FROM schedules WHERE id = 's1'`).Scan(&approvedAgent, &approvedRepo); err != nil {
+		t.Fatalf("scan precheck approval columns: %v", err)
+	}
+	if approvedAgent != "" || approvedRepo != "" {
+		t.Fatalf("expected empty defaults, got %q %q", approvedAgent, approvedRepo)
+	}
+}
+
+func TestReviewR1BatchBMigration(t *testing.T) {
+	d := openAt(t, "0043_precheck_approval.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p2', 't1', 'OPS', 'Operations', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt1', 't1', 'p1', 'lark', 'oc_1', 'th_1', 'quiet', 'bot', ?)`, now)
+	exec(t, d, `INSERT INTO agent_mail (id, team_id, kind, from_role, from_project_id, to_project_id, subject, body, status, created_at) VALUES ('m1', 't1', 'question', 'bot', 'p1', 'p2', 'Hi', 'Need info', 'open', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0043 to 0044: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	// Two distinct projects may independently mute the same external Lark thread.
+	exec(t, d, `INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt2', 't1', 'p2', 'lark', 'oc_1', 'th_1', 'quiet', 'bot', ?)`, now)
+	// Same project + same external thread violates uq_muted_threads_scope.
+	if _, err := d.Exec(`INSERT INTO muted_threads (id, team_id, project_id, source, external_chat_id, thread_id, reason, muted_by_role, created_at) VALUES ('mt3', 't1', 'p1', 'lark', 'oc_1', 'th_1', 'dup', 'bot', ?)`, now); err == nil {
+		t.Fatal("duplicate muted thread for same project should violate uq_muted_threads_scope")
+	}
+	// Replies table links cleanly to agent_mail and cascades on delete.
+	exec(t, d, `INSERT INTO agent_mail_replies (id, mail_id, body, by_role, created_at) VALUES ('r1', 'm1', 'Answer', 'bot', ?)`, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, received_at) VALUES ('deliv-1', 'pull_request_review', ?)`, now)
+	exec(t, d, `DELETE FROM agent_mail WHERE id = 'm1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM agent_mail_replies`); n != 0 {
+		t.Fatalf("agent_mail_replies should cascade delete, got %d", n)
+	}
+}
+
+func TestReviewR2HardeningMigration(t *testing.T) {
+	d := openAt(t, "0044_review_r1_batch_b.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'run_only', 'active', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, received_at) VALUES ('d1', 'pull_request', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0044 to 0045: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var rt, dmn, owner, policy string
+	if err := d.QueryRow(`SELECT precheck_runtime_id, precheck_daemon_id, precheck_owner_id, precheck_workdir_policy FROM schedules WHERE id = 's1'`).Scan(&rt, &dmn, &owner, &policy); err != nil {
+		t.Fatalf("scan schedule precheck approval columns: %v", err)
+	}
+	if rt != "" || dmn != "" || owner != "" || policy != "" {
+		t.Fatalf("expected empty defaults, got %q %q %q %q", rt, dmn, owner, policy)
+	}
+	var delivStatus string
+	if err := d.QueryRow(`SELECT status FROM github_deliveries WHERE delivery_id = 'd1'`).Scan(&delivStatus); err != nil {
+		t.Fatalf("scan delivery status: %v", err)
+	}
+	if delivStatus != "processed" {
+		t.Fatalf("existing delivery status = %q, want processed", delivStatus)
+	}
+	// Unique schedule_run_id index prevents duplicate schedule events for one run.
+	exec(t, d, `INSERT INTO project_events (project_id, seq, type, payload, schedule_run_id, created_at) VALUES ('p1', 1, 'schedule', '{}', 'run-1', ?)`, now)
+	if _, err := d.Exec(`INSERT INTO project_events (project_id, seq, type, payload, schedule_run_id, created_at) VALUES ('p1', 2, 'schedule', '{}', 'run-1', ?)`, now); err == nil {
+		t.Fatal("duplicate schedule_run_id on project_events should violate uq_project_events_schedule_run")
+	}
+}
+
+func TestReviewR3HardeningMigration(t *testing.T) {
+	d := openAt(t, "0045_review_r2_hardening.sql")
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'run_only', 'active', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO github_deliveries (delivery_id, event, status, received_at) VALUES ('d1', 'pull_request', 'processed', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0045 to 0046: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+	var rev int
+	if err := d.QueryRow(`SELECT revision FROM schedules WHERE id = 's1'`).Scan(&rev); err != nil {
+		t.Fatalf("scan schedule revision: %v", err)
+	}
+	if rev != 1 {
+		t.Fatalf("default schedule revision = %d, want 1", rev)
+	}
+	var claimToken, leaseUntil sql.NullString
+	if err := d.QueryRow(`SELECT claim_token, lease_until FROM github_deliveries WHERE delivery_id = 'd1'`).Scan(&claimToken, &leaseUntil); err != nil {
+		t.Fatalf("scan delivery lease columns: %v", err)
+	}
+	if claimToken.Valid || leaseUntil.Valid {
+		t.Fatalf("expected NULL lease columns on existing delivery, got %v %v", claimToken, leaseUntil)
+	}
+	var colCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('agent_tasks') WHERE name = 'deadline_at'`).Scan(&colCount); err != nil {
+		t.Fatalf("check agent_tasks.deadline_at: %v", err)
+	}
+	if colCount != 1 {
+		t.Fatalf("agent_tasks.deadline_at column count = %d, want 1", colCount)
+	}
+}
+
+func TestReviewR4HardeningMigration(t *testing.T) {
+	d := openAt(t, "0046_review_r3_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, name, status, created_at, updated_at) VALUES ('rt1', 'u1', 'd1', 'cursor', 'mac', 'online', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agents (id, team_id, user_id, runtime_id, name, created_at, updated_at) VALUES ('ag1', 't1', 'u1', 'rt1', 'Bot', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedules (id, team_id, project_id, name, instructions, mode, status, created_at, updated_at) VALUES ('s1', 't1', 'p1', 'Nightly', 'Check', 'create_task', 'active', ?, ?)`, now, now)
+
+	// Legacy queued and dispatched prechecks with NULL deadline_at, plus an
+	// ordinary non-precheck exec job with NULL deadline_at.
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-pre-q', 'u1', 'ag1', 'rt1', 'queued', '', 'exec', 'p1', '{"script":"true"}', NULL, ?)`, now)
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-pre-d', 'u1', 'ag1', 'rt1', 'dispatched', '', 'exec', 'p1', '{"script":"true"}', NULL, ?)`, now)
+	exec(t, d, `INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, kind, project_id, payload, deadline_at, created_at) VALUES ('job-exec-ok', 'u1', 'ag1', 'rt1', 'queued', '', 'exec', 'p1', '{"script":"echo ok"}', NULL, ?)`, now)
+
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, precheck_job_id, precheck_deadline_at, created_at) VALUES ('run-pre-q', 's1', 'schedule', 'pending', 'job-pre-q', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, precheck_job_id, precheck_deadline_at, created_at) VALUES ('run-pre-d', 's1', 'schedule', 'pending', 'job-pre-d', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO schedule_runs (id, schedule_id, source, status, created_at) VALUES ('run-unlinked', 's1', 'schedule', 'pending', ?)`, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0046 to 0047: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	checkStatus := func(table, id, want string) {
+		t.Helper()
+		var got string
+		if err := d.QueryRow(`SELECT status FROM `+table+` WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("scan %s.%s: %v", table, id, err)
+		}
+		if got != want {
+			t.Fatalf("%s %s status = %q, want %q", table, id, got, want)
+		}
+	}
+	checkStatus("agent_tasks", "job-pre-q", "cancelled")
+	checkStatus("agent_tasks", "job-pre-d", "cancelled")
+	checkStatus("agent_tasks", "job-exec-ok", "queued")
+	checkStatus("schedule_runs", "run-pre-q", "skipped")
+	checkStatus("schedule_runs", "run-pre-d", "skipped")
+	checkStatus("schedule_runs", "run-unlinked", "skipped")
+
+	var colCount int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('schedule_runs') WHERE name IN ('expected_revision', 'requires_precheck')`).Scan(&colCount); err != nil {
+		t.Fatalf("check schedule_runs columns: %v", err)
+	}
+	if colCount != 2 {
+		t.Fatalf("schedule_runs new column count = %d, want 2", colCount)
+	}
+}

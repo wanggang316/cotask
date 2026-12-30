@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/store"
 )
 
@@ -172,6 +173,20 @@ func (a *API) handleResolveRoom(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (a *API) handleAnswerOwnerAsk(w http.ResponseWriter, r *http.Request) {
+	var req answerAskRequest
+	if err := decode(r, &req); err != nil || len(req.Answers) == 0 {
+		writeErr(w, http.StatusBadRequest, "answers are required")
+		return
+	}
+	allAnswered, err := a.engine.AnswerOwnerAsk(ownerWriteContext(r), taskIDFrom(r), engine.Person(userIDFrom(r.Context())), toEngineAnswers(req.Answers))
+	if err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allAnswered": allAnswered})
+}
+
 // handleRoomStream is a long-lived SSE stream that tells a client when the
 // room of a task changed. The client then reads the room and the events
 // after the seq it has. Auth is by header or ?token=, as for the chat stream;
@@ -232,9 +247,10 @@ func (a *API) handleRoomStream(w http.ResponseWriter, r *http.Request) {
 type deliverRequest struct {
 	Verdict string `json:"verdict"`
 	Body    string `json:"body"`
-	// The answers that a person can pick, for a question of the bot.
-	Options     []string `json:"options"`
-	Recommended int      `json:"recommended"`
+	// The answers that a person can pick, for a question of the bot or owner.
+	Options     []string                    `json:"options"`
+	Recommended int                         `json:"recommended"`
+	Questions   []models.StructuredQuestion `json:"questions"`
 }
 
 // handleDeliver accepts the delivery of a turn. The bearer token is the turn
@@ -251,9 +267,18 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	qs := engineQuestionsFromModel(req.Questions)
 	if bt, err := a.store.BotTurnOf(r.Context(), token); err == nil && bt != nil {
+		if bt.Role == engine.BotScanRole {
+			if err := a.engine.DeliverBotScan(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body); err != nil {
+				writeEngineErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
+			return
+		}
 		_, err := a.engine.DeliverBot(r.Context(), token, engine.BotDelivery{
-			Verdict: strings.TrimSpace(req.Verdict), Body: req.Body, Options: req.Options, Recommended: req.Recommended,
+			Verdict: strings.TrimSpace(req.Verdict), Body: req.Body, Options: req.Options, Recommended: req.Recommended, Questions: qs,
 		})
 		if err != nil {
 			writeEngineErr(w, err)
@@ -262,7 +287,7 @@ func (a *API) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 		return
 	}
-	taskID, err := a.engine.Deliver(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body)
+	taskID, err := a.engine.DeliverWithAsk(r.Context(), token, strings.TrimSpace(req.Verdict), req.Body, req.Options, req.Recommended, qs)
 	if err != nil {
 		if errors.Is(err, engine.ErrNotFound) {
 			writeErr(w, http.StatusUnauthorized, "the turn token is not valid")

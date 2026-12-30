@@ -6,6 +6,8 @@ import {
   useCreateLarkBinding,
   useDeleteLarkBinding,
   useLarkBindings,
+  useProjects,
+  useUpdateLarkBinding,
 } from "@/hooks/queries";
 import { Button } from "@/components/ui/Button";
 import { FieldLabel, Input } from "@/components/ui/Field";
@@ -56,13 +58,16 @@ const EMPTY_FORM = {
   defaultChatId: "",
   region: "feishu" as "feishu" | "lark",
   agentId: "",
+  projectId: "",
 };
 
 export function LarkIntegration() {
   const bindings = useLarkBindings();
   const agents = useAgents();
+  const projects = useProjects();
   const { user } = useAuth();
   const createBinding = useCreateLarkBinding();
+  const updateBinding = useUpdateLarkBinding();
   const deleteBinding = useDeleteLarkBinding();
   const { canManageTeam } = usePermissions();
 
@@ -72,6 +77,10 @@ export function LarkIntegration() {
 
   // A message from Lark goes to a chat of the user with the agent.
   const agentList = ownAgents(agents.data ?? [], user?.id);
+  const activeProjects = (projects.data ?? []).filter((p) => p.status === "active");
+  const projectsForAgent = (agentId: string | null) =>
+    agentId ? activeProjects.filter((p) => p.botAgentId === agentId) : [];
+  const formProjects = projectsForAgent(form.agentId || null);
   const list = bindings.data ?? [];
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
@@ -93,6 +102,7 @@ export function LarkIntegration() {
       defaultChatId: form.defaultChatId.trim() || undefined,
       region: form.region,
       agentId: form.agentId || null,
+      projectId: form.projectId || null,
     };
     try {
       await createBinding.mutateAsync(input);
@@ -132,6 +142,53 @@ export function LarkIntegration() {
               <div className="mt-1 font-mono text-[11.5px] text-[var(--color-faint)]">
                 App ID: {b.appId}
               </div>
+              {(() => {
+                const eligible = projectsForAgent(b.agentId);
+                const pinned = b.projectId ? activeProjects.find((p) => p.id === b.projectId) : null;
+                const stalePin = !!b.projectId && (!pinned || pinned.botAgentId !== b.agentId);
+                const ambiguous = !b.projectId && eligible.length > 1;
+                return (
+                  <div className="mt-2 space-y-1.5">
+                    {stalePin && (
+                      <div className="rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-2 py-1 text-[11.5px] text-[var(--color-danger-fg)]">
+                        Pinned project no longer uses this bot agent; inbound messages fail closed until reassigned.
+                      </div>
+                    )}
+                    {ambiguous && (
+                      <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-[11.5px] text-[var(--color-muted)]">
+                        This agent serves multiple projects. Pin a project so muted threads can unmute cleanly.
+                      </div>
+                    )}
+                    {canManageTeam && b.agentId && eligible.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11.5px] text-[var(--color-muted)]">Project:</span>
+                        <select
+                          aria-label={`Project for ${b.name || b.appId}`}
+                          className={cn(selectClass, "max-w-[260px]")}
+                          value={b.projectId ?? ""}
+                          disabled={updateBinding.isPending}
+                          onChange={(e) =>
+                            updateBinding.mutate({
+                              id: b.id,
+                              input: { projectId: e.target.value || null },
+                            })
+                          }
+                        >
+                          <option value="">Unpinned</option>
+                          {eligible.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.key})
+                            </option>
+                          ))}
+                          {stalePin && b.projectId && (
+                            <option value={b.projectId}>{pinned ? `${pinned.name} (stale)` : b.projectId}</option>
+                          )}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {b.webhookUrl && (
                 <div className="mt-2 flex items-center gap-2">
                   <code className="min-w-0 flex-1 truncate rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg)]/60 px-2.5 py-1.5 font-mono text-[12px] text-[var(--color-muted)]">
@@ -220,7 +277,7 @@ export function LarkIntegration() {
               <select
                 className={selectClass}
                 value={form.agentId}
-                onChange={(e) => set("agentId", e.target.value)}
+                onChange={(e) => setForm((f) => ({ ...f, agentId: e.target.value, projectId: "" }))}
               >
                 <option value="">No agent (route manually)</option>
                 {agentList.map((a) => (
@@ -230,6 +287,24 @@ export function LarkIntegration() {
                 ))}
               </select>
             </div>
+            {form.agentId && formProjects.length > 0 && (
+              <div className="col-span-2">
+                <FieldLabel>Project (optional)</FieldLabel>
+                <select
+                  aria-label="Project"
+                  className={selectClass}
+                  value={form.projectId}
+                  onChange={(e) => set("projectId", e.target.value)}
+                >
+                  <option value="">Auto (single project using this bot)</option>
+                  {formProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.key})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {error && (

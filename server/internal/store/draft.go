@@ -85,7 +85,7 @@ func loadSource(ctx context.Context, tx *sql.Tx, in *TaskInput) error {
 	}
 	var original string
 	err := tx.QueryRowContext(ctx, `SELECT json_extract(payload,'$.userId'), COALESCE(json_extract(payload,'$.text'),'')
- FROM project_events WHERE project_id=? AND seq=? AND type='message' AND json_extract(payload,'$.by')='user'`, *in.ProjectID, in.SourceSeq).Scan(&in.CreatedBy, &original)
+ FROM project_events WHERE project_id=? AND chat_id IS NULL AND seq=? AND type='message' AND json_extract(payload,'$.by')='user'`, *in.ProjectID, in.SourceSeq).Scan(&in.CreatedBy, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: expected a channel message from a person", ErrInvalidState)
 	}
@@ -291,7 +291,7 @@ func (s *Store) OwnerWork(ctx context.Context, project string) (map[string]strin
 func appendSource(ctx context.Context, tx *sql.Tx, in TaskInput, id string) error {
 	project := *in.ProjectID
 	var raw string
-	if err := tx.QueryRowContext(ctx, "SELECT payload FROM project_events WHERE project_id=? AND seq=?", project, in.SourceSeq).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT payload FROM project_events WHERE project_id=? AND chat_id IS NULL AND seq=?", project, in.SourceSeq).Scan(&raw); err != nil {
 		return err
 	}
 	var message map[string]any

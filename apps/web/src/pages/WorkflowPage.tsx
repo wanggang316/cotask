@@ -32,6 +32,15 @@ import { hasHandlers, triggersByState } from "@/lib/workflow";
 import { useSettingsLink } from "@/components/settings/SettingsSection";
 import { useTeamPath } from "@/team/TeamScope";
 import { ProjectColorPicker, ProjectIcon, ProjectIconPicker } from "@/components/ProjectIcon";
+import { BotProfileModal } from "@/components/project/BotProfileModal";
+import {
+  useBotSettings,
+  useBotWork,
+  useLookAround,
+  useRunLookAround,
+  useUpdateBotSettings,
+  useUpdateLookAround,
+} from "@/hooks/botQueries";
 import { RepoUrlInput } from "@/components/RepoUrlInput";
 
 const sectionTitle =
@@ -364,45 +373,198 @@ function LookSettings({ project }: { project: Project }) {
   );
 }
 
-/** The owner of the project's tasks, and whether it can accept by itself. */
+/** The bot of the project, its operating mode, and its active dispatches. */
 function BotSettings({ project, agents }: { project: Project; agents: Agent[] }) {
   const path = useTeamPath();
   const update = useUpdateProject();
+  const botSettings = useBotSettings(project.id);
+  const updateBotSettings = useUpdateBotSettings(project.id);
+  const lookAround = useLookAround(project.id);
+  const updateLookAround = useUpdateLookAround(project.id);
+  const runLookAround = useRunLookAround(project.id);
+  const botWork = useBotWork(project.id, false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const botId = project.botAgentId ?? "";
   const known = !botId || agents.some((a) => a.id === botId);
+  const s = botSettings.data;
+  const la = lookAround.data;
+  const workItems = botWork.data ?? [];
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className={sectionTitle}>Bot</h2>
         <span className="text-[12.5px] text-[var(--color-muted)]">
-          The agent that manages the project from its channel: it creates and moves issues and proposes changes
-          of these settings. It does not write code.
+          The agent that manages the project from its channel, tracks issues, and proposes changes of these
+          settings.
         </span>
-        <Link
-          to={path(`/projects/${project.id}/bot`)}
-          className="ml-auto text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
-        >
-          Open channel
-        </Link>
+        <div className="ml-auto flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+          >
+            Charter &amp; memory
+          </button>
+          <Link
+            to={path(`/projects/${project.id}/bot`)}
+            className="text-[12px] text-[var(--color-accent)] underline-offset-2 hover:underline focus-ring"
+          >
+            Open channel
+          </Link>
+        </div>
       </div>
-      <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
-        <select
-          value={botId}
-          disabled={update.isPending}
-          onChange={(e) => update.mutate({ id: project.id, input: { botAgentId: e.target.value } })}
-          aria-label="Bot"
-          className={cn(selectCls, "w-full max-w-[320px] flex-none")}
-        >
-          <option value="">No bot</option>
-          {!known && <option value={botId}>An agent that is not available</option>}
-          {bindableAgents(agents, botId).map((a) => (
-            <option key={a.id} value={a.id}>
-              {agentLabel(a)}
-            </option>
-          ))}
-        </select>
+      <div className="panel-raised divide-y divide-[var(--color-hairline)] rounded-[var(--radius-lg)] border border-[var(--color-border)]">
+        <div className="px-3 py-2.5">
+          <select
+            value={botId}
+            disabled={update.isPending}
+            onChange={(e) => update.mutate({ id: project.id, input: { botAgentId: e.target.value } })}
+            aria-label="Bot"
+            className={cn(selectCls, "w-full max-w-[320px] flex-none")}
+          >
+            <option value="">No bot</option>
+            {!known && <option value={botId}>An agent that is not available</option>}
+            {bindableAgents(agents, botId).map((a) => (
+              <option key={a.id} value={a.id}>
+                {agentLabel(a)}
+              </option>
+            ))}
+          </select>
+        </div>
+        {s && (
+          <div className="grid grid-cols-1 gap-3 px-3 py-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-[12px] text-[var(--color-muted)]">
+              Code work mode
+              <select
+                aria-label="Code work mode"
+                value={s.codeWorkMode}
+                disabled={updateBotSettings.isPending}
+                onChange={(e) =>
+                  updateBotSettings.mutate({ codeWorkMode: e.target.value as "delegate" | "direct" })
+                }
+                className={selectCls}
+              >
+                <option value="delegate">Delegate to task workers (recommended)</option>
+                <option value="direct">Direct in project workspace</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[12px] text-[var(--color-muted)]">
+              Question style
+              <select
+                aria-label="Question style"
+                value={s.askMode}
+                disabled={updateBotSettings.isPending}
+                onChange={(e) =>
+                  updateBotSettings.mutate({ askMode: e.target.value as "structured" | "chat" })
+                }
+                className={selectCls}
+              >
+                <option value="structured">Structured Needs you cards</option>
+                <option value="chat">Plain chat replies</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[12px] text-[var(--color-muted)]">
+              Default model override
+              <Input
+                defaultValue={s.defaultModel}
+                placeholder="Use agent default"
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v !== s.defaultModel) updateBotSettings.mutate({ defaultModel: v });
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[12px] text-[var(--color-muted)]">
+              Default thinking level
+              <Input
+                defaultValue={s.defaultThinkingLevel}
+                placeholder="Use agent default (e.g. medium, high)"
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v !== s.defaultThinkingLevel) updateBotSettings.mutate({ defaultThinkingLevel: v });
+                }}
+              />
+            </label>
+          </div>
+        )}
+        {la && (
+          <div className="flex flex-col gap-2.5 px-3 py-3 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-medium text-[var(--color-fg)]">
+                <input
+                  type="checkbox"
+                  checked={la.enabled}
+                  disabled={updateLookAround.isPending}
+                  onChange={(e) => updateLookAround.mutate({ enabled: e.target.checked })}
+                  className="accent-[var(--color-accent)]"
+                />
+                Proactive Look-Around (read-only periodic scan)
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!botId || runLookAround.isPending}
+                onClick={() => runLookAround.mutate(undefined)}
+              >
+                Run scan now
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-[var(--color-muted)]">
+                Interval (minutes, min 30)
+                <Input
+                  type="number"
+                  min={30}
+                  defaultValue={String(la.intervalMin)}
+                  onBlur={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n >= 30 && n !== la.intervalMin) {
+                      updateLookAround.mutate({ intervalMin: n });
+                    }
+                  }}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[var(--color-muted)]">
+                Scan focus
+                <Input
+                  defaultValue={la.focus}
+                  placeholder="e.g. flaky tests, stale PRs, docs drift"
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v !== la.focus) updateLookAround.mutate({ focus: v });
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+        {workItems.length > 0 && (
+          <div className="px-3 py-2.5 text-[12px]">
+            <div className="mb-1.5 font-medium text-[var(--color-muted)]">
+              Active worker dispatches ({workItems.length})
+            </div>
+            <ul className="flex flex-col gap-1">
+              {workItems.slice(0, 6).map((w) => (
+                <li key={w.taskId} className="flex items-center gap-2 text-[var(--color-fg)]">
+                  <span className="font-mono text-[11px] text-[var(--color-muted)]">{w.identifier}</span>
+                  <span className="min-w-0 flex-1 truncate">{w.title}</span>
+                  <span className="text-[11px] text-[var(--color-faint)]">
+                    {w.role || w.status}
+                    {w.jobStatus ? ` · ${w.jobStatus}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
-      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+      {(update.error ?? updateBotSettings.error) && (
+        <p className="text-[12px] text-[var(--color-danger-fg)]">
+          {(update.error ?? updateBotSettings.error)?.message}
+        </p>
+      )}
+      {profileOpen && <BotProfileModal projectId={project.id} onClose={() => setProfileOpen(false)} />}
     </section>
   );
 }

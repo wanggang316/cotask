@@ -452,6 +452,8 @@ func (o *op) roomStatus() (status, detail string) {
 				return StatusIdle, ""
 			case WaitTurn:
 				return StatusWorking, o.roleName(c.Wait.Role) + " is working"
+			case WaitWorkerAnswer:
+				return StatusWorking, "owner is evaluating a worker question"
 			case WaitBusy:
 				return StatusWorking, o.roleName(c.Wait.Role) + " finishes its last turn"
 			case WaitWorkspace:
@@ -479,6 +481,9 @@ func (o *op) roomStatus() (status, detail string) {
 	// done on it: a gate.
 	if o.desired() == nil && o.task.Category == "in_progress" {
 		return StatusNeedsInput, "waits for you in " + o.task.State
+	}
+	if wn := strings.TrimSpace(o.task.WaitingNote); wn != "" {
+		return StatusWaiting, firstLine(wn)
 	}
 	return StatusIdle, ""
 }

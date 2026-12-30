@@ -59,8 +59,9 @@ const (
 	WaitBusy      = "busy"      // the role's previous turn is still running
 	WaitExec      = "exec"      // an exec job
 	WaitRetry     = "retry"     // an exec step that reported "pending"
-	WaitUntil     = "until"     // a wait step's expression
-	WaitInput     = "input"     // a message from a person
+	WaitUntil        = "until"         // a wait step's expression
+	WaitInput        = "input"         // a message from a person
+	WaitWorkerAnswer = "worker_answer" // a handler question awaiting owner mediation
 )
 
 // Attention kinds: why a run needs a person, which decides the resolve
@@ -86,6 +87,7 @@ const (
 const (
 	StatusIdle       = "idle"
 	StatusWorking    = "working"
+	StatusWaiting    = "waiting"
 	StatusNeedsInput = "needs_input"
 	StatusError      = "error"
 	StatusDone       = "done"
@@ -159,6 +161,37 @@ type Attention struct {
 	State string `json:"state,omitempty"`
 }
 
+// PendingSteer is a live steering message queued for a running handler turn.
+type PendingSteer struct {
+	Seq   int64  `json:"seq"`
+	JobID string `json:"jobId"`
+	Role  string `json:"role,omitempty"`
+	Text  string `json:"text"`
+	Acked bool   `json:"acked,omitempty"`
+}
+
+// WorkerQuestion records a question raised by a workflow handler via verdict
+// "question" while waiting for the task owner (or a person) to reply.
+type WorkerQuestion struct {
+	ID       string    `json:"id"`
+	RunID    string    `json:"runId,omitempty"`
+	StepID   string    `json:"stepId"`
+	Role     string    `json:"role"`
+	JobID    string    `json:"jobId"`
+	Question string    `json:"question"`
+	AskedAt  time.Time `json:"askedAt"`
+}
+
+// AmbiguousWorkerQuestionError is returned when multiple parallel cursors are
+// waiting for a worker answer and reply-worker did not specify questionId/role.
+type AmbiguousWorkerQuestionError struct {
+	Pending []WorkerQuestion
+}
+
+func (e *AmbiguousWorkerQuestionError) Error() string {
+	return "multiple worker questions are pending; specify questionId or role"
+}
+
 // Context is the long-lived state of one task: its workspace, the agent
 // session of each role and its accepted deliveries. It lives across runs.
 type Context struct {
@@ -174,6 +207,14 @@ type Context struct {
 	ReadSeq    int64                 `json:"readSeq,omitempty"` // last room message given to a step
 	// Owner is the session of the task's owner and what it has seen.
 	Owner *OwnerState `json:"owner,omitempty"`
+	// PendingSteers holds live mid-turn steer messages for active handler jobs.
+	PendingSteers []PendingSteer `json:"pendingSteers,omitempty"`
+	// PendingWorkerQuestion is preserved for backward compatibility when reading
+	// legacy single-question contexts; new turns write PendingWorkerQuestions.
+	PendingWorkerQuestion *WorkerQuestion `json:"pendingWorkerQuestion,omitempty"`
+	// PendingWorkerQuestions holds concurrent questions raised by parallel
+	// workflow cursors awaiting owner mediation.
+	PendingWorkerQuestions []WorkerQuestion `json:"pendingWorkerQuestions,omitempty"`
 	// Backs counts how many times the task went back from each state.
 	Backs        map[string]int             `json:"backs,omitempty"`
 	ParkedState  string                     `json:"parkedState,omitempty"`
@@ -215,13 +256,35 @@ type OwnerState struct {
 	TransferGeneration int64  `json:"transferGeneration,omitempty"`
 }
 
+// StructuredQuestion is one structured decision prompt with optional choices.
+type StructuredQuestion struct {
+	ID          string   `json:"id"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	Recommended int      `json:"recommended"` // 0-based index, or -1 when unset
+	Multi       bool     `json:"multi,omitempty"`
+	Answer      []string `json:"answer,omitempty"`
+	AnsweredBy  string   `json:"answeredBy,omitempty"`
+	AnsweredAt  string   `json:"answeredAt,omitempty"`
+}
+
+// QuestionAnswer is one answer submitted by a person for a StructuredQuestion.
+type QuestionAnswer struct {
+	QuestionID string   `json:"questionId"`
+	Values     []string `json:"values,omitempty"`
+	FreeText   string   `json:"freeText,omitempty"`
+}
+
 // OwnerAsk is what the owner needs from the person.
 type OwnerAsk struct {
-	Failed bool                       `json:"failed,omitempty"`
-	Status string                     `json:"status"` // waiting | escalate
-	Text   string                     `json:"text"`
-	State  string                     `json:"state"` // the task state when the owner asked
-	extra  map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+	Failed      bool                       `json:"failed,omitempty"`
+	Status      string                     `json:"status"` // waiting | escalate
+	Text        string                     `json:"text"`
+	State       string                     `json:"state"` // the task state when the owner asked
+	Options     []string                   `json:"options,omitempty"`
+	Recommended int                        `json:"recommended,omitempty"`
+	Questions   []StructuredQuestion       `json:"questions,omitempty"`
+	extra       map[string]json.RawMessage // unknown JSON fields preserved across round-trips
 }
 
 // Owner reply statuses.
@@ -229,6 +292,7 @@ const (
 	OwnerHandled  = "handled"
 	OwnerWaiting  = "waiting"
 	OwnerEscalate = "escalate"
+	OwnerQuiet    = "quiet"
 )
 
 // OwnerRole is the role name of the owner's jobs and messages.
@@ -270,6 +334,9 @@ type Task struct {
 	Identifier  string
 	Title       string
 	Description string
+	DoneMeans   string
+	WaitingNote string
+	Version     int64
 	State       string // state name; empty for a task without a project
 	Category    string
 	Labels      []string
@@ -420,6 +487,7 @@ type JobRef struct {
 	JobID     string
 	TaskID    string
 	ProjectID string // a turn of the bot of a project
+	ChatID    string // a topic chat turn of a project bot
 	RunID     string
 	StepID    string
 	Role      string
@@ -449,7 +517,10 @@ const (
 	EventSubtask      = "subtask"    // a sub-task reached a terminal state
 	EventAttachment   = "attachment" // a file was added to the task
 	EventPullRequest  = "pull_request"
-	EventWakeup       = "wakeup" // a wakeup of the task fired
+	EventWakeup             = "wakeup"              // a wakeup of the task fired
+	EventQuiet              = "quiet"               // the owner had nothing to report to people
+	EventMailStatus         = "mail_status"         // passive cross-bot or role status note; never wakes
+	EventExternalEscalation = "external_escalation" // passive human-only escalation (e.g., untrusted PR actor); never wakes owner
 	// EventFieldChanged records a change of one field of the task other than
 	// its state: priority, assignee, labels, project, due date, estimate,
 	// title, or the status of a task without a project.

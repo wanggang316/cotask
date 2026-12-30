@@ -111,7 +111,7 @@ func TestOwnerWakesOnAMessageInBacklogAndAsksThePerson(t *testing.T) {
 	if turn.Spec.AgentID != "boss" {
 		t.Fatalf("the owner turn goes to the owner agent, got %s", turn.Spec.AgentID)
 	}
-	for _, want := range []string{"You are the owner", "Follow the owner skill.", "I need an export of the board.", "Follow the clarify skill.", "| Todo | coder |"} {
+	for _, want := range []string{"You are the owner", "Follow the owner skill.", "I need an export of the board.", "Follow the clarify skill.", "- State: <<COTASK_TEXT_", "\nTodo\n", "\ncoder\n"} {
 		if !strings.Contains(turn.Spec.Prompt, want) {
 			t.Fatalf("the owner prompt needs %q:\n%s", want, turn.Spec.Prompt)
 		}
@@ -141,7 +141,7 @@ func TestOwnerAcceptsInReviewedAndTheMergeStarts(t *testing.T) {
 	h.wantState("Reviewed")
 
 	turn := h.ownerJob()
-	for _, want := range []string{"entered the state \"Reviewed\"", "Follow the accept skill.", "Added export.", "Next state: Merging"} {
+	for _, want := range []string{"entered the state <<COTASK_TEXT_", "\nReviewed\n", "Follow the accept skill.", "Added export.", "Next state: <<COTASK_TEXT_", "\nMerging\n"} {
 		if !strings.Contains(turn.Spec.Prompt, want) {
 			t.Fatalf("the owner prompt needs %q:\n%s", want, turn.Spec.Prompt)
 		}
@@ -258,7 +258,7 @@ func TestOwnerPromptNamesThePersonWhoWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := h.ownerJob()
-	for _, want := range []string{"The person Ann Lee wrote in the room.", "- The person Ann Lee wrote:"} {
+	for _, want := range []string{"The person <<COTASK_TEXT_", "\nAnn Lee\n", "wrote in the room.", "wrote:\n"} {
 		if !strings.Contains(turn.Spec.Prompt, want) {
 			t.Fatalf("the owner prompt needs %q:\n%s", want, turn.Spec.Prompt)
 		}

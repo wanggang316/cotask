@@ -502,7 +502,7 @@ func TestOwnerSeesQuotedQuestion(t *testing.T) {
 	}{{"one", first, "Include archived items?"}, {"two", second, "Enable compression?"}} {
 		f.reply(tc.id, f.projectID, tc.seq, "Yes", 200)
 		j := f.mustClaim("turn")
-		if !strings.Contains(j.Prompt, "Quoted channel message:\n  "+tc.quote) || !strings.Contains(j.Prompt, "Yes") {
+		if !strings.Contains(j.Prompt, "Quoted channel message:") || !strings.Contains(j.Prompt, tc.quote) || !strings.Contains(j.Prompt, "COTASK_TEXT_") || !strings.Contains(j.Prompt, "Yes") {
 			t.Error(j.Prompt)
 		}
 		if code, b := f.deliver(j, "handled", "Recorded"); code != 200 {

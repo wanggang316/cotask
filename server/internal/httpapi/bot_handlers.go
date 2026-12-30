@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,7 +47,8 @@ func (a *API) reconcileBot(r *http.Request, projectID string) {
 func (a *API) handleGetChannel(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	events, err := a.store.ListChannelEvents(r.Context(), chi.URLParam(r, "id"), after, limit)
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	events, err := a.store.ListChannelEventsForChat(r.Context(), chi.URLParam(r, "id"), chatID, after, limit)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -72,7 +74,8 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	st, err := a.store.GetBotState(r.Context(), p.ID)
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	st, err := a.store.GetBotStateForChat(r.Context(), p.ID, chatID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -81,14 +84,93 @@ func (a *API) handleGetProjectBot(w http.ResponseWriter, r *http.Request) {
 		out.Working, out.JobID, out.Paused, out.Limited = st.Working(), st.JobID, st.Paused, st.Limited
 		out.Status = st.Status()
 		if st.Ask != nil {
-			out.Ask = &models.ProjectBotAsk{Status: st.Ask.Status, Text: st.Ask.Text,
-				Options: append([]string{}, st.Ask.Options...), Recommended: st.Ask.Recommended}
+			out.Ask = &models.ProjectBotAsk{
+				Status:      st.Ask.Status,
+				Text:        st.Ask.Text,
+				Options:     append([]string{}, st.Ask.Options...),
+				Recommended: st.Ask.Recommended,
+				Questions:   modelQuestionsFromEngine(st.Ask.Questions),
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+func modelQuestionsFromEngine(qs []engine.StructuredQuestion) []models.StructuredQuestion {
+	if len(qs) == 0 {
+		return nil
+	}
+	out := make([]models.StructuredQuestion, len(qs))
+	for i, q := range qs {
+		out[i] = models.StructuredQuestion{
+			ID:          q.ID,
+			Question:    q.Question,
+			Options:     append([]string{}, q.Options...),
+			Recommended: q.Recommended,
+			Multi:       q.Multi,
+			Answer:      append([]string{}, q.Answer...),
+			AnsweredBy:  q.AnsweredBy,
+			AnsweredAt:  q.AnsweredAt,
+		}
+	}
+	return out
+}
+
+func engineQuestionsFromModel(qs []models.StructuredQuestion) []engine.StructuredQuestion {
+	if len(qs) == 0 {
+		return nil
+	}
+	out := make([]engine.StructuredQuestion, len(qs))
+	for i, q := range qs {
+		out[i] = engine.StructuredQuestion{
+			ID:          q.ID,
+			Question:    q.Question,
+			Options:     append([]string{}, q.Options...),
+			Recommended: q.Recommended,
+			Multi:       q.Multi,
+		}
+	}
+	return out
+}
+
+type answerAskRequest struct {
+	ChatID  string                  `json:"chatId"`
+	Answers []models.QuestionAnswer `json:"answers"`
+}
+
+func toEngineAnswers(in []models.QuestionAnswer) []engine.QuestionAnswer {
+	out := make([]engine.QuestionAnswer, len(in))
+	for i, a := range in {
+		out[i] = engine.QuestionAnswer{
+			QuestionID: a.QuestionID,
+			Values:     a.Values,
+			FreeText:   a.FreeText,
+		}
+	}
+	return out
+}
+
+func (a *API) handleAnswerBotAsk(w http.ResponseWriter, r *http.Request) {
+	var req answerAskRequest
+	if err := decode(r, &req); err != nil || len(req.Answers) == 0 {
+		writeErr(w, http.StatusBadRequest, "answers are required")
+		return
+	}
+	projectID := chi.URLParam(r, "id")
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	allAnswered, err := a.engine.AnswerBotAskChat(r.Context(), projectID, chatID, engine.Person(userIDFrom(r.Context())), toEngineAnswers(req.Answers))
+	if err != nil {
+		writeEngineErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allAnswered": allAnswered})
+}
+
 type channelMessageRequest struct {
+	ChatID  string `json:"chatId"`
 	ReplyTo *struct {
 		ProjectID string `json:"projectId"`
 		Seq       int64  `json:"seq"`
@@ -102,13 +184,18 @@ type channelMessageRequest struct {
 
 func (a *API) handleStopBot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		JobID string `json:"jobId"`
+		JobID  string `json:"jobId"`
+		ChatID string `json:"chatId"`
 	}
 	if err := decode(r, &req); err != nil || req.JobID == "" {
 		writeErr(w, http.StatusBadRequest, "jobId is required")
 		return
 	}
-	if err := a.engine.StopBot(r.Context(), chi.URLParam(r, "id"), req.JobID); err != nil {
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	if err := a.engine.StopBotChat(r.Context(), chi.URLParam(r, "id"), chatID, req.JobID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
@@ -142,7 +229,11 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid client id")
 		return
 	}
-	if ref := req.ReplyTo; ref != nil {
+	chatID := strings.TrimSpace(req.ChatID)
+	if chatID == "" {
+		chatID = strings.TrimSpace(r.URL.Query().Get("chatId"))
+	}
+	if ref := req.ReplyTo; ref != nil && chatID == "" {
 		if ref.ProjectID != projectID || ref.Seq <= 0 {
 			writeErr(w, http.StatusBadRequest, "invalid channel reference")
 			return
@@ -155,19 +246,26 @@ func (a *API) handlePostChannelMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		a.engine.OnBotChange(projectID, false)
 		a.reconcile(r, task)
-	} else if err := a.engine.PostChannel(r.Context(), projectID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
+	} else if err := a.engine.PostChannelChat(r.Context(), projectID, chatID, engine.Person(userIDFrom(r.Context())), strings.TrimSpace(req.Text), files, clientID); err != nil {
 		writeEngineErr(w, err)
 		return
 	}
 	if clientID != "" {
-		a.handleChannelReceipt(w, r)
+		event, err := a.store.ChannelReceiptForChat(r.Context(), projectID, chatID, userIDFrom(r.Context()), clientID)
+		if err != nil {
+			writeStoreErr(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"accepted": event != nil, "event": event})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *API) handleChannelReceipt(w http.ResponseWriter, r *http.Request) {
-	event, err := a.store.ChannelReceipt(r.Context(), chi.URLParam(r, "id"), userIDFrom(r.Context()), chi.URLParam(r, "clientId"))
+	chatID := strings.TrimSpace(r.URL.Query().Get("chatId"))
+	event, err := a.store.ChannelReceiptForChat(r.Context(), chi.URLParam(r, "id"), chatID, userIDFrom(r.Context()), chi.URLParam(r, "clientId"))
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -337,9 +435,15 @@ func (a *API) serveTopic(w http.ResponseWriter, r *http.Request, topic string) {
 
 var (
 	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
+	reBotMemFact  = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
+	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
+	reBotWait     = regexp.MustCompile(`^/bot/waits/[^/]+$`)
+	reBotChatOp   = regexp.MustCompile(`^/bot/chats/[^/]+/(open|close)$`)
+	reMailReply   = regexp.MustCompile(`^/mail/[^/]+/reply$`)
 	reTask        = regexp.MustCompile(`^/tasks/([^/]+)(/.*)?$`)
 	reSchedule    = regexp.MustCompile(`^/schedules/([^/]+)(/.*)?$`)
 	reWakeup      = regexp.MustCompile(`^/wakeups/[^/]+$`)
+	reTaskWait    = regexp.MustCompile(`^/waits/[^/]+$`)
 	reState       = regexp.MustCompile(`^/states/([^/]+)$`)
 	reFileContent = regexp.MustCompile(`^/attachments/([^/]+)/content$`)
 	errBotRefused = "the project bot cannot do this; ask a person in the channel"
@@ -355,16 +459,22 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 	if match := reTask.FindStringSubmatch(path); match != nil {
 		// Only task routes that pass through teamTask can check the room.
 		switch match[2] {
-		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/pull-requests", "/wakeups":
+		case "", "/attachments", "/room", "/room/events", "/room/messages", "/room/resolve", "/room/steer", "/room/reply-worker", "/pull-requests", "/wakeups", "/waits", "/watch-pr":
 			return true
 		}
-		return reWakeup.MatchString(match[2])
+		return reWakeup.MatchString(match[2]) || reTaskWait.MatchString(match[2])
+	}
+	if path == "/mail" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+		return true
+	}
+	if r.Method == http.MethodPost && reMailReply.MatchString(path) {
+		return true
 	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	switch path {
-	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/projects/" + scope.ProjectID + "/states":
+	case "/auth/me", "/teams", "/users", "/labels", "/projects", "/bots", "/projects/" + scope.ProjectID + "/states":
 		return true
 	}
 	return reFileContent.MatchString(path)
@@ -379,6 +489,77 @@ func ownerRequestAllowed(r *http.Request, scope store.OwnerScope) bool {
 //     creates labels;
 //   - a change of the settings of its project becomes a proposal (202);
 //   - everything else is 403, and a resource of another project is 404.
+// decodeStrictJSON decodes a JSON object into a pointer to struct dst while
+// enforcing exact (case-sensitive) field names, rejecting unknown fields, and
+// rejecting duplicate or case-colliding keys.
+func decodeStrictJSON(body []byte, dst any) error {
+	rt := reflect.TypeOf(dst)
+	if rt == nil || rt.Kind() != reflect.Ptr || rt.Elem().Kind() != reflect.Struct {
+		return errors.New("destination must be a struct pointer")
+	}
+	allowed := map[string]struct{}{}
+	st := rt.Elem()
+	for i := 0; i < st.NumField(); i++ {
+		tag := st.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("expected JSON object")
+	}
+	seenLower := map[string]struct{}{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return errors.New("expected object key")
+		}
+		if _, ok := allowed[key]; !ok {
+			return fmt.Errorf("unknown or invalid field %q", key)
+		}
+		low := strings.ToLower(key)
+		if _, dup := seenLower[low]; dup {
+			return fmt.Errorf("duplicate or ambiguous field %q", key)
+		}
+		seenLower[low] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON data")
+	}
+	strict := json.NewDecoder(bytes.NewReader(body))
+	strict.DisallowUnknownFields()
+	return strict.Decode(dst)
+}
+
+func decodeStrictRequest(r *http.Request, dst any) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	return decodeStrictJSON(body, dst)
+}
+
 func (a *API) botGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bt, err := a.store.BotTurnOf(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
@@ -421,6 +602,7 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			switch {
 			case path == "/auth/me", path == "/teams", path == "/users", path == "/projects",
 				path == "/states", path == "/labels", path == "/skills", path == "/agents",
+				path == "/bots", path == "/mail",
 				strings.HasPrefix(path, "/skills/"), strings.HasPrefix(path, "/workflows"):
 			case path == "/tasks":
 				// The tasks of the project only.
@@ -464,6 +646,17 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			return
 		}
 
+		// Proactive look-around scans (role == "bot_scan") are strictly read-only
+		// and may only record suggestions on their own project (GETs were handled above).
+		if bt.Role == engine.BotScanRole {
+			if r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/bot/suggestions" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeErr(w, http.StatusForbidden, "look-around scan is read-only and cannot mutate project state")
+			return
+		}
+
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -478,6 +671,155 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/channel/routes":
 			next.ServeHTTP(w, r)
 			return
+		case r.Method == http.MethodPost && (path == "/mail" || reMailReply.MatchString(path)):
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPost && path == "/projects/"+bt.ProjectID+"/bot/suggestions":
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPatch && path == "/projects/"+bt.ProjectID+"/bot/look-around":
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if !requesterIsAdmin {
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": "update project look-around scan settings", "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		case r.Method == http.MethodPatch && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/charter":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			// Decode once into the exact typed patch struct used by the handler.
+			var charterReq updateBotCharterRequest
+			if err := decodeStrictJSON(body, &charterReq); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+				return
+			}
+			// Guardrail/trust edits (neverRules, trustedGithubLogins) ALWAYS require
+			// explicit admin proposal approval when submitted by a bot; non-protected
+			// charter fields require an authorized team manager requester.
+			touchesNever := charterReq.NeverRules != nil
+			touchesTrusted := charterReq.TrustedGitHubLogins != nil
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if touchesNever || touchesTrusted || !requesterIsAdmin {
+				summary := "update the project bot charter"
+				if touchesNever {
+					summary = "update the project bot charter (including Never guardrails)"
+				} else if touchesTrusted {
+					summary = "update the project bot charter (trusted GitHub logins)"
+				}
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": summary, "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			action = "charter"
+		case r.Method == http.MethodPost && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/memory/facts":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_add"
+		case r.Method == http.MethodDelete && reProject.MatchString(path) && reBotMemFact.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_forget"
+		case (r.Method == http.MethodPut || r.Method == http.MethodDelete) && reProject.MatchString(path) && reBotMemTopic.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "memory_topic"
+		case r.Method == http.MethodPatch && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/settings":
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			// Decode once into the exact typed patch struct used by the handler.
+			var settingsReq updateBotSettingsRequest
+			if err := decodeStrictJSON(body, &settingsReq); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+				return
+			}
+			// Repository access mode (codeWorkMode) ALWAYS requires explicit admin
+			// proposal approval when requested by a bot; other operating settings
+			// require an authorized team manager requester.
+			touchesCodeMode := settingsReq.CodeWorkMode != nil
+			requesterIsAdmin, _ := a.store.CanUserManageTeam(ctx, bt.TeamID, bt.RequesterID)
+			if touchesCodeMode || !requesterIsAdmin {
+				summary := "update project bot operating mode settings"
+				if touchesCodeMode {
+					summary = "update project bot code work mode (repository access)"
+				}
+				seq, err := a.store.AppendChannelEvent(ctx, bt.ProjectID, engine.Event{Type: engine.ChannelProposal, Payload: map[string]any{
+					"method": r.Method, "path": path, "body": json.RawMessage(nonEmptyJSON(body)),
+					"summary": summary, "status": "pending", "requesterId": bt.RequesterID,
+				}})
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				a.hub.Publish(channelTopic(bt.ProjectID), "changed", map[string]string{"projectId": bt.ProjectID})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"status": "proposed", "proposal": seq,
+					"message": "The change is a proposal in the channel of the project. A person applies it.",
+				})
+				return
+			}
+			action = "settings"
+		case r.Method == http.MethodPost && reProject.MatchString(path) &&
+			(reProject.FindStringSubmatch(path)[2] == "/bot/chats" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/new-chat" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/work/forget" ||
+				reProject.FindStringSubmatch(path)[2] == "/bot/muted-threads" ||
+				reBotChatOp.MatchString(reProject.FindStringSubmatch(path)[2])):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "bot_chat"
+		case r.Method == http.MethodPost && reTask.MatchString(path) &&
+			(reTask.FindStringSubmatch(path)[2] == "/room/steer" || reTask.FindStringSubmatch(path)[2] == "/room/reply-worker"):
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "steer"
+		case r.Method == http.MethodPost && reProject.MatchString(path) && reProject.FindStringSubmatch(path)[2] == "/bot/waits",
+			r.Method == http.MethodDelete && reProject.MatchString(path) && reBotWait.MatchString(reProject.FindStringSubmatch(path)[2]):
+			if !a.botOwnsProject(r, bt, reProject.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "wait"
+			if r.Method == http.MethodDelete {
+				action = "cancel_wait"
+			}
 		case r.Method == http.MethodPost && path == "/tasks":
 			var pid string
 			_ = json.Unmarshal(fields["projectId"], &pid)
@@ -518,6 +860,16 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			action = "wakeup"
 			if r.Method == http.MethodDelete {
 				action = "cancel_wakeup"
+			}
+		case r.Method == http.MethodPost && reTask.MatchString(path) && reTask.FindStringSubmatch(path)[2] == "/watch-pr",
+			r.Method == http.MethodDelete && reTask.MatchString(path) && reTaskWait.MatchString(reTask.FindStringSubmatch(path)[2]):
+			if !a.botOwnsTask(r, bt, reTask.FindStringSubmatch(path)[1]) {
+				writeErr(w, http.StatusNotFound, "not found")
+				return
+			}
+			action = "watch_pr"
+			if r.Method == http.MethodDelete {
+				action = "cancel_wait"
 			}
 		case r.Method == http.MethodPost && reSchedule.MatchString(path) && reSchedule.FindStringSubmatch(path)[2] == "/run":
 			// A run now, of a schedule of the project. The server checks
@@ -807,6 +1159,22 @@ func (a *API) recordBotAction(r *http.Request, bt *store.BotTurn, action, path s
 		text = fmt.Sprintf("ran the schedule %s now (%s)", name, run.Status)
 		if run.TaskIdentifier != "" {
 			text = fmt.Sprintf("ran the schedule %s now: %s", name, run.TaskIdentifier)
+		}
+	case "charter":
+		text = "updated the project bot charter"
+	case "memory_add":
+		var f models.BotMemoryFact
+		_ = json.Unmarshal(resp, &f)
+		text = "remembered a project fact"
+		quote = f.Content
+	case "memory_forget":
+		text = "forgot a project fact"
+	case "memory_topic":
+		slug := strings.TrimPrefix(reProject.FindStringSubmatch(path)[2], "/bot/memory/topics/")
+		if r.Method == http.MethodDelete {
+			text = "removed memory topic " + slug
+		} else {
+			text = "updated memory topic " + slug
 		}
 	}
 	payload := map[string]any{"text": text, "action": action}

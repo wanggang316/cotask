@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { showNav } from "./helpers";
-import { call } from "./world";
+import { call, readWorld } from "./world";
 
 interface Schedule {
   id: string;
@@ -109,4 +109,47 @@ test("a schedule that wakes the bot has no task fields", async ({ page }) => {
   await row.click();
   await dialog.getByRole("button", { name: "Run now" }).click();
   await expect(dialog.getByText("The run was failed: the project has no bot")).toBeVisible();
+});
+
+test("shell precheck selects an owned runtime agent and clears in one edit", async ({ page }) => {
+  await call("POST", "/projects", { name: "Precheck Proj", key: "PRC" });
+  const { agentId } = readWorld();
+
+  await page.goto("/");
+  await showNav(page);
+  await page.getByRole("link", { name: "Schedules" }).click();
+  await page.getByRole("button", { name: "New schedule" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await dialog.getByPlaceholder("Weekly report").fill("Shell gated triage");
+  await dialog.getByLabel("Project").selectOption({ label: "Precheck Proj (PRC)" });
+  await dialog.getByLabel("Each run").selectOption("run_only");
+  await dialog.getByLabel("Instructions").fill("Check open issues.");
+  await dialog.getByLabel("Precheck gate").fill("echo ok");
+
+  // Entering a non-builtin shell command reveals the owned runtime agent selector.
+  const agentSelect = dialog.getByLabel("Precheck runtime agent");
+  await expect(agentSelect).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Create schedule" })).toBeDisabled();
+  await agentSelect.selectOption(agentId);
+  await expect(dialog.getByRole("button", { name: "Create schedule" })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Create schedule" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const schedules = await call<(Schedule & { agentId: string | null; precheckCmd: string })[]>("GET", "/schedules");
+  const created = schedules.find((s) => s.name === "Shell gated triage")!;
+  expect(created.precheckCmd).toBe("echo ok");
+  expect(created.agentId).toBe(agentId);
+
+  // Clearing the shell precheck clears agentId in a single save.
+  await page.getByRole("button", { name: /Shell gated triage/ }).click();
+  await dialog.getByLabel("Precheck gate").fill("");
+  await expect(dialog.getByLabel("Precheck runtime agent")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const after = await call<(Schedule & { agentId: string | null; precheckCmd: string })[]>("GET", "/schedules");
+  const updated = after.find((s) => s.id === created.id)!;
+  expect(updated.precheckCmd).toBe("");
+  expect(updated.agentId).toBeNull();
 });

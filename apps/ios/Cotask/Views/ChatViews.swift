@@ -904,3 +904,163 @@ struct ChoiceCard: View {
         .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
+
+/// Multi-question structured decision card supporting single-select,
+/// multi-select, recommended hints, and per-question answer persistence.
+struct StructuredAskCard: View {
+    let title: String
+    let questions: [StructuredQuestion]
+    let enabled: Bool
+    let onSubmit: ([QuestionAnswerInput]) -> Void
+
+    @State private var draft: [String: [String]] = [:]
+    @State private var customText: [String: String] = [:]
+
+    private var allAnswered: Bool {
+        questions.allSatisfy { !$0.answer.isEmpty }
+    }
+
+    private var needsSubmitButton: Bool {
+        !allAnswered && (questions.count > 1 || questions.contains { $0.multi || $0.options.isEmpty })
+    }
+
+    private var hasDraft: Bool {
+        questions.contains { q in
+            guard q.answer.isEmpty else { return false }
+            let picked = draft[q.id] ?? []
+            let extra = (customText[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !picked.isEmpty || !extra.isEmpty
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+
+            ForEach(questions) { q in
+                let answered = !q.answer.isEmpty
+                let selected = answered ? q.answer : (draft[q.id] ?? [])
+                VStack(alignment: .leading, spacing: 6) {
+                    if !q.question.isEmpty {
+                        HStack(spacing: 4) {
+                            Text(q.question)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            if q.multi {
+                                Text("(multi-select)")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                    ForEach(Array(q.options.enumerated()), id: \.offset) { idx, opt in
+                        let isSelected = selected.contains(opt)
+                        Button {
+                            toggle(question: q, option: opt)
+                        } label: {
+                            HStack(spacing: 10) {
+                                if q.multi {
+                                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                        .foregroundStyle(isSelected ? Theme.accent : Theme.textSecondary)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(opt)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                        .multilineTextAlignment(.leading)
+                                    if idx == q.recommended {
+                                        Text("Recommended")
+                                            .font(.footnote)
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                if !q.multi && isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(Theme.textPrimary)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                isSelected ? Theme.chipFill : (answered ? Color.clear : Theme.chipFill.opacity(0.6)),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!enabled || answered)
+                    }
+                    if !answered && enabled && q.options.isEmpty {
+                        TextField("Type your answer…", text: Binding(
+                            get: { customText[q.id] ?? "" },
+                            set: { customText[q.id] = $0 }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .padding(.horizontal, 6)
+                    }
+                    if answered {
+                        Text("Answered: \(q.answer.joined(separator: ", "))")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 6)
+                    }
+                }
+            }
+
+            if needsSubmitButton && enabled {
+                HStack {
+                    Spacer()
+                    Button("Submit answers") {
+                        submit()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!hasDraft)
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 2)
+            }
+        }
+        .padding(8)
+        .background(Theme.softCard, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func toggle(question q: StructuredQuestion, option: String) {
+        guard enabled, q.answer.isEmpty else { return }
+        if !q.multi && questions.count == 1 {
+            onSubmit([QuestionAnswerInput(questionId: q.id, values: [option])])
+            return
+        }
+        var cur = draft[q.id] ?? []
+        if q.multi {
+            if let idx = cur.firstIndex(of: option) {
+                cur.remove(at: idx)
+            } else {
+                cur.append(option)
+            }
+        } else {
+            cur = [option]
+        }
+        draft[q.id] = cur
+    }
+
+    private func submit() {
+        var answers: [QuestionAnswerInput] = []
+        for q in questions where q.answer.isEmpty {
+            var vals = draft[q.id] ?? []
+            let extra = (customText[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !extra.isEmpty { vals.append(extra) }
+            if !vals.isEmpty {
+                answers.append(QuestionAnswerInput(questionId: q.id, values: vals))
+            }
+        }
+        if !answers.isEmpty { onSubmit(answers) }
+    }
+}

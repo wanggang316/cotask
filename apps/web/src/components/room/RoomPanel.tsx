@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUp, ChevronRight, PanelRightClose, Pencil, Plus, X } from "lucide-react";
+import { ArrowUp, AlertTriangle, ChevronRight, Clock, PanelRightClose, Pencil, Plus, Target, X } from "lucide-react";
 import { DrawerTab } from "@/components/ui/Drawer";
-import type { Outbox, ProjectState, Room, RoomEvent, Task } from "@cotask/core";
+import { ApiError, type Outbox, type ProjectState, type Room, type RoomEvent, type Task } from "@cotask/core";
+import { Button } from "@/components/ui/Button";
 import { useRoomOutbox } from "@/hooks/useRoomOutbox";
 import { PendingMessage } from "@/components/chat/PendingMessage";
 import { api } from "@/lib/api";
@@ -15,6 +16,7 @@ import {
   useRoom,
   useRoomEvents,
   useRoomStream,
+  useSteerRoom,
   useUploadAttachments,
 } from "@/hooks/roomQueries";
 import { useUIStore } from "@/store/useUIStore";
@@ -73,6 +75,8 @@ export function RoomPanel({
   const files = useAttachments(taskId);
   const upload = useUploadAttachments(taskId);
   const [dropping, setDropping] = useState(false);
+  const [closeGuard, setCloseGuard] = useState<{ state: ProjectState; blockers: string[] } | null>(null);
+  const [closeReason, setCloseReason] = useState("");
   const panel = useRef<HTMLElement>(null);
   const windowWidth = useWindowWidth();
   // A docked room shares the page with the board; a floating room covers it.
@@ -103,13 +107,34 @@ export function RoomPanel({
     setCollapsed(false);
   }, [taskId]);
 
-  function moveTo(state: ProjectState) {
+  function moveTo(state: ProjectState, force = false, reason = "") {
+    const isTerminal = state.category === "done" || state.category === "canceled";
     updateTask.mutate(
-      { id: taskId, input: { stateId: state.id } },
+      {
+        id: taskId,
+        input: {
+          stateId: state.id,
+          ...(isTerminal && !force ? { checkBlockers: true } : {}),
+          ...(force ? { checkBlockers: true, force: true, closeReason: reason.trim() || undefined } : {}),
+        },
+      },
       {
         onSuccess: () => {
+          setCloseGuard(null);
+          setCloseReason("");
           void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
           void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
+        },
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 409 && err.body && typeof err.body === "object") {
+            const blockers = (err.body as { blockers?: unknown }).blockers;
+            if (Array.isArray(blockers) && blockers.length > 0) {
+              setCloseGuard({
+                state,
+                blockers: blockers.filter((b): b is string => typeof b === "string"),
+              });
+            }
+          }
         },
       },
     );
@@ -230,6 +255,66 @@ export function RoomPanel({
               t && (
                 <div className="flex flex-col gap-3">
                   <IssueFields task={t} states={states.data ?? []} onMove={moveTo} />
+                  {t.doneMeans && (
+                    <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-panel)] px-2.5 py-2 text-[12px]">
+                      <Target size={13} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                      <div className="min-w-0">
+                        <span className="font-medium text-[var(--color-fg-strong)]">Done means: </span>
+                        <span className="text-[var(--color-fg)]">{t.doneMeans}</span>
+                      </div>
+                    </div>
+                  )}
+                  {t.waitingNote && (
+                    <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_6%,transparent)] px-2.5 py-2 text-[12px]">
+                      <Clock size={13} className="mt-0.5 shrink-0 text-[var(--color-warm)]" />
+                      <div className="min-w-0">
+                        <span className="font-medium text-[var(--color-fg-strong)]">Waiting: </span>
+                        <span className="text-[var(--color-fg)]">{t.waitingNote}</span>
+                      </div>
+                    </div>
+                  )}
+                  {r && (r.hygieneWarnings?.length ?? 0) > 0 && (
+                    <div className="flex flex-col gap-1 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warm)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warm)_8%,transparent)] px-2.5 py-2 text-[12px]">
+                      {(r.hygieneWarnings ?? []).map((w, i) => (
+                        <div key={i} className="flex items-start gap-1.5 text-[var(--color-fg)]">
+                          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--color-warm)]" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {closeGuard && (
+                    <div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_8%,transparent)] px-3 py-2.5 text-[12px]">
+                      <p className="font-semibold text-[var(--color-fg-strong)]">
+                        Open work blocks moving to {closeGuard.state.name}
+                      </p>
+                      <ul className="list-disc pl-4 text-[var(--color-fg)]">
+                        {closeGuard.blockers.map((b, i) => (
+                          <li key={i}>{b}</li>
+                        ))}
+                      </ul>
+                      <input
+                        type="text"
+                        value={closeReason}
+                        onChange={(e) => setCloseReason(e.target.value)}
+                        placeholder="Close reason (required to override blockers)…"
+                        className="h-7 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12px] text-[var(--color-fg)] focus-ring"
+                      />
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={updateTask.isPending || !closeReason.trim()}
+                          onClick={() => moveTo(closeGuard.state, true, closeReason)}
+                        >
+                          Close anyway
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setCloseGuard(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   {t.parentId && <ParentLink parentId={t.parentId} />}
                   {r && r.roles.length > 0 && <Roles room={r} />}
                   <SubTasks taskId={t.id} />
@@ -277,6 +362,7 @@ export function RoomPanel({
                 ))}
               </ol>
             )}
+            {r?.run?.waitKind === "turn" && <LiveSteerBar taskId={taskId} role={r.run.role} />}
             <RoomComposer
               outbox={outbox.box}
               sending={outbox.items.some((i) => i.status === "sending")}
@@ -511,6 +597,54 @@ function RoomComposer({
             : "The next agent turn reads your comment."}
       </div>
     </div>
+  );
+}
+
+function LiveSteerBar({ taskId, role }: { taskId: string; role: string }) {
+  const steer = useSteerRoom(taskId);
+  const [text, setText] = useState("");
+  const [interrupt, setInterrupt] = useState(false);
+
+  return (
+    <form
+      className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-panel)] px-2.5 py-1.5 text-[12px]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = text.trim();
+        if (!trimmed || steer.isPending) return;
+        steer.mutate(
+          { text: trimmed, interrupt },
+          {
+            onSuccess: () => {
+              setText("");
+              setInterrupt(false);
+            },
+          },
+        );
+      }}
+    >
+      <input
+        type="text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={`Steer running ${role || "worker"}…`}
+        aria-label="Steer running worker"
+        className="h-7 min-w-0 flex-1 bg-transparent px-1 text-[12px] text-[var(--color-fg)] placeholder:text-[var(--color-faint)] outline-none"
+      />
+      <label className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--color-muted)]">
+        <input
+          type="checkbox"
+          checked={interrupt}
+          onChange={(e) => setInterrupt(e.target.checked)}
+          className="accent-[var(--color-accent)]"
+        />
+        Interrupt
+      </label>
+      <Button type="submit" size="sm" variant="secondary" disabled={!text.trim() || steer.isPending}>
+        Steer
+      </Button>
+      {steer.error && <span className="w-full text-[11px] text-[var(--color-danger-fg)]">{steer.error.message}</span>}
+    </form>
   );
 }
 

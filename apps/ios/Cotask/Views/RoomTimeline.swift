@@ -30,6 +30,45 @@ enum ActivityStyle {
     static let text: Font.TextStyle = .subheadline
 }
 
+/// Presentation model for passive room events that must be visible to humans
+/// without waking automation (such as untrusted PR escalations and status mail).
+struct PassiveRoomEventPresentation: Equatable {
+    enum Kind: Equatable {
+        case externalEscalation
+        case mailStatus
+    }
+
+    let kind: Kind
+    let title: String
+    let body: String
+}
+
+extension RoomEvent {
+    var passivePresentation: PassiveRoomEventPresentation? {
+        switch type {
+        case "external_escalation":
+            let text = payload.str("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            return PassiveRoomEventPresentation(
+                kind: .externalEscalation,
+                title: "External escalation",
+                body: text.isEmpty ? "Requires human review." : text
+            )
+        case "mail_status":
+            let subject = payload.str("subject").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawBody = payload.str("body").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackText = payload.str("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = subject.isEmpty ? "Status update" : "Status update: \(subject)"
+            return PassiveRoomEventPresentation(
+                kind: .mailStatus,
+                title: title,
+                body: rawBody.isEmpty ? fallbackText : rawBody
+            )
+        default:
+            return nil
+        }
+    }
+}
+
 /// One entry of the activity of an issue. It shows what a person must know:
 /// comments, deliveries, changes and attention. A turn is one line; its tool
 /// calls are in the detail of the turn.
@@ -124,6 +163,34 @@ struct RoomEventRow: View {
                 LineSymbol("terminal", danger: p.str("outcome") == "failure")
             } text: {
                 plain("Step ") + strong(p.str("stepId")) + plain(": " + p.str("outcome") + suffix(", ", p.str("detail")))
+            }
+        case "external_escalation":
+            if let passive = event.passivePresentation {
+                VStack(alignment: .leading, spacing: 6) {
+                    ActivityLine(time: event.createdAt) {
+                        LineSymbol("exclamationmark.shield", danger: true)
+                    } text: {
+                        strong(passive.title) + plain(" (human review required)")
+                    }
+                    AttentionCard(text: passive.body)
+                }
+            }
+        case "mail_status":
+            if let passive = event.passivePresentation {
+                ActivityCard(time: event.createdAt) {
+                    Image(systemName: "envelope.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: ActivityStyle.avatar, height: ActivityStyle.avatar)
+                } name: {
+                    Text(passive.title)
+                } detail: {
+                    Text("passive").foregroundStyle(Theme.textSecondary)
+                } content: {
+                    if !passive.body.isEmpty {
+                        MarkdownText(content: passive.body, style: ActivityStyle.text)
+                    }
+                }
             }
         default:
             EmptyView()

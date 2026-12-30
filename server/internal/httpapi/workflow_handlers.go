@@ -15,6 +15,14 @@ import (
 
 // writeRuleErr maps the errors of the state and workflow rules.
 func writeRuleErr(w http.ResponseWriter, err error) {
+	var cb *store.CloseBlockersError
+	if errors.As(err, &cb) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":    cb.Error(),
+			"blockers": cb.Blockers,
+		})
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
@@ -48,9 +56,11 @@ func (a *API) handleListProjectStates(w http.ResponseWriter, r *http.Request) {
 }
 
 type stateRequest struct {
-	Name     *string  `json:"name"`
-	Category *string  `json:"category"`
-	Position *float64 `json:"position"`
+	Name        *string  `json:"name"`
+	Category    *string  `json:"category"`
+	Position    *float64 `json:"position"`
+	Force       bool     `json:"force"`
+	CloseReason string   `json:"closeReason"`
 	// The line of the state in the state table. "" clears a field.
 	Handler     *string `json:"handler"`
 	AgentID     *string `json:"agentId"`
@@ -127,7 +137,11 @@ func (a *API) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	st, err := a.store.UpdateState(r.Context(), chi.URLParam(r, "id"), req.Name, category, req.Position)
+	if req.Force && strings.TrimSpace(req.CloseReason) == "" {
+		writeErr(w, http.StatusBadRequest, "closeReason is required when force is true")
+		return
+	}
+	st, err := a.store.UpdateStateWithOpts(r.Context(), chi.URLParam(r, "id"), req.Name, category, req.Position, req.Force, req.CloseReason)
 	if err != nil {
 		writeRuleErr(w, err)
 		return

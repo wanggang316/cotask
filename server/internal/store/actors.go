@@ -23,6 +23,18 @@ func (s *Store) TurnActor(ctx context.Context, token string) (role, taskID strin
 	return r.String, t.String, true
 }
 
+// TurnJobID returns the agent_tasks.id associated with a turn token, or "".
+func (s *Store) TurnJobID(ctx context.Context, token string) string {
+	if token == "" {
+		return ""
+	}
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM agent_tasks WHERE token = ?`, token).Scan(&id); err != nil {
+		return ""
+	}
+	return id
+}
+
 // subtaskEvent is the event that the room of a parent gets when a sub-task
 // reaches a terminal state.
 func subtaskEvent(identifier, title, state string) engine.Event {

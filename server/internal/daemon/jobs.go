@@ -1,14 +1,19 @@
 package daemon
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gump/cotask/server/internal/daemon/agent"
@@ -78,40 +83,111 @@ func (d *daemonRun) finishJob(taskID, workDir, output string, err error) {
 	d.logger.Printf("task %s completed", taskID)
 }
 
-// runExec executes the shell command of a run step. The command writes its
-// result as one JSON object to the file named by $STEP_OUT; that object is the
-// output of the job. A non-zero exit fails the job with the last stderr line.
+func parseExecDeadline(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid deadlineAt %q", raw)
+}
+
+// runExec executes the shell command of a run step or schedule precheck. The
+// command writes its result as one JSON object to $STEP_OUT; a non-zero exit
+// or timeout fails the job. Deadline budgets cover lock waits, Start, and
+// execution, and a rejected Start aborts before launching any command.
 func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
-	defer d.lockDir(t.WorkDir)()
-	if err := d.client.Start(ctx, t.ID); err != nil {
-		d.logger.Printf("task %s: start: %v", t.ID, err)
+	var execCtx context.Context
+	var cancel context.CancelFunc
+	if t.IsPrecheck && strings.TrimSpace(t.DeadlineAt) == "" {
+		d.logger.Printf("task %s: precheck job missing absolute deadlineAt; refusing execution", t.ID)
+		return
+	}
+	if strings.TrimSpace(t.DeadlineAt) != "" {
+		dl, err := parseExecDeadline(t.DeadlineAt)
+		if err != nil || dl.IsZero() || dl.Year() <= 1 {
+			if t.IsPrecheck {
+				d.logger.Printf("task %s: precheck job has invalid deadlineAt %q; refusing execution", t.ID, t.DeadlineAt)
+				return
+			}
+			if err == nil {
+				err = fmt.Errorf("invalid deadlineAt %q", t.DeadlineAt)
+			}
+			d.finishJob(t.ID, "", "", err)
+			return
+		}
+		execCtx, cancel = context.WithDeadline(ctx, dl)
+	} else if t.TimeoutSec > 0 {
+		execCtx, cancel = context.WithTimeout(ctx, time.Duration(t.TimeoutSec)*time.Second)
+	} else {
+		execCtx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+
+	if execCtx.Err() != nil {
+		d.logger.Printf("task %s expired or cancelled before setup", t.ID)
+		return
+	}
+
+	workDir := strings.TrimSpace(t.WorkDir)
+	if t.Scratch || workDir == "" {
+		scratchDir, err := os.MkdirTemp("", "cotask-exec-*")
+		if err != nil {
+			d.finishJob(t.ID, "", "", fmt.Errorf("create scratch directory: %w", err))
+			return
+		}
+		defer os.RemoveAll(scratchDir)
+		workDir = scratchDir
+	}
+
+	unlock, lerr := d.lockDirCtx(execCtx, workDir)
+	if lerr != nil {
+		d.logger.Printf("task %s expired or cancelled while waiting for directory lock", t.ID)
+		return
+	}
+	defer unlock()
+
+	if execCtx.Err() != nil {
+		d.logger.Printf("task %s expired or cancelled before start", t.ID)
+		return
+	}
+
+	if err := d.client.Start(execCtx, t.ID); err != nil {
+		d.logger.Printf("task %s: start rejected: %v", t.ID, err)
+		return
 	}
 	out, err := os.CreateTemp("", "cotask-step-*.json")
 	if err != nil {
-		d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("create step output: %w", err))
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("create step output: %w", err))
 		return
 	}
 	out.Close()
 	defer os.Remove(out.Name())
 
-	execCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	go d.watchCancel(execCtx, cancel, t.ID)
 
 	cmd := exec.CommandContext(execCtx, "bash", "-c", t.Script)
-	if t.WorkDir != "" {
-		if _, statErr := os.Stat(t.WorkDir); statErr != nil {
-			d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("working directory %s: %w", t.WorkDir, statErr))
-			return
-		}
-		cmd.Dir = t.WorkDir
+	if _, statErr := os.Stat(workDir); statErr != nil {
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("working directory %s: %w", workDir, statErr))
+		return
 	}
+	cmd.Dir = workDir
 	cmd.Env = d.jobEnv(t.Env, "STEP_OUT="+out.Name())
 	agent.Isolate(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		msg := "timed out"
+		if t.TimeoutSec > 0 {
+			msg = fmt.Sprintf("timed out after %ds", t.TimeoutSec)
+		}
+		d.finishJob(t.ID, workDir, "", errors.New(msg))
+		return
+	}
 	if execCtx.Err() != nil && ctx.Err() == nil {
 		d.logger.Printf("task %s cancelled by server", t.ID)
 		return
@@ -121,11 +197,721 @@ func (d *daemonRun) runExec(ctx context.Context, t *models.ClaimedTask) {
 		if reason == "" {
 			reason = runErr.Error()
 		}
-		d.finishJob(t.ID, t.WorkDir, "", fmt.Errorf("%s", reason))
+		d.finishJob(t.ID, workDir, "", fmt.Errorf("%s", reason))
 		return
 	}
 	body, _ := os.ReadFile(out.Name())
-	d.finishJob(t.ID, t.WorkDir, strings.TrimSpace(string(body)), nil)
+	d.finishJob(t.ID, workDir, strings.TrimSpace(string(body)), nil)
+}
+
+// prepareDelegateScanDir allocates a unique private 0700 scratch directory
+// under the workspace base for delegate scans. Setup fails closed if the base
+// path is unavailable, and cleanup verifies the original directory identity
+// via pinned handles before removing contents without chmodding regular files.
+func prepareDelegateScanDir(taskID string) (string, func() error, error) {
+	base, err := workspaceBase()
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve workspace base: %w", err)
+	}
+	if fi, serr := os.Stat(base); errors.Is(serr, os.ErrNotExist) {
+		if merr := os.MkdirAll(base, 0o700); merr != nil {
+			return "", nil, fmt.Errorf("create workspace base: %w", merr)
+		}
+	} else if serr != nil {
+		return "", nil, fmt.Errorf("stat workspace base: %w", serr)
+	} else if !fi.IsDir() {
+		return "", nil, fmt.Errorf("workspace base %s is not a directory", base)
+	}
+	dir, err := os.MkdirTemp(base, "cotask-delegate-scan-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create delegate scan dir: %w", err)
+	}
+	dirFD, err := os.Open(dir)
+	if err != nil {
+		rerr := os.Remove(dir)
+		return "", nil, errors.Join(fmt.Errorf("open delegate scan dir: %w", err), rerr)
+	}
+	origInfo, err := dirFD.Stat()
+	if err != nil {
+		dirFD.Close()
+		rerr := os.Remove(dir)
+		return "", nil, errors.Join(fmt.Errorf("stat delegate scan dir: %w", err), rerr)
+	}
+	if err := dirFD.Chmod(0o700); err != nil {
+		dirFD.Close()
+		rerr := os.Remove(dir)
+		return "", nil, errors.Join(fmt.Errorf("chmod delegate scan dir: %w", err), rerr)
+	}
+	dirRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		dirFD.Close()
+		rerr := os.Remove(dir)
+		return "", nil, errors.Join(fmt.Errorf("open delegate scan root: %w", err), rerr)
+	}
+	var once sync.Once
+	var cleanupErr error
+	cleanup := func() error {
+		once.Do(func() {
+			defer func() {
+				_ = dirFD.Close()
+				_ = dirRoot.Close()
+			}()
+			cur, lerr := os.Lstat(dir)
+			if lerr != nil {
+				cleanupErr = fmt.Errorf("lstat delegate scan dir: %w", lerr)
+				return
+			}
+			if cur.Mode()&os.ModeSymlink != 0 || !os.SameFile(origInfo, cur) {
+				cleanupErr = fmt.Errorf("delegate scan dir %s was replaced before cleanup", dir)
+				return
+			}
+			if cerr := dirFD.Chmod(0o700); cerr != nil {
+				cleanupErr = fmt.Errorf("restore delegate scan dir permissions: %w", cerr)
+				return
+			}
+			remErr := removeRootContentsByHandle(dirRoot, dirFD, "")
+			curAfter, lerr2 := os.Lstat(dir)
+			if lerr2 != nil {
+				cleanupErr = errors.Join(remErr, fmt.Errorf("re-verify delegate scan dir: %w", lerr2))
+				return
+			}
+			if curAfter.Mode()&os.ModeSymlink != 0 || !os.SameFile(origInfo, curAfter) {
+				cleanupErr = errors.Join(remErr, fmt.Errorf("delegate scan dir %s was replaced during cleanup", dir))
+				return
+			}
+			_ = dirFD.Close()
+			_ = dirRoot.Close()
+			cleanupErr = errors.Join(remErr, os.Remove(dir))
+		})
+		return cleanupErr
+	}
+	return dir, cleanup, nil
+}
+
+// prepareReadOnlyScanDir exports an isolated snapshot without .git metadata
+// into a unique 0700 temp directory, validates full symlink resolution chains
+// against escape, and pins open directory handles through cleanup. Because
+// permission bits alone do not prevent a process running as the owning UID
+// from restoring write bits, snapshot isolation without shared Git metadata
+// and executor read-only restrictions provide the primary write boundary.
+func prepareReadOnlyScanDir(ctx context.Context, taskID, repoRoot string) (string, func() error, error) {
+	fi, err := os.Stat(repoRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	if !fi.IsDir() {
+		return "", nil, fmt.Errorf("%s is not a directory", repoRoot)
+	}
+	tmpParent, err := os.MkdirTemp("", "cotask-scan-*")
+	if err != nil {
+		return "", nil, err
+	}
+	parentFD, err := os.Open(tmpParent)
+	if err != nil {
+		return "", nil, errors.Join(err, os.Remove(tmpParent))
+	}
+	origParentInfo, err := parentFD.Stat()
+	if err != nil {
+		parentFD.Close()
+		return "", nil, errors.Join(err, os.Remove(tmpParent))
+	}
+	if err := parentFD.Chmod(0o700); err != nil {
+		parentFD.Close()
+		return "", nil, errors.Join(err, os.Remove(tmpParent))
+	}
+	parentRoot, err := os.OpenRoot(tmpParent)
+	if err != nil {
+		parentFD.Close()
+		return "", nil, errors.Join(err, os.Remove(tmpParent))
+	}
+	if err := parentRoot.Mkdir("snapshot", 0o700); err != nil {
+		parentRoot.Close()
+		parentFD.Close()
+		return "", nil, errors.Join(err, os.Remove(tmpParent))
+	}
+	target := filepath.Join(tmpParent, "snapshot")
+	snapDirFD, err := parentRoot.Open("snapshot")
+	if err != nil {
+		r1 := parentRoot.Remove("snapshot")
+		parentRoot.Close()
+		parentFD.Close()
+		return "", nil, errors.Join(err, r1, os.Remove(tmpParent))
+	}
+	origSnapInfo, err := snapDirFD.Stat()
+	if err != nil {
+		snapDirFD.Close()
+		r1 := parentRoot.Remove("snapshot")
+		parentRoot.Close()
+		parentFD.Close()
+		return "", nil, errors.Join(err, r1, os.Remove(tmpParent))
+	}
+	snapRoot, err := os.OpenRoot(target)
+	if err != nil {
+		snapDirFD.Close()
+		r1 := parentRoot.Remove("snapshot")
+		parentRoot.Close()
+		parentFD.Close()
+		return "", nil, errors.Join(err, r1, os.Remove(tmpParent))
+	}
+	curSnapCheck, err := parentRoot.Lstat("snapshot")
+	if err != nil || curSnapCheck.Mode()&os.ModeSymlink != 0 || !os.SameFile(origSnapInfo, curSnapCheck) {
+		snapRoot.Close()
+		snapDirFD.Close()
+		parentRoot.Close()
+		parentFD.Close()
+		if err == nil {
+			err = fmt.Errorf("snapshot directory changed during setup")
+		}
+		return "", nil, err
+	}
+
+	var once sync.Once
+	var cleanupErr error
+	cleanup := func() error {
+		once.Do(func() {
+			defer func() {
+				_ = snapDirFD.Close()
+				_ = snapRoot.Close()
+				_ = parentRoot.Close()
+				_ = parentFD.Close()
+			}()
+			curParent, perr := os.Lstat(tmpParent)
+			if perr != nil {
+				cleanupErr = fmt.Errorf("lstat scan parent: %w", perr)
+				return
+			}
+			if curParent.Mode()&os.ModeSymlink != 0 || !os.SameFile(origParentInfo, curParent) {
+				cleanupErr = fmt.Errorf("scan parent %s was replaced before cleanup", tmpParent)
+				return
+			}
+			curSnap, serr := parentRoot.Lstat("snapshot")
+			if serr != nil {
+				cleanupErr = fmt.Errorf("lstat snapshot dir: %w", serr)
+				return
+			}
+			if curSnap.Mode()&os.ModeSymlink != 0 || !os.SameFile(origSnapInfo, curSnap) {
+				cleanupErr = fmt.Errorf("snapshot dir %s was replaced before cleanup", target)
+				return
+			}
+			if cerr := snapDirFD.Chmod(0o700); cerr != nil {
+				cleanupErr = fmt.Errorf("restore snapshot dir permissions: %w", cerr)
+				return
+			}
+			remErr := removeRootContentsByHandle(snapRoot, snapDirFD, "")
+			curSnapAfter, serr2 := parentRoot.Lstat("snapshot")
+			if serr2 != nil {
+				cleanupErr = errors.Join(remErr, fmt.Errorf("re-verify snapshot dir: %w", serr2))
+				return
+			}
+			if curSnapAfter.Mode()&os.ModeSymlink != 0 || !os.SameFile(origSnapInfo, curSnapAfter) {
+				cleanupErr = errors.Join(remErr, fmt.Errorf("snapshot dir %s was replaced during cleanup", target))
+				return
+			}
+			_ = snapDirFD.Close()
+			_ = snapRoot.Close()
+			rmSnapErr := parentRoot.Remove("snapshot")
+			_ = parentRoot.Close()
+			_ = parentFD.Close()
+			curParentAfter, perr2 := os.Lstat(tmpParent)
+			if perr2 != nil {
+				cleanupErr = errors.Join(remErr, rmSnapErr, fmt.Errorf("re-verify scan parent: %w", perr2))
+				return
+			}
+			if curParentAfter.Mode()&os.ModeSymlink != 0 || !os.SameFile(origParentInfo, curParentAfter) {
+				cleanupErr = errors.Join(remErr, rmSnapErr, fmt.Errorf("scan parent %s was replaced during cleanup", tmpParent))
+				return
+			}
+			rmParentErr := os.Remove(tmpParent)
+			cleanupErr = errors.Join(remErr, rmSnapErr, rmParentErr)
+		})
+		return cleanupErr
+	}
+
+	abort := func(cause error) (string, func() error, error) {
+		return "", nil, errors.Join(cause, cleanup())
+	}
+
+	hasGitHead := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--verify", "--quiet", "HEAD").Run() == nil
+	if hasGitHead {
+		if err := exportGitArchiveNoEscape(ctx, repoRoot, snapRoot); err != nil {
+			return abort(err)
+		}
+	} else {
+		if err := copyDirNoEscape(repoRoot, snapRoot); err != nil {
+			return abort(err)
+		}
+	}
+	if err := verifySnapshotSymlinks(snapRoot, snapDirFD, ""); err != nil {
+		return abort(err)
+	}
+	if err := makeTreeReadOnlyByHandle(snapRoot, snapDirFD, ""); err != nil {
+		return abort(err)
+	}
+	return target, cleanup, nil
+}
+
+const maxSymlinkHops = 40
+
+func splitRelComponents(rel string) []string {
+	if rel == "" || rel == "." {
+		return nil
+	}
+	raw := strings.Split(filepath.ToSlash(rel), "/")
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		if s != "" && s != "." {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// resolveSymlinkInRoot resolves a symlink inside root hop-by-hop, rejecting
+// cycles, absolute targets, and any intermediate or final component (including
+// dangling targets) that escapes root.
+func resolveSymlinkInRoot(root *os.Root, linkRel string) error {
+	target, err := root.Readlink(linkRel)
+	if err != nil {
+		return err
+	}
+	if target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") {
+		return fmt.Errorf("symlink %q points outside snapshot (%q)", linkRel, target)
+	}
+	stack := splitRelComponents(filepath.Dir(linkRel))
+	queue := strings.Split(filepath.ToSlash(target), "/")
+	hops := 1
+
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(stack) == 0 {
+				return fmt.Errorf("symlink %q escapes snapshot root via chained resolution", linkRel)
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		stack = append(stack, seg)
+		cur := filepath.Join(stack...)
+		if cur == ".git" || strings.HasPrefix(cur, ".git"+string(filepath.Separator)) {
+			return fmt.Errorf("symlink %q resolves into git metadata", linkRel)
+		}
+		info, lerr := root.Lstat(cur)
+		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return fmt.Errorf("symlink %q exceeds max resolution depth", linkRel)
+			}
+			nextTarget, rerr := root.Readlink(cur)
+			if rerr != nil {
+				return rerr
+			}
+			if nextTarget == "" || filepath.IsAbs(nextTarget) || strings.HasPrefix(nextTarget, "/") || strings.HasPrefix(nextTarget, "\\") {
+				return fmt.Errorf("symlink %q resolves to absolute target %q", linkRel, nextTarget)
+			}
+			stack = stack[:len(stack)-1]
+			nextParts := strings.Split(filepath.ToSlash(nextTarget), "/")
+			queue = append(nextParts, queue...)
+		} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+			return lerr
+		}
+	}
+	return nil
+}
+
+func verifySnapshotSymlinks(root *os.Root, dirFD *os.File, relDir string) error {
+	if _, err := dirFD.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	entries, err := dirFD.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		childRel := e.Name()
+		if relDir != "" {
+			childRel = filepath.Join(relDir, e.Name())
+		}
+		info, lerr := root.Lstat(childRel)
+		if lerr != nil {
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if verr := resolveSymlinkInRoot(root, childRel); verr != nil {
+				return verr
+			}
+			continue
+		}
+		if info.IsDir() {
+			subFD, oerr := root.Open(childRel)
+			if oerr != nil {
+				return oerr
+			}
+			subErr := verifySnapshotSymlinks(root, subFD, childRel)
+			_ = subFD.Close()
+			if subErr != nil {
+				return subErr
+			}
+		}
+	}
+	return nil
+}
+
+func validateContainedRelPath(name string) (string, error) {
+	clean := filepath.Clean(strings.TrimPrefix(name, "./"))
+	if clean == "." || clean == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes snapshot root", name)
+	}
+	if clean == ".git" || strings.HasPrefix(clean, ".git"+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q references git metadata", name)
+	}
+	return clean, nil
+}
+
+func validateSymlinkInSnapshot(relPath, linkTarget string) error {
+	if linkTarget == "" {
+		return fmt.Errorf("symlink %q has empty target", relPath)
+	}
+	if filepath.IsAbs(linkTarget) || strings.HasPrefix(linkTarget, "/") || strings.HasPrefix(linkTarget, "\\") {
+		return fmt.Errorf("symlink %q points to absolute path %q outside snapshot", relPath, linkTarget)
+	}
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(relPath), linkTarget))
+	if filepath.IsAbs(resolved) || resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("symlink %q -> %q escapes snapshot root", relPath, linkTarget)
+	}
+	return nil
+}
+
+func exportGitArchiveNoEscape(ctx context.Context, repoRoot string, root *os.Root) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "archive", "--format=tar", "HEAD")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	tr := tar.NewReader(stdout)
+	for {
+		hdr, rerr := tr.Next()
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("read git archive: %w", rerr)
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		rel, verr := validateContainedRelPath(hdr.Name)
+		if verr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return verr
+		}
+		if rel == "" {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(rel, 0o700); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeReg:
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			mode := fs.FileMode(hdr.Mode).Perm()
+			if mode == 0 {
+				mode = 0o600
+			}
+			f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			if err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if _, err := io.Copy(f, tr); err != nil {
+				f.Close()
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if err := f.Chmod(mode &^ 0o222); err != nil {
+				f.Close()
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := validateSymlinkInSnapshot(rel, hdr.Linkname); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			if err := root.Symlink(hdr.Linkname, rel); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		case tar.TypeLink:
+			linkRel, lerr := validateContainedRelPath(hdr.Linkname)
+			if lerr != nil || linkRel == "" {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return fmt.Errorf("hardlink %q -> %q escapes snapshot root", rel, hdr.Linkname)
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return err
+				}
+			}
+			if err := root.Link(linkRel, rel); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return err
+			}
+		default:
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("unsupported archive entry type %q for %q", hdr.Typeflag, rel)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("git archive: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func copyDirNoEscape(srcRoot string, root *os.Root) error {
+	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == srcRoot {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		linfo, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case linfo.Mode()&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := validateSymlinkInSnapshot(rel, linkTarget); err != nil {
+				return err
+			}
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					return err
+				}
+			}
+			return root.Symlink(linkTarget, rel)
+		case linfo.IsDir():
+			return root.MkdirAll(rel, 0o700)
+		case linfo.Mode().IsRegular():
+			if parent := filepath.Dir(rel); parent != "." {
+				if err := root.MkdirAll(parent, 0o700); err != nil {
+					return err
+				}
+			}
+			in, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer in.Close()
+			mode := linfo.Mode().Perm()
+			out, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o200)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, in); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Chmod(mode &^ 0o222); err != nil {
+				out.Close()
+				return err
+			}
+			return out.Close()
+		default:
+			return fmt.Errorf("unsupported file type for %q", rel)
+		}
+	})
+}
+
+// makeTreeReadOnlyByHandle clears write bits strictly through open file
+// descriptors rooted at snapRoot, never following or chmodding symlinks.
+func makeTreeReadOnlyByHandle(root *os.Root, dirFD *os.File, relDir string) error {
+	if _, err := dirFD.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	entries, err := dirFD.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		childRel := e.Name()
+		if relDir != "" {
+			childRel = filepath.Join(relDir, e.Name())
+		}
+		info, lerr := root.Lstat(childRel)
+		if lerr != nil {
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			subFD, oerr := root.Open(childRel)
+			if oerr != nil {
+				return oerr
+			}
+			subInfo, serr := subFD.Stat()
+			if serr != nil {
+				_ = subFD.Close()
+				return serr
+			}
+			if !subInfo.IsDir() || !os.SameFile(info, subInfo) {
+				_ = subFD.Close()
+				return fmt.Errorf("snapshot directory %q changed during read-only setup", childRel)
+			}
+			if rerr := makeTreeReadOnlyByHandle(root, subFD, childRel); rerr != nil {
+				_ = subFD.Close()
+				return rerr
+			}
+			_ = subFD.Close()
+			continue
+		}
+		if info.Mode().IsRegular() {
+			f, oerr := root.Open(childRel)
+			if oerr != nil {
+				return oerr
+			}
+			fi, serr := f.Stat()
+			if serr != nil {
+				_ = f.Close()
+				return serr
+			}
+			if !fi.Mode().IsRegular() || !os.SameFile(info, fi) {
+				_ = f.Close()
+				return fmt.Errorf("snapshot file %q changed during read-only setup", childRel)
+			}
+			cerr := f.Chmod(fi.Mode().Perm() &^ 0o222)
+			_ = f.Close()
+			if cerr != nil {
+				return cerr
+			}
+		}
+	}
+	di, serr := dirFD.Stat()
+	if serr != nil {
+		return serr
+	}
+	return dirFD.Chmod(di.Mode().Perm() &^ 0o222)
+}
+
+// removeRootContentsByHandle empties dirFD bottom-up through open directory
+// handles. Only directories are chmodded to 0700 via their open FD; regular
+// files and symlinks are unlinked directly without chmod so external hardlinks
+// created during execution never have their permissions altered.
+func removeRootContentsByHandle(root *os.Root, dirFD *os.File, relDir string) error {
+	if _, err := dirFD.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	entries, err := dirFD.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		childRel := e.Name()
+		if relDir != "" {
+			childRel = filepath.Join(relDir, e.Name())
+		}
+		info, lerr := root.Lstat(childRel)
+		if lerr != nil {
+			errs = append(errs, lerr)
+			continue
+		}
+		if info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+			subFD, oerr := root.Open(childRel)
+			if oerr != nil {
+				errs = append(errs, oerr)
+				continue
+			}
+			subInfo, serr := subFD.Stat()
+			if serr != nil || !subInfo.IsDir() || !os.SameFile(info, subInfo) {
+				_ = subFD.Close()
+				if serr == nil {
+					serr = fmt.Errorf("directory %q changed during cleanup", childRel)
+				}
+				errs = append(errs, serr)
+				continue
+			}
+			if cerr := subFD.Chmod(0o700); cerr != nil {
+				_ = subFD.Close()
+				errs = append(errs, cerr)
+				continue
+			}
+			if rerr := removeRootContentsByHandle(root, subFD, childRel); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			_ = subFD.Close()
+			if uerr := root.Remove(childRel); uerr != nil {
+				errs = append(errs, uerr)
+			}
+			continue
+		}
+		if uerr := root.Remove(childRel); uerr != nil {
+			errs = append(errs, uerr)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // watchCancel stops a job when the server reports it as ended.

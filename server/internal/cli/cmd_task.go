@@ -29,6 +29,7 @@ func newTaskCmd(st *appState) *cobra.Command {
 		newTaskStartCmd(st),
 		newTaskMoveCmd(st),
 		newTaskWakeupCmd(st),
+		newTaskWatchPRCmd(st),
 	)
 	return cmd
 }
@@ -152,6 +153,8 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 		priority   string
 		desc       string
 		descFile   string
+		doneMeans  string
+		waitingNote string
 		parent     string
 		state      string
 		due        string
@@ -175,7 +178,7 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 				return fmt.Errorf("title is required")
 			}
 
-			in := TaskInput{Part: part, SourceText: sourceText, SourceSeq: sourceSeq, Title: title, Description: desc, LabelIDs: labels}
+			in := TaskInput{Part: part, SourceText: sourceText, SourceSeq: sourceSeq, Title: title, Description: desc, DoneMeans: doneMeans, WaitingNote: waitingNote, LabelIDs: labels}
 
 			if status != "" {
 				if !models.TaskStatus(status).Valid() {
@@ -253,6 +256,8 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "initial status (default backlog)")
 	cmd.Flags().StringVar(&priority, "priority", "", "priority: none|low|medium|high|urgent or 0-4")
 	cmd.Flags().StringVar(&desc, "desc", "", "description")
+	cmd.Flags().StringVar(&doneMeans, "done-means", "", "observable definition of done")
+	cmd.Flags().StringVar(&waitingNote, "waiting-note", "", "what external condition this task waits on")
 	cmd.Flags().IntVar(&part, "part", 0, "request number in the source message, starting at 1")
 	cmd.Flags().StringVar(&sourceText, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().Int64Var(&sourceSeq, "source-seq", 0, "hand a channel message to the owner as a Draft (project bot only)")
@@ -300,9 +305,10 @@ func newTaskViewCmd(st *appState) *cobra.Command {
 func newTaskUpdateCmd(st *appState) *cobra.Command {
 	var (
 		status, priority, title, project, assignee, due string
-		desc, descFile                                  string
+		desc, descFile, doneMeans, waitingNote, reason  string
 		labels                                          []string
-		clearProject, clearDue                          bool
+		expectedVersion                                 int64
+		clearProject, clearDue, force                   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "update <identifier|id>",
@@ -366,6 +372,21 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 			if flags.Changed("label") {
 				fields["labelIds"] = labels
 			}
+			if flags.Changed("done-means") {
+				fields["doneMeans"] = doneMeans
+			}
+			if flags.Changed("waiting-note") {
+				fields["waitingNote"] = waitingNote
+			}
+			if flags.Changed("expected-version") {
+				fields["expectedVersion"] = expectedVersion
+			}
+			if force {
+				fields["force"] = true
+			}
+			if flags.Changed("reason") {
+				fields["closeReason"] = reason
+			}
 
 			if len(fields) == 0 {
 				return fmt.Errorf("nothing to update: pass at least one flag")
@@ -390,6 +411,11 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&due, "due", "", "new due date")
 	cmd.Flags().BoolVar(&clearDue, "no-due", false, "remove the due date")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "replace labels with these label ids")
+	cmd.Flags().StringVar(&doneMeans, "done-means", "", "observable definition of done")
+	cmd.Flags().StringVar(&waitingNote, "waiting-note", "", "external wait note (empty clears waiting)")
+	cmd.Flags().Int64Var(&expectedVersion, "expected-version", 0, "require current task version to match")
+	cmd.Flags().BoolVar(&force, "force", false, "force close even with open blockers")
+	cmd.Flags().StringVar(&reason, "reason", "", "reason for forcing close or dropping a task")
 	return cmd
 }
 
@@ -517,7 +543,13 @@ func splitCSVValues(in []string) []string {
 func printTaskDetail(cmd *cobra.Command, ctx context.Context, c *Client, t *models.Task) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%s  %s\n", colorize(ansiBold, t.Identifier), t.Title)
-	fmt.Fprintf(out, "  %-9s %s\n", "Status:", renderStatus(t.Status))
+	fmt.Fprintf(out, "  %-9s %s (v%d)\n", "Status:", renderStatus(t.Status), max(t.Version, 1))
+	if t.DoneMeans != "" {
+		fmt.Fprintf(out, "  %-9s %s\n", "Done:", t.DoneMeans)
+	}
+	if t.WaitingNote != "" {
+		fmt.Fprintf(out, "  %-9s %s\n", "Waiting:", t.WaitingNote)
+	}
 	fmt.Fprintf(out, "  %-9s %s\n", "Priority:", renderPriority(t.Priority))
 
 	if t.ProjectID != nil {
@@ -582,5 +614,53 @@ func newTaskRouteCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&excerpt, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().StringSliceVar(&candidates, "candidate", nil, "possible issue key (repeatable)")
 	cmd.Flags().BoolVar(&ask, "ask", false, "ask the author even for one candidate")
+	return cmd
+}
+
+func newTaskWatchPRCmd(st *appState) *cobra.Command {
+	var prNumber, maxAttempts int
+	var repo, by, instruction string
+	cmd := &cobra.Command{
+		Use:   "watch-pr <task>",
+		Short: "Watch a task's pull request with bounded auto-remediation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := st.requireToken(); err != nil {
+				return err
+			}
+			task, err := st.client.GetTask(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			taskID := task.ID
+			body := map[string]any{}
+			if prNumber > 0 {
+				body["prNumber"] = prNumber
+			}
+			if strings.TrimSpace(repo) != "" {
+				body["repo"] = strings.TrimSpace(repo)
+			}
+			if maxAttempts > 0 {
+				body["maxAttempts"] = maxAttempts
+			}
+			if strings.TrimSpace(instruction) != "" {
+				body["instruction"] = strings.TrimSpace(instruction)
+			}
+			if strings.TrimSpace(by) != "" {
+				body["deadlineAt"] = strings.TrimSpace(by)
+			}
+			var w models.EventWait
+			if err := st.client.do(cmd.Context(), http.MethodPost, "/tasks/"+taskID+"/watch-pr", body, &w); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Watching PR on %s (wait %s, max %d attempts)\n", args[0], w.ID, w.MaxAttempts)
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "PR number (defaults to the task's open PR)")
+	cmd.Flags().StringVar(&repo, "repo", "", "optional repository owner/name")
+	cmd.Flags().IntVar(&maxAttempts, "max-attempts", 2, "bounded remediation attempts before escalating")
+	cmd.Flags().StringVar(&by, "by", "", "optional deadline (RFC3339 or duration like 24h)")
+	cmd.Flags().StringVar(&instruction, "instruction", "", "instruction for remediation turns")
 	return cmd
 }

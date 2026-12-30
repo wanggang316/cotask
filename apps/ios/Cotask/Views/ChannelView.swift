@@ -9,11 +9,18 @@ struct ChannelView: View {
     @Environment(AppStore.self) private var app
     let project: Project
     var opensProject = false
+    @State private var selectedChatId: String? = nil
 
     var body: some View {
         if case .authenticated(let user) = app.phase {
-            ChannelScreen(project: project, opensProject: opensProject, userId: user.id)
-                .id(user.id)
+            ChannelScreen(
+                project: project,
+                opensProject: opensProject,
+                userId: user.id,
+                chatId: selectedChatId,
+                onSelectChat: { selectedChatId = $0 }
+            )
+            .id("\(user.id)/\(selectedChatId ?? "home")")
         }
     }
 }
@@ -26,12 +33,21 @@ private struct ChannelScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store: ChannelStore
     let project: Project
+    let chatId: String?
+    let onSelectChat: (String?) -> Void
     /// Whether the header button opens the page of the project (its issues
     /// and schedules). False: the issues are the page below, and the button
     /// goes back to them.
     var opensProject: Bool
 
+    @State private var chats: [BotChat] = []
+    @State private var suggestions: [BotSuggestion] = []
+    @State private var showSuggestionsSheet = false
+    @State private var showCreateChat = false
+    @State private var newChatTitle = ""
     @State private var showProject = false
+    @State private var showProfile = false
+    @State private var showActivityLog = false
     @State private var draft = ""
     /// Files of the next message.
     @State private var files: [PickedFile] = []
@@ -41,10 +57,12 @@ private struct ChannelScreen: View {
     /// The end of the channel is on screen.
     @State private var end = ScrollEndState()
 
-    init(project: Project, opensProject: Bool, userId: String) {
+    init(project: Project, opensProject: Bool, userId: String, chatId: String?, onSelectChat: @escaping (String?) -> Void) {
         self.project = project
         self.opensProject = opensProject
-        _store = State(initialValue: ChannelStore.open(projectId: project.id, userId: userId))
+        self.chatId = chatId
+        self.onSelectChat = onSelectChat
+        _store = State(initialValue: ChannelStore.open(projectId: project.id, userId: userId, chatId: chatId))
     }
 
     private var meId: String? {
@@ -82,6 +100,7 @@ private struct ChannelScreen: View {
                     timeline
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { chatSwitcherBar }
             .safeAreaInset(edge: .bottom) { footer }
             .simultaneousGesture(projectSwipe(width: bounds.size.width))
         }
@@ -104,11 +123,126 @@ private struct ChannelScreen: View {
                     }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showProfile = true
+                    } label: {
+                        SwiftUI.Label("Charter, Memory & Modes", systemImage: "book")
+                    }
+                    Button {
+                        showActivityLog.toggle()
+                    } label: {
+                        SwiftUI.Label(
+                            showActivityLog ? "Hide Activity Log" : "Show Activity Log",
+                            systemImage: showActivityLog ? "eye.slash" : "clock.arrow.circlepath"
+                        )
+                    }
+                    Divider()
+                    Button {
+                        showCreateChat = true
+                    } label: {
+                        SwiftUI.Label("New Topic Chat", systemImage: "plus.bubble")
+                    }
+                    Button {
+                        _Concurrency.Task { await store.startFreshSession() }
+                    } label: {
+                        SwiftUI.Label("Fresh Session", systemImage: "arrow.counterclockwise")
+                    }
+                    Button {
+                        _Concurrency.Task { await store.forgetWork() }
+                    } label: {
+                        SwiftUI.Label("Forget Active Work", systemImage: "eraser")
+                    }
+                    if let activeChatId = chatId {
+                        Button(role: .destructive) {
+                            _Concurrency.Task {
+                                _ = try? await APIClient.shared.closeBotChat(projectId: project.id, chatId: activeChatId)
+                                await loadChats()
+                                onSelectChat(nil)
+                            }
+                        } label: {
+                            SwiftUI.Label("Close Topic", systemImage: "archivebox")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Bot options")
                 Button(action: openProject) {
                     Image(systemName: opensProject ? "square.stack" : "checklist")
                 }
                 .accessibilityLabel(opensProject ? "Project \(project.name)" : "Issues of \(project.name)")
+            }
+        }
+        .alert("New topic chat", isPresented: $showCreateChat) {
+            TextField("Topic title", text: $newChatTitle)
+            Button("Create") {
+                let title = newChatTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                newChatTitle = ""
+                guard !title.isEmpty else { return }
+                _Concurrency.Task {
+                    if let created = try? await APIClient.shared.createBotChat(projectId: project.id, title: title) {
+                        await loadChats()
+                        onSelectChat(created.id)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { newChatTitle = "" }
+        }
+        .sheet(isPresented: $showProfile) {
+            BotProfileSheet(projectId: project.id, canEditCharter: app.canManageTeam)
+        }
+        .sheet(isPresented: $showSuggestionsSheet) {
+            NavigationStack {
+                List {
+                    if suggestions.isEmpty {
+                        Text("No open suggestions.").foregroundStyle(Theme.textSecondary)
+                    } else {
+                        ForEach(suggestions) { sug in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(sug.title).font(.subheadline.weight(.semibold))
+                                if !sug.rationale.isEmpty {
+                                    Text(sug.rationale).font(.caption).foregroundStyle(Theme.textSecondary)
+                                }
+                                HStack(spacing: 10) {
+                                    Button("Create issue") {
+                                        _Concurrency.Task {
+                                            try? await APIClient.shared.acceptBotSuggestion(projectId: project.id, suggestionId: sug.id)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    Button("Snooze") {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.snoozeBotSuggestion(projectId: project.id, suggestionId: sug.id, days: 7)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    Button("Dismiss", role: .destructive) {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.dismissBotSuggestion(projectId: project.id, suggestionId: sug.id)
+                                            await loadSuggestions()
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .navigationTitle("Suggestions")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Done") { showSuggestionsSheet = false }
+                    }
+                }
             }
         }
         .sheet(item: $editing) { item in
@@ -119,11 +253,120 @@ private struct ChannelScreen: View {
             ImageViewer(sources: gallery.sources, start: gallery.start)
         }
         .task { await store.load() }
+        .task { await loadChats() }
+        .task { await loadSuggestions() }
         .task { await store.listen() }
         .task { await store.watchOwnerWork() }
-        .refreshable { await store.load() }
+        .refreshable {
+            await store.load()
+            await loadChats()
+            await loadSuggestions()
+        }
         .onChange(of: store.sessionExpired) { _, expired in
             if expired { _Concurrency.Task { await app.handleUnauthorized() } }
+        }
+    }
+
+    private func loadChats() async {
+        if let list = try? await APIClient.shared.botChats(projectId: project.id, status: "all") {
+            chats = list
+        }
+    }
+
+    private func loadSuggestions() async {
+        if let list = try? await APIClient.shared.botSuggestions(projectId: project.id, status: "open") {
+            suggestions = list
+        }
+    }
+
+    @ViewBuilder
+    private var chatSwitcherBar: some View {
+        let openChats = chats.filter { $0.status == "open" }
+        let closedChats = chats.filter { $0.status == "closed" }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    onSelectChat(nil)
+                } label: {
+                    Text("Home")
+                        .font(.caption.weight(chatId == nil ? .semibold : .regular))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(chatId == nil ? Theme.accent.opacity(0.18) : Theme.softCard, in: Capsule())
+                        .foregroundStyle(chatId == nil ? Theme.accent : Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(openChats) { c in
+                    let active = chatId == c.id
+                    Button {
+                        onSelectChat(c.id)
+                    } label: {
+                        Text(c.title)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? Theme.accent.opacity(0.18) : Theme.softCard, in: Capsule())
+                            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showCreateChat = true
+                } label: {
+                    SwiftUI.Label("New topic", systemImage: "plus")
+                        .font(.caption)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Theme.softCard, in: Capsule())
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                if !suggestions.isEmpty {
+                    Button {
+                        showSuggestionsSheet = true
+                    } label: {
+                        SwiftUI.Label("Suggestions (\(suggestions.count))", systemImage: "lightbulb")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.warmAccent.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Theme.warmAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !closedChats.isEmpty {
+                    Menu {
+                        ForEach(closedChats) { c in
+                            Button("Reopen \(c.title)") {
+                                _Concurrency.Task {
+                                    if let reopened = try? await APIClient.shared.openBotChat(projectId: project.id, chatId: c.id) {
+                                        await loadChats()
+                                        onSelectChat(reopened.id)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        SwiftUI.Label("Archived (\(closedChats.count))", systemImage: "archivebox")
+                            .font(.caption)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.softCard, in: Capsule())
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Theme.background)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(Theme.border)
         }
     }
 
@@ -157,10 +400,14 @@ private struct ChannelScreen: View {
     // time since, in one place.
 
     // Keep the action as a fallback if its source is outside the channel page.
+    // Hide quiet and turn_started noise unless activity log is toggled on.
     private var timelineEvents: [ChannelEvent] {
         let sources = Set(store.events.filter { !$0.parts.isEmpty }.map(\.seq))
-        return store.events.filter {
-            $0.type != "action" || !sources.contains($0.payload.int("sourceSeq"))
+        return store.events.filter { ev in
+            if !showActivityLog && (ev.type == "quiet" || ev.type == "turn_started") {
+                return false
+            }
+            return ev.type != "action" || !sources.contains(ev.payload.int("sourceSeq"))
         }
     }
 
@@ -282,6 +529,26 @@ private struct ChannelScreen: View {
             }
         case "proposal":
             ProposalCard(event: event, botName: botName, provider: botProvider, canDecide: app.canManageTeam, store: store)
+        case "fresh_session":
+            HStack(spacing: 8) {
+                Rectangle().fill(Theme.border).frame(height: 1)
+                Text(p.str("text").isEmpty ? "Fresh session" : p.str("text"))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textSecondary)
+                Rectangle().fill(Theme.border).frame(height: 1)
+            }
+            .padding(.vertical, 4)
+        case "external_escalation":
+            VStack(alignment: .leading, spacing: 6) {
+                ActivityLine(time: event.createdAt, danger: true) {
+                    ChannelSymbol("exclamationmark.triangle", danger: true)
+                } text: {
+                    Text("Human review required")
+                }
+                if !p.str("text").isEmpty {
+                    ChannelQuote(text: p.str("text"))
+                }
+            }
         default:
             EmptyView()
         }
@@ -344,9 +611,12 @@ private struct ChannelScreen: View {
         let options = p.strings("options")
         let status = p.str("status")
         let asks = status == "waiting" || status == "escalate"
+        let open = isOpenAsk(event)
+        let questions = open ? (store.bot?.ask?.questions ?? []) : []
+        let isStructuredAsk = questions.count > 1 || questions.contains { $0.multi || !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.options.isEmpty }
         let label: String? = switch status {
-        case "waiting" where options.isEmpty: "\(botName) asks you"
-        case "escalate" where options.isEmpty: "\(botName) needs your decision"
+        case "waiting" where options.isEmpty && questions.isEmpty: "\(botName) asks you"
+        case "escalate" where options.isEmpty && questions.isEmpty: "\(botName) needs your decision"
         case "stopped": "Stopped"
         default: nil
         }
@@ -367,13 +637,22 @@ private struct ChannelScreen: View {
                     .foregroundStyle(status == "stopped" ? Theme.textSecondary : Theme.warmAccent)
             }
             MarkdownText(content: p.str("text"), style: ActivityStyle.text)
-            if asks, !options.isEmpty {
+            if asks, isStructuredAsk {
+                StructuredAskCard(
+                    title: status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you",
+                    questions: questions,
+                    enabled: open && !store.isDeciding,
+                    onSubmit: { answers in
+                        _Concurrency.Task { await store.answerAsk(answers) }
+                    }
+                )
+            } else if asks, !options.isEmpty {
                 ChoiceCard(
                     title: status == "escalate" ? "\(botName) needs your decision" : "\(botName) asks you",
                     options: options,
                     recommended: p.int("recommended"),
                     chosen: chosenOption(after: event, among: options),
-                    enabled: isOpenAsk(event) && !store.isPosting,
+                    enabled: open && !store.isPosting,
                     onChoose: answer
                 )
             }
@@ -945,5 +1224,301 @@ private struct ChannelQuote: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, ActivityStyle.iconColumn + ActivityStyle.lineSpacing)
+    }
+}
+
+/// Charter and durable memory viewer/editor for a project bot.
+private struct BotProfileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let projectId: String
+    let canEditCharter: Bool
+
+    @State private var tab = 0
+    @State private var purpose = ""
+    @State private var howIWork = ""
+    @State private var neverRules = ""
+    @State private var charterVersion = 1
+    @State private var codeWorkMode = "delegate"
+    @State private var askMode = "structured"
+    @State private var defaultModel = ""
+    @State private var defaultThinkingLevel = ""
+    @State private var lookAroundEnabled = false
+    @State private var lookAroundIntervalMin = 1440
+    @State private var lookAroundFocus = ""
+    @State private var facts: [BotMemoryFact] = []
+    @State private var topics: [BotMemoryTopicSummary] = []
+    @State private var newFact = ""
+    @State private var selectedTopic: BotMemoryTopic?
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Section", selection: $tab) {
+                    Text("Charter").tag(0)
+                    Text("Memory").tag(1)
+                    Text("Modes").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if tab == 0 {
+                    Form {
+                        Section("Purpose") {
+                            TextField("One-sentence purpose", text: $purpose)
+                                .disabled(!canEditCharter)
+                        }
+                        Section("How I work") {
+                            TextEditor(text: $howIWork)
+                                .frame(minHeight: 90)
+                                .disabled(!canEditCharter)
+                        }
+                        Section("Never") {
+                            TextEditor(text: $neverRules)
+                                .frame(minHeight: 70)
+                                .disabled(!canEditCharter)
+                        }
+                        if canEditCharter {
+                            Section {
+                                Button(isSaving ? "Saving…" : "Save Charter (v\(charterVersion))") {
+                                    _Concurrency.Task { await saveCharter() }
+                                }
+                                .disabled(isSaving)
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                } else if tab == 2 {
+                    Form {
+                        Section("Operating modes") {
+                            Picker("Code work", selection: $codeWorkMode) {
+                                Text("Delegate to workers").tag("delegate")
+                                Text("Direct in workspace").tag("direct")
+                            }
+                            .disabled(!canEditCharter)
+                            Picker("Questions", selection: $askMode) {
+                                Text("Structured Needs you").tag("structured")
+                                Text("Plain chat").tag("chat")
+                            }
+                            .disabled(!canEditCharter)
+                        }
+                        Section("Model defaults") {
+                            TextField("Default model override", text: $defaultModel)
+                                .textInputAutocapitalization(.never)
+                                .disabled(!canEditCharter)
+                            TextField("Thinking level (e.g. medium, high)", text: $defaultThinkingLevel)
+                                .textInputAutocapitalization(.never)
+                                .disabled(!canEditCharter)
+                        }
+                        Section("Proactive Look-Around") {
+                            Toggle("Periodic read-only scan", isOn: $lookAroundEnabled)
+                                .disabled(!canEditCharter)
+                            Stepper("Every \(lookAroundIntervalMin) min", value: $lookAroundIntervalMin, in: 30...10080, step: 30)
+                                .disabled(!canEditCharter)
+                            TextField("Scan focus (optional)", text: $lookAroundFocus)
+                                .disabled(!canEditCharter)
+                            if canEditCharter {
+                                Button("Run scan now") {
+                                    _Concurrency.Task {
+                                        try? await APIClient.shared.runLookAround(projectId: projectId)
+                                    }
+                                }
+                            }
+                        }
+                        if canEditCharter {
+                            Section {
+                                Button(isSaving ? "Saving…" : "Save Modes") {
+                                    _Concurrency.Task { await saveSettings() }
+                                }
+                                .disabled(isSaving)
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                } else {
+                    List {
+                        Section("Add durable fact") {
+                            HStack {
+                                TextField("Fact (no secrets or live task state)", text: $newFact)
+                                Button("Add") {
+                                    _Concurrency.Task { await addFact() }
+                                }
+                                .disabled(newFact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                            }
+                        }
+                        Section("Facts (\(facts.count))") {
+                            if facts.isEmpty {
+                                Text("No facts stored yet.").foregroundStyle(Theme.textSecondary)
+                            } else {
+                                ForEach(facts) { fact in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(fact.content)
+                                        Text(String(fact.createdAt.prefix(10)))
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        Button(role: .destructive) {
+                                            _Concurrency.Task { await forgetFact(fact.id) }
+                                        } label: {
+                                            SwiftUI.Label("Forget", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !topics.isEmpty {
+                            Section("Topic notes (\(topics.count))") {
+                                ForEach(topics) { topic in
+                                    Button {
+                                        _Concurrency.Task { await openTopic(topic.slug) }
+                                    } label: {
+                                        HStack {
+                                            Text(topic.title)
+                                            Spacer()
+                                            Text(topic.slug).font(.caption).foregroundStyle(Theme.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let errorMessage {
+                            Section { Text(errorMessage).foregroundStyle(Theme.danger) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Bot Charter & Memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(item: $selectedTopic) { topic in
+                NavigationStack {
+                    ScrollView {
+                        MarkdownView(content: topic.content)
+                            .padding()
+                    }
+                    .navigationTitle(topic.title)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Close") { selectedTopic = nil }
+                        }
+                    }
+                }
+            }
+            .task { await loadAll() }
+        }
+    }
+
+    private func loadAll() async {
+        do {
+            async let ch = APIClient.shared.botCharter(projectId: projectId)
+            async let mem = APIClient.shared.botMemory(projectId: projectId)
+            async let cfg = APIClient.shared.botSettings(projectId: projectId)
+            async let la = APIClient.shared.lookAround(projectId: projectId)
+            let charter = try await ch
+            let memory = try await mem
+            let settings = try await cfg
+            let look = try await la
+            purpose = charter.purpose
+            howIWork = charter.howIWork
+            neverRules = charter.neverRules
+            charterVersion = charter.version
+            facts = memory.facts
+            topics = memory.topics
+            codeWorkMode = settings.codeWorkMode
+            askMode = settings.askMode
+            defaultModel = settings.defaultModel
+            defaultThinkingLevel = settings.defaultThinkingLevel
+            lookAroundEnabled = look.enabled
+            lookAroundIntervalMin = max(30, look.intervalMin)
+            lookAroundFocus = look.focus
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveSettings() async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let saved = try await APIClient.shared.updateBotSettings(
+                projectId: projectId,
+                codeWorkMode: codeWorkMode,
+                askMode: askMode,
+                defaultModel: defaultModel,
+                defaultThinkingLevel: defaultThinkingLevel
+            )
+            codeWorkMode = saved.codeWorkMode
+            askMode = saved.askMode
+            defaultModel = saved.defaultModel
+            defaultThinkingLevel = saved.defaultThinkingLevel
+            let savedLook = try await APIClient.shared.updateLookAround(
+                projectId: projectId,
+                enabled: lookAroundEnabled,
+                intervalMin: lookAroundIntervalMin,
+                focus: lookAroundFocus
+            )
+            lookAroundEnabled = savedLook.enabled
+            lookAroundIntervalMin = max(30, savedLook.intervalMin)
+            lookAroundFocus = savedLook.focus
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveCharter() async {
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let saved = try await APIClient.shared.updateBotCharter(
+                projectId: projectId, purpose: purpose, howIWork: howIWork, neverRules: neverRules
+            )
+            charterVersion = saved.version
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func addFact() async {
+        let trimmed = newFact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let created = try await APIClient.shared.addBotMemoryFact(projectId: projectId, content: trimmed)
+            facts.insert(created, at: 0)
+            newFact = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func forgetFact(_ id: String) async {
+        do {
+            try await APIClient.shared.forgetBotMemoryFact(projectId: projectId, factId: id)
+            facts.removeAll { $0.id == id }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openTopic(_ slug: String) async {
+        do {
+            selectedTopic = try await APIClient.shared.botMemoryTopic(projectId: projectId, slug: slug)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

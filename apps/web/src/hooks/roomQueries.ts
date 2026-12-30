@@ -7,11 +7,13 @@ import {
 } from "@tanstack/react-query";
 import type {
   Attachment,
+  EventWait,
   GitHubConnection,
   ProjectRepo,
   ProjectState,
   ProjectWorkflow,
   ProjectWorkflowInput,
+  QuestionAnswerInput,
   Room,
   RoomEvent,
   RoomResolveAction,
@@ -82,6 +84,7 @@ export function useRoomStream(taskId: string | null): void {
       void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
       void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
       void qc.invalidateQueries({ queryKey: ["wakeups", taskId] });
+      void qc.invalidateQueries({ queryKey: ["task-waits", taskId] });
       void qc.invalidateQueries({ queryKey: ["tasks"] });
     };
     return followStream(
@@ -99,6 +102,7 @@ function invalidateRoom(qc: ReturnType<typeof useQueryClient>, taskId: string) {
   void qc.invalidateQueries({ queryKey: roomKeys.room(taskId) });
   void qc.invalidateQueries({ queryKey: roomKeys.events(taskId) });
   void qc.invalidateQueries({ queryKey: roomKeys.attachments(taskId) });
+  void qc.invalidateQueries({ queryKey: ["task-waits", taskId] });
   void qc.invalidateQueries({ queryKey: ["task", taskId] });
   void qc.invalidateQueries({ queryKey: ["tasks"] });
 }
@@ -165,12 +169,62 @@ export function useUnlinkPullRequest(taskId: string) {
   });
 }
 
+export function useTaskWaits(taskId: string | null): UseQueryResult<EventWait[]> {
+  return useQuery({
+    queryKey: ["task-waits", taskId ?? "none"],
+    queryFn: () => api.rooms.waits(taskId as string),
+    enabled: !!taskId,
+  });
+}
+
+export function useCancelTaskWait(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (waitId: string) => api.rooms.cancelWait(taskId, waitId),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useWatchPR(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { prNumber?: number; repo?: string; maxAttempts?: number } = {}) =>
+      api.rooms.watchPR(taskId, input),
+    onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
 export function useResolveRoom(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ action, verdict }: { action: RoomResolveAction; verdict?: string }) =>
       api.rooms.resolve(taskId, action, verdict),
     onSuccess: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useAnswerOwnerAsk(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answers: QuestionAnswerInput[]) => api.rooms.answer(taskId, answers),
+    onSettled: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useSteerRoom(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { text: string; interrupt?: boolean; role?: string; reopen?: boolean }) =>
+      api.rooms.steer(taskId, input),
+    onSettled: () => invalidateRoom(qc, taskId),
+  });
+}
+
+export function useReplyWorker(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answer: string) => api.rooms.replyWorker(taskId, answer),
+    onSettled: () => invalidateRoom(qc, taskId),
   });
 }
 

@@ -180,17 +180,71 @@ enum BotStatus: String, Codable, Hashable {
 /// The status of a task's room: whether agents work on it, and whether it
 /// waits for a person. The server derives it.
 enum RoomStatus: String, Codable, Hashable {
-    case idle, working, needsInput = "needs_input", error, done
+    case idle, working, waiting, needsInput = "needs_input", error, done
 
     var title: String {
         switch self {
         case .idle: return "Idle"
         case .working: return "Working"
+        case .waiting: return "Waiting"
         case .needsInput: return "Needs input"
         case .error: return "Error"
         case .done: return "Done"
         }
     }
+}
+
+/// One structured decision question asked by a bot or task owner.
+struct StructuredQuestion: Decodable, Hashable, Identifiable {
+    let id: String
+    let question: String
+    let options: [String]
+    let recommended: Int
+    let multi: Bool
+    let answer: [String]
+    let answeredBy: String
+    let answeredAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, question, options, recommended, multi, answer, answeredBy, answeredAt
+    }
+
+    init(
+        id: String,
+        question: String,
+        options: [String],
+        recommended: Int = -1,
+        multi: Bool = false,
+        answer: [String] = [],
+        answeredBy: String = "",
+        answeredAt: String = ""
+    ) {
+        self.id = id
+        self.question = question
+        self.options = options
+        self.recommended = recommended
+        self.multi = multi
+        self.answer = answer
+        self.answeredBy = answeredBy
+        self.answeredAt = answeredAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        question = (try? c.decodeIfPresent(String.self, forKey: .question)) ?? ""
+        options = ((try? c.decodeIfPresent([String].self, forKey: .options)) ?? nil) ?? []
+        recommended = (try? c.decodeIfPresent(Int.self, forKey: .recommended)) ?? -1
+        multi = (try? c.decodeIfPresent(Bool.self, forKey: .multi)) ?? false
+        answer = ((try? c.decodeIfPresent([String].self, forKey: .answer)) ?? nil) ?? []
+        answeredBy = (try? c.decodeIfPresent(String.self, forKey: .answeredBy)) ?? ""
+        answeredAt = (try? c.decodeIfPresent(String.self, forKey: .answeredAt)) ?? ""
+    }
+}
+
+struct QuestionAnswerInput: Encodable, Hashable {
+    let questionId: String
+    let values: [String]
 }
 
 struct Task: Decodable, Identifiable, Hashable {
@@ -199,6 +253,11 @@ struct Task: Decodable, Identifiable, Hashable {
     let identifier: String
     let title: String
     let description: String
+    let version: Int
+    let doneMeans: String
+    let waitingNote: String
+    let waitingSince: String?
+    let closeReason: String
     /// The category of the task's state.
     let status: TaskStatus
     /// The state of the task in its project; nil without a project.
@@ -228,7 +287,7 @@ struct Task: Decodable, Identifiable, Hashable {
     /// Status decoded defensively: unknown raw values fall back to `.backlog`
     /// so a new backend status never crashes the client.
     enum CodingKeys: String, CodingKey {
-        case id, number, identifier, title, description, status, priority
+        case id, number, identifier, title, description, version, doneMeans, waitingNote, waitingSince, closeReason, status, priority
         case stateId, state, parentId, roomStatus, roomDetail
         case projectId, assigneeId, estimate, dueDate, position, labels, pullRequests
         case createdBy, createdAt, updatedAt, completedAt
@@ -241,6 +300,11 @@ struct Task: Decodable, Identifiable, Hashable {
         identifier = try c.decode(String.self, forKey: .identifier)
         title = try c.decode(String.self, forKey: .title)
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        version = (try? c.decodeIfPresent(Int.self, forKey: .version)) ?? 1
+        doneMeans = (try? c.decodeIfPresent(String.self, forKey: .doneMeans)) ?? ""
+        waitingNote = (try? c.decodeIfPresent(String.self, forKey: .waitingNote)) ?? ""
+        waitingSince = (try? c.decodeIfPresent(String.self, forKey: .waitingSince)) ?? nil
+        closeReason = (try? c.decodeIfPresent(String.self, forKey: .closeReason)) ?? ""
         status = (try? c.decode(TaskStatus.self, forKey: .status)) ?? .backlog
         // Absent on an older server; unknown values fall back to idle.
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""

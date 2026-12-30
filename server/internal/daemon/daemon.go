@@ -203,7 +203,7 @@ type daemonRun struct {
 	mu      sync.Mutex
 	running int
 	tasks   sync.WaitGroup
-	dirs    map[string]*sync.Mutex
+	dirs    map[string]chan struct{}
 }
 
 // lockDir makes the jobs of one working directory run one after the other.
@@ -211,21 +211,32 @@ type daemonRun struct {
 // for the server before its process is gone; the next job must not start in
 // the same directory until then.
 func (d *daemonRun) lockDir(dir string) (unlock func()) {
+	u, _ := d.lockDirCtx(context.Background(), dir)
+	return u
+}
+
+// lockDirCtx acquires the per-directory lock while respecting ctx cancellation
+// or deadline expiry so waiting jobs abort promptly when their budget elapses.
+func (d *daemonRun) lockDirCtx(ctx context.Context, dir string) (func(), error) {
 	if dir == "" {
-		return func() {}
+		return func() {}, nil
 	}
 	d.mu.Lock()
 	if d.dirs == nil {
-		d.dirs = map[string]*sync.Mutex{}
+		d.dirs = map[string]chan struct{}{}
 	}
-	m := d.dirs[dir]
-	if m == nil {
-		m = &sync.Mutex{}
-		d.dirs[dir] = m
+	sem := d.dirs[dir]
+	if sem == nil {
+		sem = make(chan struct{}, 1)
+		d.dirs[dir] = sem
 	}
 	d.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // acquire reserves a slot for one more job, if the daemon has one.
@@ -378,6 +389,22 @@ func (d *daemonRun) claimAll(ctx context.Context, rt managedRuntime) {
 func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.ClaimedTask) {
 	d.logger.Printf("task %s (%s) claimed for %s", t.ID, firstNonEmptyStr(t.Kind, "turn"), rt.provider)
 
+	// Enforce read-only scan invariants before routing by kind so a damaged
+	// bot_scan task or contradictory scan/precheck combination can never enter
+	// exec or workspace handlers, prepare directories, or call /start.
+	if t.Role == "bot_scan" {
+		wd := strings.TrimSpace(t.WorkDir)
+		validDir := (t.ScanMode == "direct" && wd != "") || (t.ScanMode == "delegate" && wd == "")
+		if t.Kind != "turn" || t.IsPrecheck || !t.ReadOnly || !validDir {
+			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: invalid bot_scan task (kind=%q, isPrecheck=%t, readOnly=%t, scanMode=%q)", t.Kind, t.IsPrecheck, t.ReadOnly, t.ScanMode))
+			return
+		}
+	}
+	if (t.ReadOnly || strings.TrimSpace(t.ScanMode) != "") && t.IsPrecheck {
+		d.failTask(t.ID, "", "", "prepare read-only scan workspace: scan flags conflict with precheck marker")
+		return
+	}
+
 	// A run step and a workspace operation need the machine, not the agent.
 	switch t.Kind {
 	case "exec":
@@ -389,18 +416,78 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 
 	workDir := strings.TrimSpace(t.WorkDir)
-	if workDir == "" {
-		if wd, err := makeWorkDir(t.ID); err != nil {
-			d.logger.Printf("task %s: workdir: %v", t.ID, err)
-		} else {
+	writableDirs := []string(nil)
+	var scanCleanup func() error
+	runScanCleanup := func() error {
+		if scanCleanup == nil {
+			return nil
+		}
+		fn := scanCleanup
+		scanCleanup = nil
+		return fn()
+	}
+	defer func() {
+		if cerr := runScanCleanup(); cerr != nil {
+			d.logger.Printf("task %s: cleanup scan workspace: %v", t.ID, cerr)
+		}
+	}()
+	if t.ReadOnly {
+		scanMode := strings.TrimSpace(t.ScanMode)
+		switch scanMode {
+		case "delegate":
+			if workDir != "" {
+				d.failTask(t.ID, "", "", "prepare delegate scan workspace: delegate scan must not specify a repository workDir")
+				return
+			}
+			scratchDir, cleanup, err := prepareDelegateScanDir(t.ID)
+			if err != nil {
+				d.failTask(t.ID, "", "", fmt.Sprintf("prepare delegate scan workspace: %v", err))
+				return
+			}
+			scanCleanup = cleanup
+			workDir = scratchDir
+		case "direct":
+			if workDir == "" {
+				d.failTask(t.ID, "", "", "prepare read-only scan workspace: direct scan requires a repository root")
+				return
+			}
+			roDir, cleanup, err := prepareReadOnlyScanDir(ctx, t.ID, workDir)
+			if err != nil {
+				d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: %v", err))
+				return
+			}
+			scanCleanup = cleanup
+			workDir = roDir
+		default:
+			d.failTask(t.ID, "", "", fmt.Sprintf("prepare read-only scan workspace: unsupported scanMode %q", scanMode))
+			return
+		}
+	} else {
+		if workDir == "" {
+			wd, err := makeWorkDir(t.ID)
+			if err != nil {
+				d.failTask(t.ID, "", "", fmt.Sprintf("prepare task workspace: %v", err))
+				return
+			}
 			workDir = wd
 		}
+		writableDirs = gitCommonDirs(ctx, workDir)
 	}
 
-	defer d.lockDir(workDir)()
+	unlockDir := d.lockDir(workDir)
+	releaseDir := func() {
+		if unlockDir != nil {
+			unlockDir()
+			unlockDir = nil
+		}
+	}
+	defer releaseDir()
 
 	if err := d.client.Start(ctx, t.ID); err != nil {
 		d.logger.Printf("task %s: start: %v", t.ID, err)
+		if t.ReadOnly || t.Role == "bot_scan" {
+			return
+		}
 	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -424,19 +511,30 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		}
 	}
 
+	customArgs := t.CustomArgs
+	if t.ReadOnly || t.Role == "bot_scan" {
+		// Omit user custom arguments on read-only scans as defense in depth.
+		customArgs = nil
+	}
 	b := agent.New(rt.provider, rt.execPath)
 	msgs, doneCh, err := b.Execute(execCtx, prompt, agent.ExecOptions{
 		Input:          inputCh,
 		Model:          t.Model,
 		ThinkingLevel:  t.ThinkingLevel,
-		CustomArgs:     t.CustomArgs,
+		CustomArgs:     customArgs,
 		Instructions:   t.Instructions,
 		PriorSessionID: t.PriorSessionID,
 		WorkDir:        workDir,
 		Env:            env,
-		WritableDirs:   gitCommonDirs(ctx, workDir),
+		WritableDirs:   writableDirs,
+		ReadOnly:       t.ReadOnly,
 	})
 	if err != nil {
+		releaseDir()
+		if cerr := runScanCleanup(); cerr != nil {
+			d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v; cleanup scan workspace: %v", err, cerr))
+			return
+		}
 		d.failTask(t.ID, workDir, "", fmt.Sprintf("start agent: %v", err))
 		return
 	}
@@ -546,11 +644,26 @@ loop:
 	if result.SessionID != "" {
 		sessionID = result.SessionID
 	}
+	releaseDir()
+	cleanupErr := runScanCleanup()
 	switch {
 	case result.Status == "cancelled":
+		if cleanupErr != nil {
+			d.logger.Printf("task %s: cleanup scan workspace: %v", t.ID, cleanupErr)
+		}
 		d.logger.Printf("task %s execution cancelled", t.ID)
 	case result.Status == "failed" || result.Error != "":
-		d.failTask(t.ID, workDir, sessionID, result.Error)
+		errMsg := result.Error
+		if cleanupErr != nil {
+			if errMsg != "" {
+				errMsg = fmt.Sprintf("%s; cleanup scan workspace: %v", errMsg, cleanupErr)
+			} else {
+				errMsg = fmt.Sprintf("cleanup scan workspace: %v", cleanupErr)
+			}
+		}
+		d.failTask(t.ID, workDir, sessionID, errMsg)
+	case cleanupErr != nil:
+		d.failTask(t.ID, workDir, sessionID, fmt.Sprintf("cleanup scan workspace: %v", cleanupErr))
 	default:
 		d.completeTask(t.ID, workDir, sessionID, result)
 	}

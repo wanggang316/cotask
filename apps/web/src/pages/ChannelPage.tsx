@@ -3,39 +3,69 @@ import { useMutation } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Link, useParams } from "react-router-dom";
 import {
+  Archive,
   ArrowUp,
   Square,
   Bell,
+  BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
+  Eraser,
+  Lightbulb,
+  Mail,
+  MessageSquare,
+  RotateCcw,
   Settings,
   Clock,
   Download,
+  History,
   Plus,
   Pause,
   Terminal,
   X,
 } from "lucide-react";
-import type { BotOutputLine, ChannelEvent, ChannelOutbox, OutboxItem, Project, ProjectBot } from "@cotask/core";
+import {
+  structuredQuestionSchema,
+  type BotOutputLine,
+  type ChannelEvent,
+  type ChannelOutbox,
+  type OutboxItem,
+  type Project,
+  type ProjectBot,
+  type StructuredQuestion,
+} from "@cotask/core";
 import { PendingMessage } from "@/components/chat/PendingMessage";
 import { useChannelOutbox } from "@/hooks/useChannelOutbox";
 import { useAuth } from "@/auth/AuthContext";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
 import { ActivityCard, AgentMark, Line, Quote, Strong } from "@/components/room/RoomTimeline";
-import { ChoiceCard } from "@/components/chat/ChoiceCard";
+import { ChoiceCard, StructuredAskCard } from "@/components/chat/ChoiceCard";
 import { ConversationTime, MyBubble, PersonBubble, WorkingLine, showsTime } from "@/components/chat/Conversation";
 import { FileKindIcon, fileKind, fileUrl, formatSize } from "@/components/room/RoomFiles";
 import { ImageViewer } from "@/components/ui/ImageViewer";
 import { useProjects } from "@/hooks/queries";
 import { usePermissions } from "@/hooks/teamQueries";
 import {
+  useAcceptBotSuggestion,
+  useAnswerBotAsk,
+  useBotChats,
   useBotOutput,
+  useBotSuggestions,
   useChannel,
   useChannelStream,
+  useCloseBotChat,
+  useCreateBotChat,
   useDecideProposal,
+  useDismissBotSuggestion,
+  useForgetBotWork,
+  useNewBotChat,
+  useOpenBotChat,
   usePostChannelMessage,
   useProjectBot,
+  useSnoozeBotSuggestion,
 } from "@/hooks/botQueries";
 import { cn } from "@/lib/cn";
 import { useTeamPath } from "@/team/TeamScope";
@@ -44,6 +74,7 @@ import { ProjectTile } from "@/components/ProjectIcon";
 import { Toolbar } from "@/components/Toolbar";
 import { RoomPanel } from "@/components/room/RoomPanel";
 import { ProjectSettingsModal } from "@/components/project/ProjectSettingsModal";
+import { BotProfileModal } from "@/components/project/BotProfileModal";
 import { ScheduleModal } from "@/components/schedules/ScheduleModal";
 import { ScheduleRow } from "@/pages/SchedulesPage";
 import { ListView } from "@/views/ListView";
@@ -91,10 +122,25 @@ export function ChannelPage() {
   const { projectId = "" } = useParams();
   const projects = useProjects();
   const project = (projects.data ?? []).find((p) => p.id === projectId);
-  const bot = useProjectBot(projectId);
-  const channel = useChannel(projectId);
-  useChannelStream(projectId);
-  const outbox = useChannelOutbox(projectId, channel.data);
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [newChatTitle, setNewChatTitle] = useState("");
+  const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const bot = useProjectBot(projectId, chatId);
+  const channel = useChannel(projectId, chatId);
+  const chats = useBotChats(projectId, true);
+  const createChat = useCreateBotChat(projectId);
+  const closeChat = useCloseBotChat(projectId);
+  const openChat = useOpenBotChat(projectId);
+  const newChatSession = useNewBotChat(projectId);
+  const forgetWork = useForgetBotWork(projectId);
+  const suggestions = useBotSuggestions(projectId, "open");
+  const acceptSuggestion = useAcceptBotSuggestion(projectId);
+  const dismissSuggestion = useDismissBotSuggestion(projectId);
+  const snoozeSuggestion = useSnoozeBotSuggestion(projectId);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(true);
+  useChannelStream(projectId, chatId);
+  const outbox = useChannelOutbox(projectId, channel.data, chatId);
   const setScope = useFilterStore((s) => s.setScope);
   const view = useFilterStore((s) => s.view);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
@@ -103,11 +149,21 @@ export function ChannelPage() {
   // the left and the issues or the schedules on the right.
   const [pane, setPane] = useState<ProjectPane>("bot");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [showActivityLog, setShowActivityLog] = useState(false);
 
   // The issues on the right are those of this project.
   useEffect(() => {
     if (projectId) setScope({ kind: "project", id: projectId });
+    setChatId(null);
+    setCreatingChat(false);
+    setNewChatTitle("");
+    setShowArchivedChats(false);
   }, [projectId, setScope]);
+
+  const openChats = (chats.data ?? []).filter((c) => c.status === "open");
+  const closedChats = (chats.data ?? []).filter((c) => c.status === "closed");
+  const openSuggestions = suggestions.data ?? [];
 
   // A room of another page does not stay open over this one.
   useEffect(() => {
@@ -138,16 +194,43 @@ export function ChannelPage() {
             </h1>
             <BotStatus bot={bot.data} />
           </div>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            disabled={!project}
-            title="Project settings"
-            aria-label="Project settings"
-            className="ml-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
-          >
-            <Settings size={17} />
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowActivityLog((v) => !v)}
+              aria-pressed={showActivityLog}
+              title={showActivityLog ? "Hide quiet turns and activity log" : "Show quiet turns and activity log"}
+              aria-label="Toggle activity log"
+              className={cn(
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] focus-ring",
+                showActivityLog
+                  ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)]",
+              )}
+            >
+              <History size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              disabled={!project}
+              title="Bot charter & memory"
+              aria-label="Bot charter and memory"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
+            >
+              <BookOpen size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              disabled={!project}
+              title="Project settings"
+              aria-label="Project settings"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-50"
+            >
+              <Settings size={17} />
+            </button>
+          </div>
         </header>
 
         {/* The panes of a small screen. */}
@@ -164,17 +247,259 @@ export function ChannelPage() {
         </div>
 
         <div className={cn("min-h-0 flex-1 flex-col", pane === "bot" ? "flex" : "hidden md:flex")}>
+          <div
+            aria-label="Bot chats"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--color-hairline)] bg-[var(--color-bg)]/30 px-4 py-1.5 text-[12px]"
+          >
+            <button
+              type="button"
+              onClick={() => setChatId(null)}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 font-medium transition-colors focus-ring",
+                chatId === null
+                  ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)] shadow-sm"
+                  : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+              )}
+            >
+              <MessageSquare size={12} />
+              Home
+            </button>
+            {openChats.map((c) => {
+              const active = chatId === c.id;
+              return (
+                <span
+                  key={c.id}
+                  className={cn(
+                    "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] pl-2 pr-1 font-medium transition-colors",
+                    active
+                      ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)] shadow-sm"
+                      : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setChatId(c.id)}
+                    className="max-w-[140px] truncate focus-ring"
+                  >
+                    {c.title}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Close topic ${c.title}`}
+                    title="Close topic"
+                    disabled={closeChat.isPending}
+                    onClick={() => {
+                      closeChat.mutate(c.id, {
+                        onSuccess: () => {
+                          if (chatId === c.id) setChatId(null);
+                        },
+                      });
+                    }}
+                    className="rounded p-0.5 text-[var(--color-faint)] hover:bg-[var(--color-border)] hover:text-[var(--color-fg)] focus-ring"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              );
+            })}
+            {creatingChat ? (
+              <form
+                className="inline-flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const title = newChatTitle.trim();
+                  if (!title || createChat.isPending) return;
+                  createChat.mutate(title, {
+                    onSuccess: (created) => {
+                      setChatId(created.id);
+                      setCreatingChat(false);
+                      setNewChatTitle("");
+                    },
+                  });
+                }}
+              >
+                <input
+                  type="text"
+                  value={newChatTitle}
+                  onChange={(e) => setNewChatTitle(e.target.value)}
+                  placeholder="Topic title…"
+                  aria-label="New topic title"
+                  autoFocus
+                  className="h-6 w-36 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12px] text-[var(--color-fg)] focus-ring"
+                />
+                <Button type="submit" size="sm" variant="primary" disabled={!newChatTitle.trim() || createChat.isPending}>
+                  Create
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingChat(false);
+                    setNewChatTitle("");
+                  }}
+                  aria-label="Cancel new topic"
+                  className="rounded p-1 text-[var(--color-faint)] hover:text-[var(--color-fg)]"
+                >
+                  <X size={12} />
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setCreatingChat(true)}
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[var(--color-muted)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring"
+              >
+                <Plus size={12} />
+                New topic
+              </button>
+            )}
+
+            <div className="ml-auto flex items-center gap-1">
+              {closedChats.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedChats((v) => !v)}
+                  className={cn(
+                    "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11.5px] focus-ring",
+                    showArchivedChats
+                      ? "bg-[var(--color-elevated)] text-[var(--color-fg-strong)]"
+                      : "text-[var(--color-faint)] hover:text-[var(--color-fg)]",
+                  )}
+                >
+                  <Archive size={11} />
+                  Archived ({closedChats.length})
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={newChatSession.isPending}
+                onClick={() => newChatSession.mutate(chatId)}
+                title="Start a fresh bot session while keeping history, charter, and memory"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11.5px] text-[var(--color-faint)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-40"
+              >
+                <RotateCcw size={11} />
+                Fresh session
+              </button>
+              <button
+                type="button"
+                disabled={forgetWork.isPending}
+                onClick={() => forgetWork.mutate(chatId)}
+                title="Forget active continuation pointers for this chat"
+                className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11.5px] text-[var(--color-faint)] hover:bg-[var(--color-elevated)] hover:text-[var(--color-fg)] focus-ring disabled:opacity-40"
+              >
+                <Eraser size={11} />
+                Forget work
+              </button>
+            </div>
+          </div>
+
+          {showArchivedChats && closedChats.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--color-hairline)] bg-[var(--color-panel)] px-4 py-1.5 text-[11.5px]">
+              <span className="text-[var(--color-faint)]">Archived topics:</span>
+              {closedChats.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  disabled={openChat.isPending}
+                  onClick={() => {
+                    openChat.mutate(c.id, {
+                      onSuccess: () => {
+                        setChatId(c.id);
+                        setShowArchivedChats(false);
+                      },
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] px-2 py-0.5 text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-fg)] focus-ring"
+                >
+                  {c.title} · Reopen
+                </button>
+              ))}
+            </div>
+          )}
+
+          {openSuggestions.length > 0 && (
+            <section
+              aria-label="Suggestions"
+              className="shrink-0 border-b border-[var(--color-hairline)] bg-[var(--color-panel)]/70 px-4 py-2 text-[12px]"
+            >
+              <button
+                type="button"
+                aria-expanded={suggestionsOpen}
+                onClick={() => setSuggestionsOpen((v) => !v)}
+                className="flex w-full items-center gap-1.5 text-left font-medium text-[var(--color-fg-strong)] focus-ring"
+              >
+                {suggestionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <Lightbulb size={13} className="text-[var(--color-warm)]" />
+                <span>Suggestions ({openSuggestions.length})</span>
+              </button>
+              {suggestionsOpen && (
+                <ul className="mt-2 flex flex-col gap-2">
+                  {openSuggestions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="flex flex-wrap items-start justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-[var(--color-fg-strong)]">{s.title}</p>
+                        {s.rationale && (
+                          <p className="mt-0.5 text-[11.5px] text-[var(--color-muted)]">{s.rationale}</p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={acceptSuggestion.isPending}
+                          onClick={() => acceptSuggestion.mutate(s.id)}
+                        >
+                          Create issue
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={snoozeSuggestion.isPending}
+                          onClick={() => snoozeSuggestion.mutate({ suggestionId: s.id, days: 7 })}
+                        >
+                          Snooze
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={dismissSuggestion.isPending}
+                          onClick={() => dismissSuggestion.mutate(s.id)}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <Timeline
             projectId={projectId}
+            chatId={chatId}
             events={channel.data ?? []}
             loading={channel.isLoading}
             bot={bot.data}
             outbox={outbox.box}
             pending={outbox.items}
+            showActivityLog={showActivityLog}
           />
 
           <div className="shrink-0 px-4 pb-4">
-            {bot.data && !bot.data.agentId ? <NoBot project={project} /> : <Composer outbox={outbox.box} sending={outbox.items.some((i) => i.status === "sending")} jobId={bot.data?.working ? bot.data.jobId : undefined} projectId={projectId} />}
+            {bot.data && !bot.data.agentId ? (
+              <NoBot project={project} />
+            ) : (
+              <Composer
+                outbox={outbox.box}
+                sending={outbox.items.some((i) => i.status === "sending")}
+                jobId={bot.data?.working ? bot.data.jobId : undefined}
+                projectId={projectId}
+                chatId={chatId}
+              />
+            )}
           </div>
         </div>
       </section>
@@ -212,6 +537,9 @@ export function ChannelPage() {
       {roomTaskId && <RoomPanel taskId={roomTaskId} floating />}
       {settingsOpen && project && (
         <ProjectSettingsModal project={project} onClose={() => setSettingsOpen(false)} />
+      )}
+      {profileOpen && project && (
+        <BotProfileModal projectId={project.id} onClose={() => setProfileOpen(false)} />
       )}
     </div>
   );
@@ -351,25 +679,32 @@ function BotStatus({ bot }: { bot: ProjectBot | undefined }) {
 
 function Timeline({
   projectId,
+  chatId,
   events,
   loading,
   bot,
   outbox,
   pending,
+  showActivityLog,
 }: {
   projectId: string;
+  chatId: string | null;
   events: ChannelEvent[];
   loading: boolean;
   bot: ProjectBot | undefined;
   outbox: ChannelOutbox | null;
   pending: readonly OutboxItem[];
+  showActivityLog: boolean;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const count = events.length;
+  const visibleEvents = showActivityLog
+    ? events
+    : events.filter((ev) => ev.type !== "quiet" && ev.type !== "turn_started");
+  const count = visibleEvents.length;
   const replied = turnReplied(events);
   const working = !!bot?.working && !replied;
-  const output = useBotOutput(projectId, working);
+  const output = useBotOutput(projectId, working, chatId);
   const lines = working && output.data && output.data.jobId === bot?.jobId ? output.data.lines : [];
   const outputSize = lines.reduce((n, l) => n + l.text.length, 0);
   useEffect(() => {
@@ -377,7 +712,7 @@ function Timeline({
   }, [count, working, outputSize, pending.length]);
   const me = useAuth().user?.id;
   const who: BotWho = { name: bot?.agentName || "Bot", provider: bot?.agentProvider };
-  const lastBotMessage = [...events].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
+  const lastBotMessage = [...visibleEvents].reverse().find((e) => e.type === "message" && str(e.payload.by) === "bot")?.seq;
 
   return (
     <div ref={scrollRef} role="log" aria-label="Channel" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -391,17 +726,19 @@ function Timeline({
           </div>
         ) : (
           <ol className="flex flex-col gap-4">
-            {events.map((ev, i) => (
+            {visibleEvents.map((ev, i) => (
               <li key={ev.seq} className="flex flex-col gap-4">
-                {ev.type === "message" && showsTime(ev.createdAt, events[i - 1]?.createdAt) && (
+                {ev.type === "message" && showsTime(ev.createdAt, visibleEvents[i - 1]?.createdAt) && (
                   <ConversationTime time={ev.createdAt} />
                 )}
                 <Event
                   projectId={projectId}
+                  chatId={chatId}
                   ev={ev}
                   me={me}
                   bot={who}
-                  events={events}
+                  activeAskQuestions={ev.seq === lastBotMessage ? (bot?.ask?.questions ?? []) : []}
+                  events={visibleEvents}
                   open={!!bot?.ask && ev.seq === lastBotMessage}
                 />
               </li>
@@ -486,16 +823,20 @@ function WorkingSteps({ bot, lines }: { bot: BotWho; lines: BotOutputLine[] }) {
  */
 function Event({
   projectId,
+  chatId,
   ev,
   me,
   bot,
+  activeAskQuestions,
   events,
   open,
 }: {
   projectId: string;
+  chatId: string | null;
   ev: ChannelEvent;
   me: string | undefined;
   bot: BotWho;
+  activeAskQuestions: StructuredQuestion[];
   events: ChannelEvent[];
   /** Whether the bot still waits on this message, a question. */
   open: boolean;
@@ -503,7 +844,19 @@ function Event({
   const p = ev.payload;
   switch (ev.type) {
     case "message":
-      if (str(p.by) === "bot") return <BotMessage projectId={projectId} ev={ev} bot={bot} events={events} open={open} />;
+      if (str(p.by) === "bot") {
+        return (
+          <BotMessage
+            projectId={projectId}
+            chatId={chatId}
+            ev={ev}
+            bot={bot}
+            activeAskQuestions={activeAskQuestions}
+            events={events}
+            open={open}
+          />
+        );
+      }
       if (str(p.by) === "owner") {
         const label = `Owner · ${str(p.identifier)}`;
         const quote = str(p.quote);
@@ -521,6 +874,26 @@ function Event({
       }
       return <PersonMessage ev={ev} me={me} />;
     case "notice":
+      if (str(p.mailId) || str(p.mailKind)) {
+        const kind = str(p.mailKind) || "mail";
+        const subject = str(p.subject);
+        return (
+          <ActivityCard
+            time={ev.createdAt}
+            head={
+              <>
+                <Mail size={13} className="text-[var(--color-accent)]" />
+                <span className="font-semibold text-[var(--color-fg-strong)]">
+                  Cross-agent {kind}
+                </span>
+                {subject && <span className="text-[var(--color-muted)]">· {subject}</span>}
+              </>
+            }
+          >
+            <p className="whitespace-pre-wrap text-[12.5px] text-[var(--color-fg)]">{str(p.text)}</p>
+          </ActivityCard>
+        );
+      }
       return (
         <Line icon={<Bell size={13} />} time={ev.createdAt}>
           {str(p.text)}
@@ -572,6 +945,28 @@ function Event({
       );
     case "proposal":
       return <Proposal projectId={projectId} ev={ev} bot={bot} />;
+    case "fresh_session":
+      return (
+        <div className="flex items-center gap-3 py-1 text-[11px] text-[var(--color-faint)]">
+          <div className="h-px flex-1 bg-[var(--color-hairline)]" />
+          <span>{str(p.text) || "Fresh session"}</span>
+          <div className="h-px flex-1 bg-[var(--color-hairline)]" />
+        </div>
+      );
+    case "external_escalation":
+      return (
+        <ActivityCard
+          time={ev.createdAt}
+          head={
+            <>
+              <CircleAlert size={13} className="text-[var(--color-warm)]" />
+              <span className="font-semibold text-[var(--color-fg-strong)]">Human review required</span>
+            </>
+          }
+        >
+          <p className="whitespace-pre-wrap text-[12.5px] text-[var(--color-fg)]">{str(p.text)}</p>
+        </ActivityCard>
+      );
     default:
       return null;
   }
@@ -643,14 +1038,18 @@ function ClippedQuote({ text }: { text: string }) {
  */
 function BotMessage({
   projectId,
+  chatId,
   ev,
   bot,
+  activeAskQuestions,
   events,
   open,
 }: {
   projectId: string;
+  chatId: string | null;
   ev: ChannelEvent;
   bot: BotWho;
+  activeAskQuestions: StructuredQuestion[];
   events: ChannelEvent[];
   open: boolean;
 }) {
@@ -658,8 +1057,19 @@ function BotMessage({
   const status = str(p.status);
   const asks = status === "waiting" || status === "escalate";
   const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+  const payloadQuestions: StructuredQuestion[] = Array.isArray(p.questions)
+    ? p.questions.flatMap((raw) => {
+        const parsed = structuredQuestionSchema.safeParse(raw);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+  const questions = open && activeAskQuestions.length > 0 ? activeAskQuestions : payloadQuestions;
+  const isStructuredAsk =
+    questions.length > 1 ||
+    questions.some((q) => q.multi || q.question.trim() !== "" || q.options.length === 0);
   const title = status === "escalate" ? `${bot.name} needs your decision` : `${bot.name} asks you`;
-  const post = usePostChannelMessage(projectId);
+  const post = usePostChannelMessage(projectId, chatId);
+  const answer = useAnswerBotAsk(projectId, chatId);
   // The channel has several people: the bot says who it is when it speaks after someone else.
   const previous = [...events].reverse().find((e) => e.seq < ev.seq && e.type === "message");
   const named = !previous || str(previous.payload.by) !== "bot";
@@ -672,18 +1082,32 @@ function BotMessage({
         </div>
       )}
       {status === "stopped" && <p className="text-[12px] text-[var(--color-faint)]">Stopped</p>}
-      {asks && options.length === 0 && <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>}
+      {asks && options.length === 0 && questions.length === 0 && (
+        <p className="text-[12px] font-medium text-[var(--color-warm)]">{title}</p>
+      )}
       <Markdown content={str(p.text)} />
-      {asks && options.length > 0 && (
-        <ChoiceCard
+      {asks && isStructuredAsk ? (
+        <StructuredAskCard
           title={title}
-          options={options}
-          recommended={typeof p.recommended === "number" ? p.recommended : -1}
-          chosen={chosenOption(ev, events, options)}
-          enabled={open && !post.isPending}
-          onChoose={(o) => post.mutate(o)}
-          error={post.error?.message}
+          questions={questions}
+          enabled={open && !answer.isPending}
+          submitting={answer.isPending}
+          onSubmit={(answers) => answer.mutate(answers)}
+          error={answer.error?.message}
         />
+      ) : (
+        asks &&
+        options.length > 0 && (
+          <ChoiceCard
+            title={title}
+            options={options}
+            recommended={typeof p.recommended === "number" ? p.recommended : -1}
+            chosen={chosenOption(ev, events, options)}
+            enabled={open && !post.isPending}
+            onChoose={(o) => post.mutate(o)}
+            error={post.error?.message}
+          />
+        )
       )}
     </div>
   );
@@ -851,32 +1275,64 @@ function NoBot({ project }: { project: Project | undefined }) {
 }
 
 type PendingFile = { file: File };
+type ComposerDraft = { draft: string; files: PendingFile[] };
 
 function Composer({
   projectId,
+  chatId,
   outbox,
   sending,
   jobId,
 }: {
   projectId: string;
+  chatId: string | null;
   outbox: ChannelOutbox | null;
   sending: boolean;
   jobId?: string | null;
 }) {
-  const [draft, setDraft] = useState("");
-  // Files of the next message. The outbox keeps them until they are up.
-  const [files, setFiles] = useState<PendingFile[]>([]);
+  const me = useAuth().user?.id ?? "anon";
+  const scopeKey = `${me}:${projectId}:${chatId ?? "home"}`;
+  // Isolate composer draft text and staged files per (user, project, chat) so
+  // switching between Home Channel and topic chats never leaks unsent input.
+  const [draftsByScope, setDraftsByScope] = useState<Record<string, ComposerDraft>>({});
+  const current = draftsByScope[scopeKey] ?? { draft: "", files: [] };
+  const draft = current.draft;
+  const files = current.files;
+  const setDraft = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      setDraftsByScope((prev) => {
+        const cur = prev[scopeKey] ?? { draft: "", files: [] };
+        const value = typeof next === "function" ? next(cur.draft) : next;
+        return { ...prev, [scopeKey]: { ...cur, draft: value } };
+      });
+    },
+    [scopeKey],
+  );
+  const setFiles = useCallback(
+    (next: PendingFile[] | ((prev: PendingFile[]) => PendingFile[])) => {
+      setDraftsByScope((prev) => {
+        const cur = prev[scopeKey] ?? { draft: "", files: [] };
+        const value = typeof next === "function" ? next(cur.files) : next;
+        return { ...prev, [scopeKey]: { ...cur, files: value } };
+      });
+    },
+    [scopeKey],
+  );
   const [dragging, setDragging] = useState(false);
-  const stop = useMutation({ mutationFn: (id: string) => api.channel.stop(projectId, id) });
+  const stop = useMutation({ mutationFn: (id: string) => api.channel.stop(projectId, id, chatId || undefined) });
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDragging(false);
+  }, [scopeKey]);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [draft]);
+  }, [draft, scopeKey]);
 
   function attach(list: FileList | null | undefined) {
     const picked = Array.from(list ?? []);
@@ -895,8 +1351,7 @@ function Composer({
       files.map((f) => ({ blob: f.file, name: f.file.name, type: f.file.type })),
     );
     if (!started) return;
-    setDraft("");
-    setFiles([]);
+    setDraftsByScope((prev) => ({ ...prev, [scopeKey]: { draft: "", files: [] } }));
   }
 
   return (

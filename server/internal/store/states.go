@@ -212,6 +212,12 @@ func retireStateOwners(ctx context.Context, tx *sql.Tx, stateID string) error {
 // UpdateState renames or moves a state, or changes its category. A change of
 // category also changes the status of the tasks in the state.
 func (s *Store) UpdateState(ctx context.Context, id string, name *string, category *models.TaskStatus, position *float64) (*models.ProjectState, error) {
+	return s.UpdateStateWithOpts(ctx, id, name, category, position, false, "")
+}
+
+// UpdateStateWithOpts updates a state, enforcing task close blockers when
+// transitioning a state category to terminal unless force is set.
+func (s *Store) UpdateStateWithOpts(ctx context.Context, id string, name *string, category *models.TaskStatus, position *float64, force bool, closeReason string) (*models.ProjectState, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -247,17 +253,73 @@ func (s *Store) UpdateState(ctx context.Context, id string, name *string, catego
 	if category != nil && *category != cur.Category {
 		cur.Category = *category
 		now := nowStr()
-		var completed any
 		if cur.Category.Terminal() {
+			// Enforce close blockers across every open task in this state
+			// before transitioning the state category to terminal.
+			rows, err := tx.QueryContext(ctx,
+				`SELECT id, identifier FROM tasks WHERE state_id = ? AND status NOT IN ('done', 'canceled') ORDER BY number ASC`, id)
+			if err != nil {
+				return nil, err
+			}
+			type openTaskRef struct {
+				id         string
+				identifier string
+			}
+			var openTasks []openTaskRef
+			for rows.Next() {
+				var r openTaskRef
+				if err := rows.Scan(&r.id, &r.identifier); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				openTasks = append(openTasks, r)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			if !force {
+				var allBlockers []string
+				for _, tk := range openTasks {
+					blockers, berr := taskCloseBlockersTx(ctx, tx, tk.id, "")
+					if berr != nil {
+						return nil, berr
+					}
+					for _, b := range blockers {
+						allBlockers = append(allBlockers, fmt.Sprintf("%s: %s", tk.identifier, b))
+					}
+				}
+				if len(allBlockers) > 0 {
+					return nil, &CloseBlockersError{Blockers: allBlockers}
+				}
+			}
 			if err := retireStateOwners(ctx, tx, id); err != nil {
 				return nil, err
 			}
-			completed = now
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE tasks SET status = ?, completed_at = ?, updated_at = ? WHERE state_id = ?`,
-			string(cur.Category), completed, now, id); err != nil {
-			return nil, err
+			for _, tk := range openTasks {
+				if err := cancelTerminalTaskWaitsTx(ctx, tx, tk.id, now); err != nil {
+					return nil, err
+				}
+			}
+			trimmedReason := strings.TrimSpace(closeReason)
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE tasks
+				    SET status = ?, completed_at = ?,
+				        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+				        close_reason = CASE WHEN ? != '' THEN ? ELSE close_reason END,
+				        version = version + 1, updated_at = ?
+				  WHERE state_id = ?`,
+				string(cur.Category), now, trimmedReason, trimmedReason, now, id); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE tasks
+				    SET status = ?, completed_at = NULL, version = version + 1, updated_at = ?
+				  WHERE state_id = ?`,
+				string(cur.Category), now, id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx,

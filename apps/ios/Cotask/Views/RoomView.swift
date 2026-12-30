@@ -31,6 +31,10 @@ struct RoomView: View {
     @State private var draftDescription = ""
     @State private var showDeleteConfirm = false
     @State private var creatingSubTask = false
+    @State private var showSteerSheet = false
+    @State private var steerDraft = ""
+    @State private var steerInterrupt = false
+    @State private var forceCloseReason = ""
     @FocusState private var composerFocused: Bool
     /// The end of the activity is on screen.
     @State private var end = ScrollEndState()
@@ -101,6 +105,82 @@ struct RoomView: View {
                 _Concurrency.Task { _ = await store.linkPullRequest(url) }
             }
             Button("Cancel", role: .cancel) { prURL = "" }
+        }
+        .sheet(isPresented: $showSteerSheet) {
+            NavigationStack {
+                Form {
+                    Section("Guidance for running worker") {
+                        TextField("Enter steering instruction…", text: $steerDraft, axis: .vertical)
+                            .lineLimit(3...6)
+                        Toggle("Interrupt and restart turn", isOn: $steerInterrupt)
+                    }
+                }
+                .navigationTitle("Steer Worker")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showSteerSheet = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Send") {
+                            let text = steerDraft
+                            let interrupt = steerInterrupt
+                            showSteerSheet = false
+                            steerDraft = ""
+                            steerInterrupt = false
+                            _Concurrency.Task { _ = await store.steer(text: text, interrupt: interrupt) }
+                        }
+                        .disabled(steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .sheet(item: $store.pendingCloseGuard) { prompt in
+            NavigationStack {
+                Form {
+                    Section("Open blockers") {
+                        Text(prompt.message)
+                            .font(.callout)
+                            .foregroundStyle(Theme.textSecondary)
+                        ForEach(prompt.blockers, id: \.self) { blocker in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Theme.warmAccent)
+                                Text(blocker)
+                                    .font(.footnote)
+                            }
+                        }
+                    }
+                    Section("Close reason (required to force close)") {
+                        TextField("Why is it safe to close now?", text: $forceCloseReason, axis: .vertical)
+                            .lineLimit(2...4)
+                    }
+                }
+                .navigationTitle("Force move to \(prompt.targetState.name)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") {
+                            forceCloseReason = ""
+                            store.pendingCloseGuard = nil
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Force close", role: .destructive) {
+                            let target = prompt.targetState
+                            let reason = forceCloseReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                            forceCloseReason = ""
+                            store.pendingCloseGuard = nil
+                            _Concurrency.Task {
+                                await store.move(to: target, force: true, closeReason: reason)
+                            }
+                        }
+                        .disabled(forceCloseReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
     }
 
@@ -361,6 +441,44 @@ struct RoomView: View {
 
                 properties(task)
 
+                if !task.doneMeans.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "target")
+                            .font(.caption)
+                            .foregroundStyle(Theme.accent)
+                            .padding(.top, 2)
+                        Text("Done means: \(task.doneMeans)")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panel()
+                }
+
+                if !task.waitingNote.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "clock")
+                            .font(.caption)
+                            .foregroundStyle(Theme.warmAccent)
+                            .padding(.top, 2)
+                        Text("Waiting: \(task.waitingNote)")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panel()
+                }
+
+                if let warnings = store.room?.hygieneWarnings, !warnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(warnings, id: \.self) { warning in
+                            Notice(text: warning)
+                        }
+                    }
+                }
+
                 if task.description.isEmpty {
                     Button {
                         beginEdit(task)
@@ -480,6 +598,16 @@ struct RoomView: View {
                     ForEach(task.pullRequests) { pr in
                         PullRequestRow(pr: pr)
                             .contextMenu {
+                                if pr.state == .open {
+                                    Button {
+                                        _Concurrency.Task {
+                                            _ = try? await APIClient.shared.watchPR(taskId: task.id, prNumber: pr.number)
+                                            await store.refresh()
+                                        }
+                                    } label: {
+                                        SwiftUI.Label("Watch PR", systemImage: "eye")
+                                    }
+                                }
                                 Button(role: .destructive) {
                                     _Concurrency.Task { await store.unlinkPullRequest(pr) }
                                 } label: {
@@ -505,6 +633,22 @@ struct RoomView: View {
         VStack(spacing: 10) {
             if store.room != nil, store.task != nil {
                 RoomDecisionView(store: store)
+            }
+            if store.room?.run?.waitKind == "turn" {
+                Button {
+                    showSteerSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond")
+                        Text("Steer running \(store.room?.run?.role ?? "worker")")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.softCard, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
             PendingMessagesView(outbox: store.outbox)
             composer

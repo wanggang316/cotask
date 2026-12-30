@@ -81,8 +81,8 @@ func TestTheBotCreatesTasksAndAnswersInTheChannel(t *testing.T) {
 
 	f.say("We need a CSV export of the board. Plan it.")
 	j := f.mustClaim("turn")
-	for _, want := range []string{"You are the bot of the project **Engineering**", "## Your job",
-		"Gump wrote in the channel.", "We need a CSV export of the board.", "COTASK_TEXT_", "cotask deliver --verdict <handled|waiting|escalate|quiet>"} {
+	for _, want := range []string{"You are the bot of the project **<<COTASK_TEXT_", "\nEngineering\n", "## Your job",
+		"\nGump\n", "wrote in the channel.", "We need a CSV export of the board.", "COTASK_TEXT_", "cotask deliver --verdict <handled|waiting|escalate|quiet>"} {
 		if !strings.Contains(j.Prompt, want) {
 			t.Fatalf("the prompt of the bot misses %q:\n%s", want, j.Prompt)
 		}

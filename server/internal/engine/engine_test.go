@@ -517,7 +517,7 @@ func TestHandlerPromptNamesThePersonWhoWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := h.theJob(JobTurn)
-	if !strings.Contains(again.Spec.Prompt, "The person Bob Ray:\nUse CSV.") {
+	if !strings.Contains(again.Spec.Prompt, "The person <<COTASK_TEXT_") || !strings.Contains(again.Spec.Prompt, "\nBob Ray\n") || !strings.Contains(again.Spec.Prompt, "Use CSV.") {
 		t.Fatalf("the handler needs the name of the person:\n%s", again.Spec.Prompt)
 	}
 	var resolved Event

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/gump/cotask/server/internal/models"
 )
@@ -20,6 +22,7 @@ type LarkBindingInput struct {
 	DefaultChatID      string
 	Region             string
 	AgentID            *string
+	ProjectID          *string
 }
 
 // LarkBindingRow is the full on-disk binding including secret material, used
@@ -34,37 +37,110 @@ type LarkBindingRow struct {
 	VerificationToken  string
 }
 
-// CreateLarkBinding inserts an active binding of the team. userID is the
-// user whose agent answers the inbound messages.
+// validateLarkBindingTargetsTx validates inside tx that any bound agent is
+// active in teamID and owned by ownerUserID (matching store/chat.go session
+// ownership rules), and that any pinned project is active in teamID with
+// bot_agent_id equal to agentID.
+func validateLarkBindingTargetsTx(ctx context.Context, tx *sql.Tx, teamID, ownerUserID string, agentID, projectID *string) error {
+	trimmedAgent := ""
+	if agentID != nil {
+		trimmedAgent = strings.TrimSpace(*agentID)
+	}
+	trimmedProject := ""
+	if projectID != nil {
+		trimmedProject = strings.TrimSpace(*projectID)
+	}
+	if trimmedAgent != "" {
+		var agentOwner string
+		var archivedAt sql.NullString
+		err := tx.QueryRowContext(ctx,
+			`SELECT user_id, archived_at FROM agents WHERE id = ? AND team_id = ?`,
+			trimmedAgent, teamID).Scan(&agentOwner, &archivedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: the agent does not exist in this team", ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if archivedAt.Valid {
+			return fmt.Errorf("%w: the agent is archived", ErrConflict)
+		}
+		if agentOwner != ownerUserID {
+			return fmt.Errorf("%w: a Lark binding can use only its owner's agent", ErrForbidden)
+		}
+	}
+	if trimmedProject != "" {
+		if trimmedAgent == "" {
+			return fmt.Errorf("%w: a pinned project requires an agentId", ErrInvalid)
+		}
+		var status string
+		var botAgentID sql.NullString
+		err := tx.QueryRowContext(ctx,
+			`SELECT status, bot_agent_id FROM projects WHERE id = ? AND team_id = ?`,
+			trimmedProject, teamID).Scan(&status, &botAgentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: the project does not exist in this team", ErrInvalid)
+		}
+		if err != nil {
+			return err
+		}
+		if status != string(models.ProjectActive) {
+			return fmt.Errorf("%w: the project is archived", ErrInvalid)
+		}
+		if !botAgentID.Valid || botAgentID.String != trimmedAgent {
+			return fmt.Errorf("%w: the selected agent is not the bot of this project", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// CreateLarkBinding validates owner-scoped agent/project targets and inserts an
+// active binding of the team inside one atomic write transaction.
 func (s *Store) CreateLarkBinding(ctx context.Context, userID, teamID string, in LarkBindingInput) (*models.LarkBinding, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := validateLarkBindingTargetsTx(ctx, tx, teamID, userID, in.AgentID, in.ProjectID); err != nil {
+		return nil, err
+	}
 	region := in.Region
 	if region == "" {
 		region = "feishu"
 	}
 	id := newID()
 	now := nowStr()
-	_, err := s.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO lark_bindings
-		   (id, user_id, team_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+		   (id, user_id, team_id, name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		id, userID, teamID, in.Name, in.AppID, in.AppSecretEncrypted, in.VerificationToken, in.EncryptKey,
-		in.BotOpenID, in.DefaultChatID, region, nullStr(in.AgentID), now, now)
+		in.BotOpenID, in.DefaultChatID, region, nullStr(in.AgentID), nullStr(in.ProjectID), now, now)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetLarkBinding(ctx, teamID, id)
+	b, err := scanLarkBinding(tx.QueryRowContext(ctx, larkBindingSelect+` WHERE team_id = ? AND id = ?`, teamID, id).Scan)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &b, nil
 }
 
-const larkBindingSelect = `SELECT id, name, app_id, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
+const larkBindingSelect = `SELECT id, name, app_id, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at FROM lark_bindings`
 
 func scanLarkBinding(scan func(...any) error) (models.LarkBinding, error) {
 	var b models.LarkBinding
-	var agentID sql.NullString
+	var agentID, projectID sql.NullString
 	var created, updated string
-	if err := scan(&b.ID, &b.Name, &b.AppID, &b.BotOpenID, &b.DefaultChatID, &b.Region, &agentID, &b.Status, &created, &updated); err != nil {
+	if err := scan(&b.ID, &b.Name, &b.AppID, &b.BotOpenID, &b.DefaultChatID, &b.Region, &agentID, &projectID, &b.Status, &created, &updated); err != nil {
 		return models.LarkBinding{}, err
 	}
 	b.AgentID = strPtr(agentID)
+	b.ProjectID = strPtr(projectID)
 	b.CreatedAt = parseTime(created)
 	b.UpdatedAt = parseTime(updated)
 	return b, nil
@@ -101,17 +177,18 @@ func (s *Store) ListLarkBindings(ctx context.Context, teamID string) ([]models.L
 	return out, rows.Err()
 }
 
-const larkBindingFullSelect = `SELECT id, user_id, COALESCE(team_id, ''), name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, status, created_at, updated_at FROM lark_bindings`
+const larkBindingFullSelect = `SELECT id, user_id, COALESCE(team_id, ''), name, app_id, app_secret_encrypted, verification_token, encrypt_key, bot_open_id, default_chat_id, region, agent_id, project_id, status, created_at, updated_at FROM lark_bindings`
 
 func scanLarkBindingRow(scan func(...any) error) (LarkBindingRow, error) {
 	var r LarkBindingRow
-	var agentID sql.NullString
+	var agentID, projectID sql.NullString
 	var created, updated string
 	if err := scan(&r.ID, &r.UserID, &r.TeamID, &r.Name, &r.AppID, &r.AppSecretEncrypted, &r.VerificationToken,
-		&r.EncryptKey, &r.BotOpenID, &r.DefaultChatID, &r.Region, &agentID, &r.Status, &created, &updated); err != nil {
+		&r.EncryptKey, &r.BotOpenID, &r.DefaultChatID, &r.Region, &agentID, &projectID, &r.Status, &created, &updated); err != nil {
 		return LarkBindingRow{}, err
 	}
 	r.AgentID = strPtr(agentID)
+	r.ProjectID = strPtr(projectID)
 	r.CreatedAt = parseTime(created)
 	r.UpdatedAt = parseTime(updated)
 	return r, nil
@@ -177,6 +254,65 @@ func (s *Store) DeleteLarkBinding(ctx context.Context, teamID, id string) error 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateLarkBinding validates and updates mutable fields (name, agentId,
+// projectId) of a team's Lark binding inside one atomic write transaction.
+// Validation always runs against the binding's stored owner (user_id) and live
+// project state so another admin cannot point a binding at an incompatible
+// agent that would fail inbound chat-session creation.
+func (s *Store) UpdateLarkBinding(ctx context.Context, teamID, id string, name *string, agentID **string, projectID **string) (*models.LarkBinding, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var ownerUserID, curName string
+	var curAgentNull, curProjectNull sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT user_id, name, agent_id, project_id FROM lark_bindings WHERE id = ? AND team_id = ?`,
+		id, teamID).Scan(&ownerUserID, &curName, &curAgentNull, &curProjectNull)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	nextName := curName
+	if name != nil {
+		nextName = *name
+	}
+	nextAgent := strPtr(curAgentNull)
+	if agentID != nil {
+		nextAgent = *agentID
+	}
+	nextProject := strPtr(curProjectNull)
+	if projectID != nil {
+		nextProject = *projectID
+	}
+	if err := validateLarkBindingTargetsTx(ctx, tx, teamID, ownerUserID, nextAgent, nextProject); err != nil {
+		return nil, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE lark_bindings SET name = ?, agent_id = ?, project_id = ?, updated_at = ?
+		  WHERE id = ? AND team_id = ?`,
+		nextName, nullStr(nextAgent), nullStr(nextProject), nowStr(), id, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	b, err := scanLarkBinding(tx.QueryRowContext(ctx, larkBindingSelect+` WHERE team_id = ? AND id = ?`, teamID, id).Scan)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &b, nil
 }
 
 // DedupLarkInbound records an inbound event id, reporting whether it is new.

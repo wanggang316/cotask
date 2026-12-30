@@ -23,17 +23,21 @@ type BotInput struct {
 // running turn and that the turn did not accept. It returns none when jobID
 // is not the running turn.
 func (e *Engine) BotInputs(ctx context.Context, projectID, jobID string) ([]BotInput, error) {
+	return e.BotInputsForChat(ctx, projectID, "", jobID)
+}
+
+func (e *Engine) BotInputsForChat(ctx context.Context, projectID, chatID, jobID string) ([]BotInput, error) {
 	bs, err := e.botStore()
 	if err != nil {
 		return nil, err
 	}
 	var out []BotInput
 	err = bs.BotTx(ctx, func(tx BotTx) error {
-		st, err := botTakesInput(ctx, tx, projectID, jobID)
+		st, err := botTakesInput(ctx, tx, projectID, chatID, jobID)
 		if err != nil || st == nil {
 			return err
 		}
-		events, err := tx.ChannelAfter(ctx, projectID, st.ReadSeq)
+		events, err := tx.ChannelAfterForChat(ctx, projectID, chatID, st.ReadSeq)
 		if err != nil {
 			return err
 		}
@@ -51,20 +55,24 @@ func (e *Engine) BotInputs(ctx context.Context, projectID, jobID string) ([]BotI
 // The turn then owes a reply again. It returns ErrNotExpecting when jobID is
 // not the running turn, and is idempotent.
 func (e *Engine) AcceptBotInputs(ctx context.Context, projectID, jobID string, seqs []int64) error {
+	return e.AcceptBotInputsForChat(ctx, projectID, "", jobID, seqs)
+}
+
+func (e *Engine) AcceptBotInputsForChat(ctx context.Context, projectID, chatID, jobID string, seqs []int64) error {
 	bs, err := e.botStore()
 	if err != nil {
 		return err
 	}
 	changed := false
 	err = bs.BotTx(ctx, func(tx BotTx) error {
-		st, err := botTakesInput(ctx, tx, projectID, jobID)
+		st, err := botTakesInput(ctx, tx, projectID, chatID, jobID)
 		if err != nil {
 			return err
 		}
 		if st == nil {
 			return ErrNotExpecting
 		}
-		events, err := tx.ChannelAfter(ctx, projectID, st.ReadSeq)
+		events, err := tx.ChannelAfterForChat(ctx, projectID, chatID, st.ReadSeq)
 		if err != nil {
 			return err
 		}
@@ -93,7 +101,7 @@ func (e *Engine) AcceptBotInputs(ctx context.Context, projectID, jobID string, s
 		}
 		st.Replied = false
 		st.Streak = 0
-		return tx.SaveBotState(ctx, projectID, st)
+		return tx.SaveBotStateForChat(ctx, projectID, chatID, st)
 	})
 	if err == nil && changed {
 		e.botChanged(projectID, true)
@@ -103,8 +111,8 @@ func (e *Engine) AcceptBotInputs(ctx context.Context, projectID, jobID string, s
 
 // botTakesInput returns the state of the bot when jobID is its running turn,
 // else nil.
-func botTakesInput(ctx context.Context, tx BotTx, projectID, jobID string) (*BotState, error) {
-	st, err := tx.BotState(ctx, projectID)
+func botTakesInput(ctx context.Context, tx BotTx, projectID, chatID, jobID string) (*BotState, error) {
+	st, err := tx.BotStateForChat(ctx, projectID, chatID)
 	if err != nil || !st.Working() || st.JobID != jobID {
 		return nil, err
 	}

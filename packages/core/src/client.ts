@@ -26,9 +26,18 @@ import {
   channelEventSchema,
   projectBotSchema,
   botOutputSchema,
+  lookAroundSettingsSchema,
+  botSuggestionSchema,
+  teamBotSchema,
+  agentMailSchema,
   type ChannelEvent,
   type ProjectBot,
   type BotOutput,
+  type LookAroundSettings,
+  type BotSuggestion,
+  type ProposedTask,
+  type TeamBot,
+  type AgentMail,
   roomSchema,
   runtimeSchema,
   connectCodeSchema,
@@ -95,6 +104,25 @@ import {
   inboxCountSchema,
   type Notification,
   type InboxCount,
+  botCharterSchema,
+  botMemoryFactSchema,
+  botMemoryTopicSchema,
+  botMemorySnapshotSchema,
+  botSettingsSchema,
+  botWorkItemSchema,
+  botChatSchema,
+  mutedThreadSchema,
+  eventWaitSchema,
+  type BotCharter,
+  type BotMemoryFact,
+  type BotMemoryTopic,
+  type BotMemorySnapshot,
+  type BotSettings,
+  type BotWorkItem,
+  type BotChat,
+  type MutedThread,
+  type EventWait,
+  type QuestionAnswerInput,
 } from "./schemas";
 
 export interface UpdateSettingsInput {
@@ -116,6 +144,13 @@ export interface CreateLarkBindingInput {
   defaultChatId?: string;
   region?: "feishu" | "lark";
   agentId?: string | null;
+  projectId?: string | null;
+}
+
+export interface UpdateLarkBindingInput {
+  name?: string;
+  agentId?: string | null;
+  projectId?: string | null;
 }
 
 const roomReceiptSchema = z.object({
@@ -201,6 +236,8 @@ export interface UpdateProjectInput {
 export interface CreateTaskInput {
   title: string;
   description?: string;
+  doneMeans?: string;
+  waitingNote?: string;
   status?: TaskStatus;
   /** A state of the project. It wins over status. */
   stateId?: string;
@@ -217,6 +254,12 @@ export interface CreateTaskInput {
 export interface UpdateTaskInput {
   title?: string;
   description?: string;
+  doneMeans?: string;
+  waitingNote?: string;
+  expectedVersion?: number;
+  force?: boolean;
+  checkBlockers?: boolean;
+  closeReason?: string;
   status?: TaskStatus;
   /** A state of the task's project. It wins over status. */
   stateId?: string;
@@ -280,6 +323,10 @@ export interface ScheduleInput {
   initialStateId?: string | null;
   titleTemplate?: string;
   agentId?: string | null;
+  precheckCmd?: string;
+  precheckTimeoutSec?: number;
+  runsIn?: string;
+  resultsTo?: string;
   /** Replaces all the triggers. */
   triggers?: ScheduleTriggerInput[];
   status?: "active" | "paused";
@@ -762,46 +809,67 @@ export class ApiClient {
 
   // ---- the bot and the channel of a project ----
   readonly channel = {
-    bot: (projectId: string): Promise<ProjectBot> =>
-      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot`, projectBotSchema),
-    /** The output of the running turn of the bot so far, for the loading bubble. */
-    output: (projectId: string): Promise<BotOutput> =>
-      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/output`, botOutputSchema),
-    stop: (projectId: string, jobId: string): Promise<void> =>
-      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/stop`, null, { jobId }),
-    events: (projectId: string, after = 0): Promise<ChannelEvent[]> =>
+    bot: (projectId: string, chatId?: string): Promise<ProjectBot> =>
       this.request(
         "GET",
-        `/projects/${encodeURIComponent(projectId)}/channel?after=${after}`,
-        z.array(channelEventSchema),
+        `/projects/${encodeURIComponent(projectId)}/bot${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
+        projectBotSchema,
       ),
+    /** The output of the running turn of the bot so far, for the loading bubble. */
+    output: (projectId: string, chatId?: string): Promise<BotOutput> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/output${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
+        botOutputSchema,
+      ),
+    stop: (projectId: string, jobId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/stop`, null, {
+        jobId,
+        ...(chatId ? { chatId } : {}),
+      }),
+    events: (projectId: string, after = 0, chatId?: string): Promise<ChannelEvent[]> => {
+      const params = new URLSearchParams();
+      params.set("after", String(after));
+      if (chatId) params.set("chatId", chatId);
+      return this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/channel?${params.toString()}`,
+        z.array(channelEventSchema),
+      );
+    },
     /** Writes a message; fileIds are files uploaded with `uploadFile` for it. */
-    post: (projectId: string, text: string, fileIds: string[] = []): Promise<void> =>
+    post: (projectId: string, text: string, fileIds: string[] = [], chatId?: string): Promise<void> =>
       this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages`,
         null,
-        fileIds.length > 0 ? { text, fileIds } : { text },
+        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
       ),
     /**
      * Writes a message once (ADR 0015): the first message of the user with
      * this client id wins, and a repeat returns the same event.
      */
-    send: async (projectId: string, clientId: string, text: string, fileIds: string[] = []): Promise<ChannelEvent> => {
+    send: async (
+      projectId: string,
+      clientId: string,
+      text: string,
+      fileIds: string[] = [],
+      chatId?: string,
+    ): Promise<ChannelEvent> => {
       const r = await this.request(
         "POST",
         `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
         channelReceiptSchema,
-        fileIds.length > 0 ? { text, fileIds } : { text },
+        { text, ...(fileIds.length > 0 ? { fileIds } : {}), ...(chatId ? { chatId } : {}) },
       );
       if (!r.accepted || !r.event) throw new ApiError(500, "The server did not keep the message.");
       return r.event;
     },
     /** The message of the user with this client id, or null when the server has none. */
-    receipt: async (projectId: string, clientId: string): Promise<ChannelEvent | null> => {
+    receipt: async (projectId: string, clientId: string, chatId?: string): Promise<ChannelEvent | null> => {
       const r = await this.request(
         "GET",
-        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}`,
+        `/projects/${encodeURIComponent(projectId)}/channel/messages/${encodeURIComponent(clientId)}${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ""}`,
         channelReceiptSchema,
       );
       if (r.accepted !== (r.event != null)) throw new ApiError(500, "The receipt of the message is not consistent.");
@@ -823,6 +891,205 @@ export class ApiClient {
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/apply`, null),
     dismiss: (projectId: string, seq: number): Promise<void> =>
       this.request("POST", `/projects/${encodeURIComponent(projectId)}/channel/proposals/${seq}/dismiss`, null),
+    answer: (projectId: string, answers: QuestionAnswerInput[], chatId?: string): Promise<{ allAnswered: boolean }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/channel/answer`,
+        z.object({ allAnswered: z.boolean() }),
+        { answers, ...(chatId ? { chatId } : {}) },
+      ),
+    settings: (projectId: string): Promise<BotSettings> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/settings`, botSettingsSchema),
+    updateSettings: (
+      projectId: string,
+      input: {
+        codeWorkMode?: "delegate" | "direct";
+        askMode?: "structured" | "chat";
+        defaultModel?: string;
+        defaultThinkingLevel?: string;
+      },
+    ): Promise<BotSettings> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/settings`, botSettingsSchema, input),
+    work: (projectId: string, includeAll = false): Promise<BotWorkItem[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/work${includeAll ? "?all=true" : ""}`,
+        z.array(botWorkItemSchema),
+      ),
+    forgetWork: (projectId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/work/forget`, null, {
+        ...(chatId ? { chatId } : {}),
+      }),
+    chats: (projectId: string, status: "open" | "closed" | "all" = "open"): Promise<BotChat[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats?status=${encodeURIComponent(status)}`,
+        z.array(botChatSchema),
+      ),
+    createChat: (projectId: string, input: { title: string; resultsTo?: "none" | "channel" }): Promise<BotChat> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/chats`, botChatSchema, input),
+    closeChat: (projectId: string, chatId: string): Promise<BotChat> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats/${encodeURIComponent(chatId)}/close`,
+        botChatSchema,
+      ),
+    openChat: (projectId: string, chatId: string): Promise<BotChat> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/chats/${encodeURIComponent(chatId)}/open`,
+        botChatSchema,
+      ),
+    newChat: (projectId: string, chatId?: string): Promise<void> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/new-chat`, null, {
+        ...(chatId ? { chatId } : {}),
+      }),
+    mutedThreads: (projectId: string): Promise<MutedThread[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/muted-threads`, z.array(mutedThreadSchema)),
+    muteThread: (
+      projectId: string,
+      input: { source?: string; externalChatId: string; threadId?: string; reason?: string },
+    ): Promise<MutedThread> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/muted-threads`, mutedThreadSchema, input),
+    unmuteThread: (projectId: string, mutedId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/muted-threads/${encodeURIComponent(mutedId)}`,
+        null,
+      ),
+    lookAround: (projectId: string): Promise<LookAroundSettings> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/look-around`, lookAroundSettingsSchema),
+    updateLookAround: (
+      projectId: string,
+      input: { enabled?: boolean; intervalMin?: number; focus?: string },
+    ): Promise<LookAroundSettings> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/look-around`, lookAroundSettingsSchema, input),
+    runLookAround: (projectId: string, focus?: string): Promise<{ status: string; jobId: string }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/look-around/run`,
+        z.object({ status: z.string(), jobId: z.string() }),
+        focus ? { focus } : {},
+      ),
+    suggestions: (
+      projectId: string,
+      status: "open" | "accepted" | "dismissed" | "snoozed" | "all" = "open",
+    ): Promise<BotSuggestion[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions?status=${encodeURIComponent(status)}`,
+        z.array(botSuggestionSchema),
+      ),
+    addSuggestion: (
+      projectId: string,
+      input: { dedupeKey?: string; title: string; rationale?: string; proposedTask?: Partial<ProposedTask> },
+    ): Promise<{ suggestion?: BotSuggestion; created: boolean; deduped?: boolean; suppressed?: boolean }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions`,
+        z.object({
+          suggestion: botSuggestionSchema.optional(),
+          created: z.boolean(),
+          deduped: z.boolean().optional(),
+          suppressed: z.boolean().optional(),
+        }),
+        input,
+      ),
+    acceptSuggestion: (projectId: string, suggestionId: string): Promise<{ suggestion: BotSuggestion; task: Task }> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/accept`,
+        z.object({ suggestion: botSuggestionSchema, task: taskSchema }),
+      ),
+    dismissSuggestion: (projectId: string, suggestionId: string): Promise<BotSuggestion> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/dismiss`,
+        botSuggestionSchema,
+      ),
+    snoozeSuggestion: (
+      projectId: string,
+      suggestionId: string,
+      input: { days?: number; until?: string } = { days: 7 },
+    ): Promise<BotSuggestion> =>
+      this.request(
+        "POST",
+        `/projects/${encodeURIComponent(projectId)}/bot/suggestions/${encodeURIComponent(suggestionId)}/snooze`,
+        botSuggestionSchema,
+        input,
+      ),
+    charter: (projectId: string): Promise<BotCharter> =>
+      this.request("GET", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema),
+    updateCharter: (
+      projectId: string,
+      input: { purpose?: string; howIWork?: string; neverRules?: string; trustedGithubLogins?: string[] },
+    ): Promise<BotCharter> =>
+      this.request("PATCH", `/projects/${encodeURIComponent(projectId)}/bot/charter`, botCharterSchema, input),
+    listWaits: (projectId: string, includeAll = false): Promise<EventWait[]> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/waits${includeAll ? "?all=true" : ""}`,
+        z.array(eventWaitSchema),
+      ),
+    createWait: (
+      projectId: string,
+      input: {
+        eventPattern: string;
+        filter?: Record<string, string>;
+        instruction?: string;
+        deadlineAt?: string;
+        taskId?: string;
+      },
+    ): Promise<EventWait> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/waits`, eventWaitSchema, input),
+    cancelWait: (projectId: string, waitId: string): Promise<void> =>
+      this.request("DELETE", `/projects/${encodeURIComponent(projectId)}/bot/waits/${encodeURIComponent(waitId)}`, null),
+    memory: (projectId: string, query?: string, limit?: number): Promise<BotMemorySnapshot> => {
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
+      if (limit != null) params.set("limit", String(limit));
+      const qs = params.toString();
+      return this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory${qs ? `?${qs}` : ""}`,
+        botMemorySnapshotSchema,
+      );
+    },
+    addMemoryFact: (projectId: string, content: string, sourceRef?: string): Promise<BotMemoryFact> =>
+      this.request("POST", `/projects/${encodeURIComponent(projectId)}/bot/memory/facts`, botMemoryFactSchema, {
+        content,
+        sourceRef,
+      }),
+    forgetMemoryFact: (projectId: string, factId: string, replaceWith?: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/facts/${encodeURIComponent(factId)}`,
+        null,
+        replaceWith ? { replaceWith } : undefined,
+      ),
+    getMemoryTopic: (projectId: string, slug: string): Promise<BotMemoryTopic> =>
+      this.request(
+        "GET",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        botMemoryTopicSchema,
+      ),
+    upsertMemoryTopic: (
+      projectId: string,
+      slug: string,
+      input: { title?: string; content: string; sourceRef?: string },
+    ): Promise<BotMemoryTopic> =>
+      this.request(
+        "PUT",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        botMemoryTopicSchema,
+        input,
+      ),
+    deleteMemoryTopic: (projectId: string, slug: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(projectId)}/bot/memory/topics/${encodeURIComponent(slug)}`,
+        null,
+      ),
     /** Follows the changes of the channel and of the bot. */
     stream: (projectId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/projects/${encodeURIComponent(projectId)}/channel/stream`, handlers),
@@ -866,6 +1133,51 @@ export class ApiClient {
         action,
         verdict: verdict ?? "",
       }),
+    answer: (taskId: string, answers: QuestionAnswerInput[]): Promise<{ allAnswered: boolean }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/answer`,
+        z.object({ allAnswered: z.boolean() }),
+        { answers },
+      ),
+    waits: (taskId: string, includeAll = false): Promise<EventWait[]> =>
+      this.request(
+        "GET",
+        `/tasks/${encodeURIComponent(taskId)}/waits${includeAll ? "?all=true" : ""}`,
+        z.array(eventWaitSchema),
+      ),
+    cancelWait: (taskId: string, waitId: string): Promise<void> =>
+      this.request("DELETE", `/tasks/${encodeURIComponent(taskId)}/waits/${encodeURIComponent(waitId)}`, null),
+    watchPR: (
+      taskId: string,
+      input: { prNumber?: number; repo?: string; maxAttempts?: number; instruction?: string; deadlineAt?: string } = {},
+    ): Promise<EventWait> =>
+      this.request("POST", `/tasks/${encodeURIComponent(taskId)}/watch-pr`, eventWaitSchema, input),
+    steer: (
+      taskId: string,
+      input: { text: string; role?: string; interrupt?: boolean; reopen?: boolean },
+    ): Promise<{ status: string }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/steer`,
+        z.object({ status: z.string() }),
+        input,
+      ),
+    replyWorker: (
+      taskId: string,
+      answer: string,
+      opts?: { questionId?: string; role?: string },
+    ): Promise<{ status: string }> =>
+      this.request(
+        "POST",
+        `/tasks/${encodeURIComponent(taskId)}/room/reply-worker`,
+        z.object({ status: z.string() }),
+        {
+          answer,
+          ...(opts?.questionId ? { questionId: opts.questionId } : {}),
+          ...(opts?.role ? { role: opts.role } : {}),
+        },
+      ),
     /** Follows the changes of a room. */
     stream: (taskId: string, handlers: StreamHandlers): StreamHandle =>
       this.stream(`/tasks/${encodeURIComponent(taskId)}/room/stream`, handlers),
@@ -1052,12 +1364,42 @@ export class ApiClient {
       this.stream(`/chat/sessions/${encodeURIComponent(sessionId)}/stream`, handlers),
   };
 
+  // ---- cross-bot discovery and typed mail ----
+  readonly bots = {
+    list: (): Promise<TeamBot[]> => this.request("GET", "/bots", z.array(teamBotSchema)),
+  };
+
+  readonly mail = {
+    list: (filter: { projectId?: string; taskId?: string; kind?: string; status?: string; limit?: number } = {}): Promise<AgentMail[]> => {
+      const params = new URLSearchParams();
+      if (filter.projectId) params.set("projectId", filter.projectId);
+      if (filter.taskId) params.set("taskId", filter.taskId);
+      if (filter.kind) params.set("kind", filter.kind);
+      if (filter.status) params.set("status", filter.status);
+      if (filter.limit != null) params.set("limit", String(filter.limit));
+      const qs = params.toString();
+      return this.request("GET", `/mail${qs ? `?${qs}` : ""}`, z.array(agentMailSchema));
+    },
+    send: (input: {
+      kind: "handoff" | "question" | "status";
+      toProjectId?: string;
+      toChatId?: string;
+      toTaskId?: string;
+      subject?: string;
+      body: string;
+    }): Promise<AgentMail> => this.request("POST", "/mail", agentMailSchema, input),
+    reply: (mailId: string, body: string): Promise<AgentMail> =>
+      this.request("POST", `/mail/${encodeURIComponent(mailId)}/reply`, agentMailSchema, { body }),
+  };
+
   // ---- lark / feishu ----
   readonly lark = {
     list: (): Promise<LarkBinding[]> =>
       this.request("GET", "/integrations/lark/bindings", z.array(larkBindingSchema)),
     create: (input: CreateLarkBindingInput): Promise<LarkBinding> =>
       this.request("POST", "/integrations/lark/bindings", larkBindingSchema, input),
+    update: (id: string, input: UpdateLarkBindingInput): Promise<LarkBinding> =>
+      this.request("PATCH", `/integrations/lark/bindings/${encodeURIComponent(id)}`, larkBindingSchema, input),
     delete: (id: string): Promise<void> =>
       this.request("DELETE", `/integrations/lark/bindings/${encodeURIComponent(id)}`, null),
   };

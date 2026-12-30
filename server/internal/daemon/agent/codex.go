@@ -69,7 +69,7 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 		args = append(args, "resume", opts.PriorSessionID)
 	}
 	args = append(args, "--json", "--skip-git-repo-check")
-	if !setsSandbox(opts.CustomArgs) {
+	if !opts.ReadOnly && !setsSandbox(opts.CustomArgs) {
 		args = append(args,
 			"-c", `sandbox_mode="workspace-write"`,
 			"-c", "sandbox_workspace_write.network_access=true")
@@ -84,11 +84,21 @@ func codexArgs(prompt string, opts ExecOptions) []string {
 	if opts.ThinkingLevel != "" {
 		args = append(args, "-c", `model_reasoning_effort="`+opts.ThinkingLevel+`"`)
 	}
-	args = append(args, opts.CustomArgs...)
+	if opts.ReadOnly {
+		// Omit all user custom arguments on read-only scans so directory,
+		// output, configuration, and option-terminator flags cannot redirect
+		// or weaken the scan sandbox.
+		args = append(args, "--sandbox", "read-only", "-c", `sandbox_mode="read-only"`)
+	} else {
+		args = append(args, opts.CustomArgs...)
+	}
 	// codex has no flag for a system prompt, so the agent's instructions lead
 	// the prompt of a new session. A resumed session already has them.
 	if strings.TrimSpace(opts.Instructions) != "" && opts.PriorSessionID == "" {
 		prompt = strings.TrimSpace(opts.Instructions) + "\n\n" + prompt
+	}
+	if opts.ReadOnly {
+		return append(args, "--", prompt)
 	}
 	return append(args, prompt)
 }

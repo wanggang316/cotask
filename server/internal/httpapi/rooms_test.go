@@ -96,10 +96,11 @@ func (f *roomFixture) task(id string) taskView {
 }
 
 type claimedJob struct {
-	ID, Kind, Prompt, WorkDir, PriorSessionID, Script string
-	AcceptsInput                                      bool
-	Env                                               map[string]string
-	Workspace                                         *struct{ Op, Name, Root, URL, Base, Path, Branch string }
+	ID, Kind, Role, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt, ScanMode string
+	AcceptsInput, ReadOnly, Scratch, IsPrecheck                             bool
+	TimeoutSec                                                              int
+	Env                                                                     map[string]string
+	Workspace                                                               *struct{ Op, Name, Root, URL, Base, Path, Branch string }
 }
 
 // claim takes the next job as the daemon does. It returns nil when the queue
@@ -388,7 +389,7 @@ func TestStateRules(t *testing.T) {
 	if got := f.task(task.ID); got.State != "Reviewed" {
 		t.Fatalf("a status of the same category must keep the state: %+v", got)
 	}
-	c.do(http.MethodPatch, "/tasks/"+task.ID, map[string]any{"status": "canceled"})
+	c.do(http.MethodPatch, "/tasks/"+task.ID, map[string]any{"status": "canceled", "force": true, "closeReason": "test legacy status"})
 	if got := f.task(task.ID); got.State != "Canceled" || got.Status != "canceled" {
 		t.Fatalf("legacy status: %+v", got)
 	}

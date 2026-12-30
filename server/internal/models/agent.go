@@ -208,10 +208,17 @@ type ClaimedTask struct {
 
 	// Kind is turn (default), exec or workspace. A job of a run carries the
 	// environment for its process; exec adds a script, workspace an operation.
-	Kind      string            `json:"kind"`
-	Env       map[string]string `json:"env,omitempty"`
-	Script    string            `json:"script,omitempty"`
-	Workspace *WorkspaceOp      `json:"workspace,omitempty"`
+	Kind       string            `json:"kind"`
+	Role       string            `json:"role,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Script     string            `json:"script,omitempty"`
+	TimeoutSec int               `json:"timeoutSec,omitempty"`
+	DeadlineAt string            `json:"deadlineAt,omitempty"`
+	IsPrecheck bool              `json:"isPrecheck,omitempty"`
+	Scratch    bool              `json:"scratch,omitempty"`
+	ReadOnly   bool              `json:"readOnly,omitempty"`
+	ScanMode   string            `json:"scanMode,omitempty"`
+	Workspace  *WorkspaceOp      `json:"workspace,omitempty"`
 
 	// AcceptsInput is set for a turn that takes new messages of people
 	// while it runs. The daemon reads them from the input endpoint of the
