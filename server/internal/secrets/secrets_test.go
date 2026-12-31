@@ -49,9 +49,33 @@ func TestOpenRefusesOtherContextOtherKeyAndDamage(t *testing.T) {
 	if _, err := other.Open(sealed, "agent-1/TOKEN"); err == nil {
 		t.Fatal("another key opens the value")
 	}
-	damaged := sealed[:len(sealed)-2] + "AA"
+	payload, ok := strings.CutPrefix(sealed, prefix)
+	if !ok {
+		t.Fatalf("sealed = %q: missing prefix %q", sealed, prefix)
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatalf("decode sealed payload: %v", err)
+	}
+
+	tagDamaged := append([]byte(nil), raw...)
+	tagDamaged[len(tagDamaged)-1] ^= 0xff
+	damaged := prefix + base64.RawStdEncoding.EncodeToString(tagDamaged)
+	if damaged == sealed {
+		t.Fatal("tag tampering produced an identical sealed value")
+	}
 	if _, err := box.Open(damaged, "agent-1/TOKEN"); err == nil {
-		t.Fatal("a damaged value opens")
+		t.Fatal("a tag-damaged value opens")
+	}
+
+	bodyDamaged := append([]byte(nil), raw...)
+	bodyDamaged[len(bodyDamaged)/2] ^= 0x01
+	damagedBody := prefix + base64.RawStdEncoding.EncodeToString(bodyDamaged)
+	if damagedBody == sealed {
+		t.Fatal("ciphertext tampering produced an identical sealed value")
+	}
+	if _, err := box.Open(damagedBody, "agent-1/TOKEN"); err == nil {
+		t.Fatal("a ciphertext-damaged value opens")
 	}
 	if _, err := box.Open("plain", "agent-1/TOKEN"); err == nil {
 		t.Fatal("a plain value opens")
