@@ -3032,3 +3032,173 @@ func TestR9Pending(t *testing.T) {
 		}
 	})
 }
+
+func TestR10Pending(t *testing.T) {
+	setupFlagOnlyPending := func(t *testing.T, key, taskID, branch string) (string, *os.Root, pendingWorktreeRecord) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		canonBase, err := canonicalWorkspaceBase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(canonBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		containerID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce := "10101010101010101010101010101010"
+		markerRel := containerID.Rel + "/" + worktreeOwnerMarkerFile
+		markerJSON, _ := json.Marshal(worktreeOwnerMarker{StorageKey: key, TaskID: taskID, Nonce: nonce})
+		if err := writeAtomicRootFile(root, markerRel, append(markerJSON, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markerID, err := captureFileIdentity(root, markerRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key, "wt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtRel := containerID.Rel + "/wt"
+		wtAbs := filepath.Join(canonBase, filepath.FromSlash(wtRel))
+		// Durable interruption between persisting StagedAsEmptyDir=true and
+		// staging wt (Worktree.StagedRel == "", CheckoutCleaned == false).
+		pw := pendingWorktreeRecord{
+			RepoRoot:         canonicalRepoPath(repo),
+			Container:        containerID,
+			Marker:           markerID,
+			Nonce:            nonce,
+			Rel:              wtRel,
+			AbsPath:          wtAbs,
+			Branch:           branch,
+			Primary:          true,
+			Worktree:         wtID,
+			StagedAsEmptyDir: true,
+		}
+		if err := writeAllocationLedger(root, key, &allocationLedger{
+			StorageKey:       key,
+			TaskID:           taskID,
+			ExecutionMode:    models.ExecutionModeWorktree,
+			PendingWorktrees: []pendingWorktreeRecord{pw},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return canonBase, root, pw
+	}
+
+	t.Run("flagTrace", func(t *testing.T) {
+		canonBase, root, pw := setupFlagOnlyPending(t, "r10-ftrace", "owner-r10", "cotask/r10-ftrace")
+		shimDir := t.TempDir()
+		countFile := filepath.Join(shimDir, "git-count.log")
+		shimScript := "#!/bin/sh\necho call >> " + countFile + "\nexit 99\n"
+		if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir)
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r10",
+			StorageKey:    "r10-ftrace",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup with StagedAsEmptyDir && empty StagedRel failed: %v", err)
+		}
+		if data, rerr := os.ReadFile(countFile); rerr == nil && len(bytes.TrimSpace(data)) > 0 {
+			t.Fatalf("expected 0 git invocations on StagedAsEmptyDir before StagedRel, got:\n%s", string(data))
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(pw.Container.Rel))); !os.IsNotExist(serr) {
+			t.Fatalf("container remained: %v", serr)
+		}
+		if _, found, err := readAllocationLedger(root, "r10-ftrace"); err != nil || found {
+			t.Fatalf("ledger was not retired: found=%v err=%v", found, err)
+		}
+		if tomb, found, err := readAllocationTombstone(root, "r10-ftrace"); err != nil || !found || tomb.TaskID != "owner-r10" {
+			t.Fatalf("expected verified tombstone, got found=%v tomb=%+v err=%v", found, tomb, err)
+		}
+	})
+
+	t.Run("flagOnly", func(t *testing.T) {
+		_, root, _ := setupFlagOnlyPending(t, "r10-fonly", "owner-r10", "cotask/r10-fonly")
+		t.Setenv("PATH", "")
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r10",
+			StorageKey:    "r10-fonly",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup with StagedAsEmptyDir && empty StagedRel && PATH=\"\" failed: %v", err)
+		}
+		if _, found, err := readAllocationLedger(root, "r10-fonly"); err != nil || found {
+			t.Fatalf("ledger was not retired in single call: found=%v err=%v", found, err)
+		}
+		if tomb, found, err := readAllocationTombstone(root, "r10-fonly"); err != nil || !found || tomb.TaskID != "owner-r10" {
+			t.Fatalf("expected verified tombstone, got found=%v tomb=%+v err=%v", found, tomb, err)
+		}
+	})
+
+	t.Run("flagMismatch", func(t *testing.T) {
+		_, root, pw := setupFlagOnlyPending(t, "r10-fmis", "owner-r10", "cotask/r10-fmis")
+		// Replace empty wt with a different directory containing a foreign file.
+		if err := os.Remove(pw.AbsPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(pw.AbsPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("foreign"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", "")
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r10",
+			StorageKey:    "r10-fmis",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected fail-closed identity mismatch error for replaced wt")
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "foreign" {
+			t.Fatalf("foreign file in replaced wt was deleted: %q err=%v", data, rerr)
+		}
+		if _, found, err := readAllocationLedger(root, "r10-fmis"); err != nil || !found {
+			t.Fatalf("ledger must remain after mismatch: found=%v err=%v", found, err)
+		}
+	})
+
+	t.Run("flagNonEmpty", func(t *testing.T) {
+		_, root, pw := setupFlagOnlyPending(t, "r10-fne", "owner-r10", "cotask/r10-fne")
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("nonempty"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", "")
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r10",
+			StorageKey:    "r10-fne",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected ENOTEMPTY error for non-empty wt")
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "nonempty" {
+			t.Fatalf("foreign file inside wt was deleted: %q err=%v", data, rerr)
+		}
+		if _, found, err := readAllocationLedger(root, "r10-fne"); err != nil || !found {
+			t.Fatalf("ledger must remain after ENOTEMPTY: found=%v err=%v", found, err)
+		}
+	})
+}

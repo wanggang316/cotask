@@ -2671,60 +2671,49 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 			return fmt.Errorf("quarantining pending worktree %q: %w", pw.Rel, err)
 		}
 
-		// Resume already-staged worktree or empty-reservation removal, or verify
-		// and stage using the pre-reserved (Dev, Ino) without ever overwriting pw.Worktree.
-		if pw.Worktree.StagedRel != "" {
-			if pw.StagedAsEmptyDir {
-				// StagedAsEmptyDir was durably persisted after verifying under
-				// lockRepo that the reserved wt directory was never populated
-				// as a Git checkout. Resume under lockRepo using verified
-				// non-recursive rmdir with zero Git subprocess invocations.
+		// Dispatch on durable StagedAsEmptyDir BEFORE checking StagedRel so an
+		// interruption between persisting StagedAsEmptyDir=true and staging wt
+		// still converges under lockRepo with zero Git subprocess invocations.
+		if pw.StagedAsEmptyDir {
+			unlock := lockRepo(pw.RepoRoot)
+			err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
+			unlock()
+			if err != nil {
+				return err
+			}
+			pw.StagedAsEmptyDir = false
+		} else if pw.Worktree.StagedRel != "" {
+			stagedAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Worktree.StagedRel))
+			resumeEmpty := false
+			// For unflagged legacy staged states, conservatively verify
+			// absence of .git and absence of Git worktree registration at
+			// both original and staged paths before using non-recursive rmdir.
+			if _, gerr := root.Lstat(pw.Worktree.StagedRel + "/.git"); os.IsNotExist(gerr) {
 				unlock := lockRepo(pw.RepoRoot)
-				err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
-				unlock()
-				if err != nil {
-					if pw.Worktree.StagedRel == "" && pw.StagedAsEmptyDir {
-						pw.StagedAsEmptyDir = false
-						if persist != nil {
-							_ = persist()
-						}
-					}
-					return err
+				regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+				regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
+				if errOrig != nil {
+					unlock()
+					return errOrig
 				}
-				pw.StagedAsEmptyDir = false
-			} else {
-				stagedAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Worktree.StagedRel))
-				resumeEmpty := false
-				// For unflagged legacy staged states, conservatively verify
-				// absence of .git and absence of Git worktree registration at
-				// both original and staged paths before using non-recursive rmdir.
-				if _, gerr := root.Lstat(pw.Worktree.StagedRel + "/.git"); os.IsNotExist(gerr) {
-					unlock := lockRepo(pw.RepoRoot)
-					regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
-					regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
-					if errOrig != nil {
-						unlock()
-						return errOrig
-					}
-					if errStaged != nil {
-						unlock()
-						return errStaged
-					}
-					if !regOrig && !regStaged {
-						resumeEmpty = true
-						err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
-						unlock()
-						if err != nil {
-							return err
-						}
-					} else {
-						unlock()
-					}
+				if errStaged != nil {
+					unlock()
+					return errStaged
 				}
-				if !resumeEmpty {
-					if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+				if !regOrig && !regStaged {
+					resumeEmpty = true
+					err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
+					unlock()
+					if err != nil {
 						return err
 					}
+				} else {
+					unlock()
+				}
+			}
+			if !resumeEmpty {
+				if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+					return err
 				}
 			}
 		} else {
@@ -2777,7 +2766,7 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 					// Pre-reserved empty directory was never populated by Git:
 					// persist StagedAsEmptyDir before staging so an interrupted
 					// retry resumes via verified non-recursive empty removal
-					// without invoking git worktree repair/remove.
+					// without invoking git.
 					pw.StagedAsEmptyDir = true
 					if persist != nil {
 						if perr := persist(); perr != nil {
@@ -2785,13 +2774,10 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 							return perr
 						}
 					}
-					if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist); err != nil {
-						if pw.Worktree.StagedRel == "" {
-							pw.StagedAsEmptyDir = false
-							if persist != nil {
-								_ = persist()
-							}
-						}
+					unlockEmpty := lockRepo(pw.RepoRoot)
+					err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
+					unlockEmpty()
+					if err != nil {
 						return err
 					}
 					pw.StagedAsEmptyDir = false
