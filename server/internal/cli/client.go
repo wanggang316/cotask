@@ -203,8 +203,9 @@ type ProjectInput struct {
 	Description string `json:"description,omitempty"`
 	Color       string `json:"color,omitempty"`
 	Icon        string `json:"icon,omitempty"`
-	RepoURL     string `json:"repoUrl,omitempty"`
-	RepoBranch  string `json:"repoBranch,omitempty"`
+	RepoURL       string `json:"repoUrl,omitempty"`
+	RepoBranch    string `json:"repoBranch,omitempty"`
+	PRMergePolicy string `json:"prMergePolicy,omitempty"`
 }
 
 func (c *Client) CreateProject(ctx context.Context, in ProjectInput) (*models.Project, error) {
@@ -243,9 +244,10 @@ type TaskQuery struct {
 	Statuses   []string
 	Priorities []int
 	ProjectID  string
-	NoProject  bool
-	AssigneeID string
-	Labels     []string
+	NoProject       bool
+	AssigneeID      string
+	AssigneeAgentID string
+	Labels          []string
 	Search     string
 	SortBy     string
 	SortDir    string
@@ -271,6 +273,9 @@ func (q TaskQuery) buildQuery() string {
 	}
 	if q.AssigneeID != "" {
 		v.Set("assigneeId", q.AssigneeID)
+	}
+	if q.AssigneeAgentID != "" {
+		v.Set("assigneeAgentId", q.AssigneeAgentID)
 	}
 	for _, l := range q.Labels {
 		v.Add("label", l)
@@ -316,8 +321,10 @@ type TaskInput struct {
 	Priority    int      `json:"priority"`
 	ProjectID   *string  `json:"projectId,omitempty"`
 	ParentID    *string  `json:"parentId,omitempty"`
-	StateID     *string  `json:"stateId,omitempty"`
-	AssigneeID  *string  `json:"assigneeId,omitempty"`
+	StateID         *string `json:"stateId,omitempty"`
+	AssigneeID      *string `json:"assigneeId,omitempty"`
+	AssigneeAgentID *string `json:"assigneeAgentId,omitempty"`
+	CloseOnMerge    *bool   `json:"closeOnMerge,omitempty"`
 	Estimate    *int     `json:"estimate,omitempty"`
 	DueDate     *string  `json:"dueDate,omitempty"`
 	LabelIDs    []string `json:"labelIds,omitempty"`

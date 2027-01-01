@@ -76,11 +76,13 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 			ownerState = tc.Owner
 			room.Parked = tc.ParkedReason
 			if ws := tc.Workspace; ws != nil {
+				// Never expose host filesystem paths in shared room payloads
+				// across any mode (worktree, in_place, or scratch).
 				room.Workspace = &struct {
 					Path   string `json:"path"`
 					Branch string `json:"branch"`
 					Base   string `json:"base"`
-				}{ws.Path, ws.Branch, ws.Base}
+				}{"", ws.Branch, ws.Base}
 			}
 		}
 
@@ -118,6 +120,13 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		}
 
 		if task.ProjectID == nil {
+			if task.AssigneeAgentID != nil && *task.AssigneeAgentID != "" {
+				r := models.RoomRole{Role: workflow.RoleOf(*task.AssigneeAgentID), AgentID: *task.AssigneeAgentID, Label: "Assigned agent"}
+				if a, err := tx.Agent(ctx, *task.AssigneeAgentID); err == nil {
+					r.AgentName, r.AgentProvider = a.Name, a.Provider
+				}
+				room.Roles = append(room.Roles, r)
+			}
 			return nil
 		}
 		set, err := tx.Settings(ctx, *task.ProjectID)

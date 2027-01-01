@@ -104,7 +104,11 @@ struct IssuesListView: View {
     private func row(_ task: Task) -> some View {
         ZStack {
             NavigationLink(value: task.id) { EmptyView() }.opacity(0)
-            TaskRow(task: task, projectName: data.projectName(for: task.projectId))
+            TaskRow(
+                task: task,
+                projectName: data.projectName(for: task.projectId),
+                agentName: data.agent(for: task.assigneeAgentId)?.name
+            )
         }
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         .listRowBackground(Theme.background)
@@ -395,6 +399,7 @@ private struct FilterBar: View {
 struct TaskRow: View {
     let task: Task
     let projectName: String?
+    var agentName: String? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -415,9 +420,18 @@ struct TaskRow: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
-                    // A task of a project has a room; show its state and
-                    // whether the room needs the person.
-                    if task.projectId != nil {
+                    if task.assigneeAgentId != nil {
+                        HStack(spacing: 3) {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 9))
+                            Text(agentName ?? "Agent")
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
+                    // A project task or directly assigned agent task has an active room.
+                    if task.projectId != nil || task.assigneeAgentId != nil {
                         if !task.state.isEmpty {
                             Text("· \(task.state)")
                                 .font(.caption)

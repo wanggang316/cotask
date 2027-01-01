@@ -77,6 +77,11 @@ func newRoleFixture(t *testing.T) *roleFixture {
 	if code := owner.status(http.MethodPatch, "/agents/"+f.agentID, map[string]string{"visibility": "team"}); code != http.StatusOK {
 		t.Fatalf("share the agent with the team: %d", code)
 	}
+	// Register dmn-1 for admin too so admin passes caller daemon ownership when setting its own repo.
+	_, _ = f.as[models.RoleAdmin].do(http.MethodPost, "/daemon/register", map[string]any{
+		"daemonId": "dmn-1", "deviceName": "AdminMac", "cliVersion": "0.0.1",
+		"runtimes": []map[string]string{{"provider": "opencode", "version": "1.0", "name": "opencode"}},
+	})
 	f.project = f.newProject(owner)
 	return f
 }

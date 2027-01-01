@@ -1,10 +1,13 @@
 package httpapi_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/internal/models"
 )
 
 // roomFixture is a server with one user, one daemon with a claude runtime,
@@ -97,10 +100,15 @@ func (f *roomFixture) task(id string) taskView {
 
 type claimedJob struct {
 	ID, Kind, Role, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt, ScanMode string
-	AcceptsInput, ReadOnly, Scratch, IsPrecheck                             bool
-	TimeoutSec                                                              int
-	Env                                                                     map[string]string
-	Workspace                                                               *struct{ Op, Name, Root, URL, Base, Path, Branch string }
+	AcceptsInput, ReadOnly, Scratch, IsPrecheck                                   bool
+	TimeoutSec                                                                    int
+	Env                                                                           map[string]string
+	ProjectResources                                                              []models.WorkspaceResource
+	Workspace                                                                     *struct {
+		Op, Name, TaskID, StorageKey, Root, URL, Base, Path, Branch, ExecutionMode string
+		SparsePaths                                                                []string
+		Resources                                                                  []models.WorkspaceResource
+	}
 }
 
 // claim takes the next job as the daemon does. It returns nil when the queue
@@ -129,6 +137,17 @@ func (f *roomFixture) mustClaim(kind string) *claimedJob {
 
 func (f *roomFixture) complete(j *claimedJob, output, sessionID string) {
 	f.t.Helper()
+	if j != nil && j.Kind == "workspace" && j.Workspace != nil && j.Workspace.Op == "provision" && j.Workspace.StorageKey != "" {
+		var obj map[string]any
+		if json.Unmarshal([]byte(output), &obj) == nil {
+			if _, has := obj["storageKey"]; !has {
+				obj["storageKey"] = j.Workspace.StorageKey
+				if b, err := json.Marshal(obj); err == nil {
+					output = string(b)
+				}
+			}
+		}
+	}
 	resp, data := f.c.do(http.MethodPost, "/daemon/tasks/"+j.ID+"/complete", map[string]any{
 		"output": output, "sessionId": sessionID, "workDir": j.WorkDir, "usage": []any{},
 	})

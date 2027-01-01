@@ -8,7 +8,7 @@ import {
 import { ChevronRight, Inbox, Plus } from "lucide-react";
 import { TaskRow } from "@/components/TaskRow";
 import { StatusIcon } from "@/components/StatusIcon";
-import { useProjects, useTasks, useUsers } from "@/hooks/queries";
+import { useAgents, useProjects, useTasks, useUsers } from "@/hooks/queries";
 import { useProjectStates } from "@/hooks/roomQueries";
 import { useTaskFilter } from "@/hooks/useTaskFilter";
 import { useFilterStore } from "@/store/useFilterStore";
@@ -53,6 +53,7 @@ export function ListView() {
   const tasks = useTasks(filter);
   const projects = useProjects();
   const users = useUsers();
+  const agents = useAgents();
   const openCreateTask = useUIStore((s) => s.openCreateTask);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
   const toggleRoom = useUIStore((s) => s.toggleRoom);
@@ -66,8 +67,12 @@ export function ListView() {
     () => new Map((users.data ?? []).map((u) => [u.id, u])),
     [users.data],
   );
+  const agentMap = useMemo(
+    () => new Map((agents.data ?? []).map((a) => [a.id, a])),
+    [agents.data],
+  );
 
-  // The list is always grouped by status, as in Linear; the sort orders the
+  // The list is always grouped by status; the sort orders the
   // issues inside each group. The list of one project has a group for each
   // state of the project; the list of several projects has a group for each
   // category. Groups follow STATUS_GROUP_ORDER: active work first.
@@ -138,6 +143,7 @@ export function ListView() {
         index={index}
         project={t.projectId ? projectMap.get(t.projectId) : undefined}
         assignee={t.assigneeId ? userMap.get(t.assigneeId) : undefined}
+        assignedAgent={t.assigneeAgentId ? agentMap.get(t.assigneeAgentId) : undefined}
         selected={t.id === roomTaskId}
         onClick={() => toggleRoom(t.id)}
       />

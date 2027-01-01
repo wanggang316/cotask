@@ -260,11 +260,19 @@ func setProjectWorkflow(ctx context.Context, tx *sql.Tx, projectID, workflowID s
 		`INSERT INTO project_workflows (project_id, workflow_id, position, role_agents, inputs) VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(project_id, workflow_id) DO UPDATE SET role_agents = excluded.role_agents, inputs = excluded.inputs`,
 		projectID, w.ID, maxPos.Float64+1, string(roles), string(ins))
-	return err
+	if err != nil {
+		return err
+	}
+	return disarmProjectDirectTasksTx(ctx, tx, projectID, true)
 }
 
 func (s *Store) RemoveProjectWorkflow(ctx context.Context, projectID, workflowID string) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
 		`DELETE FROM project_workflows WHERE project_id = ? AND workflow_id = ?`, projectID, workflowID)
 	if err != nil {
 		return err
@@ -272,7 +280,12 @@ func (s *Store) RemoveProjectWorkflow(ctx context.Context, projectID, workflowID
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// Disarm any tasks in this project so removing the last workflow never
+	// auto-launches a dormant private-agent assignment without fresh authorization.
+	if err := disarmProjectDirectTasksTx(ctx, tx, projectID, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // InstallTemplates copies the workflows that ship with cotask into the
@@ -355,17 +368,71 @@ func (s *Store) ListProjectRepos(ctx context.Context, projectID string) ([]model
 	return out, rows.Err()
 }
 
+// ListProjectReposForUser returns only the caller's own local repository
+// entries for projectID.
+func (s *Store) ListProjectReposForUser(ctx context.Context, projectID, userID string) ([]models.ProjectRepo, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return []models.ProjectRepo{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT project_id, user_id, daemon_id, root, base_branch FROM project_repos
+		  WHERE project_id = ? AND user_id = ? ORDER BY daemon_id`, projectID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ProjectRepo{}
+	for rows.Next() {
+		var r models.ProjectRepo
+		if err := rows.Scan(&r.ProjectID, &r.UserID, &r.DaemonID, &r.Root, &r.BaseBranch); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // SetProjectRepo records where the repository of a project is on the machine
-// of a user. An empty root removes the record.
+// of a user. An empty root removes the record. Keeps project_resources synced
+// in the same transaction.
 func (s *Store) SetProjectRepo(ctx context.Context, r models.ProjectRepo) error {
-	if strings.TrimSpace(r.Root) == "" {
-		_, err := s.db.ExecContext(ctx,
-			`DELETE FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, r.ProjectID, r.UserID, r.DaemonID)
+	userID := strings.TrimSpace(r.UserID)
+	daemonID := strings.TrimSpace(r.DaemonID)
+	if userID == "" || daemonID == "" {
+		return fmt.Errorf("%w: userId and daemonId are required", ErrInvalid)
+	}
+	root := strings.TrimSpace(r.Root)
+	if root != "" {
+		validated, err := models.ValidateLocalPath(root)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		root = validated
+	}
+	base := strings.TrimSpace(r.BaseBranch)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(project_id, user_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
-		r.ProjectID, r.UserID, r.DaemonID, strings.TrimSpace(r.Root), strings.TrimSpace(r.BaseBranch))
-	return err
+	defer tx.Rollback()
+	now := nowStr()
+	if root == "" {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, r.ProjectID, userID, daemonID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(project_id, user_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
+			r.ProjectID, userID, daemonID, root, base); err != nil {
+			return err
+		}
+	}
+	if err := syncPrimaryLocalFromLegacyTx(ctx, tx, r.ProjectID, userID, daemonID, root, base, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

@@ -96,8 +96,18 @@ func TestTableDoneTaskIsCleaned(t *testing.T) {
 	h.reconcile()
 	h.workspace()
 	h.move("Done")
+	cleanup := h.theJob(JobWorkspace)
+	if cleanup.Spec.Workspace == nil || cleanup.Spec.Workspace.Op != "cleanup" {
+		t.Fatalf("expected cleanup job on done, got %+v", cleanup.Spec.Workspace)
+	}
+	if _, ok := h.s.contexts[taskID]; !ok {
+		t.Fatal("the context of a done task must remain tracked while cleanup is in flight")
+	}
+	cleanup.Status = JobCompleted
+	cleanup.Output = `{}`
+	h.reconcile()
 	if _, ok := h.s.contexts[taskID]; ok {
-		t.Fatal("the context of a done task must be deleted")
+		t.Fatal("the context of a done task must be deleted after cleanup completes")
 	}
 }
 
@@ -223,8 +233,8 @@ func TestOwnerTurnWithoutAReplyIsTriedAgainThenEscalates(t *testing.T) {
 	h.failJob(second, "Error: the CLI does not run")
 	h.noOwnerJob()
 	h.wantStatus(StatusNeedsInput)
-	if detail := h.s.status[taskID][1]; !strings.Contains(detail, "the CLI does not run") {
-		t.Fatalf("the person must see why the owner failed, got %q", detail)
+	if detail := h.s.status[taskID][1]; !strings.Contains(detail, "the agent turn failed") {
+		t.Fatalf("the person must see a safe category when the owner failed, got %q", detail)
 	}
 }
 

@@ -703,12 +703,16 @@ func TestOwnerTransferNotice(t *testing.T) {
 			}
 			escalate("Current blocker")
 			sweep()
+			wantText := "Current blocker"
+			if mode == "failure" {
+				wantText = "the agent turn failed"
+			}
 			notices := 0
 			for _, e := range f.channel() {
 				if e.Type == "notice" {
 					notices++
 					text := e.Payload["text"].(string)
-					if !strings.Contains(text, "Current blocker") || strings.Contains(text, "Old blocker") {
+					if !strings.Contains(text, wantText) || strings.Contains(text, "Old blocker") {
 						t.Error(text)
 					}
 				}
@@ -717,7 +721,7 @@ func TestOwnerTransferNotice(t *testing.T) {
 				t.Fatalf("got %d notices, want one", notices)
 			}
 			bot := f.mustClaim("turn")
-			if bot.Env["COTASK_ROLE"] != "bot" || strings.Contains(bot.Prompt, "Old blocker") || !strings.Contains(bot.Prompt, "Current blocker") {
+			if bot.Env["COTASK_ROLE"] != "bot" || strings.Contains(bot.Prompt, "Old blocker") || !strings.Contains(bot.Prompt, wantText) {
 				t.Error(bot.Prompt)
 			}
 		})

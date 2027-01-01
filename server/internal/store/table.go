@@ -106,10 +106,26 @@ func (s *Store) SetStateLine(ctx context.Context, id string, in StateLine) (*mod
 			return nil, err
 		}
 	}
+	beforeDirect, err := projectUsesDirectExecutionTx(ctx, tx, cur.ProjectID)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE project_states SET handler = ?, agent_id = ?, skill_id = ?, next_state_id = ?, back_state_id = ? WHERE id = ?`,
 		cur.Handler, nullStr(cur.AgentID), nullStr(cur.SkillID), nullStr(cur.NextStateID), nullStr(cur.BackStateID), id); err != nil {
 		return nil, err
+	}
+	afterDirect, err := projectUsesDirectExecutionTx(ctx, tx, cur.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	// Preserve existing direct-agent arming when the project stays in lightweight
+	// direct mode (e.g. no-op empty handler or next/back link edits). Disarm
+	// whenever direct mode is suspended or re-entered from handler/workflow mode.
+	if !(beforeDirect && afterDirect) {
+		if err := disarmProjectDirectTasksTx(ctx, tx, cur.ProjectID, !afterDirect); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -250,6 +266,9 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 	}
 	// The state table replaces the workflows of the library.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_workflows WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	if err := disarmProjectDirectTasksTx(ctx, tx, projectID, true); err != nil {
 		return err
 	}
 	return tx.Commit()

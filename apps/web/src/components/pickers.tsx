@@ -3,6 +3,7 @@ import {
   STATUS_LIST,
   STATUS_META,
   PRIORITY_META,
+  type Agent,
   type Label,
   type Priority,
   type Project,
@@ -10,7 +11,7 @@ import {
   type TaskStatus,
   type User,
 } from "@cotask/core";
-import { ChevronDown } from "lucide-react";
+import { Bot, ChevronDown, GitMerge } from "lucide-react";
 import { Dropdown, DropdownItem } from "./ui/Dropdown";
 import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
@@ -301,6 +302,106 @@ export function LabelsPicker({
             </DropdownItem>
           ))
         )
+      }
+    </Dropdown>
+  );
+}
+
+export function AgentAssigneePicker({
+  value,
+  agents,
+  onChange,
+}: {
+  value: string | null;
+  agents: Agent[];
+  onChange: (id: string | null) => void;
+}) {
+  const selectable = agents.filter((a) => !a.archivedAt && a.canBind);
+  const current = agents.find((a) => a.id === value) ?? null;
+  return (
+    <Dropdown
+      trigger={
+        <button type="button" className={triggerCls} title="Assignee agent">
+          <Bot size={13} className={current ? "text-[var(--color-accent)]" : "text-[var(--color-faint)]"} />
+          <span className="truncate max-w-[130px]">
+            {current ? current.name : "No agent"}
+          </span>
+          <ChevronDown size={13} className="text-[var(--color-faint)]" />
+        </button>
+      }
+    >
+      {(close) => (
+        <>
+          <DropdownItem
+            selected={value === null}
+            onClick={() => {
+              onChange(null);
+              close();
+            }}
+          >
+            No agent
+          </DropdownItem>
+          {selectable.map((a) => (
+            <DropdownItem
+              key={a.id}
+              selected={a.id === value}
+              onClick={() => {
+                onChange(a.id);
+                close();
+              }}
+            >
+              <span className="flex items-center gap-2">
+                <Bot size={13} className="text-[var(--color-accent)]" />
+                {a.name}
+              </span>
+            </DropdownItem>
+          ))}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
+const CLOSE_ON_MERGE_OPTIONS: { value: boolean | null; label: string; description: string }[] = [
+  { value: null, label: "Inherit", description: "Use project policy" },
+  { value: true, label: "Auto-close", description: "Move to Done on PR merge" },
+  { value: false, label: "Keep open", description: "Do not auto-close on PR merge" },
+];
+
+export function CloseOnMergePicker({
+  value,
+  onChange,
+}: {
+  value: boolean | null;
+  onChange: (next: boolean | null) => void;
+}) {
+  const current = CLOSE_ON_MERGE_OPTIONS.find((o) => o.value === value) ?? CLOSE_ON_MERGE_OPTIONS[0];
+  return (
+    <Dropdown
+      trigger={
+        <button type="button" className={triggerCls} title="Close on PR merge">
+          <GitMerge size={13} className="text-[var(--color-faint)]" />
+          <span>PR merge: {current.label}</span>
+          <ChevronDown size={13} className="text-[var(--color-faint)]" />
+        </button>
+      }
+    >
+      {(close) =>
+        CLOSE_ON_MERGE_OPTIONS.map((o) => (
+          <DropdownItem
+            key={String(o.value)}
+            selected={o.value === value}
+            onClick={() => {
+              onChange(o.value);
+              close();
+            }}
+          >
+            <span className="flex flex-col">
+              <span>{o.label}</span>
+              <span className="text-[11px] text-[var(--color-faint)]">{o.description}</span>
+            </span>
+          </DropdownItem>
+        ))
       }
     </Dropdown>
   );

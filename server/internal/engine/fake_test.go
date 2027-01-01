@@ -28,7 +28,9 @@ type fakeStore struct {
 	events   map[string][]Event
 	agents   map[string]*Agent
 	noAgent  bool             // a job without an agent finds no agent on the machine
-	repos    map[string]*Repo // user id + "/" + daemon id -> repo
+	repos            map[string]*Repo // user id + "/" + daemon id -> repo
+	localPaths       []string
+	recordedCleanups map[string]WorkspaceCleanupRecord
 	seq      int
 	table    []workflow.Row // the state table; set by newTableHarness
 	skills   map[string]*Skill
@@ -251,6 +253,10 @@ func (s *fakeStore) Agent(_ context.Context, id string) (*Agent, error) {
 	return a, nil
 }
 
+func (s *fakeStore) MachineUser(_ context.Context, _ string, _ string) (string, error) {
+	return "", nil
+}
+
 func (s *fakeStore) Repo(_ context.Context, _, userID, daemonID string) (*Repo, error) {
 	return s.repos[userID+"/"+daemonID], nil
 }
@@ -258,6 +264,69 @@ func (s *fakeStore) Repo(_ context.Context, _, userID, daemonID string) (*Repo, 
 func (s *fakeStore) HasRepo(context.Context, string) (bool, error) {
 	return len(s.repos) > 0, nil
 }
+
+func (s *fakeStore) ProjectResourcesForDaemon(context.Context, string, string, string) ([]WorkspaceResource, error) {
+	return nil, nil
+}
+
+func (s *fakeStore) AllProjectLocalPaths(context.Context, string) ([]string, error) {
+	return append([]string(nil), s.localPaths...), nil
+}
+
+func (s *fakeStore) RecordWorkspaceCleanup(_ context.Context, rec WorkspaceCleanupRecord) error {
+	if s.recordedCleanups == nil {
+		s.recordedCleanups = map[string]WorkspaceCleanupRecord{}
+	}
+	s.recordedCleanups[rec.StorageKey] = rec
+	return nil
+}
+
+func (s *fakeStore) EnqueueOrReuseWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord, stepID string) (string, bool, error) {
+	if s.recordedCleanups == nil {
+		s.recordedCleanups = map[string]WorkspaceCleanupRecord{}
+	}
+	existing, has := s.recordedCleanups[rec.StorageKey]
+	checkJobID := ""
+	if has && existing.CleanupJobID != "" {
+		checkJobID = existing.CleanupJobID
+	} else if rec.CleanupJobID != "" {
+		checkJobID = rec.CleanupJobID
+	}
+	if checkJobID != "" {
+		if j, ok := s.jobs[checkJobID]; ok {
+			if j.Status == JobCompleted {
+				return "", true, nil
+			}
+			if j.Active() {
+				return checkJobID, false, nil
+			}
+		}
+	}
+	wsOp := &WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        rec.TaskID,
+		Path:          rec.WorkspacePath,
+		Branch:        rec.Branch,
+		Name:          rec.Identifier,
+		StorageKey:    rec.StorageKey,
+		Root:          rec.RepoRoot,
+		URL:           rec.RepoURL,
+		ExecutionMode: rec.ExecutionMode,
+		Resources:     rec.Resources,
+	}
+	jobID, err := s.Enqueue(ctx, JobSpec{
+		Kind: JobWorkspace, TaskID: rec.TaskID, StepID: stepID,
+		DaemonID: rec.DaemonID, UserID: rec.UserID, Workspace: wsOp,
+	})
+	rec.CleanupJobID = jobID
+	s.recordedCleanups[rec.StorageKey] = rec
+	if err != nil {
+		return "", false, err
+	}
+	return jobID, false, nil
+}
+
+func (s *fakeStore) SweepWorkspaceCleanups(context.Context) error { return nil }
 
 func (s *fakeStore) SetTaskState(_ context.Context, taskID, state string) error {
 	cat, ok := s.states[strings.ToLower(state)]
@@ -302,7 +371,8 @@ func (s *fakeStore) MessagesAfter(_ context.Context, taskID string, seq int64) (
 		if ev.Type == EventMessage && int64(i+1) > seq {
 			text, _ := ev.Payload["text"].(string)
 			by, _ := ev.Payload["by"].(string)
-			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by, Author: s.author(ev.Payload)})
+			uid, _ := ev.Payload["userId"].(string)
+			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by, UserID: uid, Author: s.author(ev.Payload)})
 		}
 	}
 	return out, nil
@@ -469,7 +539,12 @@ func (h *harness) failJob(j *fakeJob, msg string) {
 // workspace completes the queued workspace job with a git worktree.
 func (h *harness) workspace() {
 	h.t.Helper()
-	h.complete(h.theJob(JobWorkspace), `{"path":"/ws/ENG-42","branch":"cotask/eng-42","base":"main","git":true}`)
+	ws := h.theJob(JobWorkspace)
+	key := ""
+	if ws.Spec.Workspace != nil {
+		key = ws.Spec.Workspace.StorageKey
+	}
+	h.complete(ws, fmt.Sprintf(`{"path":"/ws/ENG-42","branch":"cotask/eng-42","base":"main","git":true,"storageKey":%q}`, key))
 }
 
 // deliver submits a delivery for a turn job and ends the job.

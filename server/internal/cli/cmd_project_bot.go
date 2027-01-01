@@ -121,7 +121,8 @@ func newProjectViewCmd(st *appState) *cobra.Command {
 			if p.RepoURL != "" && p.RepoBranch != "" {
 				repo += " (" + p.RepoBranch + ")"
 			}
-			fmt.Fprintf(out, "Repository:          %s\n\n", repo)
+			fmt.Fprintf(out, "Repository:          %s\n", repo)
+			fmt.Fprintf(out, "PR merge policy:     %s\n\n", dashIfEmpty(p.PRMergePolicy))
 
 			tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, header("STATE\tCATEGORY\tHANDLER\tAGENT\tSKILL\tNEXT\tBACK"))
@@ -247,10 +248,10 @@ func newProjectStateCmd(st *appState) *cobra.Command {
 
 // newProjectSetCmd changes the owner settings and the bot of a project.
 func newProjectSetCmd(st *appState) *cobra.Command {
-	var owner, bot, mayMerge, repo, branch string
+	var owner, bot, mayMerge, repo, branch, prMergePolicy string
 	cmd := &cobra.Command{
 		Use:   "set <key|id>",
-		Short: "Change the owner, the approval rule of the owner, the bot or the repository of a project",
+		Short: "Change the owner, the approval rule of the owner, the bot, the repository, or PR merge policy of a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := st.requireToken(); err != nil {
@@ -289,8 +290,15 @@ func newProjectSetCmd(st *appState) *cobra.Command {
 			if fl.Changed("branch") {
 				body["repoBranch"] = branch
 			}
+			if fl.Changed("pr-merge-policy") {
+				pol := strings.TrimSpace(prMergePolicy)
+				if !models.ValidPRMergePolicy(pol) {
+					return fmt.Errorf("--pr-merge-policy must be done, wake_owner, or none")
+				}
+				body["prMergePolicy"] = pol
+			}
 			if len(body) == 0 {
-				return fmt.Errorf("nothing to change: pass --owner, --owner-may-merge, --bot, --repo or --branch")
+				return fmt.Errorf("nothing to change: pass --owner, --owner-may-merge, --bot, --repo, --branch or --pr-merge-policy")
 			}
 			return st.client.change(cmd.Context(), cmd.OutOrStdout(), http.MethodPatch, "/projects/"+v.Project.ID, body,
 				"Changed the settings of "+v.Project.Key+".")
@@ -301,6 +309,7 @@ func newProjectSetCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&bot, "bot", "", "the bot agent, by name or id (\"\" removes it)")
 	cmd.Flags().StringVar(&repo, "repo", "", repoFlagHelp+" (\"\" removes it)")
 	cmd.Flags().StringVar(&branch, "branch", "", "base branch of the repository (\"\" is the default branch)")
+	cmd.Flags().StringVar(&prMergePolicy, "pr-merge-policy", "", "PR merge policy: done, wake_owner, or none")
 	return cmd
 }
 

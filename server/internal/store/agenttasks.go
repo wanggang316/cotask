@@ -478,13 +478,15 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 	// A job of a task runs in the team of the task, and a turn of the bot in
 	// the team of its project: a cotask command of the agent acts in that
 	// team. It wins over a variable of the agent.
-	var team sql.NullString
+	var team, jobProjectID, jobDaemonID, jobUserID sql.NullString
 	err = s.db.QueryRowContext(ctx,
-		`SELECT tm.slug FROM agent_tasks j
+		`SELECT tm.slug, COALESCE(t.project_id, j.project_id), r.daemon_id, r.user_id
+		   FROM agent_tasks j
 		   LEFT JOIN tasks t ON t.id = j.room_task_id
-		   LEFT JOIN projects p ON p.id = j.project_id
-		   JOIN teams tm ON tm.id = COALESCE(t.team_id, p.team_id)
-		  WHERE j.id = ?`, taskID).Scan(&team)
+		   LEFT JOIN projects p ON p.id = COALESCE(t.project_id, j.project_id)
+		   LEFT JOIN teams tm ON tm.id = COALESCE(t.team_id, p.team_id)
+		   LEFT JOIN runtimes r ON r.id = j.runtime_id
+		  WHERE j.id = ?`, taskID).Scan(&team, &jobProjectID, &jobDaemonID, &jobUserID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, quarantined, err
 	}
@@ -493,6 +495,16 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 			ct.Env = map[string]string{}
 		}
 		ct.Env["COTASK_TEAM"] = team.String
+	}
+	if jobProjectID.Valid && jobProjectID.String != "" {
+		// Bot, scan, owner, and read-only jobs never receive private local_directory
+		// paths in generic task claims.
+		includeLocal := !ct.ReadOnly && ct.Role != engine.BotRole && ct.Role != engine.BotScanRole && ct.Role != engine.OwnerRole
+		res, rerr := projectResourcesForDaemonTx(ctx, s.db, jobProjectID.String, jobUserID.String, jobDaemonID.String, includeLocal)
+		if rerr != nil {
+			return nil, quarantined, rerr
+		}
+		ct.ProjectResources = modelWorkspaceResources(res)
 	}
 	ct.CustomArgs = []string{}
 	if !ct.ReadOnly && ct.Role != engine.BotScanRole && customArgs != "" {
@@ -804,11 +816,11 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	defer tx.Rollback()
 
 	var chatSessionID, roomTaskID, botProjectID, botChatID sql.NullString
-	var createdStr, curStatus string
+	var createdStr, curStatus, agentID, runtimeID, kind, payloadRaw string
 	var startedStr sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT chat_session_id, room_task_id, project_id, bot_chat_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &botChatID, &curStatus, &createdStr, &startedStr)
+		`SELECT chat_session_id, room_task_id, project_id, bot_chat_id, status, created_at, started_at, agent_id, runtime_id, kind, payload FROM agent_tasks WHERE id = ? AND user_id = ?`,
+		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &botChatID, &curStatus, &createdStr, &startedStr, &agentID, &runtimeID, &kind, &payloadRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -828,8 +840,56 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 
 	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String, BotProjectID: botProjectID.String, BotChatID: botChatID.String}
 	// A job that the engine already cancelled stays cancelled: the report of
-	// its process arrives late and must not look like a result.
+	// its process arrives late and must not look like a result. However, if a
+	// cancelled workspace provision job finished creating artifacts on the
+	// daemon, durably record and enqueue a detached cleanup immediately and
+	// propagate any SQL failure so cleanup intent is never dropped.
 	if curStatus == "cancelled" {
+		if in.status == "completed" && kind == string(engine.JobWorkspace) {
+			if p, derr := decodeTaskPayload(payloadRaw); derr == nil && p.Workspace != nil && p.Workspace.Op == "provision" && p.Workspace.StorageKey != "" {
+				var ws engine.Workspace
+				_ = json.Unmarshal([]byte(in.output), &ws)
+				execMode := p.Workspace.ExecutionMode
+				if ws.ExecutionMode != "" {
+					execMode = ws.ExecutionMode
+				}
+				var resources []engine.WorkspaceResource
+				if len(p.Workspace.Resources) > 0 {
+					resources = make([]engine.WorkspaceResource, len(p.Workspace.Resources))
+					for i, r := range p.Workspace.Resources {
+						resources[i] = engine.WorkspaceResource{
+							ID: r.ID, Kind: r.Kind, Name: r.Name, RepoURL: r.RepoURL,
+							BaseBranch: r.BaseBranch, SparsePaths: r.SparsePaths,
+							LocalPath: r.LocalPath, ExecutionMode: r.ExecutionMode, IsPrimary: r.IsPrimary,
+						}
+					}
+				}
+				var daemonID, teamID string
+				_ = tx.QueryRowContext(ctx, `SELECT daemon_id FROM runtimes WHERE id = ?`, runtimeID).Scan(&daemonID)
+				_ = tx.QueryRowContext(ctx, `SELECT team_id FROM agents WHERE id = ?`, agentID).Scan(&teamID)
+				wsTaskID := p.Workspace.TaskID
+				if wsTaskID == "" {
+					wsTaskID = roomTaskID.String
+				}
+				rec := engine.WorkspaceCleanupRecord{
+					StorageKey:    p.Workspace.StorageKey,
+					TaskID:        wsTaskID,
+					TeamID:        teamID,
+					Identifier:    p.Workspace.Name,
+					UserID:        userID,
+					DaemonID:      daemonID,
+					WorkspacePath: ws.Path,
+					Branch:        ws.Branch,
+					RepoRoot:      p.Workspace.Root,
+					RepoURL:       p.Workspace.URL,
+					ExecutionMode: execMode,
+					Resources:     resources,
+				}
+				if _, _, err := enqueueOrReuseWorkspaceCleanupTx(ctx, tx, rec, "late-provision-cleanup"); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+					return nil, err
+				}
+			}
+		}
 		return result, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -838,6 +898,29 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 		  WHERE id = ?`,
 		in.status, in.output, in.errMsg, in.failureReason, now, in.sessionID, in.workDir, taskID); err != nil {
 		return nil, err
+	}
+	if kind == string(engine.JobWorkspace) {
+		if in.status == "completed" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE workspace_cleanups SET status = 'completed', last_error = '', updated_at = ? WHERE cleanup_job_id = ?`,
+				now, taskID); err != nil {
+				return nil, err
+			}
+			if result.RoomTaskID == "" {
+				var linkedTaskID string
+				if err := tx.QueryRowContext(ctx,
+					`SELECT wc.task_id FROM workspace_cleanups wc JOIN tasks t ON t.id = wc.task_id WHERE wc.cleanup_job_id = ? LIMIT 1`,
+					taskID).Scan(&linkedTaskID); err == nil && linkedTaskID != "" {
+					result.RoomTaskID = linkedTaskID
+				}
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE workspace_cleanups SET cleanup_job_id = NULL, last_error = ?, updated_at = ? WHERE cleanup_job_id = ? AND status = 'pending'`,
+				in.errMsg, now, taskID); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if chatSessionID.Valid {

@@ -183,10 +183,10 @@ func (b *botOp) prompt(events []ChannelEvent, wakes []string) (string, int64, in
 	if b.chatID != "" {
 		fmt.Fprintf(&s, "## Active topic chat\n\nYou are replying inside topic chat %s (`%s`), separate from the Home Channel.\n\n", fence(b.chatTitle), b.chatID)
 	}
-	s.WriteString("## The project now\n\n")
-	if d := strings.TrimSpace(p.Description); d != "" {
-		s.WriteString(fence(d) + "\n\n")
+	if ov := FormatProjectOverview(p.Description, p.Resources); ov != "" {
+		s.WriteString(ov + "\n\n")
 	}
+	s.WriteString("## The project now\n\n")
 	rows, err := b.tx.Table(b.ctx, p.ID)
 	if err != nil {
 		return "", 0, 0, err
@@ -405,6 +405,10 @@ func (e *Engine) buildLookAroundPrompt(ctx context.Context, tx BotTx, p *BotProj
 	var s strings.Builder
 	fmt.Fprintf(&s, "You are running a read-only Look-Around scan for the project %s (%s).\n", fence(p.Name), p.Key)
 	s.WriteString("Your access token is strictly read-only: you may inspect the workspace, tasks, charter, and memory, and you may record high-signal suggestions with `cotask bot suggestions add`. Do NOT attempt to create/edit tasks, modify settings, write to rooms, or mutate repository files.\n\n")
+
+	if ov := FormatProjectOverview(p.Description, p.Resources); ov != "" {
+		s.WriteString(ov + "\n\n")
+	}
 
 	if ch, err := tx.BotCharter(ctx, p.ID); err == nil && ch != nil {
 		if ch.Purpose != "" {

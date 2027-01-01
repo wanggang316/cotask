@@ -737,3 +737,194 @@ func TestReviewR4HardeningMigration(t *testing.T) {
 		t.Fatalf("schedule_runs new column count = %d, want 2", colCount)
 	}
 }
+
+func TestProjectResourcesMigration(t *testing.T) {
+	d := openAt(t, "0047_review_r4_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u2', 'b@example.com', 'Bob', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', 'https://github.com/acme/shop', 'develop', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p2', 't1', 'OPS', 'Operations', '', '', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p1', 'u1', 'dmn-1', '/src/shop', 'main')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p1', 'u2', 'dmn-1', '/home/bob/shop', '')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0047 to 0048: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	// Backfilled git_repo for p1 only (p2 had empty repo_url).
+	var kind, name, repoURL, baseBranch, sparsePaths, execMode string
+	var isPrimary, position int
+	if err := d.QueryRow(`SELECT kind, name, repo_url, base_branch, sparse_paths, execution_mode, is_primary, position FROM project_resources WHERE project_id = 'p1' AND kind = 'git_repo'`).
+		Scan(&kind, &name, &repoURL, &baseBranch, &sparsePaths, &execMode, &isPrimary, &position); err != nil {
+		t.Fatalf("scan backfilled git_repo: %v", err)
+	}
+	if kind != "git_repo" || name == "" || repoURL != "https://github.com/acme/shop" || baseBranch != "develop" || sparsePaths != "[]" || execMode != "worktree" || isPrimary != 1 || position != 0 {
+		t.Fatalf("unexpected backfilled git_repo: %q %q %q %q %q %q %d %d", kind, name, repoURL, baseBranch, sparsePaths, execMode, isPrimary, position)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p2'`); n != 0 {
+		t.Fatalf("project without repo_url should not backfill resources, got %d", n)
+	}
+
+	// Backfilled local_directory rows for both users.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p1' AND kind = 'local_directory'`); n != 2 {
+		t.Fatalf("local_directory backfill count = %d, want 2", n)
+	}
+	var localPath, localBase string
+	if err := d.QueryRow(`SELECT local_path, base_branch, execution_mode, is_primary FROM project_resources WHERE project_id = 'p1' AND kind = 'local_directory' AND user_id = 'u1' AND daemon_id = 'dmn-1'`).
+		Scan(&localPath, &localBase, &execMode, &isPrimary); err != nil {
+		t.Fatalf("scan backfilled local_directory: %v", err)
+	}
+	if localPath != "/src/shop" || localBase != "main" || execMode != "worktree" || isPrimary != 1 {
+		t.Fatalf("unexpected local_directory: %q %q %q %d", localPath, localBase, execMode, isPrimary)
+	}
+
+	// CHECK constraints: git_repo cannot use in_place or have user_id/local_path.
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, execution_mode) VALUES ('bad1', 'p1', 'git_repo', 'bad', 'https://github.com/a/b', 'in_place')`); err == nil {
+		t.Fatal("git_repo with execution_mode=in_place should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, user_id) VALUES ('bad2', 'p1', 'git_repo', 'bad', 'https://github.com/a/b', 'u1')`); err == nil {
+		t.Fatal("git_repo with user_id should violate CHECK")
+	}
+	// CHECK constraints: local_directory requires user_id and daemon_id and empty repo_url.
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, local_path) VALUES ('bad3', 'p1', 'local_directory', 'bad', '/tmp/x')`); err == nil {
+		t.Fatal("local_directory without user_id/daemon_id should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, user_id, daemon_id, local_path) VALUES ('bad4', 'p1', 'local_directory', 'bad', 'https://github.com/a/b', 'u1', 'dmn-1', '/tmp/x')`); err == nil {
+		t.Fatal("local_directory with repo_url should violate CHECK")
+	}
+
+	// Partial unique indexes: at most one primary git_repo per project and one primary local_directory per (project, user, daemon).
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, is_primary) VALUES ('dup-git', 'p1', 'git_repo', 'second', 'https://github.com/acme/other', 1)`); err == nil {
+		t.Fatal("duplicate primary git_repo should violate partial unique index")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, user_id, daemon_id, local_path, is_primary) VALUES ('dup-local', 'p1', 'local_directory', 'second', 'u1', 'dmn-1', '/src/other', 1)`); err == nil {
+		t.Fatal("duplicate primary local_directory for same (project, user, daemon) should violate partial unique index")
+	}
+	// Non-primary secondary resources are allowed.
+	exec(t, d, `INSERT INTO project_resources (id, project_id, kind, name, repo_url, is_primary, position) VALUES ('sec-git', 'p1', 'git_repo', 'docs', 'https://github.com/acme/docs', 0, 1)`)
+	exec(t, d, `INSERT INTO project_resources (id, project_id, kind, name, user_id, daemon_id, local_path, execution_mode, is_primary, position) VALUES ('sec-local', 'p1', 'local_directory', 'scratch', 'u1', 'dmn-1', '/src/scratch', 'in_place', 0, 1)`)
+
+	// Cascade delete on project removes resources.
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources`); n != 0 {
+		t.Fatalf("project_resources should cascade delete, got %d", n)
+	}
+}
+
+func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
+	d := openAt(t, "0048_project_resources.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, name, status, created_at, updated_at) VALUES ('rt1', 'u1', 'd1', 'opencode', 'mac', 'online', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agents (id, team_id, user_id, runtime_id, name, created_at, updated_at) VALUES ('ag1', 't1', 'u1', 'rt1', 'Worker', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, position, created_at, updated_at) VALUES ('tk1', 't1', 1, 'TASK-1', 'Standalone', 'todo', 0, 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0048 to 0049: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	var policy string
+	if err := d.QueryRow(`SELECT pr_merge_policy FROM projects WHERE id = 'p1'`).Scan(&policy); err != nil {
+		t.Fatalf("scan pr_merge_policy: %v", err)
+	}
+	if policy != "done" {
+		t.Fatalf("default pr_merge_policy = %q, want done", policy)
+	}
+
+	var assigneeAgent sql.NullString
+	var closeOnMerge sql.NullInt64
+	var directArmed int
+	if err := d.QueryRow(`SELECT assignee_agent_id, close_on_merge, direct_agent_armed FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent, &closeOnMerge, &directArmed); err != nil {
+		t.Fatalf("scan task direct columns: %v", err)
+	}
+	if assigneeAgent.Valid || closeOnMerge.Valid || directArmed != 0 {
+		t.Fatalf("expected NULL/0 defaults on existing task, got %v %v %d", assigneeAgent, closeOnMerge, directArmed)
+	}
+
+	// CHECK constraints reject invalid values.
+	if _, err := d.Exec(`UPDATE projects SET pr_merge_policy = 'invalid' WHERE id = 'p1'`); err == nil {
+		t.Fatal("invalid pr_merge_policy should violate CHECK")
+	}
+	if _, err := d.Exec(`UPDATE tasks SET close_on_merge = 2 WHERE id = 'tk1'`); err == nil {
+		t.Fatal("close_on_merge=2 should violate CHECK")
+	}
+	if _, err := d.Exec(`UPDATE tasks SET direct_agent_armed = 2 WHERE id = 'tk1'`); err == nil {
+		t.Fatal("direct_agent_armed=2 should violate CHECK")
+	}
+
+	// Deleting an assigned agent sets assignee_agent_id to NULL.
+	exec(t, d, `UPDATE tasks SET assignee_agent_id = 'ag1', close_on_merge = 1 WHERE id = 'tk1'`)
+	exec(t, d, `DELETE FROM agents WHERE id = 'ag1'`)
+	if err := d.QueryRow(`SELECT assignee_agent_id FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent); err != nil {
+		t.Fatalf("scan assignee_agent_id after delete: %v", err)
+	}
+	if assigneeAgent.Valid {
+		t.Fatalf("expected assignee_agent_id to become NULL on agent delete, got %q", assigneeAgent.String)
+	}
+
+	// workspace_cleanups table has no CASCADE delete from tasks so cleanup intents survive hard task deletion.
+	exec(t, d, `INSERT INTO workspace_cleanups (storage_key, task_id, daemon_id, status) VALUES ('tk1-alloc-1', 'tk1', 'd1', 'pending')`)
+	exec(t, d, `DELETE FROM tasks WHERE id = 'tk1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM workspace_cleanups WHERE storage_key = 'tk1-alloc-1' AND status = 'pending'`); n != 1 {
+		t.Fatalf("workspace_cleanups row did not survive task deletion: count=%d", n)
+	}
+}
+
+func TestProjectResourcesMigrationWhitespaceAndCollisions(t *testing.T) {
+	d := openAt(t, "0047_review_r4_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	// Tab/VT/FF-only URL must NOT backfill; padded URL across all 6 ASCII whitespace chars must normalize cleanly.
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-tab', 't1', 'TAB', 'TabOnly', char(9) || char(10) || char(11) || char(12) || char(13) || ' ', '', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-pad', 't1', 'PAD', 'Padded', char(11) || char(9) || 'https://github.com/acme/pad' || char(12) || char(13), char(12) || 'main' || char(11), ?, ?)`, now, now)
+	// Colliding unpadded and whitespace-padded daemon IDs (including VT/FF) must survive deterministically.
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', 'd', '/src/primary', 'main')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(11) || 'd' || char(12), '/src/secondary', 'dev')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(9) || char(11) || char(12), '/src/blank-daemon', '')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate 0048 whitespace/collision case: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p-tab'`); n != 0 {
+		t.Fatalf("tab-only repo_url should not backfill, got %d rows", n)
+	}
+	var gotURL, gotBranch string
+	if err := d.QueryRow(`SELECT repo_url, base_branch FROM project_resources WHERE project_id = 'p-pad' AND kind = 'git_repo'`).Scan(&gotURL, &gotBranch); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "https://github.com/acme/pad" || gotBranch != "main" {
+		t.Fatalf("normalized git_repo = %q %q", gotURL, gotBranch)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory'`); n != 2 {
+		t.Fatalf("expected both colliding local rows preserved (1 primary + 1 secondary), got %d", n)
+	}
+	var primPath, secPath string
+	if err := d.QueryRow(`SELECT local_path FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory' AND is_primary = 1`).Scan(&primPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT local_path FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory' AND is_primary = 0`).Scan(&secPath); err != nil {
+		t.Fatal(err)
+	}
+	if primPath != "/src/primary" || secPath != "/src/secondary" {
+		t.Fatalf("unexpected local ordering: primary=%q secondary=%q", primPath, secPath)
+	}
+	// Legacy project_repos reconciled to the normalized primary row only.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_repos WHERE project_id = 'p-pad'`); n != 1 {
+		t.Fatalf("expected reconciled legacy project_repos count 1, got %d", n)
+	}
+	var legDaemon, legRoot string
+	if err := d.QueryRow(`SELECT daemon_id, root FROM project_repos WHERE project_id = 'p-pad'`).Scan(&legDaemon, &legRoot); err != nil {
+		t.Fatal(err)
+	}
+	if legDaemon != "d" || legRoot != "/src/primary" {
+		t.Fatalf("reconciled legacy project_repos = %q %q", legDaemon, legRoot)
+	}
+}

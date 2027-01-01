@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucide-react";
-import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
+import type { Agent, PRMergePolicy, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
 import { useAuth } from "@/auth/AuthContext";
 import { usePermissions } from "@/hooks/teamQueries";
@@ -9,6 +9,7 @@ import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import {
   useInstallTable,
   useProjectRepos,
+  useProjectResources,
   useProjectStates,
   useProjectWorkflows,
   useRemoveProjectWorkflow,
@@ -24,6 +25,7 @@ import { StepList } from "@/components/workflow/StepList";
 import { ImportWorkflowModal } from "@/components/workflow/ImportWorkflowModal";
 import { DefinitionModal } from "@/components/workflow/DefinitionModal";
 import { SetupChecklist } from "@/components/workflow/SetupChecklist";
+import { ProjectResourcesSection } from "@/components/workflow/ProjectResourcesSection";
 import { StateLane } from "@/components/workflow/StateLane";
 import { StateTable } from "@/components/workflow/StateTable";
 import { roleColor } from "@/components/room/roles";
@@ -64,6 +66,7 @@ export function WorkflowPage() {
   const [editing, setEditing] = useState<Workflow | null>(null);
   const runtimes = useRuntimes();
   const repos = useProjectRepos(projectId);
+  const resources = useProjectResources(projectId);
   // The settings of a project belong to the owners and the admins of the team.
   const { canManageTeam } = usePermissions();
   const readOnly = !canManageTeam;
@@ -132,7 +135,7 @@ export function WorkflowPage() {
                   {
                     label: "Set the repository",
                     hint: "A GitHub repository or a local folder. Without one, agents work in an empty directory and not in a git worktree of your code.",
-                    done: !!project?.repoUrl || (repos.data ?? []).length > 0,
+                    done: !!project?.repoUrl || (repos.data ?? []).length > 0 || (resources.data ?? []).length > 0,
                     optional: true,
                   },
                 ]}
@@ -155,6 +158,7 @@ export function WorkflowPage() {
                 )}
 
                 {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
+                {project && <PRMergePolicySettings project={project} />}
                 {project && <BotSettings project={project} agents={agents.data ?? []} />}
 
                 <section className="flex flex-col gap-2">
@@ -180,6 +184,8 @@ export function WorkflowPage() {
 
                 {project && <Repos project={project} />}
               </fieldset>
+
+              {project && <ProjectResourcesSection project={project} canManageTeam={canManageTeam} />}
 
               {usesLibrary && (
                 <section className="flex flex-col gap-4">
@@ -614,6 +620,39 @@ function OwnerSettings({ project, agents }: { project: Project; agents: Agent[] 
             </span>
           </span>
         </label>
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
+  );
+}
+
+function PRMergePolicySettings({ project }: { project: Project }) {
+  const update = useUpdateProject();
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>PR merge policy</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          What happens when the linked pull request of an issue merges. Individual issues can override this.
+        </span>
+      </div>
+      <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
+        <select
+          value={project.prMergePolicy}
+          disabled={update.isPending}
+          onChange={(e) =>
+            update.mutate({
+              id: project.id,
+              input: { prMergePolicy: e.target.value as PRMergePolicy },
+            })
+          }
+          aria-label="PR merge policy"
+          className={cn(selectCls, "w-full max-w-[320px] flex-none")}
+        >
+          <option value="done">Move issue to Done (default)</option>
+          <option value="wake_owner">Wake project owner</option>
+          <option value="none">Keep issue open (do nothing)</option>
+        </select>
       </div>
       {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
     </section>

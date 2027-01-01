@@ -461,25 +461,30 @@ func TaskProjectIDTx(ctx context.Context, tx *sql.Tx, taskID string) (string, er
 	return strings.TrimSpace(pid.String), nil
 }
 
-// FinishMergedTaskTx moves a merged pull request's task to the project's first
-// done state inside tx when no handler turn is active and no other PR is open.
-// It appends the durable state-changed and parent-notification events in the
-// same transaction and returns the parent task ID (if any) for post-commit
-// reconciliation.
+// FinishMergedTaskTx moves a merged pull request's task to done inside tx when
+// the effective PR merge policy is "done", no handler turn is active, and no
+// other PR is open. Supports both project tasks and project-less tasks.
 func FinishMergedTaskTx(ctx context.Context, tx *sql.Tx, pr *models.PullRequest) (parentID string, moved bool, err error) {
-	var statusStr, curStateName string
+	var statusStr, curStateName, projPolicy string
 	var projectID sql.NullString
+	var closeOnMerge sql.NullInt64
 	err = tx.QueryRowContext(ctx,
-		`SELECT t.status, t.project_id, COALESCE(ps.name, t.status)
-		   FROM tasks t LEFT JOIN project_states ps ON ps.id = t.state_id
-		  WHERE t.id = ?`, pr.TaskID).Scan(&statusStr, &projectID, &curStateName)
+		`SELECT t.status, t.project_id, COALESCE(ps.name, t.status), t.close_on_merge, COALESCE(p.pr_merge_policy, 'done')
+		   FROM tasks t
+		   LEFT JOIN project_states ps ON ps.id = t.state_id
+		   LEFT JOIN projects p ON p.id = t.project_id
+		  WHERE t.id = ?`, pr.TaskID).Scan(&statusStr, &projectID, &curStateName, &closeOnMerge, &projPolicy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if !projectID.Valid || projectID.String == "" || models.TaskStatus(statusStr).Terminal() {
+	if models.TaskStatus(statusStr).Terminal() {
+		return "", false, nil
+	}
+	hasProject := projectID.Valid && projectID.String != ""
+	if models.EffectivePRMergePolicy(projPolicy, hasProject, boolPtr(closeOnMerge)) != models.PRMergePolicyDone {
 		return "", false, nil
 	}
 	var activeTurns int
@@ -500,26 +505,40 @@ func FinishMergedTaskTx(ctx context.Context, tx *sql.Tx, pr *models.PullRequest)
 	if otherOpen > 0 {
 		return "", false, nil
 	}
-	doneRef, err := firstStateOf(ctx, tx, projectID.String, models.StatusDone)
-	if errors.Is(err, ErrNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	var nextStateName string
-	if err := tx.QueryRowContext(ctx, `SELECT name FROM project_states WHERE id = ?`, doneRef.id).Scan(&nextStateName); err != nil {
-		return "", false, err
-	}
 	now := nowStr()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE tasks
-		    SET state_id = ?, status = ?, version = version + 1,
-		        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
-		        completed_at = COALESCE(completed_at, ?), updated_at = ?
-		  WHERE id = ?`,
-		doneRef.id, string(doneRef.category), now, now, pr.TaskID); err != nil {
-		return "", false, err
+	var nextStateName string
+	if hasProject {
+		doneRef, err := firstStateOf(ctx, tx, projectID.String, models.StatusDone)
+		if errors.Is(err, ErrNotFound) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM project_states WHERE id = ?`, doneRef.id).Scan(&nextStateName); err != nil {
+			return "", false, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE tasks
+			    SET state_id = ?, status = ?, version = version + 1,
+			        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+			        completed_at = COALESCE(completed_at, ?), updated_at = ?
+			  WHERE id = ?`,
+			doneRef.id, string(doneRef.category), now, now, pr.TaskID); err != nil {
+			return "", false, err
+		}
+	} else {
+		nextStateName = string(models.StatusDone)
+		curStateName = statusStr
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE tasks
+			    SET state_id = NULL, status = 'done', version = version + 1,
+			        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+			        completed_at = COALESCE(completed_at, ?), updated_at = ?
+			  WHERE id = ?`,
+			now, now, pr.TaskID); err != nil {
+			return "", false, err
+		}
 	}
 	if err := cancelTerminalTaskWaitsTx(ctx, tx, pr.TaskID, now); err != nil {
 		return "", false, err

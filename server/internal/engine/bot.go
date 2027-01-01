@@ -71,6 +71,7 @@ type BotProject struct {
 	Key         string
 	Name        string
 	Description string
+	Resources   []ProjectResourceSummary
 	BotAgentID  string
 	// BotSince is when the project got its bot. The bot does not read older
 	// events of the channel.
@@ -1259,7 +1260,7 @@ func (b *botOp) poll() (running bool, err error) {
 	reason := "the turn ended without a reply"
 	if job != nil && job.Status != JobCompleted {
 		reason = "the turn " + job.Status
-		if line := lastLine(job.Error); line != "" {
+		if line := SafeDaemonJobError(JobTurn, job.Status, job.Error, nil); line != "" {
 			reason += ": " + line
 		}
 	}

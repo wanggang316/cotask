@@ -45,6 +45,9 @@ func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if aid := q.Get("assigneeId"); aid != "" {
 		f.AssigneeID = &aid
 	}
+	if aaid := q.Get("assigneeAgentId"); aaid != "" {
+		f.AssigneeAgentID = &aaid
+	}
 	f.LabelIDs = splitCSV(q, "label")
 	if l := q.Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil {
@@ -76,10 +79,12 @@ type taskCreateRequest struct {
 	Status      string   `json:"status"`
 	StateID     *string  `json:"stateId"`
 	Priority    int      `json:"priority"`
-	ProjectID   *string  `json:"projectId"`
-	ParentID    *string  `json:"parentId"`
-	AssigneeID  *string  `json:"assigneeId"`
-	Estimate    *int     `json:"estimate"`
+	ProjectID       *string  `json:"projectId"`
+	ParentID        *string  `json:"parentId"`
+	AssigneeID      *string  `json:"assigneeId"`
+	AssigneeAgentID *string  `json:"assigneeAgentId"`
+	CloseOnMerge    *bool    `json:"closeOnMerge"`
+	Estimate        *int     `json:"estimate"`
 	DueDate     *string  `json:"dueDate"`
 	LabelIDs    []string `json:"labelIds"`
 }
@@ -112,6 +117,14 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	team := teamIDFrom(r.Context())
 	if !a.assignable(r, team, emptyToNil(req.AssigneeID)) {
 		writeErr(w, http.StatusBadRequest, errNotAMember)
+		return
+	}
+	assigneeAgentID := emptyToNil(req.AssigneeAgentID)
+	if ag, msg, ok := a.assignableAgent(r, team, assigneeAgentID); !ok {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	} else if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
+		writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
 		return
 	}
 	parentID := emptyToNil(req.ParentID)
@@ -148,10 +161,12 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Status:      status,
 		StateID:     emptyToNil(req.StateID),
 		Priority:    priority,
-		ProjectID:   emptyToNil(req.ProjectID),
-		ParentID:    parentID,
-		AssigneeID:  emptyToNil(req.AssigneeID),
-		Estimate:    req.Estimate,
+		ProjectID:       emptyToNil(req.ProjectID),
+		ParentID:        parentID,
+		AssigneeID:      emptyToNil(req.AssigneeID),
+		AssigneeAgentID: assigneeAgentID,
+		CloseOnMerge:    req.CloseOnMerge,
+		Estimate:        req.Estimate,
 		DueDate:     emptyToNil(req.DueDate),
 		LabelIDs:    req.LabelIDs,
 		CreatedBy:   userIDFrom(r.Context()),
@@ -302,6 +317,20 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fields["assignee_id"] = v
+		case "assigneeAgentId":
+			v, ok := strictNullableString(msg)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "assigneeAgentId must be a string or null")
+				return
+			}
+			fields["assignee_agent_id"] = v
+		case "closeOnMerge":
+			v, ok := nullableBoolInt(msg)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "closeOnMerge must be a boolean or null")
+				return
+			}
+			fields["close_on_merge"] = v
 		case "estimate":
 			fields["estimate"] = nullableInt(msg)
 		case "dueDate":
@@ -342,8 +371,8 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Close guard is evaluated atomically inside UpdateTaskWithOpts for all
-	// callers transitioning an open task into a terminal state.
+	// Close guard and direct-agent bind/activation authz are evaluated
+	// atomically inside UpdateTaskWithOpts against fresh row state.
 	_ = checkBlockers
 	excludeJob := a.store.TurnJobID(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 	if closeReason != "" {
@@ -355,6 +384,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		ForceClose:         forceClose,
 		CloseReason:        closeReason,
 		ExcludeJobID:       excludeJob,
+		CheckBindAgent: func(ag *models.Agent) error {
+			if isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag) {
+				return store.ErrForbidden
+			}
+			return nil
+		},
 	})
 	if channel != "" {
 		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})
@@ -393,6 +428,16 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if t.State != before.State && t.ProjectID != nil {
 		ev := engine.Event{Type: engine.EventStateChanged, Payload: by.Stamp(map[string]any{
 			"from": before.State, "to": t.State,
+		})}
+		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
+			slog.Warn("reconcile", "task", id, "err", err)
+		}
+		if parent, err := a.store.NoteParent(r.Context(), id); err == nil && parent != "" {
+			a.reconcile(r, parent)
+		}
+	} else if t.ProjectID == nil && t.Status != before.Status {
+		ev := engine.Event{Type: engine.EventStateChanged, Payload: by.Stamp(map[string]any{
+			"from": string(before.Status), "to": string(t.Status),
 		})}
 		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
 			slog.Warn("reconcile", "task", id, "err", err)
@@ -456,6 +501,51 @@ func (a *API) assignable(r *http.Request, team string, userID *string) bool {
 	}
 	_, err := a.store.MemberTeam(r.Context(), *userID, team)
 	return err == nil
+}
+
+func (a *API) assignableAgent(r *http.Request, team string, agentID *string) (*models.Agent, string, bool) {
+	if agentID == nil {
+		return nil, "", true
+	}
+	ag, err := a.store.GetAgent(r.Context(), team, *agentID)
+	if err != nil {
+		return nil, "the assigned agent does not exist in this team", false
+	}
+	if ag.ArchivedAt != nil {
+		return nil, "the assigned agent is archived", false
+	}
+	return ag, "", true
+}
+
+// strictNullableString accepts only JSON null or string (empty/whitespace clears
+// to nil) and rejects all other JSON types.
+func strictNullableString(msg json.RawMessage) (any, bool) {
+	if strings.TrimSpace(string(msg)) == "null" {
+		return nil, true
+	}
+	var v string
+	if err := json.Unmarshal(msg, &v); err != nil {
+		return nil, false
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, true
+	}
+	return v, true
+}
+
+func nullableBoolInt(msg json.RawMessage) (any, bool) {
+	if strings.TrimSpace(string(msg)) == "null" {
+		return nil, true
+	}
+	var v bool
+	if err := json.Unmarshal(msg, &v); err != nil {
+		return nil, false
+	}
+	if v {
+		return 1, true
+	}
+	return 0, true
 }
 
 // nullableString returns nil for JSON null/empty, else the string value.

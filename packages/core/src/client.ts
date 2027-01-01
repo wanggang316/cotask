@@ -19,6 +19,7 @@ import {
   pendingTaskSchema,
   pullRequestSchema,
   projectRepoSchema,
+  projectResourceSchema,
   projectSchema,
   projectStateSchema,
   projectWorkflowSchema,
@@ -72,8 +73,12 @@ import {
   type JoinLinkRole,
   type PendingTask,
   type Priority,
+  type PRMergePolicy,
   type Project,
   type ProjectRepo,
+  type ProjectResource,
+  type ProjectResourceKind,
+  type ResourceExecutionMode,
   type ProjectState,
   type ProjectWorkflow,
   type PullRequest,
@@ -218,6 +223,7 @@ export interface CreateProjectInput {
   /** owner/name on GitHub, an https or an ssh URL of a git repository. */
   repoUrl?: string;
   repoBranch?: string;
+  prMergePolicy?: PRMergePolicy;
 }
 
 export interface UpdateProjectInput {
@@ -234,6 +240,32 @@ export interface UpdateProjectInput {
   /** An empty string removes the repository. */
   repoUrl?: string;
   repoBranch?: string;
+  prMergePolicy?: PRMergePolicy;
+}
+
+export interface CreateProjectResourceInput {
+  kind: ProjectResourceKind;
+  name: string;
+  repoUrl?: string;
+  baseBranch?: string;
+  sparsePaths?: string[];
+  daemonId?: string;
+  localPath?: string;
+  executionMode?: ResourceExecutionMode;
+  isPrimary?: boolean;
+  position?: number;
+}
+
+export interface UpdateProjectResourceInput {
+  name?: string;
+  repoUrl?: string;
+  baseBranch?: string;
+  sparsePaths?: string[];
+  daemonId?: string;
+  localPath?: string;
+  executionMode?: ResourceExecutionMode;
+  isPrimary?: boolean;
+  position?: number;
 }
 
 export interface CreateTaskInput {
@@ -249,6 +281,8 @@ export interface CreateTaskInput {
   /** The parent task; the new task is a sub-task of it. */
   parentId?: string | null;
   assigneeId?: string | null;
+  assigneeAgentId?: string | null;
+  closeOnMerge?: boolean | null;
   estimate?: number | null;
   dueDate?: string | null;
   labelIds?: string[];
@@ -271,6 +305,10 @@ export interface UpdateTaskInput {
   projectId?: string | null;
   /** null clears the assignee. */
   assigneeId?: string | null;
+  /** null clears the directly assigned agent. */
+  assigneeAgentId?: string | null;
+  /** null inherits the project PR merge policy. */
+  closeOnMerge?: boolean | null;
   /** null clears the estimate. */
   estimate?: number | null;
   /** null clears the due date. */
@@ -288,6 +326,7 @@ export interface TaskFilter {
   projectId?: string;
   noProject?: boolean;
   assigneeId?: string;
+  assigneeAgentId?: string;
   /** Only the sub-tasks of this task. */
   parentId?: string;
   /** Label IDs (ANY match). */
@@ -701,6 +740,31 @@ export class ApiClient {
       input: { daemonId: string; root: string; baseBranch?: string },
     ): Promise<ProjectRepo[]> =>
       this.request("POST", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema), input),
+
+    resources: (id: string): Promise<ProjectResource[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/resources`, z.array(projectResourceSchema)),
+    createResource: (
+      id: string,
+      input: CreateProjectResourceInput,
+    ): Promise<ProjectResource> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/resources`, projectResourceSchema, input),
+    updateResource: (
+      id: string,
+      resourceId: string,
+      input: UpdateProjectResourceInput,
+    ): Promise<ProjectResource> =>
+      this.request(
+        "PATCH",
+        `/projects/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`,
+        projectResourceSchema,
+        input,
+      ),
+    deleteResource: (id: string, resourceId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`,
+        null,
+      ),
   };
 
   // ---- states ----
@@ -1473,6 +1537,7 @@ export function buildTaskQuery(filter: TaskFilter): string {
   if (filter.projectId) params.set("projectId", filter.projectId);
   if (filter.noProject) params.set("noProject", "true");
   if (filter.assigneeId) params.set("assigneeId", filter.assigneeId);
+  if (filter.assigneeAgentId) params.set("assigneeAgentId", filter.assigneeAgentId);
   if (filter.parentId) params.set("parentId", filter.parentId);
   if (filter.label?.length) params.set("label", filter.label.join(","));
   if (filter.search) params.set("search", filter.search);

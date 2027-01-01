@@ -1,5 +1,5 @@
-import type { Project, Task, User } from "@cotask/core";
-import { CalendarDays } from "lucide-react";
+import type { Agent, Project, Task, User } from "@cotask/core";
+import { Bot, CalendarDays } from "lucide-react";
 import { StatusIcon } from "./StatusIcon";
 import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
@@ -14,6 +14,7 @@ export function TaskRow({
   task,
   project,
   assignee,
+  assignedAgent,
   onClick,
   selected,
   index = 0,
@@ -21,6 +22,7 @@ export function TaskRow({
   task: Task;
   project?: Project;
   assignee?: User;
+  assignedAgent?: Agent;
   onClick: () => void;
   /** The room of this task is open. */
   selected?: boolean;
@@ -76,8 +78,18 @@ export function TaskRow({
 
       {task.pullRequests[0] && <PullRequestChip pr={task.pullRequests[0]} />}
 
-      {task.projectId && (
+      {(task.projectId || task.assigneeAgentId) && (
         <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
+      )}
+
+      {task.assigneeAgentId && (
+        <span
+          title={`Assigned agent: ${assignedAgent?.name ?? "Agent"}`}
+          className="hidden shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--color-accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-accent)] sm:inline-flex"
+        >
+          <Bot size={11} />
+          <span className="max-w-[96px] truncate">{assignedAgent?.name ?? "Agent"}</span>
+        </span>
       )}
 
       <div className="hidden shrink-0 items-center gap-1.5 sm:flex">

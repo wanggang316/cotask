@@ -58,6 +58,11 @@ func (e *engineTx) BotProject(ctx context.Context, projectID string) (*engine.Bo
 	if since.Valid {
 		p.BotSince = parseTime(since.String)
 	}
+	res, err := projectResourceSummariesTx(ctx, e.tx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.Resources = res
 	return &p, nil
 }
 

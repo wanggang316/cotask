@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import type { ProjectState, Task } from "@cotask/core";
-import { AssigneePicker, LabelsPicker, PriorityPicker, StatePicker, StatusPicker } from "@/components/pickers";
+import {
+  AgentAssigneePicker,
+  AssigneePicker,
+  CloseOnMergePicker,
+  LabelsPicker,
+  PriorityPicker,
+  StatePicker,
+  StatusPicker,
+} from "@/components/pickers";
 import { LabelChip } from "@/components/LabelChip";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/Button";
-import { useLabels, useUpdateTask, useUsers } from "@/hooks/queries";
+import { useAgents, useLabels, useUpdateTask, useUsers } from "@/hooks/queries";
 
 /**
  * The fields of an issue at the top of its detail: the title and the
@@ -23,6 +31,7 @@ export function IssueFields({
 }) {
   const update = useUpdateTask();
   const users = useUsers();
+  const agents = useAgents();
   const labels = useLabels();
   const allLabels = labels.data ?? [];
   const selected = allLabels.filter((l) => task.labels.some((x) => x.id === l.id));
@@ -45,6 +54,15 @@ export function IssueFields({
           value={task.assigneeId}
           users={users.data ?? []}
           onChange={(assigneeId) => save({ assigneeId })}
+        />
+        <AgentAssigneePicker
+          value={task.assigneeAgentId}
+          agents={agents.data ?? []}
+          onChange={(assigneeAgentId) => save({ assigneeAgentId })}
+        />
+        <CloseOnMergePicker
+          value={task.closeOnMerge}
+          onChange={(closeOnMerge) => save({ closeOnMerge })}
         />
         <LabelsPicker
           value={task.labels.map((l) => l.id)}

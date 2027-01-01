@@ -41,9 +41,10 @@ func newTaskListCmd(st *appState) *cobra.Command {
 		statuses   []string
 		priorities []string
 		project    string
-		noProject  bool
-		assignee   string
-		label      []string
+		noProject     bool
+		assignee      string
+		assigneeAgent string
+		label         []string
 		search     string
 		sort       string
 		limit      int
@@ -60,11 +61,19 @@ func newTaskListCmd(st *appState) *cobra.Command {
 			ctx := cmd.Context()
 
 			q := TaskQuery{
-				Search:     search,
-				AssigneeID: assignee,
-				Labels:     label,
-				Limit:      limit,
-				NoProject:  noProject,
+				Search:          search,
+				AssigneeID:      assignee,
+				AssigneeAgentID: assigneeAgent,
+				Labels:          label,
+				Limit:           limit,
+				NoProject:       noProject,
+			}
+			if strings.TrimSpace(assigneeAgent) != "" {
+				aid, err := resolveAgentRef(ctx, st.client, assigneeAgent)
+				if err != nil {
+					return err
+				}
+				q.AssigneeAgentID = aid
 			}
 			for _, s := range splitCSVValues(statuses) {
 				if !models.TaskStatus(s).Valid() {
@@ -136,6 +145,7 @@ func newTaskListCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&project, "project", "", "filter by project key, name or id")
 	cmd.Flags().BoolVar(&noProject, "no-project", false, "only tasks with no project")
 	cmd.Flags().StringVar(&assignee, "assignee", "", "filter by assignee id")
+	cmd.Flags().StringVar(&assigneeAgent, "assignee-agent", "", "filter by assigned agent id or name")
 	cmd.Flags().StringSliceVar(&label, "label", nil, "filter by label id (repeatable/CSV)")
 	cmd.Flags().StringVar(&search, "search", "", "search title/identifier")
 	cmd.Flags().StringVar(&sort, "sort", "", "sort key, optionally with :asc/:desc (e.g. priority:desc)")
@@ -151,11 +161,13 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 		project    string
 		status     string
 		priority   string
-		desc       string
-		descFile   string
-		doneMeans  string
-		waitingNote string
-		parent     string
+		desc          string
+		descFile      string
+		doneMeans     string
+		waitingNote   string
+		assigneeAgent string
+		closeOnMerge  string
+		parent        string
 		state      string
 		due        string
 		labels     []string
@@ -205,6 +217,23 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 			}
 			if estimate > 0 {
 				in.Estimate = &estimate
+			}
+			if cmd.Flags().Changed("assignee-agent") {
+				trimmed := strings.TrimSpace(assigneeAgent)
+				if trimmed != "" && !strings.EqualFold(trimmed, "none") {
+					aid, err := resolveAgentRef(ctx, st.client, trimmed)
+					if err != nil {
+						return err
+					}
+					in.AssigneeAgentID = &aid
+				}
+			}
+			if cmd.Flags().Changed("close-on-merge") {
+				v, err := parseCloseOnMergeFlag(closeOnMerge)
+				if err != nil {
+					return err
+				}
+				in.CloseOnMerge = v
 			}
 			if descFile != "" {
 				text, err := readTextArg(cmd, descFile)
@@ -258,6 +287,8 @@ func newTaskCreateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&desc, "desc", "", "description")
 	cmd.Flags().StringVar(&doneMeans, "done-means", "", "observable definition of done")
 	cmd.Flags().StringVar(&waitingNote, "waiting-note", "", "what external condition this task waits on")
+	cmd.Flags().StringVar(&assigneeAgent, "assignee-agent", "", "assign task directly to an agent (id or name)")
+	cmd.Flags().StringVar(&closeOnMerge, "close-on-merge", "", "PR merge override: true, false, or inherit")
 	cmd.Flags().IntVar(&part, "part", 0, "request number in the source message, starting at 1")
 	cmd.Flags().StringVar(&sourceText, "source-text", "", "exact excerpt for this request")
 	cmd.Flags().Int64Var(&sourceSeq, "source-seq", 0, "hand a channel message to the owner as a Draft (project bot only)")
@@ -304,8 +335,9 @@ func newTaskViewCmd(st *appState) *cobra.Command {
 
 func newTaskUpdateCmd(st *appState) *cobra.Command {
 	var (
-		status, priority, title, project, assignee, due string
-		desc, descFile, doneMeans, waitingNote, reason  string
+		status, priority, title, project, assignee, due          string
+		assigneeAgent, closeOnMerge                              string
+		desc, descFile, doneMeans, waitingNote, reason           string
 		labels                                          []string
 		expectedVersion                                 int64
 		clearProject, clearDue, force                   bool
@@ -344,6 +376,29 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 			}
 			if flags.Changed("assignee") {
 				fields["assigneeId"] = assignee
+			}
+			if flags.Changed("assignee-agent") {
+				trimmed := strings.TrimSpace(assigneeAgent)
+				if trimmed == "" || strings.EqualFold(trimmed, "none") {
+					fields["assigneeAgentId"] = nil
+				} else {
+					aid, err := resolveAgentRef(ctx, st.client, trimmed)
+					if err != nil {
+						return err
+					}
+					fields["assigneeAgentId"] = aid
+				}
+			}
+			if flags.Changed("close-on-merge") {
+				v, err := parseCloseOnMergeFlag(closeOnMerge)
+				if err != nil {
+					return err
+				}
+				if v == nil {
+					fields["closeOnMerge"] = nil
+				} else {
+					fields["closeOnMerge"] = *v
+				}
 			}
 			switch {
 			case flags.Changed("description-file"):
@@ -408,6 +463,8 @@ func newTaskUpdateCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&project, "project", "", "new project key, name or id")
 	cmd.Flags().BoolVar(&clearProject, "no-project", false, "remove the project")
 	cmd.Flags().StringVar(&assignee, "assignee", "", "new assignee id")
+	cmd.Flags().StringVar(&assigneeAgent, "assignee-agent", "", "new assigned agent (id, name, or none/\"\" to clear)")
+	cmd.Flags().StringVar(&closeOnMerge, "close-on-merge", "", "PR merge override: true, false, or inherit")
 	cmd.Flags().StringVar(&due, "due", "", "new due date")
 	cmd.Flags().BoolVar(&clearDue, "no-due", false, "remove the due date")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "replace labels with these label ids")
@@ -663,4 +720,31 @@ func newTaskWatchPRCmd(st *appState) *cobra.Command {
 	cmd.Flags().StringVar(&by, "by", "", "optional deadline (RFC3339 or duration like 24h)")
 	cmd.Flags().StringVar(&instruction, "instruction", "", "instruction for remediation turns")
 	return cmd
+}
+
+func resolveAgentRef(ctx context.Context, c *Client, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	var agents []models.Agent
+	if err := c.do(ctx, http.MethodGet, "/agents", nil, &agents); err != nil {
+		return "", err
+	}
+	return findAgent(agents, ref)
+}
+
+func parseCloseOnMergeFlag(raw string) (*bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "inherit", "default", "null":
+		return nil, nil
+	case "true", "1", "yes":
+		v := true
+		return &v, nil
+	case "false", "0", "no":
+		v := false
+		return &v, nil
+	default:
+		return nil, fmt.Errorf("--close-on-merge must be true, false, or inherit")
+	}
 }

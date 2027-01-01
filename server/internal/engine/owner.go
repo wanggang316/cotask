@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/workflow"
 )
 
@@ -189,7 +190,7 @@ func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err
 	reason := "the turn ended without a reply"
 	if job != nil && job.Status != JobCompleted {
 		reason = "the turn " + job.Status
-		if line := lastLine(job.Error); line != "" {
+		if line := o.safeJobError(JobTurn, job.Status, job.Error); line != "" {
 			reason += ": " + line
 		}
 	}
@@ -251,6 +252,11 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 				out = append(out, wake{text: fmt.Sprintf("The checks of the pull request %s failed.", fence(str(ev, "url"))), key: "checks:" + str(ev, "url")})
 			case "closed":
 				out = append(out, wake{text: fmt.Sprintf("The pull request %s was closed without a merge.", fence(str(ev, "url")))})
+			case "merged":
+				policy := models.EffectivePRMergePolicy(o.task.ProjectPRMergePolicy, o.task.ProjectID != "", o.task.CloseOnMerge)
+				if policy == models.PRMergePolicyWakeOwner || policy == models.PRMergePolicyDone {
+					out = append(out, wake{text: fmt.Sprintf("The pull request %s was merged.", fence(str(ev, "url")))})
+				}
 			}
 		case EventWakeup:
 			text := "A wakeup of the task fired."
@@ -462,6 +468,10 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		fmt.Fprintf(&b, "- `cotask room resolve %s retry`: let a run that needs help try again. `skip` passes the step, `restart` starts the state again.\n", id)
 		fmt.Fprintf(&b, "- `cotask task create \"<title>\" --project %s --parent %s --description-file <file>`: create a sub-task. Add `--state \"<state>\"` to start it.\n", o.task.ProjectKey, id)
 		b.WriteString("\nYou work in your own directory. Do not change files of the repository.\n\n")
+	}
+
+	if ov := FormatProjectOverview(o.task.ProjectDescription, o.task.ProjectResources); ov != "" {
+		b.WriteString(ov + "\n\n")
 	}
 
 	fmt.Fprintf(&b, "## Task %s now\n\nState: %s. Version: %d.\n", id, fence(o.task.State), max(o.task.Version, 1))

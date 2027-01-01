@@ -14,6 +14,8 @@ final class TaskStore {
     var labels: [Label] = []
     /// The members of the team, for the assignee of a task.
     var users: [User] = []
+    /// Active team agents available for direct task assignment.
+    var agents: [Agent] = []
     /// The states of each project, in order, as they were read last.
     var statesByProject: [String: [ProjectState]] = [:]
 
@@ -42,6 +44,7 @@ final class TaskStore {
         projects = []
         labels = []
         users = []
+        agents = []
         statesByProject = [:]
         query = TaskQuery()
         errorMessage = nil
@@ -77,6 +80,31 @@ final class TaskStore {
             self.tasks = try await tasks
         }
         users = (try? await api.users()) ?? []
+        await loadAgents()
+    }
+
+    func loadAgents() async {
+        do {
+            self.agents = try await api.agents(includeArchived: false)
+        } catch APIError.unauthorized {
+            if api.loginExpired { sessionExpired = true }
+        } catch is CancellationError {
+            return
+        } catch {
+            // Keep cached agents if loading fails during background refresh.
+            return
+        }
+    }
+
+    func ensureAgentsLoaded() async {
+        if agents.isEmpty {
+            await loadAgents()
+        }
+    }
+
+    func agent(for id: String?) -> Agent? {
+        guard let id else { return nil }
+        return agents.first { $0.id == id }
     }
 
     /// Re-fetches tasks for the current filter (used by pull-to-refresh and

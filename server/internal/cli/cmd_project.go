@@ -17,7 +17,7 @@ func newProjectCmd(st *appState) *cobra.Command {
 		Short:   "Manage projects",
 	}
 	cmd.AddCommand(newProjectListCmd(st), newProjectCreateCmd(st), newProjectViewCmd(st),
-		newProjectStateCmd(st), newProjectSetCmd(st))
+		newProjectStateCmd(st), newProjectSetCmd(st), newProjectResourcesCmd(st))
 	return cmd
 }
 

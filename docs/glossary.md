@@ -35,12 +35,26 @@ _Avoid_: permission level, guest
 ### Tasks and states
 
 **Task**:
-One item of work in a project, identified by a key such as `ENG-12`. The web UI shows it with the label "Issue".
+One item of work in a project or outside any project, identified by a key such as `ENG-12` or `TSK-1`. The web UI shows it with the label "Issue".
 _Avoid_: ticket, work item
 
+**Direct Agent Assignment**:
+Assigning an agent (`assigneeAgentId`) directly to a task. It is orthogonal to the human assignee (`assigneeId`). When a task has no project, or belongs to a project with no configured workflows and no state-table handlers, the engine synthesizes a direct work binding (`direct:work:<agentId>`) so the assigned agent executes the task in `todo` / `in_progress`, supports conversational follow-up in the room, and cleans up tracked workspaces on close (`direct:cleanup`). When a project defines workflows or state-table handlers, those bindings govern exclusively and direct bindings are not synthesized.
+_Avoid_: ad-hoc workflow, unmanaged agent
+
+**PR Merge Policy**:
+The rule that controls what happens when a linked pull request merges. A project sets `prMergePolicy` (`done` by default, `wake_owner`, or `none`). A task may override it with `closeOnMerge` (`true` forces auto-close to `done`, `false` keeps the task open—resolving to `wake_owner` when the project policy is `wake_owner` and `none` otherwise—and `null` inherits the project policy, or `done` for tasks without a project).
+_Avoid_: merge hook, auto-merge rule
+
 **Project**:
-A group of tasks that share a key prefix, a set of states and a set of enabled workflows.
+A group of tasks that share a key prefix, a set of states, a set of enabled workflows and zero or more project resources.
 _Avoid_: repo, workspace
+
+**Project Resource**:
+A code source attached to a project. A project can have many resources, each of one kind:
+- `git_repo`: a shared Git repository URL and optional base branch. Every member of the team sees it, and daemons clone it on demand. It supports cone-mode `sparse_paths` (relative directory prefixes) and always runs in `worktree` mode.
+- `local_directory`: a local filesystem path bound to one user and one daemon. Only that user and daemon see the path; shared prompts never expose any user's local path. It runs in `worktree` mode (creating an isolated git worktree per task) or `in_place` mode (running directly in the local directory, which task cleanup never modifies or deletes).
+_Avoid_: mount, volume, checkout
 
 **State**:
 A named position of a task in its project, such as `In Review`. Each project defines its own states.

@@ -6,8 +6,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -483,11 +485,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 	defer releaseDir()
 
-	if err := d.client.Start(ctx, t.ID); err != nil {
-		d.logger.Printf("task %s: start: %v", t.ID, err)
-		if t.ReadOnly || t.Role == "bot_scan" {
-			return
-		}
+	if err := d.confirmStart(ctx, t); err != nil {
+		d.logger.Printf("task %s: start rejected: %v", t.ID, err)
+		return
 	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -502,7 +502,79 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		inputCh = inputs.ch
 	}
 
-	env := d.jobEnv(t.Env)
+	var extraEnv []string
+	var metaRoot *os.Root
+	var metaDirID *dirIdentity
+	var metaFileID *dirIdentity
+	defer func() {
+		if metaRoot != nil {
+			defer metaRoot.Close()
+			if err := cleanupVerifiedManifest(metaRoot, metaDirID, metaFileID); err != nil {
+				d.logger.Printf("task %s: quarantine fallback manifest: %v", t.ID, err)
+			}
+		}
+	}()
+	// Fallback manifest applies only to writable handler turns (never bot,
+	// bot_scan, or owner turns) and never exposes raw local_directory paths for
+	// worktree-mode resources.
+	isHandlerRole := t.Role != "bot" && t.Role != "bot_scan" && t.Role != "owner"
+	if !t.ReadOnly && isHandlerRole && len(t.ProjectResources) > 0 && strings.TrimSpace(t.Env["COTASK_PROJECT_RESOURCES"]) == "" {
+		if canonBase, berr := canonicalWorkspaceBase(); berr == nil {
+			canonWorkDir := filepath.Clean(workDir)
+			if resolved, rerr := filepath.EvalSymlinks(workDir); rerr == nil {
+				canonWorkDir = filepath.Clean(resolved)
+			}
+			items := make([]provisionedResource, 0, len(t.ProjectResources))
+			for _, r := range t.ProjectResources {
+				var resolvedPath string
+				switch r.Kind {
+				case models.ResourceKindGitRepo:
+					if r.IsPrimary {
+						resolvedPath = canonWorkDir
+					}
+				case models.ResourceKindLocalDirectory:
+					if r.ExecutionMode == models.ExecutionModeInPlace {
+						if lp, lerr := validateInPlaceDir(r.LocalPath, canonBase, true); lerr == nil && lp == canonWorkDir {
+							resolvedPath = lp
+						}
+					} else if r.IsPrimary {
+						resolvedPath = canonWorkDir
+					}
+				}
+				items = append(items, provisionedResource{
+					ID:            r.ID,
+					Kind:          r.Kind,
+					Name:          r.Name,
+					Path:          resolvedPath,
+					RepoURL:       r.RepoURL,
+					BaseBranch:    r.BaseBranch,
+					SparsePaths:   r.SparsePaths,
+					ExecutionMode: r.ExecutionMode,
+					IsPrimary:     r.IsPrimary,
+				})
+			}
+			if root, rerr := os.OpenRoot(canonBase); rerr == nil {
+				if mpath, dirID, fileID, merr := writeWorkspaceManifest(root, canonBase, t.ID, workspaceManifest{
+					TaskName:      safeName(t.ID),
+					WorkspacePath: canonWorkDir,
+					ExecutionMode: models.ExecutionModeWorktree,
+					Resources:     items,
+				}); merr == nil {
+					metaRoot = root
+					metaDirID = dirID
+					metaFileID = fileID
+					extraEnv = append(extraEnv, "COTASK_PROJECT_RESOURCES="+mpath)
+				} else {
+					if dirID != nil {
+						_ = cleanupVerifiedManifest(root, dirID, fileID)
+					}
+					_ = root.Close()
+				}
+			}
+		}
+	}
+
+	env := d.jobEnv(t.Env, extraEnv...)
 	prompt := t.Prompt
 	if d.turnWarning != nil {
 		if warning := d.turnWarning(execCtx, jobPath(env), d.register.CLIVersion); warning != "" {
@@ -769,4 +841,41 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// confirmStart confirms a claimed job has transitioned to running before the
+// daemon executes it. Any 4xx response aborts immediately without retry. For
+// writable non-scan turns, transient 5xx or transport errors are retried
+// idempotently up to two additional times before aborting.
+func (d *daemonRun) confirmStart(ctx context.Context, t *models.ClaimedTask) error {
+	allowRetry := !t.ReadOnly && t.Role != "bot_scan"
+	maxAttempts := 1
+	if allowRetry {
+		maxAttempts = 3
+	}
+	delays := []time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := delays[attempt-1]
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		err := d.client.Start(ctx, t.ID)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return lastErr
 }

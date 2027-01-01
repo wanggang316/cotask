@@ -210,6 +210,10 @@ type Context struct {
 	Owner *OwnerState `json:"owner,omitempty"`
 	// PendingSteers holds live mid-turn steer messages for active handler jobs.
 	PendingSteers []PendingSteer `json:"pendingSteers,omitempty"`
+	// ConsumedSteerSeqs retains room message seqs that were acknowledged as live
+	// steers or delivered via interrupt so they are never replayed until ReadSeq
+	// advances past them.
+	ConsumedSteerSeqs []int64 `json:"consumedSteerSeqs,omitempty"`
 	// PendingWorkerQuestion is preserved for backward compatibility when reading
 	// legacy single-question contexts; new turns write PendingWorkerQuestions.
 	PendingWorkerQuestion *WorkerQuestion `json:"pendingWorkerQuestion,omitempty"`
@@ -217,12 +221,39 @@ type Context struct {
 	// workflow cursors awaiting owner mediation.
 	PendingWorkerQuestions []WorkerQuestion `json:"pendingWorkerQuestions,omitempty"`
 	// Backs counts how many times the task went back from each state.
-	Backs        map[string]int             `json:"backs,omitempty"`
-	ParkedState  string                     `json:"parkedState,omitempty"`
-	ParkedReason string                     `json:"parkedReason,omitempty"`
-	Status       string                     `json:"-"` // room status, stored in its own column
-	StatusDetail string                     `json:"-"`
-	extra        map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+	Backs            map[string]int            `json:"backs,omitempty"`
+	ParkedState      string                    `json:"parkedState,omitempty"`
+	ParkedReason     string                    `json:"parkedReason,omitempty"`
+	ParkedWorkflowID string                    `json:"parkedWorkflowId,omitempty"`
+	// DirectResumeSeq records the highest user room message seq already
+	// consumed to trigger a direct-agent resume/retry so a single message
+	// can never drive an infinite retry loop.
+	DirectResumeSeq int64 `json:"directResumeSeq,omitempty"`
+	// ProvisionGen increments on every workspace provision so each attempt
+	// gets a unique StorageKey (<safeTaskID>-g<gen>).
+	ProvisionGen int `json:"provisionGen,omitempty"`
+	// PendingCleanups tracks provisioned or in-flight workspace allocations
+	// that must be cleaned up idempotently on close or cross-machine move.
+	PendingCleanups []PendingWorkspaceCleanup `json:"pendingCleanups,omitempty"`
+	Status          string                    `json:"-"` // room status, stored in its own column
+	StatusDetail    string                    `json:"-"`
+	extra           map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+}
+
+// PendingWorkspaceCleanup records a daemon-side workspace allocation (including
+// one whose provision job failed, was canceled, or completed late) so cleanup
+// remains idempotent and never leaks orphaned scratch/meta/secondary trees.
+type PendingWorkspaceCleanup struct {
+	StorageKey     string `json:"storageKey"`
+	DaemonID       string `json:"daemonId"`
+	UserID         string `json:"userId,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Root           string `json:"root,omitempty"`
+	URL            string `json:"url,omitempty"`
+	ExecutionMode  string `json:"executionMode,omitempty"`
+	ProvisionJobID string `json:"provisionJobId,omitempty"`
+	CleanupJobID   string `json:"cleanupJobId,omitempty"`
 }
 
 // OwnerState is the owner's part of a task context. The owner is not a step
@@ -301,17 +332,64 @@ const OwnerRole = "owner"
 
 // Workspace is the working directory of a task context on one daemon.
 type Workspace struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Git    bool   `json:"git,omitempty"`
+	Path          string                `json:"path"`
+	Branch        string                `json:"branch,omitempty"`
+	Base          string                `json:"base,omitempty"`
+	Git           bool                  `json:"git,omitempty"`
+	ProjectID     string                `json:"projectId,omitempty"`
+	ExecutionMode string                `json:"executionMode,omitempty"`
+	StorageKey    string                `json:"storageKey,omitempty"`
+	ManifestPath  string                `json:"manifestPath,omitempty"`
+	Resources     []ProvisionedResource `json:"resources,omitempty"`
+}
+
+// ProjectResourceSummary is prompt-safe metadata for a project resource.
+// It intentionally omits any user-specific local directory path.
+type ProjectResourceSummary struct {
+	ID            string
+	Kind          string // git_repo | local_directory
+	Name          string
+	RepoURL       string
+	BaseBranch    string
+	SparsePaths   []string
+	ExecutionMode string // worktree | in_place
+	IsPrimary     bool
+}
+
+// WorkspaceResource is a resolved project resource handed to a daemon.
+type WorkspaceResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Name          string   `json:"name"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	LocalPath     string   `json:"localPath,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"`
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
+}
+
+// ProvisionedResource records the daemon-resolved directory for one resource.
+type ProvisionedResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"`
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
 }
 
 // RoleState is the agent session of one role in a task context.
 type RoleState struct {
-	AgentID   string `json:"agentId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	JobID     string `json:"jobId,omitempty"` // the role's last turn job
+	AgentID    string `json:"agentId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	ProjectID  string `json:"projectId,omitempty"`
+	StorageKey string `json:"storageKey,omitempty"`
+	JobID      string `json:"jobId,omitempty"` // the role's last turn job
 }
 
 // Delivery is the latest result a role submitted under one name.
@@ -341,11 +419,17 @@ type Task struct {
 	State       string // state name; empty for a task without a project
 	Category    string
 	Labels      []string
-	Priority    int
-	ProjectID   string
-	ProjectKey  string
-	ProjectName string
-	ParentID    string
+	Priority             int
+	ProjectID            string
+	ProjectKey           string
+	ProjectName          string
+	ProjectDescription   string
+	ProjectResources     []ProjectResourceSummary
+	ProjectPRMergePolicy string
+	AssigneeAgentID      string
+	DirectAgentArmed     bool
+	CloseOnMerge         *bool
+	ParentID             string
 }
 
 // Binding is one workflow that a project enables, at its current version.
@@ -411,8 +495,10 @@ type RoomEvent struct {
 type Repo struct {
 	Root string
 	// URL is the repository that the daemon clones when Root is empty.
-	URL  string
-	Base string
+	URL           string
+	Base          string
+	SparsePaths   []string
+	ExecutionMode string // worktree | in_place
 }
 
 // JobKind is the kind of work a daemon executes.
@@ -474,13 +560,18 @@ type JobSpec struct {
 
 // WorkspaceOp is the payload of a workspace job.
 type WorkspaceOp struct {
-	Op     string `json:"op"` // provision | cleanup
-	Root   string `json:"root,omitempty"`
-	URL    string `json:"url,omitempty"` // repository to clone without a Root
-	Base   string `json:"base,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Name   string `json:"name,omitempty"` // directory name for a new workspace
+	Op            string              `json:"op"` // provision | cleanup
+	Root          string              `json:"root,omitempty"`
+	URL           string              `json:"url,omitempty"` // repository to clone without a Root
+	Base          string              `json:"base,omitempty"`
+	Branch        string              `json:"branch,omitempty"`
+	Path          string              `json:"path,omitempty"`
+	Name          string              `json:"name,omitempty"`       // display/branch identifier
+	TaskID        string              `json:"taskId,omitempty"`     // immutable task ID for branch ownership
+	StorageKey    string              `json:"storageKey,omitempty"` // globally unique immutable allocation key
+	SparsePaths   []string            `json:"sparsePaths,omitempty"`
+	ExecutionMode string              `json:"executionMode,omitempty"`
+	Resources     []WorkspaceResource `json:"resources,omitempty"`
 }
 
 // JobRef locates the step that a turn token belongs to.
@@ -531,9 +622,10 @@ const (
 
 // Message is a text that a person wrote in the room.
 type Message struct {
-	Seq  int64
-	Text string
-	By   string // user | owner
+	Seq    int64
+	Text   string
+	By     string // user | owner
+	UserID string // non-empty when written by an authenticated user
 	// Author is the name of the person who wrote a message of a user.
 	Author string
 }
@@ -562,6 +654,26 @@ func (a Actor) Stamp(payload map[string]any) map[string]any {
 	return payload
 }
 
+// WorkspaceCleanupRecord persists a daemon workspace cleanup intent
+// independently of task_contexts and tasks so hard deletion or ErrNoAgent
+// never loses cleanup retries.
+type WorkspaceCleanupRecord struct {
+	StorageKey    string
+	TaskID        string
+	TeamID        string
+	Identifier    string
+	ProjectID     string
+	UserID        string
+	DaemonID      string
+	WorkspacePath string
+	Branch        string
+	RepoRoot      string
+	RepoURL       string
+	ExecutionMode string
+	Resources     []WorkspaceResource
+	CleanupJobID  string
+}
+
 // Tx is the port of the engine. An implementation runs every call of one
 // engine operation in the same transaction.
 type Tx interface {
@@ -586,12 +698,32 @@ type Tx interface {
 	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
+	// MachineUser resolves the user who previously ran a job for taskID on
+	// daemonID, for legacy contexts that predate Context.UserID.
+	MachineUser(ctx context.Context, taskID, daemonID string) (string, error)
 	// Repo returns the repository path of a project on the machine of a
 	// user; else the repository URL of the project, which the daemon clones;
 	// else nil.
 	Repo(ctx context.Context, projectID, userID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
+	// ProjectResourcesForDaemon returns all git_repo resources plus local_directory
+	// resources strictly matching (projectID, userID, daemonID).
+	ProjectResourcesForDaemon(ctx context.Context, projectID, userID, daemonID string) ([]WorkspaceResource, error)
+	// AllProjectLocalPaths returns all configured local_directory paths of a
+	// project so shared error redaction can scrub them before provision succeeds.
+	AllProjectLocalPaths(ctx context.Context, projectID string) ([]string, error)
+	// RecordWorkspaceCleanup durably records a pending workspace cleanup intent
+	// outside task_contexts so it survives ErrNoAgent and hard task deletion.
+	RecordWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord) error
+	// EnqueueOrReuseWorkspaceCleanup atomically reconciles a storage_key in
+	// workspace_cleanups: returns completed=true if already cleaned, reuses an
+	// existing active cleanup job ID if one is already queued/dispatched/running,
+	// or enqueues at most one new cleanup job inside the current transaction.
+	EnqueueOrReuseWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord, stepID string) (jobID string, completed bool, err error)
+	// SweepWorkspaceCleanups retries pending workspace_cleanups rows whose
+	// cleanup job is missing, failed, or cancelled, and marks completed ones done.
+	SweepWorkspaceCleanups(ctx context.Context) error
 
 	// Skill finds a skill of the team of a task by id or slug.
 	Skill(ctx context.Context, taskID, idOrSlug string) (*Skill, error)

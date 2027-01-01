@@ -434,8 +434,9 @@ func (a *API) serveTopic(w http.ResponseWriter, r *http.Request, topic string) {
 // ── The guard of the bot ────────────────────────────────────────────────────
 
 var (
-	reProject     = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
-	reBotMemFact  = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
+	reProject         = regexp.MustCompile(`^/projects/([^/]+)(/.*)?$`)
+	reProjectResource = regexp.MustCompile(`^/resources(?:/([^/]+))?$`)
+	reBotMemFact      = regexp.MustCompile(`^/bot/memory/facts/[^/]+$`)
 	reBotMemTopic = regexp.MustCompile(`^/bot/memory/topics/[^/]+$`)
 	reBotWait     = regexp.MustCompile(`^/bot/waits/[^/]+$`)
 	reBotChatOp   = regexp.MustCompile(`^/bot/chats/[^/]+/(open|close)$`)
@@ -595,6 +596,7 @@ func (a *API) botGuard(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "the turn of the bot has ended")
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), isBotTurnKey, true))
 		path := strings.TrimPrefix(r.URL.Path, "/api")
 		ctx := r.Context()
 
@@ -1010,20 +1012,53 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 		return fmt.Sprintf("change the schedule %s: %s", sc.Name, scheduleSummary("", fields)+strings.Join(sortedStrings(keys), ", ")), true
 	}
 	m := reProject.FindStringSubmatch(path)
-	if m == nil || r.Method == http.MethodGet || r.Method == http.MethodDelete {
+	if m == nil || r.Method == http.MethodGet {
 		return "", false
 	}
 	sub := m[2]
+	if rm := reProjectResource.FindStringSubmatch(sub); rm != nil {
+		if !a.botOwnsProject(r, bt, m[1]) {
+			return "", true
+		}
+		resID := rm[1]
+		switch {
+		case r.Method == http.MethodPost && resID == "":
+			if str("kind") != models.ResourceKindGitRepo {
+				return "", false
+			}
+			return fmt.Sprintf("add git repository resource %q (%s)", str("name"), str("repoUrl")), true
+		case (r.Method == http.MethodPatch || r.Method == http.MethodDelete) && resID != "":
+			res, err := a.store.GetProjectResource(ctx, bt.ProjectID, resID)
+			if err != nil {
+				return "", true
+			}
+			if res.Kind != models.ResourceKindGitRepo {
+				return "", false
+			}
+			if r.Method == http.MethodPatch {
+				if k := str("kind"); k != "" && k != models.ResourceKindGitRepo {
+					return "", false
+				}
+				return fmt.Sprintf("update git repository resource %q", res.Name), true
+			}
+			return fmt.Sprintf("remove git repository resource %q", res.Name), true
+		default:
+			return "", false
+		}
+	}
+	if r.Method == http.MethodDelete {
+		return "", false
+	}
 	switch {
 	case r.Method == http.MethodPatch && sub == "":
-		// Only the owner settings: the name, the status and the bot of the
-		// project stay with the people.
+		// Only the owner, PR merge policy, and shared Git repo settings: the name,
+		// status and bot of the project stay with the people.
 		for k := range fields {
-			if k != "ownerAgentId" && k != "ownerMayMerge" {
+			if k != "ownerAgentId" && k != "ownerMayMerge" && k != "prMergePolicy" && k != "repoUrl" && k != "repoBranch" {
 				return "", false
 			}
 		}
-	case r.Method == http.MethodPost && (sub == "/states" || sub == "/repos" || sub == "/table/install"):
+	case r.Method == http.MethodPost && (sub == "/states" || sub == "/table/install"):
 	default:
 		return "", false
 	}
@@ -1046,11 +1081,22 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 		if raw, has := fields["ownerMayMerge"]; has {
 			parts = append(parts, "the owner may approve a merge: "+string(raw))
 		}
-		return "change the owner settings: " + strings.Join(parts, ", "), true
+		if _, has := fields["prMergePolicy"]; has {
+			parts = append(parts, "PR merge policy "+str("prMergePolicy"))
+		}
+		if _, has := fields["repoUrl"]; has {
+			v := str("repoUrl")
+			if v == "" {
+				v = "(none)"
+			}
+			parts = append(parts, "repository "+v)
+		}
+		if _, has := fields["repoBranch"]; has {
+			parts = append(parts, "base branch "+str("repoBranch"))
+		}
+		return "change the project settings: " + strings.Join(parts, ", "), true
 	case "/states":
 		return "add the state " + str("name"), true
-	case "/repos":
-		return "set the repository path " + str("root"), true
 	default:
 		return "install the standard state table", true
 	}

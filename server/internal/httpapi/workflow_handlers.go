@@ -375,7 +375,12 @@ func (a *API) sweepSoon(r *http.Request) {
 }
 
 func (a *API) handleListProjectRepos(w http.ResponseWriter, r *http.Request) {
-	list, err := a.store.ListProjectRepos(r.Context(), chi.URLParam(r, "id"))
+	// Bot, scan, and owner tokens never see any user's local directory paths.
+	if isBotTurn(r) || ownerScope(r).TaskID != "" {
+		writeJSON(w, http.StatusOK, []models.ProjectRepo{})
+		return
+	}
+	list, err := a.store.ListProjectReposForUser(r.Context(), chi.URLParam(r, "id"), userIDFrom(r.Context()))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -390,14 +395,29 @@ type projectRepoRequest struct {
 }
 
 func (a *API) handleSetProjectRepo(w http.ResponseWriter, r *http.Request) {
+	if isBotTurn(r) || ownerScope(r).TaskID != "" {
+		writeForbidden(w)
+		return
+	}
 	var req projectRepoRequest
 	if err := decode(r, &req); err != nil || strings.TrimSpace(req.DaemonID) == "" {
 		writeErr(w, http.StatusBadRequest, "daemonId is required")
 		return
 	}
+	callerUserID := userIDFrom(r.Context())
+	daemonID := strings.TrimSpace(req.DaemonID)
+	owned, err := a.store.UserOwnsDaemon(r.Context(), callerUserID, daemonID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !owned {
+		writeErr(w, http.StatusForbidden, "the daemon does not belong to the caller")
+		return
+	}
 	projectID := chi.URLParam(r, "id")
 	if err := a.store.SetProjectRepo(r.Context(), models.ProjectRepo{
-		ProjectID: projectID, UserID: userIDFrom(r.Context()), DaemonID: req.DaemonID, Root: req.Root, BaseBranch: req.BaseBranch,
+		ProjectID: projectID, UserID: callerUserID, DaemonID: daemonID, Root: req.Root, BaseBranch: req.BaseBranch,
 	}); err != nil {
 		writeRuleErr(w, err)
 		return

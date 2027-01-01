@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Project, Task, User } from "@cotask/core";
+import type { Agent, Project, Task, User } from "@cotask/core";
+import { Bot } from "lucide-react";
 import { PriorityIcon } from "./PriorityIcon";
 import { LabelChip } from "./LabelChip";
 import { Avatar } from "./Avatar";
@@ -14,6 +15,7 @@ interface BoardCardProps {
   task: Task;
   project?: Project;
   assignee?: User;
+  assignedAgent?: Agent;
   onClick: () => void;
   /** The room of this task is open. */
   selected?: boolean;
@@ -25,6 +27,7 @@ export function BoardCard({
   task,
   project,
   assignee,
+  assignedAgent,
   onClick,
   selected,
   overlay,
@@ -82,7 +85,7 @@ export function BoardCard({
         <span className="font-mono text-[11px] tracking-tight text-[var(--color-faint)]">
           {task.identifier}
         </span>
-        {task.projectId && (
+        {(task.projectId || task.assigneeAgentId) && (
           <RoomStatus status={task.roomStatus} detail={task.roomDetail} />
         )}
         {task.pullRequests[0] && <PullRequestChip pr={task.pullRequests[0]} />}
@@ -107,6 +110,15 @@ export function BoardCard({
             <span className="inline-flex items-center gap-1 text-[10px] text-[var(--color-faint)]">
               <ProjectIcon project={project} size={11} dotClassName="h-2 w-2 rounded-[2px]" />
               {project.key}
+            </span>
+          )}
+          {task.assigneeAgentId && (
+            <span
+              title={`Assigned agent: ${assignedAgent?.name ?? "Agent"}`}
+              className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--color-accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_10%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-accent)]"
+            >
+              <Bot size={10} />
+              <span className="max-w-[80px] truncate">{assignedAgent?.name ?? "Agent"}</span>
             </span>
           )}
         </div>

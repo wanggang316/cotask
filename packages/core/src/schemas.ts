@@ -30,6 +30,10 @@ export type Priority = z.infer<typeof prioritySchema>;
 export const projectStatusSchema = z.enum(["active", "archived"]);
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 
+export const PR_MERGE_POLICIES = ["done", "wake_owner", "none"] as const;
+export const prMergePolicySchema = z.enum(PR_MERGE_POLICIES);
+export type PRMergePolicy = z.infer<typeof prMergePolicySchema>;
+
 export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
@@ -167,6 +171,11 @@ export const projectSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? ""),
+  /** How merged pull requests affect tasks of this project. */
+  prMergePolicy: prMergePolicySchema
+    .optional()
+    .catch("done")
+    .transform((v) => v ?? "done"),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -376,6 +385,18 @@ export const taskSchema = z.object({
     .optional()
     .transform((v) => v ?? null),
   assigneeId: z.string().nullable(),
+  /** The agent directly assigned to run the task outside a workflow. */
+  assigneeAgentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** Overrides the project PR merge policy; null inherits the project default. */
+  closeOnMerge: z
+    .boolean()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   estimate: z.number().nullable(),
   dueDate: z.string().nullable(),
   position: z.number(),
@@ -980,6 +1001,64 @@ export const projectRepoSchema = z.object({
     .transform((v) => v ?? ""),
 });
 export type ProjectRepo = z.infer<typeof projectRepoSchema>;
+
+export const PROJECT_RESOURCE_KINDS = ["git_repo", "local_directory"] as const;
+export const projectResourceKindSchema = z.enum(PROJECT_RESOURCE_KINDS);
+export type ProjectResourceKind = z.infer<typeof projectResourceKindSchema>;
+
+export const RESOURCE_EXECUTION_MODES = ["worktree", "in_place"] as const;
+export const resourceExecutionModeSchema = z.enum(RESOURCE_EXECUTION_MODES);
+export type ResourceExecutionMode = z.infer<typeof resourceExecutionModeSchema>;
+
+export const projectResourceSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  kind: projectResourceKindSchema,
+  name: z.string(),
+  repoUrl: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  baseBranch: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  sparsePaths: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  userId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  daemonId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  localPath: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  executionMode: resourceExecutionModeSchema.catch("worktree"),
+  isPrimary: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  position: z
+    .number()
+    .int()
+    .optional()
+    .transform((v) => v ?? 0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectResource = z.infer<typeof projectResourceSchema>;
 
 // ── Rooms ───────────────────────────────────────────────────────────────────
 export const ROOM_EVENT_TYPES = [

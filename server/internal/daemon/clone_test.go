@@ -39,7 +39,7 @@ func TestWorkspaceFromARepositoryURL(t *testing.T) {
 	run(t, seed, "git", "push", "-q", "origin", "HEAD:trunk")
 	head := run(t, seed, "git", "rev-parse", "HEAD")
 
-	op := &models.WorkspaceOp{Op: "provision", Name: "ENG-1", URL: origin, Branch: "cotask/eng-1"}
+	op := &models.WorkspaceOp{Op: "provision", Name: "ENG-1", TaskID: "t-eng-1", StorageKey: "t-eng-1-a1", URL: origin, Branch: "cotask/eng-1"}
 	ws, err := provisionWorkspace(context.Background(), op)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestWorkspaceFromARepositoryURL(t *testing.T) {
 	run(t, seed, "git", "commit", "-q", "--allow-empty", "-m", "second")
 	run(t, seed, "git", "push", "-q", "origin", "HEAD:trunk")
 	head2 := run(t, seed, "git", "rev-parse", "HEAD")
-	ws2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{Op: "provision", Name: "ENG-2", URL: origin, Branch: "cotask/eng-2"})
+	ws2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{Op: "provision", Name: "ENG-2", TaskID: "t-eng-2", StorageKey: "t-eng-2-a1", URL: origin, Branch: "cotask/eng-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestWorkspaceFromARepositoryURL(t *testing.T) {
 		t.Fatalf("the second task must start from the new head %s, got %s", head2, got)
 	}
 
-	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{Op: "cleanup", URL: origin, Path: ws.Path}); err != nil {
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{Op: "cleanup", TaskID: "t-eng-1", StorageKey: ws.StorageKey, URL: origin, Path: ws.Path}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(ws.Path); !os.IsNotExist(err) {

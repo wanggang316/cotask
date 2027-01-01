@@ -7,9 +7,11 @@ import {
 } from "@tanstack/react-query";
 import type {
   Attachment,
+  CreateProjectResourceInput,
   EventWait,
   GitHubConnection,
   ProjectRepo,
+  ProjectResource,
   ProjectState,
   ProjectWorkflow,
   ProjectWorkflowInput,
@@ -21,6 +23,7 @@ import type {
   SkillInput,
   TaskMessage,
   TaskStatus,
+  UpdateProjectResourceInput,
   UpdateStateInput,
   Workflow,
   WorkflowDefinition,
@@ -36,6 +39,7 @@ export const roomKeys = {
   workflows: ["workflows"] as const,
   projectWorkflows: (projectId: string) => ["project-workflows", projectId] as const,
   projectRepos: (projectId: string) => ["project-repos", projectId] as const,
+  projectResources: (projectId: string) => ["project-resources", projectId] as const,
   skills: ["skills"] as const,
   github: ["github"] as const,
   attachments: (taskId: string) => ["attachments", taskId] as const,
@@ -332,7 +336,49 @@ export function useSetProjectRepo(projectId: string) {
   return useMutation({
     mutationFn: (input: { daemonId: string; root: string; baseBranch?: string }) =>
       api.projects.setRepo(projectId, input),
-    onSuccess: (repos) => qc.setQueryData(roomKeys.projectRepos(projectId), repos),
+    onSuccess: (repos) => {
+      qc.setQueryData(roomKeys.projectRepos(projectId), repos);
+      void qc.invalidateQueries({ queryKey: roomKeys.projectResources(projectId) });
+    },
+  });
+}
+
+function invalidateProjectResources(qc: ReturnType<typeof useQueryClient>, projectId: string) {
+  void qc.invalidateQueries({ queryKey: roomKeys.projectResources(projectId) });
+  void qc.invalidateQueries({ queryKey: roomKeys.projectRepos(projectId) });
+  void qc.invalidateQueries({ queryKey: ["projects"] });
+}
+
+export function useProjectResources(projectId: string | undefined): UseQueryResult<ProjectResource[]> {
+  return useQuery({
+    queryKey: roomKeys.projectResources(projectId ?? "none"),
+    queryFn: () => api.projects.resources(projectId as string),
+    enabled: !!projectId,
+  });
+}
+
+export function useCreateProjectResource(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateProjectResourceInput) => api.projects.createResource(projectId, input),
+    onSuccess: () => invalidateProjectResources(qc, projectId),
+  });
+}
+
+export function useUpdateProjectResource(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ resourceId, input }: { resourceId: string; input: UpdateProjectResourceInput }) =>
+      api.projects.updateResource(projectId, resourceId, input),
+    onSuccess: () => invalidateProjectResources(qc, projectId),
+  });
+}
+
+export function useDeleteProjectResource(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (resourceId: string) => api.projects.deleteResource(projectId, resourceId),
+    onSuccess: () => invalidateProjectResources(qc, projectId),
   });
 }
 

@@ -57,7 +57,7 @@ struct ProjectsApp: App {
             "/api/notifications/count": .init(200, #"{"unread":0,"needsInput":0}"#),
             "/api/tasks": drafts ? .init(200, tasks) : empty, "/api/labels": empty, "/api/schedules": empty,
             "/api/projects/a/states": drafts ? .init(200, states) : empty, "/api/projects/b/states": empty,
-            "/api/projects/b/repos": empty, "/api/agents": empty, "/api/skills": empty,
+            "/api/projects/b/repos": empty, "/api/projects/b/resources": empty, "/api/agents": empty, "/api/skills": empty,
             "/api/runtimes": empty,
             "/api/schedules/preview": .init(200, #"{"times":["2026-12-15T01:00:00Z"]}"#)
         ]) { request in

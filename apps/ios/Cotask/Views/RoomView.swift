@@ -81,7 +81,10 @@ struct RoomView: View {
                 CreateTaskView(projectId: task.projectId, parentId: task.id)
             }
         }
-        .task { await store.load() }
+        .task {
+            await app.data.ensureAgentsLoaded()
+            await store.load()
+        }
         .task { await store.listen() }
         .task(id: meId) { if let meId { store.openOutbox(userId: meId) } }
         .refreshable { await store.refresh() }
@@ -274,6 +277,86 @@ struct RoomView: View {
                             .foregroundStyle(Theme.textSecondary)
                         Text("Assignee").foregroundStyle(Theme.textSecondary)
                     }
+                }
+            }
+
+            let assignedAgent = app.data.agent(for: task.assigneeAgentId)
+            let bindableAgents = app.data.agents.filter { !$0.isArchived && $0.canBind }
+            Menu {
+                Button {
+                    _Concurrency.Task {
+                        await store.update(["assigneeAgentId": AnyEncodable(String?.none)])
+                    }
+                } label: {
+                    if task.assigneeAgentId == nil {
+                        SwiftUI.Label("No agent", systemImage: "checkmark")
+                    } else {
+                        Text("No agent")
+                    }
+                }
+                if !bindableAgents.isEmpty {
+                    Divider()
+                    ForEach(bindableAgents) { agent in
+                        Button {
+                            _Concurrency.Task {
+                                await store.update(["assigneeAgentId": AnyEncodable(agent.id)])
+                            }
+                        } label: {
+                            if task.assigneeAgentId == agent.id {
+                                SwiftUI.Label(agent.name, systemImage: "checkmark")
+                            } else {
+                                Text(agent.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                PropertyChip {
+                    Image(systemName: "cpu")
+                        .foregroundStyle(assignedAgent != nil ? Theme.accent : Theme.textSecondary)
+                    if let assignedAgent {
+                        Text(assignedAgent.name)
+                    } else if task.assigneeAgentId != nil {
+                        Text("Agent")
+                    } else {
+                        Text("Agent").foregroundStyle(Theme.textSecondary)
+                    }
+                }
+            }
+
+            let closeLabel: String = switch task.closeOnMerge {
+            case .none: "PR merge: Inherit"
+            case .some(true): "PR merge: Auto-close"
+            case .some(false): "PR merge: Keep open"
+            }
+            Menu {
+                Button {
+                    _Concurrency.Task {
+                        await store.update(["closeOnMerge": AnyEncodable(Bool?.none)])
+                    }
+                } label: {
+                    if task.closeOnMerge == nil { SwiftUI.Label("Inherit", systemImage: "checkmark") } else { Text("Inherit") }
+                }
+                Button {
+                    _Concurrency.Task {
+                        await store.update(["closeOnMerge": AnyEncodable(true)])
+                    }
+                } label: {
+                    if task.closeOnMerge == true { SwiftUI.Label("Auto-close", systemImage: "checkmark") } else { Text("Auto-close") }
+                }
+                Button {
+                    _Concurrency.Task {
+                        await store.update(["closeOnMerge": AnyEncodable(false)])
+                    }
+                } label: {
+                    if task.closeOnMerge == false { SwiftUI.Label("Keep open", systemImage: "checkmark") } else { Text("Keep open") }
+                }
+            } label: {
+                PropertyChip {
+                    Image(systemName: "arrow.triangle.merge")
+                        .foregroundStyle(task.closeOnMerge == nil ? Theme.textSecondary : Theme.textPrimary)
+                    Text(closeLabel)
+                        .foregroundStyle(task.closeOnMerge == nil ? Theme.textSecondary : Theme.textPrimary)
                 }
             }
 
