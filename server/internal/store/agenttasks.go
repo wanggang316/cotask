@@ -842,42 +842,54 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	// A job that the engine already cancelled stays cancelled: the report of
 	// its process arrives late and must not look like a result. However, if a
 	// cancelled workspace provision job finished creating artifacts on the
-	// daemon, enqueue a detached cleanup immediately so nothing is orphaned.
+	// daemon, durably record and enqueue a detached cleanup immediately and
+	// propagate any SQL failure so cleanup intent is never dropped.
 	if curStatus == "cancelled" {
 		if in.status == "completed" && kind == string(engine.JobWorkspace) {
 			if p, derr := decodeTaskPayload(payloadRaw); derr == nil && p.Workspace != nil && p.Workspace.Op == "provision" && p.Workspace.StorageKey != "" {
 				var ws engine.Workspace
 				_ = json.Unmarshal([]byte(in.output), &ws)
-				cleanupOp := &engine.WorkspaceOp{
-					Op:            "cleanup",
-					TaskID:        p.Workspace.TaskID,
-					Name:          p.Workspace.Name,
-					StorageKey:    p.Workspace.StorageKey,
-					Path:          ws.Path,
-					Branch:        ws.Branch,
-					Root:          p.Workspace.Root,
-					URL:           p.Workspace.URL,
-					ExecutionMode: p.Workspace.ExecutionMode,
-				}
+				execMode := p.Workspace.ExecutionMode
 				if ws.ExecutionMode != "" {
-					cleanupOp.ExecutionMode = ws.ExecutionMode
+					execMode = ws.ExecutionMode
 				}
+				var resources []engine.WorkspaceResource
 				if len(p.Workspace.Resources) > 0 {
-					cleanupOp.Resources = make([]engine.WorkspaceResource, len(p.Workspace.Resources))
+					resources = make([]engine.WorkspaceResource, len(p.Workspace.Resources))
 					for i, r := range p.Workspace.Resources {
-						cleanupOp.Resources[i] = engine.WorkspaceResource{
+						resources[i] = engine.WorkspaceResource{
 							ID: r.ID, Kind: r.Kind, Name: r.Name, RepoURL: r.RepoURL,
 							BaseBranch: r.BaseBranch, SparsePaths: r.SparsePaths,
 							LocalPath: r.LocalPath, ExecutionMode: r.ExecutionMode, IsPrimary: r.IsPrimary,
 						}
 					}
 				}
-				if cleanPayload, merr := json.Marshal(jobPayload{Workspace: cleanupOp}); merr == nil {
-					_, _ = tx.ExecContext(ctx,
-						`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
-						                          kind, room_task_id, run_id, step_id, role, token, payload, created_at)
-						 VALUES (?, ?, ?, ?, 'queued', '', NULL, NULL, ?, NULL, NULL, 'late-provision-cleanup', NULL, NULL, ?, ?)`,
-						newID(), userID, agentID, runtimeID, string(engine.JobWorkspace), string(cleanPayload), now)
+				var daemonID, teamID string
+				_ = tx.QueryRowContext(ctx, `SELECT daemon_id FROM runtimes WHERE id = ?`, runtimeID).Scan(&daemonID)
+				_ = tx.QueryRowContext(ctx, `SELECT team_id FROM agents WHERE id = ?`, agentID).Scan(&teamID)
+				wsTaskID := p.Workspace.TaskID
+				if wsTaskID == "" {
+					wsTaskID = roomTaskID.String
+				}
+				rec := engine.WorkspaceCleanupRecord{
+					StorageKey:    p.Workspace.StorageKey,
+					TaskID:        wsTaskID,
+					TeamID:        teamID,
+					Identifier:    p.Workspace.Name,
+					UserID:        userID,
+					DaemonID:      daemonID,
+					WorkspacePath: ws.Path,
+					Branch:        ws.Branch,
+					RepoRoot:      p.Workspace.Root,
+					RepoURL:       p.Workspace.URL,
+					ExecutionMode: execMode,
+					Resources:     resources,
+				}
+				if err := upsertWorkspaceCleanupTx(ctx, tx, rec); err != nil {
+					return nil, err
+				}
+				if _, err := enqueueCleanupForRecordTx(ctx, tx, p.Workspace.StorageKey, "late-provision-cleanup"); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+					return nil, err
 				}
 			}
 		}
@@ -889,6 +901,21 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 		  WHERE id = ?`,
 		in.status, in.output, in.errMsg, in.failureReason, now, in.sessionID, in.workDir, taskID); err != nil {
 		return nil, err
+	}
+	if kind == string(engine.JobWorkspace) {
+		if in.status == "completed" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE workspace_cleanups SET status = 'completed', last_error = '', updated_at = ? WHERE cleanup_job_id = ?`,
+				now, taskID); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE workspace_cleanups SET cleanup_job_id = NULL, last_error = ?, updated_at = ? WHERE cleanup_job_id = ? AND status = 'pending'`,
+				in.errMsg, now, taskID); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if chatSessionID.Valid {

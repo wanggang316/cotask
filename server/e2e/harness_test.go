@@ -380,3 +380,24 @@ func (w *world) git(args ...string) string {
 	w.t.Helper()
 	return mustRun(w.t, w.repo, gitIdentity, "git", args...)
 }
+
+// worktreePath returns the on-disk worktree directory checked out to branch,
+// because public room APIs intentionally hide host filesystem paths.
+func (w *world) worktreePath(branch string) string {
+	w.t.Helper()
+	out := w.git("worktree", "list", "--porcelain")
+	wantRef := "refs/heads/" + branch
+	var curPath string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			curPath = strings.TrimPrefix(line, "worktree ")
+		case line == "branch "+wantRef:
+			return curPath
+		case line == "":
+			curPath = ""
+		}
+	}
+	return ""
+}

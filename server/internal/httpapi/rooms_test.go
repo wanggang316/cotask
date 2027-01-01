@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,6 +137,17 @@ func (f *roomFixture) mustClaim(kind string) *claimedJob {
 
 func (f *roomFixture) complete(j *claimedJob, output, sessionID string) {
 	f.t.Helper()
+	if j != nil && j.Kind == "workspace" && j.Workspace != nil && j.Workspace.Op == "provision" && j.Workspace.StorageKey != "" {
+		var obj map[string]any
+		if json.Unmarshal([]byte(output), &obj) == nil {
+			if _, has := obj["storageKey"]; !has {
+				obj["storageKey"] = j.Workspace.StorageKey
+				if b, err := json.Marshal(obj); err == nil {
+					output = string(b)
+				}
+			}
+		}
+	}
 	resp, data := f.c.do(http.MethodPost, "/daemon/tasks/"+j.ID+"/complete", map[string]any{
 		"output": output, "sessionId": sessionID, "workDir": j.WorkDir, "usage": []any{},
 	})

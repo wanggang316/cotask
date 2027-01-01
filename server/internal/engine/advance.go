@@ -477,13 +477,30 @@ func (o *op) reconcilePendingCleanups(stepID string, detachActive bool) error {
 			Kind: JobWorkspace, TaskID: o.task.ID, RunID: runID, StepID: stepID,
 			DaemonID: pc.DaemonID, UserID: userID, Workspace: wsOp,
 		})
-		if errors.Is(err, ErrNoAgent) {
-			// Without an agent on the machine nobody can run cleanup right now;
-			// drop so closing tasks do not retain un-cleanable contexts forever.
-			continue
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrNoAgent) {
 			return err
+		}
+		if rerr := o.tx.RecordWorkspaceCleanup(o.ctx, WorkspaceCleanupRecord{
+			StorageKey:    pc.StorageKey,
+			TaskID:        o.task.ID,
+			Identifier:    o.task.Identifier,
+			ProjectID:     o.task.ProjectID,
+			UserID:        userID,
+			DaemonID:      pc.DaemonID,
+			WorkspacePath: pc.Path,
+			Branch:        pc.Branch,
+			RepoRoot:      wsOp.Root,
+			RepoURL:       wsOp.URL,
+			ExecutionMode: pc.ExecutionMode,
+			Resources:     wsOp.Resources,
+			CleanupJobID:  jobID,
+		}); rerr != nil {
+			return rerr
+		}
+		if errors.Is(err, ErrNoAgent) {
+			// Durable workspace_cleanups row stays pending with cleanup_job_id = NULL
+			// so Engine.Sweep retries once an eligible agent returns on this daemon.
+			continue
 		}
 		pc.CleanupJobID = jobID
 		remaining = append(remaining, pc)
@@ -616,7 +633,7 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := RedactHostPaths(lastLine(job.Error), o.tc)
+		reason := o.redact(lastLine(job.Error))
 		if reason == "" {
 			reason = "the command was stopped"
 		}
@@ -639,10 +656,7 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		c.Wait = &Wait{Kind: WaitRetry, Since: o.e.Now()}
 		return wait(), nil
 	}
-	detail := outputs["detail"]
-	if s, ok := detail.(string); ok {
-		detail = RedactHostPaths(s, o.tc)
-	}
+	detail := o.redactValue(outputs["detail"])
 	if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": outcome, "detail": detail}); err != nil {
 		return result{}, err
 	}

@@ -11,14 +11,25 @@ import (
 )
 
 var (
-	unixHostPathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,])(/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:/[^\s"'<>|;:,\)\]]*)*)`)
-	winHostPathPattern  = regexp.MustCompile(`(?i)(^|[\s"'=:(,])([a-z]:[\\/][^\s"'<>|;:,\)\]]*)`)
+	// Diagnostic-prefixed absolute paths (may contain spaces up to ": " or quote).
+	diagHostPathPattern = regexp.MustCompile(`(?i)((?:^|[\s"'=:(,])(?:stat|lstat|chdir|open|mkdir|mkdirat|rmdir|unlink|rename|remove|readlink|chmod|chown|realpath|git(?:\s+-C)?)\s+)((?:/[^:\n\r"']+)|(?:[a-z]:[\\/][^:\n\r"']+))`)
+	// Quoted absolute paths (may contain spaces).
+	quotedHostPathPattern = regexp.MustCompile(`(?i)(["'])((?:/[^"'\n\r/]+(?:/[^"'\n\r]+)*)|(?:[a-z]:[\\/][^"'\n\r]+))(["'])`)
+	// Spaced user/volume root paths such as /Users/Full Name/private.
+	spacedHomePathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,])(/(?:Users|home|Volumes)/[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+){1,4}(?:/[^\s"'<>|;:,\)\]]+)*)`)
+	// General Unix absolute paths with >= 2 segments (covers custom roots like /data/local/team)
+	// without matching URLs (https://...) or relative refs (origin/main, cotask/eng-1).
+	unixHostPathPattern = regexp.MustCompile(`(^|[\s"'=:(,])(/[A-Za-z0-9._-]+(?:/[^\s"'<>|;:,\)\]]+)+)`)
+	// Known single-segment top-level Unix roots (e.g. /tmp, /private, /var, /opt, /Users).
+	unixKnownRootPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,])(/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:/[^\s"'<>|;:,\)\]]*)*)`)
+	// Windows drive paths (e.g. C:\Users\alice\repo or D:/work/repo).
+	winHostPathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,])([a-z]:[\\/][^\s"'<>|;:,\)\]]*)`)
 )
 
 // RedactHostPaths replaces known local workspace/resource paths and absolute
 // host filesystem paths in daemon/runtime failure messages with "<local-path>"
 // before writing them to shared room events, attention reasons, or room status.
-func RedactHostPaths(msg string, tc *Context) string {
+func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 	if msg == "" {
 		return msg
 	}
@@ -42,14 +53,59 @@ func RedactHostPaths(msg string, tc *Context) string {
 			add(pc.Root)
 		}
 	}
+	for _, p := range extraPaths {
+		add(p)
+	}
 	// Replace longest known paths first so nested subpaths are redacted cleanly.
 	sort.Slice(known, func(i, j int) bool { return len(known[i]) > len(known[j]) })
 	for _, p := range known {
 		msg = strings.ReplaceAll(msg, p, "<local-path>")
 	}
+	msg = diagHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
+	msg = quotedHostPathPattern.ReplaceAllString(msg, "${1}<local-path>${3}")
+	msg = spacedHomePathPattern.ReplaceAllString(msg, "${1}<local-path>")
 	msg = unixHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
+	msg = unixKnownRootPattern.ReplaceAllString(msg, "${1}<local-path>")
 	msg = winHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
 	return msg
+}
+
+// RedactSharedValue recursively sanitizes host filesystem paths from strings,
+// maps, and slices before persisting them to shared room events.
+func RedactSharedValue(v any, tc *Context, extraPaths ...string) any {
+	switch x := v.(type) {
+	case string:
+		return RedactHostPaths(x, tc, extraPaths...)
+	case map[string]any:
+		if len(x) == 0 {
+			return x
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = RedactSharedValue(val, tc, extraPaths...)
+		}
+		return out
+	case []any:
+		if len(x) == 0 {
+			return x
+		}
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = RedactSharedValue(val, tc, extraPaths...)
+		}
+		return out
+	case []string:
+		if len(x) == 0 {
+			return x
+		}
+		out := make([]string, len(x))
+		for i, val := range x {
+			out[i] = RedactHostPaths(val, tc, extraPaths...)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 const (

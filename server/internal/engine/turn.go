@@ -237,7 +237,7 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := RedactHostPaths(lastLine(job.Error), o.tc)
+		reason := o.redact(lastLine(job.Error))
 		if reason == "" {
 			reason = "the job was stopped"
 		}
@@ -247,13 +247,15 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	if err := json.Unmarshal([]byte(job.Output), &ws); err != nil || ws.Path == "" {
 		return attn(AttentionFailed, "the daemon did not report the workspace path"), nil
 	}
-	if ws.StorageKey == "" {
-		for i := len(o.tc.PendingCleanups) - 1; i >= 0; i-- {
-			if o.tc.PendingCleanups[i].ProvisionJobID == c.Wait.JobID && o.tc.PendingCleanups[i].StorageKey != "" {
-				ws.StorageKey = o.tc.PendingCleanups[i].StorageKey
-				break
-			}
+	var expectedKey string
+	for i := len(o.tc.PendingCleanups) - 1; i >= 0; i-- {
+		if o.tc.PendingCleanups[i].ProvisionJobID == c.Wait.JobID && o.tc.PendingCleanups[i].StorageKey != "" {
+			expectedKey = o.tc.PendingCleanups[i].StorageKey
+			break
 		}
+	}
+	if ws.StorageKey == "" || (expectedKey != "" && ws.StorageKey != expectedKey) {
+		return attn(AttentionFailed, "the daemon reported an unverified or mismatched workspace storage key"), nil
 	}
 	ws.ProjectID = o.task.ProjectID
 	o.tc.Workspace = &ws
@@ -267,11 +269,8 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 			break
 		}
 	}
-	eventPath := ws.Path
-	if ws.ExecutionMode == "in_place" {
-		eventPath = ""
-	}
-	if err := o.event(EventWorkspace, map[string]any{"path": eventPath, "branch": ws.Branch, "base": ws.Base}); err != nil {
+	// Never emit raw host filesystem paths in shared room events across any mode.
+	if err := o.event(EventWorkspace, map[string]any{"path": "", "branch": ws.Branch, "base": ws.Base}); err != nil {
 		return result{}, err
 	}
 	c.Wait = nil
@@ -464,7 +463,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	o.tc.clearJobPendingSteers(w.JobID)
-	redactedErr := RedactHostPaths(lastLine(job.Error), o.tc)
+	redactedErr := o.redact(lastLine(job.Error))
 	if err := o.turnFinished(step, w, job.Status, redactedErr); err != nil {
 		return result{}, err
 	}
@@ -487,7 +486,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 func (o *op) turnFinished(step *workflow.Step, w *Wait, status, reason string) error {
 	payload := map[string]any{"role": step.Role, "jobId": w.JobID, "stepId": step.ID, "status": status}
 	if status == JobFailed && reason != "" {
-		payload["reason"] = RedactHostPaths(reason, o.tc)
+		payload["reason"] = o.redact(reason)
 	}
 	return o.event(EventTurnFinished, payload)
 }

@@ -42,7 +42,7 @@ func TestDirectAgentProjectLessFullLifecycle(t *testing.T) {
 	if wsJob.Spec.Workspace.Op != "provision" || wsJob.Spec.Workspace.Root != "" || wsJob.Spec.Workspace.URL != "" {
 		t.Fatalf("unexpected scratch workspace op: %+v", wsJob.Spec.Workspace)
 	}
-	h.complete(wsJob, `{"path":"/tmp/ws/scratch/TASK-1"}`)
+	h.complete(wsJob, `{"path":"/tmp/ws/scratch/TASK-1","storageKey":"`+wsJob.Spec.Workspace.StorageKey+`"}`)
 
 	// Turn 1 starts on Agent A.
 	turn1 := h.workJob()
@@ -170,7 +170,7 @@ func TestDirectAgentLightweightProjectCustomLocalizedStates(t *testing.T) {
 		t.Fatalf("state = %q, want 进行中", got)
 	}
 	wsJob := h.theJob(JobWorkspace)
-	h.complete(wsJob, `{"path":"/tmp/ws/lite/TASK-1"}`)
+	h.complete(wsJob, `{"path":"/tmp/ws/lite/TASK-1","storageKey":"`+wsJob.Spec.Workspace.StorageKey+`"}`)
 	turn := h.workJob()
 	if turn.Spec.AgentID != "agentA" {
 		t.Fatalf("expected agentA turn, got %+v", turn.Spec)
@@ -371,7 +371,7 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 
 		h.reconcile()
 		ws := h.theJob(JobWorkspace)
-		h.complete(ws, `{"path":"/tmp/ws","git":false}`)
+		h.complete(ws, `{"path":"/tmp/ws","git":false,"storageKey":"`+ws.Spec.Workspace.StorageKey+`"}`)
 		turn1 := h.workJob()
 
 		// Live steer while turn1 is running, then acknowledge it.
@@ -412,7 +412,7 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 
 		h.reconcile()
 		ws := h.theJob(JobWorkspace)
-		h.complete(ws, `{"path":"/Users/alice/private-primary","branch":"main","base":"main","git":true,"executionMode":"in_place","manifestPath":"/tmp/ws/.meta/t1-g1/resources.json","resources":[{"id":"r1","kind":"local_directory","name":"primary","path":"/Users/alice/private-primary","executionMode":"in_place","isPrimary":true},{"id":"r2","kind":"local_directory","name":"secret-lib","path":"/Users/alice/private-secondary","executionMode":"in_place","isPrimary":false}]}`)
+		h.complete(ws, `{"path":"/Users/alice/private-primary","branch":"main","base":"main","git":true,"executionMode":"in_place","storageKey":"`+ws.Spec.Workspace.StorageKey+`","manifestPath":"/tmp/ws/.meta/t1-g1/resources.json","resources":[{"id":"r1","kind":"local_directory","name":"primary","path":"/Users/alice/private-primary","executionMode":"in_place","isPrimary":true},{"id":"r2","kind":"local_directory","name":"secret-lib","path":"/Users/alice/private-secondary","executionMode":"in_place","isPrimary":false}]}`)
 
 		turn := h.workJob()
 		if strings.Contains(turn.Spec.Prompt, "/Users/alice/private-primary") ||
@@ -627,6 +627,83 @@ func TestReviewR2_EngineHardening(t *testing.T) {
 		h.deliver(turn3, "done", "Handled follow-up.")
 		if q := h.queued(); len(q) != 0 {
 			t.Fatalf("expected parked with 0 queued jobs after handling unacked steer once, got %d", len(q))
+		}
+	})
+}
+
+func TestR3PathsAndStrictStorageKey(t *testing.T) {
+	t.Run("R3_4_hide_workspace_path_all_modes_and_harden_recursive_redaction", func(t *testing.T) {
+		// Worktree mode must also emit path:"" in EventWorkspace.
+		h := newDirectHarness(t, "proj-1", "todo", "todo", "agentA")
+		h.s.localPaths = []string{"/custom/secret/secondary dir"}
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/Users/alice/workspaces/task","branch":"cotask/task-1","base":"main","git":true,"executionMode":"worktree","storageKey":"`+ws.Spec.Workspace.StorageKey+`"}`)
+		for _, ev := range h.s.events[taskID] {
+			if ev.Type == EventWorkspace {
+				if p, _ := ev.Payload["path"].(string); p != "" {
+					t.Fatalf("worktree EventWorkspace leaked host path %q", p)
+				}
+			}
+		}
+
+		// RedactHostPaths covers custom roots, spaced paths, pre-provision localPaths,
+		// and preserves URLs and git refs.
+		sample := "stat /data/local/team: no such file; chdir /Users/Full Name/private: missing; " +
+			"/Users/Full Name/private /custom/secret/secondary dir C:\\Users\\dev\\repo " +
+			"https://github.com/org/repo origin/main cotask/eng-1"
+		got := RedactHostPaths(sample, nil, "/custom/secret/secondary dir")
+		for _, leaked := range []string{"/data/local/team", "Full Name", "Name/private", "/custom/secret", `C:\Users\dev\repo`} {
+			if strings.Contains(got, leaked) {
+				t.Fatalf("RedactHostPaths leaked %q in %q", leaked, got)
+			}
+		}
+		for _, keep := range []string{"https://github.com/org/repo", "origin/main", "cotask/eng-1"} {
+			if !strings.Contains(got, keep) {
+				t.Fatalf("RedactHostPaths stripped safe token %q from %q", keep, got)
+			}
+		}
+
+		// RedactSharedValue sanitizes nested maps/slices (e.g. EventExec detail).
+		nested := RedactSharedValue(map[string]any{
+			"err":   "stat /data/local/team: no such file",
+			"items": []any{"/Users/Full Name/private", "https://github.com/org/repo"},
+		}, nil).(map[string]any)
+		if strings.Contains(nested["err"].(string), "/data/local/team") {
+			t.Fatalf("nested map err leaked path: %+v", nested)
+		}
+		items := nested["items"].([]any)
+		if strings.Contains(items[0].(string), "Name/private") || items[1].(string) != "https://github.com/org/repo" {
+			t.Fatalf("nested slice sanitization unexpected: %+v", items)
+		}
+
+		// Pre-provision workspace failure with custom root path is redacted in Attention.Reason.
+		h2 := newDirectHarness(t, "proj-1", "todo", "todo", "agentA")
+		h2.s.localPaths = []string{"/data/local/team"}
+		h2.reconcile()
+		ws2 := h2.theJob(JobWorkspace)
+		h2.failJob(ws2, "stat /data/local/team: no such file")
+		if r := h2.run(); r == nil || r.State.Attention == nil || strings.Contains(r.State.Attention.Reason, "/data/local/team") {
+			t.Fatalf("pre-provision Attention.Reason leaked path: %+v", r)
+		}
+	})
+
+	t.Run("R3_3_pollWorkspace_rejects_missing_or_mismatched_storageKey", func(t *testing.T) {
+		for _, badOutput := range []string{
+			`{"path":"/tmp/ws/no-key"}`,
+			`{"path":"/tmp/ws/wrong-key","storageKey":"wrong-key"}`,
+		} {
+			h := newDirectHarness(t, "", "todo", "todo", "agentA")
+			h.reconcile()
+			ws := h.theJob(JobWorkspace)
+			h.complete(ws, badOutput)
+			r := h.run()
+			if r == nil || r.Status != RunAttention || r.State.Attention == nil || !strings.Contains(r.State.Attention.Reason, "storage key") {
+				t.Fatalf("expected AttentionFailed for %s, got run=%+v", badOutput, r)
+			}
+			if h.tc().Workspace != nil {
+				t.Fatalf("unverified workspace must not be adopted for %s", badOutput)
+			}
 		}
 	})
 }

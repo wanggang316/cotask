@@ -304,7 +304,7 @@ func (s *Store) UpdateStateWithOpts(ctx context.Context, id string, name *string
 			trimmedReason := strings.TrimSpace(closeReason)
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE tasks
-				    SET status = ?, completed_at = ?,
+				    SET status = ?, completed_at = ?, direct_agent_armed = 0,
 				        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
 				        close_reason = CASE WHEN ? != '' THEN ? ELSE close_reason END,
 				        version = version + 1, updated_at = ?
@@ -313,9 +313,11 @@ func (s *Store) UpdateStateWithOpts(ctx context.Context, id string, name *string
 				return nil, err
 			}
 		} else {
+			// Changing a state's category (e.g. backlog -> todo) must never
+			// silently activate private direct-agent assignments in that state.
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE tasks
-				    SET status = ?, completed_at = NULL, version = version + 1, updated_at = ?
+				    SET status = ?, completed_at = NULL, direct_agent_armed = 0, version = version + 1, updated_at = ?
 				  WHERE state_id = ?`,
 				string(cur.Category), now, id); err != nil {
 				return nil, err

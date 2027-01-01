@@ -481,6 +481,35 @@ func projectUsesDirectExecutionTx(ctx context.Context, q dbtx, projectID string)
 	return wfCount == 0, nil
 }
 
+// disarmProjectDirectTasksTx clears direct_agent_armed on all tasks of
+// projectID inside tx and optionally cancels active direct: runs so adding or
+// removing workflows or state-table handlers never revives private-agent
+// assignments without fresh authorization.
+func disarmProjectDirectTasksTx(ctx context.Context, tx *sql.Tx, projectID string, cancelDirectRuns bool) error {
+	now := nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET direct_agent_armed = 0, updated_at = ?
+		  WHERE project_id = ? AND direct_agent_armed != 0`, now, projectID); err != nil {
+		return err
+	}
+	if !cancelDirectRuns {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE runs SET status = 'cancelled', finished_at = ?
+		  WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)
+		    AND workflow_id LIKE 'direct:%'
+		    AND status IN ('running', 'attention')`, now, projectID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE agent_tasks SET status = 'cancelled', completed_at = ?
+		  WHERE room_task_id IN (SELECT id FROM tasks WHERE project_id = ?)
+		    AND run_id IN (SELECT id FROM runs WHERE workflow_id LIKE 'direct:%')
+		    AND status IN ('queued', 'dispatched', 'running')`, now, projectID)
+	return err
+}
+
 // detachWorkspaceOnProjectMove cancels active runs and jobs, moves any active
 // workspace into PendingCleanups with a cleanup job, clears all role session
 // bindings, and resets parking so a task moved across projects never reuses
@@ -588,14 +617,228 @@ func (e *engineTx) detachWorkspaceOnProjectMove(ctx context.Context, taskID, old
 		} else if !errors.Is(jerr, engine.ErrNoAgent) {
 			return jerr
 		}
+		var teamID string
+		_ = e.tx.QueryRowContext(ctx, `SELECT team_id FROM tasks WHERE id = ?`, taskID).Scan(&teamID)
+		if rerr := e.RecordWorkspaceCleanup(ctx, engine.WorkspaceCleanupRecord{
+			StorageKey:    pc.StorageKey,
+			TaskID:        taskID,
+			TeamID:        teamID,
+			Identifier:    identifier,
+			ProjectID:     oldProjectID,
+			UserID:        userID,
+			DaemonID:      pc.DaemonID,
+			WorkspacePath: pc.Path,
+			Branch:        pc.Branch,
+			RepoRoot:      op.Root,
+			RepoURL:       op.URL,
+			ExecutionMode: pc.ExecutionMode,
+			Resources:     op.Resources,
+			CleanupJobID:  pc.CleanupJobID,
+		}); rerr != nil {
+			return rerr
+		}
 	}
 	return e.SaveContext(ctx, tc)
 }
 
-// enqueueDetachedCleanup inserts a queued workspace cleanup job with
-// room_task_id = NULL so hard-deleting the task row does not cascade-wipe
-// cleanup of daemon storage.
-func (e *engineTx) enqueueDetachedCleanup(ctx context.Context, teamID, taskID, identifier, projectID string, pc engine.PendingWorkspaceCleanup) error {
+func upsertWorkspaceCleanupTx(ctx context.Context, tx *sql.Tx, rec engine.WorkspaceCleanupRecord) error {
+	if strings.TrimSpace(rec.StorageKey) == "" || strings.TrimSpace(rec.DaemonID) == "" {
+		return nil
+	}
+	resJSON := "[]"
+	if len(rec.Resources) > 0 {
+		if b, err := json.Marshal(rec.Resources); err == nil {
+			resJSON = string(b)
+		}
+	}
+	now := nowStr()
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_cleanups (
+		    storage_key, task_id, team_id, identifier, project_id, user_id, daemon_id,
+		    workspace_path, branch, repo_root, repo_url, execution_mode, resources_json,
+		    cleanup_job_id, status, created_at, updated_at
+		 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+		 ON CONFLICT(storage_key) DO UPDATE SET
+		    team_id = CASE WHEN excluded.team_id != '' THEN excluded.team_id ELSE workspace_cleanups.team_id END,
+		    identifier = CASE WHEN excluded.identifier != '' THEN excluded.identifier ELSE workspace_cleanups.identifier END,
+		    project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE workspace_cleanups.project_id END,
+		    user_id = CASE WHEN excluded.user_id != '' THEN excluded.user_id ELSE workspace_cleanups.user_id END,
+		    workspace_path = CASE WHEN excluded.workspace_path != '' THEN excluded.workspace_path ELSE workspace_cleanups.workspace_path END,
+		    branch = CASE WHEN excluded.branch != '' THEN excluded.branch ELSE workspace_cleanups.branch END,
+		    repo_root = CASE WHEN excluded.repo_root != '' THEN excluded.repo_root ELSE workspace_cleanups.repo_root END,
+		    repo_url = CASE WHEN excluded.repo_url != '' THEN excluded.repo_url ELSE workspace_cleanups.repo_url END,
+		    execution_mode = CASE WHEN excluded.execution_mode != '' THEN excluded.execution_mode ELSE workspace_cleanups.execution_mode END,
+		    resources_json = CASE WHEN excluded.resources_json != '[]' THEN excluded.resources_json ELSE workspace_cleanups.resources_json END,
+		    cleanup_job_id = COALESCE(excluded.cleanup_job_id, workspace_cleanups.cleanup_job_id),
+		    status = CASE WHEN workspace_cleanups.status = 'completed' THEN 'completed' ELSE 'pending' END,
+		    updated_at = excluded.updated_at`,
+		rec.StorageKey, rec.TaskID, rec.TeamID, rec.Identifier, rec.ProjectID, rec.UserID, rec.DaemonID,
+		rec.WorkspacePath, rec.Branch, rec.RepoRoot, rec.RepoURL, rec.ExecutionMode, resJSON,
+		nullIfEmpty(rec.CleanupJobID), now, now)
+	return err
+}
+
+func (e *engineTx) RecordWorkspaceCleanup(ctx context.Context, rec engine.WorkspaceCleanupRecord) error {
+	if rec.TeamID == "" && rec.TaskID != "" {
+		_ = e.tx.QueryRowContext(ctx, `SELECT team_id FROM tasks WHERE id = ?`, rec.TaskID).Scan(&rec.TeamID)
+	}
+	return upsertWorkspaceCleanupTx(ctx, e.tx, rec)
+}
+
+func (e *engineTx) AllProjectLocalPaths(ctx context.Context, projectID string) ([]string, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, nil
+	}
+	rows, err := e.tx.QueryContext(ctx,
+		`SELECT local_path FROM project_resources
+		  WHERE project_id = ? AND kind = 'local_directory' AND local_path != ''`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// enqueueCleanupForRecordTx attempts to enqueue a detached (room_task_id = NULL)
+// cleanup job for a persisted workspace_cleanups row. When no eligible agent
+// exists on that daemon, it leaves status = 'pending' with cleanup_job_id = NULL
+// so a later sweep retries once an agent returns.
+func enqueueCleanupForRecordTx(ctx context.Context, tx *sql.Tx, storageKey, stepID string) (string, error) {
+	var rec engine.WorkspaceCleanupRecord
+	var resJSON string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT storage_key, task_id, team_id, identifier, project_id, user_id, daemon_id,
+		        workspace_path, branch, repo_root, repo_url, execution_mode, resources_json
+		   FROM workspace_cleanups WHERE storage_key = ? AND status = 'pending'`, storageKey).
+		Scan(&rec.StorageKey, &rec.TaskID, &rec.TeamID, &rec.Identifier, &rec.ProjectID,
+			&rec.UserID, &rec.DaemonID, &rec.WorkspacePath, &rec.Branch, &rec.RepoRoot,
+			&rec.RepoURL, &rec.ExecutionMode, &resJSON); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	now := nowStr()
+	var agentID, runtimeID, userID string
+	err := tx.QueryRowContext(ctx,
+		`SELECT a.id, a.runtime_id, a.user_id FROM agents a JOIN runtimes r ON r.id = a.runtime_id
+		  WHERE r.daemon_id = ? AND r.user_id = ? AND a.user_id = r.user_id
+		    AND (? = '' OR a.team_id = ?)
+		  ORDER BY a.archived_at IS NOT NULL, a.created_at, a.id LIMIT 1`,
+		rec.DaemonID, rec.UserID, rec.TeamID, rec.TeamID).Scan(&agentID, &runtimeID, &userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, uerr := tx.ExecContext(ctx,
+			`UPDATE workspace_cleanups SET cleanup_job_id = NULL, attempts = attempts + 1, last_error = ?, updated_at = ? WHERE storage_key = ?`,
+			"no eligible agent on daemon", now, storageKey); uerr != nil {
+			return "", uerr
+		}
+		return "", engine.ErrNoAgent
+	}
+	if err != nil {
+		return "", err
+	}
+	var resources []engine.WorkspaceResource
+	_ = json.Unmarshal([]byte(resJSON), &resources)
+	op := &engine.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        rec.TaskID,
+		Name:          rec.Identifier,
+		StorageKey:    rec.StorageKey,
+		Path:          rec.WorkspacePath,
+		Branch:        rec.Branch,
+		Root:          rec.RepoRoot,
+		URL:           rec.RepoURL,
+		ExecutionMode: rec.ExecutionMode,
+		Resources:     resources,
+	}
+	payload, err := json.Marshal(jobPayload{Workspace: op})
+	if err != nil {
+		return "", err
+	}
+	jobID := newID()
+	if stepID == "" {
+		stepID = "workspace-cleanup"
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
+		                          kind, room_task_id, run_id, step_id, role, token, payload, created_at)
+		 VALUES (?, ?, ?, ?, 'queued', '', NULL, NULL, ?, NULL, NULL, ?, NULL, NULL, ?, ?)`,
+		jobID, userID, agentID, runtimeID, string(engine.JobWorkspace), stepID, string(payload), now); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE workspace_cleanups SET cleanup_job_id = ?, attempts = attempts + 1, last_error = '', updated_at = ? WHERE storage_key = ?`,
+		jobID, now, storageKey); err != nil {
+		return "", err
+	}
+	return jobID, nil
+}
+
+// SweepWorkspaceCleanups reconciles all pending workspace_cleanups rows: marks
+// completed jobs done, clears missing/failed/cancelled job links, and retries
+// detached cleanup enqueue whenever an eligible agent is available.
+func (e *engineTx) SweepWorkspaceCleanups(ctx context.Context) error {
+	now := nowStr()
+	// 1. Mark pending cleanups whose linked job reached completed.
+	if _, err := e.tx.ExecContext(ctx,
+		`UPDATE workspace_cleanups
+		    SET status = 'completed', last_error = '', updated_at = ?
+		  WHERE status = 'pending' AND cleanup_job_id IS NOT NULL
+		    AND EXISTS (SELECT 1 FROM agent_tasks j WHERE j.id = workspace_cleanups.cleanup_job_id AND j.status = 'completed')`,
+		now); err != nil {
+		return err
+	}
+	// 2. Clear cleanup_job_id when linked job failed, was cancelled, or vanished (e.g. task cascade delete).
+	if _, err := e.tx.ExecContext(ctx,
+		`UPDATE workspace_cleanups
+		    SET cleanup_job_id = NULL,
+		        last_error = COALESCE((SELECT j.error FROM agent_tasks j WHERE j.id = workspace_cleanups.cleanup_job_id), last_error),
+		        updated_at = ?
+		  WHERE status = 'pending' AND cleanup_job_id IS NOT NULL
+		    AND NOT EXISTS (SELECT 1 FROM agent_tasks j WHERE j.id = workspace_cleanups.cleanup_job_id AND j.status IN ('queued', 'dispatched', 'running', 'completed'))`,
+		now); err != nil {
+		return err
+	}
+	// 3. Re-enqueue detached cleanup jobs for all pending rows without an active job.
+	rows, err := e.tx.QueryContext(ctx,
+		`SELECT storage_key FROM workspace_cleanups WHERE status = 'pending' AND cleanup_job_id IS NULL ORDER BY updated_at ASC`)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return err
+		}
+		keys = append(keys, k)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if _, err := enqueueCleanupForRecordTx(ctx, e.tx, k, "sweep-cleanup"); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+			return err
+		}
+	}
+	return nil
+}
+
+// enqueueDetachedCleanup persists the cleanup intent in workspace_cleanups and
+// attempts to enqueue a detached (room_task_id = NULL) workspace cleanup job.
+// If no eligible agent is currently available, the durable workspace_cleanups
+// row remains pending so future sweeps retry automatically.
+func (e *engineTx) enqueueDetachedCleanup(ctx context.Context, teamID, taskID, identifier, projectID string, pc engine.PendingWorkspaceCleanup, stepID string) error {
 	if pc.StorageKey == "" || pc.DaemonID == "" {
 		return nil
 	}
@@ -606,50 +849,37 @@ func (e *engineTx) enqueueDetachedCleanup(ctx context.Context, teamID, taskID, i
 			return err
 		}
 	}
-	var agentID, runtimeID, userID string
-	err := e.tx.QueryRowContext(ctx,
-		`SELECT a.id, a.runtime_id, a.user_id FROM agents a JOIN runtimes r ON r.id = a.runtime_id
-		  WHERE r.daemon_id = ? AND r.user_id = ? AND a.user_id = r.user_id
-		    AND a.team_id = ?
-		  ORDER BY a.archived_at IS NOT NULL, a.created_at, a.id LIMIT 1`,
-		pc.DaemonID, owner, teamID).Scan(&agentID, &runtimeID, &userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	op := &engine.WorkspaceOp{
-		Op:            "cleanup",
-		TaskID:        taskID,
-		Name:          identifier,
+	rec := engine.WorkspaceCleanupRecord{
 		StorageKey:    pc.StorageKey,
-		Path:          pc.Path,
+		TaskID:        taskID,
+		TeamID:        teamID,
+		Identifier:    identifier,
+		ProjectID:     projectID,
+		UserID:        owner,
+		DaemonID:      pc.DaemonID,
+		WorkspacePath: pc.Path,
 		Branch:        pc.Branch,
-		Root:          pc.Root,
-		URL:           pc.URL,
+		RepoRoot:      pc.Root,
+		RepoURL:       pc.URL,
 		ExecutionMode: pc.ExecutionMode,
 	}
 	if projectID != "" {
-		if op.Root == "" && op.URL == "" {
-			if repo, rerr := e.Repo(ctx, projectID, userID, pc.DaemonID); rerr == nil && repo != nil {
-				op.Root, op.URL = repo.Root, repo.URL
+		if rec.RepoRoot == "" && rec.RepoURL == "" {
+			if repo, rerr := e.Repo(ctx, projectID, owner, pc.DaemonID); rerr == nil && repo != nil {
+				rec.RepoRoot, rec.RepoURL = repo.Root, repo.URL
 			}
 		}
-		if resources, rerr := e.ProjectResourcesForDaemon(ctx, projectID, userID, pc.DaemonID); rerr == nil {
-			op.Resources = resources
+		if resources, rerr := e.ProjectResourcesForDaemon(ctx, projectID, owner, pc.DaemonID); rerr == nil {
+			rec.Resources = resources
 		}
 	}
-	payload, err := json.Marshal(jobPayload{Workspace: op})
-	if err != nil {
+	if err := upsertWorkspaceCleanupTx(ctx, e.tx, rec); err != nil {
 		return err
 	}
-	_, err = e.tx.ExecContext(ctx,
-		`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
-		                          kind, room_task_id, run_id, step_id, role, token, payload, created_at)
-		 VALUES (?, ?, ?, ?, 'queued', '', NULL, NULL, ?, NULL, NULL, 'delete-cleanup', NULL, NULL, ?, ?)`,
-		newID(), userID, agentID, runtimeID, string(engine.JobWorkspace), string(payload), nowStr())
-	return err
+	if _, err := enqueueCleanupForRecordTx(ctx, e.tx, pc.StorageKey, stepID); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+		return err
+	}
+	return nil
 }
 
 func (e *engineTx) retireOwner(ctx context.Context, taskID string, transfer bool) error {
@@ -1035,6 +1265,7 @@ func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 		 UNION
 		 SELECT task_id FROM task_contexts WHERE json_extract(state, '$.owner.jobId') IS NOT NULL
 		    OR json_extract(state, '$.owner.transferPending') = 1
+		    OR COALESCE(json_array_length(json_extract(state, '$.pendingCleanups')), 0) > 0
 		 UNION
 		 SELECT id FROM tasks
 		  WHERE status NOT IN ('done', 'canceled')

@@ -112,7 +112,7 @@ func TestProjectOverviewInjectedIntoHandlerAndOwnerPrompts(t *testing.T) {
 	h.wantState("In Progress")
 	// Complete workspace with manifest path and secondary resource.
 	wsJob := h.theJob(JobWorkspace)
-	h.complete(wsJob, `{"path":"/tmp/ws/ENG-1","branch":"cotask/eng-1","base":"main","git":true,"executionMode":"worktree","manifestPath":"/tmp/ws/.meta/ENG-1/resources.json","resources":[{"id":"res-1","kind":"git_repo","name":"payments-mono","path":"/tmp/ws/ENG-1","isPrimary":true},{"id":"res-2","kind":"git_repo","name":"docs","path":"/tmp/ws/.secondary/ENG-1/docs","isPrimary":false}]}`)
+	h.complete(wsJob, `{"path":"/tmp/ws/ENG-1","branch":"cotask/eng-1","base":"main","git":true,"executionMode":"worktree","storageKey":"`+wsJob.Spec.Workspace.StorageKey+`","manifestPath":"/tmp/ws/.meta/ENG-1/resources.json","resources":[{"id":"res-1","kind":"git_repo","name":"payments-mono","path":"/tmp/ws/ENG-1","isPrimary":true},{"id":"res-2","kind":"git_repo","name":"docs","path":"/tmp/ws/.secondary/ENG-1/docs","isPrimary":false}]}`)
 
 	build := h.workJob()
 	if !strings.Contains(build.Spec.Prompt, "## Project overview") {

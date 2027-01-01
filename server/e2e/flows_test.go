@@ -22,11 +22,16 @@ func TestFlows(t *testing.T) {
 		w.waitState(tk.ID, "Reviewed", "needs_input")
 
 		// The work is a commit on the task's branch, in its own worktree.
+		// Public room responses hide the raw host path.
 		r := w.room(tk.ID)
-		if r.Run != nil || r.Workspace == nil || r.Workspace.Branch != "cotask/eng-1" || r.Workspace.Base != "main" {
+		if r.Run != nil || r.Workspace == nil || r.Workspace.Branch != "cotask/eng-1" || r.Workspace.Base != "main" || r.Workspace.Path != "" {
 			t.Fatalf("room at the gate: %+v", r)
 		}
-		if _, err := os.Stat(r.Workspace.Path + "/export.csv"); err != nil {
+		wtPath := w.worktreePath(r.Workspace.Branch)
+		if wtPath == "" {
+			t.Fatalf("worktree for branch %q not found", r.Workspace.Branch)
+		}
+		if _, err := os.Stat(wtPath + "/export.csv"); err != nil {
 			t.Fatalf("the worktree has no export.csv: %v", err)
 		}
 		if log := w.git("log", "--oneline", "cotask/eng-1"); !strings.Contains(log, "feat: work on ENG-1") {
@@ -47,7 +52,7 @@ func TestFlows(t *testing.T) {
 		}
 		// teardown removes the worktree and keeps the branch.
 		w.eventually("the worktree is removed", 20*time.Second, func() bool {
-			_, err := os.Stat(r.Workspace.Path)
+			_, err := os.Stat(wtPath)
 			return os.IsNotExist(err)
 		})
 		w.git("rev-parse", "--verify", "cotask/eng-1")
@@ -242,7 +247,14 @@ func TestFlows(t *testing.T) {
 		w.t = t
 		tk := w.newTask("Canceled midway [slow]", "Todo")
 		w.waitDetail(tk.ID, "implementer is working")
-		path := w.room(tk.ID).Workspace.Path
+		r := w.room(tk.ID)
+		if r.Workspace == nil || r.Workspace.Path != "" {
+			t.Fatalf("expected hidden workspace path in room, got %+v", r.Workspace)
+		}
+		path := w.worktreePath(r.Workspace.Branch)
+		if path == "" {
+			t.Fatalf("worktree for branch %q not found", r.Workspace.Branch)
+		}
 		// The scripted agent leaves a marker file; a real agent leaves edits.
 		// Git keeps a worktree with changes, so remove the marker as a person
 		// would discard the edits.

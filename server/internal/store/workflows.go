@@ -260,11 +260,19 @@ func setProjectWorkflow(ctx context.Context, tx *sql.Tx, projectID, workflowID s
 		`INSERT INTO project_workflows (project_id, workflow_id, position, role_agents, inputs) VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(project_id, workflow_id) DO UPDATE SET role_agents = excluded.role_agents, inputs = excluded.inputs`,
 		projectID, w.ID, maxPos.Float64+1, string(roles), string(ins))
-	return err
+	if err != nil {
+		return err
+	}
+	return disarmProjectDirectTasksTx(ctx, tx, projectID, true)
 }
 
 func (s *Store) RemoveProjectWorkflow(ctx context.Context, projectID, workflowID string) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
 		`DELETE FROM project_workflows WHERE project_id = ? AND workflow_id = ?`, projectID, workflowID)
 	if err != nil {
 		return err
@@ -272,7 +280,12 @@ func (s *Store) RemoveProjectWorkflow(ctx context.Context, projectID, workflowID
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// Disarm any tasks in this project so removing the last workflow never
+	// auto-launches a dormant private-agent assignment without fresh authorization.
+	if err := disarmProjectDirectTasksTx(ctx, tx, projectID, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // InstallTemplates copies the workflows that ship with cotask into the

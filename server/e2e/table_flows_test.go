@@ -217,8 +217,15 @@ func TestTableFlows(t *testing.T) {
 			return r.Run != nil && r.Run.WaitKind == "turn" && r.Workspace != nil
 		})
 		r := w.room(tk.ID)
+		if r.Workspace.Path != "" {
+			t.Fatalf("expected hidden workspace path in room, got %q", r.Workspace.Path)
+		}
+		wtPath := w.worktreePath(r.Workspace.Branch)
+		if wtPath == "" {
+			t.Fatalf("worktree for branch %q not found", r.Workspace.Branch)
+		}
 		w.eventually("the agent started", 15*time.Second, func() bool {
-			_, err := os.Stat(r.Workspace.Path + "/.slow-started")
+			_, err := os.Stat(wtPath + "/.slow-started")
 			return err == nil
 		})
 		if code := w.call("POST", "/tasks/"+r.Run.JobID+"/cancel", nil, nil); code != http.StatusNoContent {

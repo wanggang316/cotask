@@ -869,6 +869,13 @@ func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
 	if assigneeAgent.Valid {
 		t.Fatalf("expected assignee_agent_id to become NULL on agent delete, got %q", assigneeAgent.String)
 	}
+
+	// workspace_cleanups table has no CASCADE delete from tasks so cleanup intents survive hard task deletion.
+	exec(t, d, `INSERT INTO workspace_cleanups (storage_key, task_id, daemon_id, status) VALUES ('tk1-alloc-1', 'tk1', 'd1', 'pending')`)
+	exec(t, d, `DELETE FROM tasks WHERE id = 'tk1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM workspace_cleanups WHERE storage_key = 'tk1-alloc-1' AND status = 'pending'`); n != 1 {
+		t.Fatalf("workspace_cleanups row did not survive task deletion: count=%d", n)
+	}
 }
 
 func TestProjectResourcesMigrationWhitespaceAndCollisions(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -608,6 +609,247 @@ func TestReviewR2_IndirectActivationProjectMoveAndDeleteCleanup(t *testing.T) {
 		}
 		if detachedCount != 1 {
 			t.Fatalf("expected 1 detached delete-cleanup job surviving cascade delete, got %d", detachedCount)
+		}
+	})
+}
+
+func TestR3SwitchAndDurableCleanups(t *testing.T) {
+	t.Run("R3_1_handler_workflow_and_state_category_switches_never_auto_activate_private_agent", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+		member := addTeamMember(t, st, owner.base, owner.team, "r3m@example.com", "R3 Member", models.RoleMember)
+		admin := addTeamMember(t, st, owner.base, owner.team, "r3a@example.com", "R3 Admin", models.RoleAdmin)
+
+		// Create a fresh lightweight project (0 workflows, 0 handlers).
+		var lite models.Project
+		_, data := owner.do(http.MethodPost, "/projects", map[string]any{"name": "SwitchLite", "key": "SWL"})
+		owner.mustJSON(data, &lite)
+
+		// Fetch states and builtin skill.
+		_, stData := owner.do(http.MethodGet, "/projects/"+lite.ID+"/states", nil)
+		var states []models.ProjectState
+		owner.mustJSON(stData, &states)
+		stateByCat := map[models.TaskStatus]models.ProjectState{}
+		for _, s := range states {
+			stateByCat[s.Category] = s
+		}
+		_, skData := owner.do(http.MethodGet, "/skills", nil)
+		var skills []models.Skill
+		owner.mustJSON(skData, &skills)
+		if len(skills) == 0 {
+			t.Fatal("expected builtin skills")
+		}
+
+		// Owner creates lightweight BACKLOG task with private agent -> armed MUST be 0!
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Switch test",
+			"projectId":       lite.ID,
+			"status":          "backlog",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create backlog task: %d %s", resp.StatusCode, data)
+		}
+		var tk models.Task
+		owner.mustJSON(data, &tk)
+		checkArmedAndJobs := func(label string, wantArmed, wantJobs int) {
+			t.Helper()
+			var armed, jobs int
+			_ = st.DB().QueryRow(`SELECT direct_agent_armed FROM tasks WHERE id = ?`, tk.ID).Scan(&armed)
+			_ = st.DB().QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ?`, tk.ID).Scan(&jobs)
+			if armed != wantArmed || jobs != wantJobs {
+				t.Fatalf("%s: armed=%d jobs=%d, want armed=%d jobs=%d", label, armed, jobs, wantArmed, wantJobs)
+			}
+		}
+		checkArmedAndJobs("after backlog create", 0, 0)
+
+		// Owner adds an agent handler to In Progress only.
+		if resp, data := owner.do(http.MethodPatch, "/states/"+stateByCat[models.StatusInProgress].ID, map[string]any{
+			"handler": "agent", "agentId": f.agentID, "skillId": skills[0].ID,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("add handler to In Progress: %d %s", resp.StatusCode, data)
+		}
+
+		// Member moves task to Todo while handler exists -> allowed (workflow project), armed=0, jobs=0!
+		if resp, data := member.do(http.MethodPatch, "/tasks/"+tk.ID, map[string]any{"status": "todo"}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("member move to todo under handler: %d %s", resp.StatusCode, data)
+		}
+		checkArmedAndJobs("after member todo under handler", 0, 0)
+
+		// Admin cannot bypass by moving task to projectId:null -> 403!
+		if resp, data := admin.do(http.MethodPatch, "/tasks/"+tk.ID, map[string]any{"projectId": nil}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("admin direct move = %d %s, want 403", resp.StatusCode, data)
+		}
+
+		// Admin removes the handler from In Progress -> task MUST stay armed=0 and queue 0 jobs!
+		if resp, data := admin.do(http.MethodPatch, "/states/"+stateByCat[models.StatusInProgress].ID, map[string]any{
+			"handler": "",
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("remove handler: %d %s", resp.StatusCode, data)
+		}
+		checkArmedAndJobs("after admin removes last handler", 0, 0)
+
+		// Member or admin trying to activate dormant task in todo -> 403!
+		if resp, data := admin.do(http.MethodPatch, "/tasks/"+tk.ID, map[string]any{"status": "in_progress"}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("admin activating dormant task = %d %s, want 403", resp.StatusCode, data)
+		}
+		checkArmedAndJobs("after admin denied activation", 0, 0)
+
+		// State category edit protection: create backlog task assigned to owner's agent,
+		// change Backlog state's category to todo via PATCH /states/{id} -> task MUST stay armed=0, jobs=0!
+		var catProj models.Project
+		_, data = owner.do(http.MethodPost, "/projects", map[string]any{"name": "CatSwitch", "key": "CSW"})
+		owner.mustJSON(data, &catProj)
+		_, stData = owner.do(http.MethodGet, "/projects/"+catProj.ID+"/states", nil)
+		var catStates []models.ProjectState
+		owner.mustJSON(stData, &catStates)
+		var backlogStateID string
+		for _, s := range catStates {
+			if s.Category == models.StatusBacklog {
+				backlogStateID = s.ID
+			}
+		}
+		resp, data = owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Category edit task",
+			"projectId":       catProj.ID,
+			"status":          "backlog",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create cat task: %d %s", resp.StatusCode, data)
+		}
+		var catTask models.Task
+		owner.mustJSON(data, &catTask)
+		if resp, data := admin.do(http.MethodPatch, "/states/"+backlogStateID, map[string]any{
+			"category": "todo",
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin edit state category: %d %s", resp.StatusCode, data)
+		}
+		var catArmed, catJobs int
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed FROM tasks WHERE id = ?`, catTask.ID).Scan(&catArmed)
+		_ = st.DB().QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ?`, catTask.ID).Scan(&catJobs)
+		if catArmed != 0 || catJobs != 0 {
+			t.Fatalf("state category edit activated private agent: armed=%d jobs=%d", catArmed, catJobs)
+		}
+
+		// Attaching a workflow to a lightweight project disarms already-armed tasks so removing it never revives them.
+		var wfProj models.Project
+		_, data = owner.do(http.MethodPost, "/projects", map[string]any{"name": "WfSwitch", "key": "WFS"})
+		owner.mustJSON(data, &wfProj)
+		resp, data = owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Armed then workflow",
+			"projectId":       wfProj.ID,
+			"status":          "todo",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create armed task: %d %s", resp.StatusCode, data)
+		}
+		var wfTask models.Task
+		owner.mustJSON(data, &wfTask)
+		var wfArmed int
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed FROM tasks WHERE id = ?`, wfTask.ID).Scan(&wfArmed)
+		if wfArmed != 1 {
+			t.Fatalf("expected initial armed=1 for direct todo task, got %d", wfArmed)
+		}
+		wfYAML := "name: gate\non: {states: [\"In Progress\"]}\nsteps:\n  - {note: hi}\n"
+		resp, data = owner.do(http.MethodPost, "/workflows", map[string]any{
+			"slug": "gate", "yaml": wfYAML,
+		})
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create workflow: %d %s", resp.StatusCode, data)
+		}
+		var wf struct{ ID string }
+		owner.mustJSON(data, &wf)
+		if resp, data := owner.do(http.MethodPost, "/projects/"+wfProj.ID+"/workflows/"+wf.ID, map[string]any{}); resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("attach workflow: %d %s", resp.StatusCode, data)
+		}
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed FROM tasks WHERE id = ?`, wfTask.ID).Scan(&wfArmed)
+		if wfArmed != 0 {
+			t.Fatalf("attaching workflow must disarm direct tasks, got armed=%d", wfArmed)
+		}
+		if resp, data := admin.do(http.MethodDelete, "/projects/"+wfProj.ID+"/workflows/"+wf.ID, nil); resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+			t.Fatalf("detach workflow: %d %s", resp.StatusCode, data)
+		}
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed FROM tasks WHERE id = ?`, wfTask.ID).Scan(&wfArmed)
+		if wfArmed != 0 {
+			t.Fatalf("detaching workflow must keep task disarmed, got armed=%d", wfArmed)
+		}
+	})
+
+	t.Run("R3_4_R3_6_room_hides_workspace_path_and_workspace_cleanups_survives_no_agent_and_delete", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+
+		var lite models.Project
+		_, data := owner.do(http.MethodPost, "/projects", map[string]any{"name": "CleanupLite", "key": "CLL"})
+		owner.mustJSON(data, &lite)
+
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Durable cleanup task",
+			"projectId":       lite.ID,
+			"status":          "todo",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create task: %d %s", resp.StatusCode, data)
+		}
+		var tk models.Task
+		owner.mustJSON(data, &tk)
+
+		ws := f.mustClaim("workspace")
+		storageKey := ws.Workspace.StorageKey
+		f.complete(ws, `{"path":"/Users/alice/workspaces/worktree-secret","branch":"cotask/cll-1","base":"main","git":true,"executionMode":"worktree","storageKey":"`+storageKey+`"}`, "")
+
+		// R3-4: GetRoom must hide workspace.path even in worktree mode!
+		_, roomData := owner.do(http.MethodGet, "/tasks/"+tk.ID+"/room", nil)
+		if strings.Contains(string(roomData), "/Users/alice/workspaces/worktree-secret") {
+			t.Fatalf("GetRoom leaked worktree host path: %s", roomData)
+		}
+
+		// Remove all agents from the team so ErrNoAgent hits during hard DeleteTask!
+		if _, err := st.DB().Exec(`DELETE FROM agents WHERE id = ?`, f.agentID); err != nil {
+			t.Fatal(err)
+		}
+		if resp, data := owner.do(http.MethodDelete, "/tasks/"+tk.ID, nil); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete task with no agents: %d %s", resp.StatusCode, data)
+		}
+
+		// R3-6: workspace_cleanups row MUST survive DeleteTask and remain status='pending' with cleanup_job_id IS NULL!
+		var wcStatus string
+		var wcJobID *string
+		if err := st.DB().QueryRow(`SELECT status, cleanup_job_id FROM workspace_cleanups WHERE storage_key = ?`, storageKey).
+			Scan(&wcStatus, &wcJobID); err != nil {
+			t.Fatalf("workspace_cleanups row missing after DeleteTask+ErrNoAgent: %v", err)
+		}
+		if wcStatus != "pending" || wcJobID != nil {
+			t.Fatalf("unexpected workspace_cleanups state: status=%q jobId=%v", wcStatus, wcJobID)
+		}
+
+		// Re-add an agent on the same runtime/daemon, run Engine.Sweep -> detached cleanup job enqueued!
+		resp, data = owner.do(http.MethodPost, "/agents", map[string]any{
+			"name": "ReturnedAgent", "runtimeId": f.runtimeID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("re-create agent: %d %s", resp.StatusCode, data)
+		}
+		if err := engine.New(st).Sweep(t.Context()); err != nil {
+			t.Fatalf("Engine.Sweep: %v", err)
+		}
+		cleanupJob := f.mustClaim("workspace")
+		if cleanupJob.Workspace == nil || cleanupJob.Workspace.Op != "cleanup" || cleanupJob.Workspace.StorageKey != storageKey {
+			t.Fatalf("expected swept cleanup job for %s, got %+v", storageKey, cleanupJob.Workspace)
+		}
+		f.complete(cleanupJob, `{}`, "")
+
+		// Completing the cleanup job marks workspace_cleanups status='completed'!
+		if err := st.DB().QueryRow(`SELECT status FROM workspace_cleanups WHERE storage_key = ?`, storageKey).Scan(&wcStatus); err != nil {
+			t.Fatal(err)
+		}
+		if wcStatus != "completed" {
+			t.Fatalf("expected workspace_cleanups status='completed' after job completion, got %q", wcStatus)
 		}
 	})
 }

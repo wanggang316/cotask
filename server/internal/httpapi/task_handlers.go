@@ -358,85 +358,6 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	rawAgent, hasAgentField := fields["assignee_agent_id"]
-	effectiveAgentID := ""
-	if hasAgentField {
-		effectiveAgentID, _ = rawAgent.(string)
-	} else if before.AssigneeAgentID != nil {
-		effectiveAgentID = *before.AssigneeAgentID
-	}
-
-	beforeProjectID := ""
-	if before.ProjectID != nil {
-		beforeProjectID = *before.ProjectID
-	}
-	targetProjectID := beforeProjectID
-	projectChanged := false
-	if rawProj, hasProj := fields["project_id"]; hasProj {
-		nextProj, _ := rawProj.(string)
-		projectChanged = nextProj != beforeProjectID
-		targetProjectID = nextProj
-	}
-
-	targetStatus := before.Status
-	hasStateOrStatusChange := false
-	if sid, ok := fields["state_id"].(string); ok && sid != "" {
-		if st, serr := a.store.GetState(r.Context(), sid); serr == nil {
-			targetStatus = st.Category
-		}
-		hasStateOrStatusChange = true
-	} else if stStr, ok := fields["status"].(string); ok && stStr != "" {
-		targetStatus = models.TaskStatus(stStr)
-		hasStateOrStatusChange = true
-	}
-
-	isDirectTrigger := func(st models.TaskStatus) bool {
-		return st == models.StatusTodo || st == models.StatusInProgress
-	}
-
-	if effectiveAgentID != "" {
-		usesDirect, derr := a.store.ProjectUsesDirectExecution(r.Context(), targetProjectID)
-		if derr != nil {
-			writeStoreErr(w, derr)
-			return
-		}
-		agentChanged := hasAgentField && (before.AssigneeAgentID == nil || *before.AssigneeAgentID != effectiveAgentID)
-		explicitReArm := hasAgentField && !before.DirectAgentArmed && usesDirect
-		enteringDirectTrigger := usesDirect && !isDirectTrigger(before.Status) && isDirectTrigger(targetStatus)
-		activatingDormant := usesDirect && !before.DirectAgentArmed && isDirectTrigger(targetStatus) && (projectChanged || hasStateOrStatusChange)
-
-		if agentChanged {
-			ag, msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &effectiveAgentID)
-			if !valid {
-				writeErr(w, http.StatusBadRequest, msg)
-				return
-			}
-			if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
-				writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
-				return
-			}
-			if usesDirect {
-				fields["direct_agent_armed"] = 1
-			} else {
-				fields["direct_agent_armed"] = 0
-			}
-		} else if projectChanged || enteringDirectTrigger || activatingDormant || explicitReArm {
-			ag, gerr := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), effectiveAgentID)
-			if isBotTurn(r) || ownerScope(r).TaskID != "" || gerr != nil || !canBindAgent(r.Context(), ag) {
-				writeErr(w, http.StatusForbidden, "you cannot bind or activate this agent on a task")
-				return
-			}
-			if ag.ArchivedAt != nil {
-				writeErr(w, http.StatusBadRequest, "the assigned agent is archived")
-				return
-			}
-			if usesDirect {
-				fields["direct_agent_armed"] = 1
-			} else {
-				fields["direct_agent_armed"] = 0
-			}
-		}
-	}
 	by := a.actor(r)
 	if by.By == engine.OwnerRole {
 		if msg := a.ownerMoveRefused(r, before, fields); msg != "" {
@@ -450,8 +371,8 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Close guard is evaluated atomically inside UpdateTaskWithOpts for all
-	// callers transitioning an open task into a terminal state.
+	// Close guard and direct-agent bind/activation authz are evaluated
+	// atomically inside UpdateTaskWithOpts against fresh row state.
 	_ = checkBlockers
 	excludeJob := a.store.TurnJobID(r.Context(), r.Header.Get("X-Cotask-Turn-Token"))
 	if closeReason != "" {
@@ -463,6 +384,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		ForceClose:         forceClose,
 		CloseReason:        closeReason,
 		ExcludeJobID:       excludeJob,
+		CheckBindAgent: func(ag *models.Agent) error {
+			if isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag) {
+				return store.ErrForbidden
+			}
+			return nil
+		},
 	})
 	if channel != "" {
 		a.hub.Publish(channelTopic(channel), "changed", map[string]string{"projectId": channel})

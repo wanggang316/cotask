@@ -151,7 +151,8 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 		waitingSince = now
 	}
 	directArmed := 0
-	if in.AssigneeAgentID != nil && strings.TrimSpace(*in.AssigneeAgentID) != "" {
+	isDirectTriggerStatus := in.Status == models.StatusTodo || in.Status == models.StatusInProgress
+	if in.AssigneeAgentID != nil && strings.TrimSpace(*in.AssigneeAgentID) != "" && isDirectTriggerStatus {
 		if in.DirectAgentArmed != nil {
 			if *in.DirectAgentArmed {
 				directArmed = 1
@@ -357,6 +358,11 @@ type UpdateTaskOpts struct {
 	ForceClose         bool
 	CloseReason        string
 	ExcludeJobID       string
+	// CheckBindAgent, when non-nil, is enforced atomically inside the write
+	// transaction against fresh row state whenever the update assigns an agent,
+	// changes projectId on an assigned task, or activates a direct-agent task
+	// into todo/in_progress.
+	CheckBindAgent func(agent *models.Agent) error
 }
 
 // UpdateTask applies the provided column map. When status transitions into or
@@ -378,8 +384,12 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	defer tx.Rollback()
 
 	var curVersion int64
-	var curStatus, curWaitingNote string
-	if err := tx.QueryRowContext(ctx, `SELECT version, status, waiting_note FROM tasks WHERE id = ?`, id).Scan(&curVersion, &curStatus, &curWaitingNote); err != nil {
+	var curTeamID, curStatus, curWaitingNote string
+	var curProjectID, curAssigneeAgent sql.NullString
+	var curDirectArmedInt int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT version, team_id, status, waiting_note, project_id, assignee_agent_id, direct_agent_armed FROM tasks WHERE id = ?`, id).
+		Scan(&curVersion, &curTeamID, &curStatus, &curWaitingNote, &curProjectID, &curAssigneeAgent, &curDirectArmedInt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, "", ErrNotFound
 		}
@@ -388,19 +398,96 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	if opts.ExpectedVersion != nil && curVersion != *opts.ExpectedVersion {
 		return nil, "", &VersionConflictError{CurrentVersion: curVersion}
 	}
+	curDirectArmed := curDirectArmedInt != 0
+	_, hasStatusOrStateInput := fields["status"]
+	if !hasStatusOrStateInput {
+		_, hasStatusOrStateInput = fields["state_id"]
+	}
 
 	childStart := owner.TaskID != "" && owner.TaskID != id
 	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
 		return nil, "", ErrForbidden
 	}
-	if rawAgent, hasAgent := fields["assignee_agent_id"]; hasAgent {
-		if rawAgent == nil || strings.TrimSpace(fmt.Sprint(rawAgent)) == "" {
-			fields["direct_agent_armed"] = 0
+	rawAgentField, hasAgentField := fields["assignee_agent_id"]
+	effectiveAgent := curAssigneeAgent.String
+	if hasAgentField {
+		if rawAgentField == nil {
+			effectiveAgent = ""
+		} else {
+			effectiveAgent = strings.TrimSpace(fmt.Sprint(rawAgentField))
 		}
 	}
 	projectChanged, oldProjectID, newProjectID, taskIdentifier, err := applyStateRules(ctx, tx, id, fields, owner)
 	if err != nil {
 		return nil, "", err
+	}
+	newStatus := models.TaskStatus(curStatus)
+	if v, ok := fields["status"]; ok {
+		newStatus = models.TaskStatus(fmt.Sprint(v))
+	}
+	isDirectTrigger := func(st models.TaskStatus) bool {
+		return st == models.StatusTodo || st == models.StatusInProgress
+	}
+	curUsesDirect, err := projectUsesDirectExecutionTx(ctx, tx, curProjectID.String)
+	if err != nil {
+		return nil, "", err
+	}
+	newUsesDirect := curUsesDirect
+	if projectChanged {
+		newUsesDirect, err = projectUsesDirectExecutionTx(ctx, tx, newProjectID)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	wasInDirectTrigger := curUsesDirect && isDirectTrigger(models.TaskStatus(curStatus))
+	nowInDirectTrigger := newUsesDirect && isDirectTrigger(newStatus)
+
+	if effectiveAgent == "" {
+		fields["direct_agent_armed"] = 0
+	} else {
+		agentChanged := hasAgentField && effectiveAgent != curAssigneeAgent.String
+		explicitReArm := hasAgentField && !curDirectArmed && nowInDirectTrigger
+		enteringDirectTrigger := nowInDirectTrigger && (!wasInDirectTrigger || !curDirectArmed) && (projectChanged || hasStatusOrStateInput || hasAgentField)
+
+		if agentChanged || projectChanged || enteringDirectTrigger || explicitReArm {
+			if opts.CheckBindAgent != nil {
+				ag, aerr := scanAgent(tx.QueryRowContext(ctx, agentSelect+` WHERE a.team_id = ? AND a.id = ?`, curTeamID, effectiveAgent).Scan)
+				if agentChanged {
+					if errors.Is(aerr, sql.ErrNoRows) {
+						return nil, "", fmt.Errorf("%w: the assigned agent does not exist in this team", ErrInvalid)
+					}
+					if aerr != nil {
+						return nil, "", aerr
+					}
+					if ag.ArchivedAt != nil {
+						return nil, "", fmt.Errorf("%w: the assigned agent is archived", ErrInvalid)
+					}
+					if berr := opts.CheckBindAgent(&ag); berr != nil {
+						return nil, "", berr
+					}
+				} else {
+					if errors.Is(aerr, sql.ErrNoRows) {
+						return nil, "", ErrForbidden
+					}
+					if aerr != nil {
+						return nil, "", aerr
+					}
+					if berr := opts.CheckBindAgent(&ag); berr != nil {
+						return nil, "", berr
+					}
+					if ag.ArchivedAt != nil {
+						return nil, "", fmt.Errorf("%w: the assigned agent is archived", ErrInvalid)
+					}
+				}
+			}
+			if nowInDirectTrigger {
+				fields["direct_agent_armed"] = 1
+			} else {
+				fields["direct_agent_armed"] = 0
+			}
+		} else if !nowInDirectTrigger {
+			fields["direct_agent_armed"] = 0
+		}
 	}
 	if childStart {
 		var eligible bool
@@ -473,15 +560,6 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	if projectChanged {
 		if err := (&engineTx{tx: tx}).detachWorkspaceOnProjectMove(ctx, id, oldProjectID, taskIdentifier); err != nil {
 			return nil, "", err
-		}
-		if _, hasArmed := fields["direct_agent_armed"]; !hasArmed && newProjectID != "" {
-			usesDirect, derr := projectUsesDirectExecutionTx(ctx, tx, newProjectID)
-			if derr != nil {
-				return nil, "", derr
-			}
-			if !usesDirect {
-				fields["direct_agent_armed"] = 0
-			}
 		}
 	}
 
@@ -743,7 +821,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 			})
 		}
 		for _, target := range targets {
-			if err := etx.enqueueDetachedCleanup(ctx, teamID, id, identifier, projectID.String, target); err != nil {
+			if err := etx.enqueueDetachedCleanup(ctx, teamID, id, identifier, projectID.String, target, "delete-cleanup"); err != nil {
 				return err
 			}
 		}

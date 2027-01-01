@@ -76,15 +76,13 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 			ownerState = tc.Owner
 			room.Parked = tc.ParkedReason
 			if ws := tc.Workspace; ws != nil {
-				wsPath := ws.Path
-				if ws.ExecutionMode == models.ExecutionModeInPlace {
-					wsPath = ""
-				}
+				// Never expose host filesystem paths in shared room payloads
+				// across any mode (worktree, in_place, or scratch).
 				room.Workspace = &struct {
 					Path   string `json:"path"`
 					Branch string `json:"branch"`
 					Base   string `json:"base"`
-				}{wsPath, ws.Branch, ws.Base}
+				}{"", ws.Branch, ws.Base}
 			}
 		}
 

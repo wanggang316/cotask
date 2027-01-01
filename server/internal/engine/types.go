@@ -654,6 +654,26 @@ func (a Actor) Stamp(payload map[string]any) map[string]any {
 	return payload
 }
 
+// WorkspaceCleanupRecord persists a daemon workspace cleanup intent
+// independently of task_contexts and tasks so hard deletion or ErrNoAgent
+// never loses cleanup retries.
+type WorkspaceCleanupRecord struct {
+	StorageKey    string
+	TaskID        string
+	TeamID        string
+	Identifier    string
+	ProjectID     string
+	UserID        string
+	DaemonID      string
+	WorkspacePath string
+	Branch        string
+	RepoRoot      string
+	RepoURL       string
+	ExecutionMode string
+	Resources     []WorkspaceResource
+	CleanupJobID  string
+}
+
 // Tx is the port of the engine. An implementation runs every call of one
 // engine operation in the same transaction.
 type Tx interface {
@@ -690,6 +710,15 @@ type Tx interface {
 	// ProjectResourcesForDaemon returns all git_repo resources plus local_directory
 	// resources strictly matching (projectID, userID, daemonID).
 	ProjectResourcesForDaemon(ctx context.Context, projectID, userID, daemonID string) ([]WorkspaceResource, error)
+	// AllProjectLocalPaths returns all configured local_directory paths of a
+	// project so shared error redaction can scrub them before provision succeeds.
+	AllProjectLocalPaths(ctx context.Context, projectID string) ([]string, error)
+	// RecordWorkspaceCleanup durably records a pending workspace cleanup intent
+	// outside task_contexts so it survives ErrNoAgent and hard task deletion.
+	RecordWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord) error
+	// SweepWorkspaceCleanups retries pending workspace_cleanups rows whose
+	// cleanup job is missing, failed, or cancelled, and marks completed ones done.
+	SweepWorkspaceCleanups(ctx context.Context) error
 
 	// Skill finds a skill of the team of a task by id or slug.
 	Skill(ctx context.Context, taskID, idOrSlug string) (*Skill, error)

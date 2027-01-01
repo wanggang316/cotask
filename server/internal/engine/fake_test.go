@@ -28,7 +28,9 @@ type fakeStore struct {
 	events   map[string][]Event
 	agents   map[string]*Agent
 	noAgent  bool             // a job without an agent finds no agent on the machine
-	repos    map[string]*Repo // user id + "/" + daemon id -> repo
+	repos            map[string]*Repo // user id + "/" + daemon id -> repo
+	localPaths       []string
+	recordedCleanups map[string]WorkspaceCleanupRecord
 	seq      int
 	table    []workflow.Row // the state table; set by newTableHarness
 	skills   map[string]*Skill
@@ -267,6 +269,20 @@ func (s *fakeStore) ProjectResourcesForDaemon(context.Context, string, string, s
 	return nil, nil
 }
 
+func (s *fakeStore) AllProjectLocalPaths(context.Context, string) ([]string, error) {
+	return append([]string(nil), s.localPaths...), nil
+}
+
+func (s *fakeStore) RecordWorkspaceCleanup(_ context.Context, rec WorkspaceCleanupRecord) error {
+	if s.recordedCleanups == nil {
+		s.recordedCleanups = map[string]WorkspaceCleanupRecord{}
+	}
+	s.recordedCleanups[rec.StorageKey] = rec
+	return nil
+}
+
+func (s *fakeStore) SweepWorkspaceCleanups(context.Context) error { return nil }
+
 func (s *fakeStore) SetTaskState(_ context.Context, taskID, state string) error {
 	cat, ok := s.states[strings.ToLower(state)]
 	if !ok {
@@ -478,7 +494,12 @@ func (h *harness) failJob(j *fakeJob, msg string) {
 // workspace completes the queued workspace job with a git worktree.
 func (h *harness) workspace() {
 	h.t.Helper()
-	h.complete(h.theJob(JobWorkspace), `{"path":"/ws/ENG-42","branch":"cotask/eng-42","base":"main","git":true}`)
+	ws := h.theJob(JobWorkspace)
+	key := ""
+	if ws.Spec.Workspace != nil {
+		key = ws.Spec.Workspace.StorageKey
+	}
+	h.complete(ws, fmt.Sprintf(`{"path":"/ws/ENG-42","branch":"cotask/eng-42","base":"main","git":true,"storageKey":%q}`, key))
 }
 
 // deliver submits a delivery for a turn job and ends the job.

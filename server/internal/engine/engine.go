@@ -57,18 +57,28 @@ func (e *Engine) Reconcile(ctx context.Context, taskID string) error {
 	return err
 }
 
-// Sweep reconciles every task that can have work to do. One failing task
-// does not stop the others; the first error is returned at the end.
+// Sweep reconciles every task that can have work to do and retries any
+// persisted workspace_cleanups records (including detached delete/ErrNoAgent
+// cleanups). One failing task does not stop the others; the first error is
+// returned at the end.
 func (e *Engine) Sweep(ctx context.Context) error {
+	var first error
+	if err := e.store.EngineTx(ctx, func(tx Tx) error {
+		return tx.SweepWorkspaceCleanups(ctx)
+	}); err != nil {
+		first = err
+	}
 	var ids []string
 	if err := e.store.EngineTx(ctx, func(tx Tx) error {
 		var err error
 		ids, err = tx.SweepTaskIDs(ctx)
 		return err
 	}); err != nil {
-		return err
+		if first == nil {
+			first = err
+		}
+		return first
 	}
-	var first error
 	for _, id := range ids {
 		if err := e.Reconcile(ctx, id); err != nil && first == nil {
 			first = fmt.Errorf("task %s: %w", id, err)
@@ -666,6 +676,22 @@ func (c *Context) StopOwner(ctx context.Context, tx Tx) error {
 	return nil
 }
 
+func (o *op) projectLocalPaths() []string {
+	if o.task == nil || o.task.ProjectID == "" {
+		return nil
+	}
+	paths, _ := o.tx.AllProjectLocalPaths(o.ctx, o.task.ProjectID)
+	return paths
+}
+
+func (o *op) redact(msg string) string {
+	return RedactHostPaths(msg, o.tc, o.projectLocalPaths()...)
+}
+
+func (o *op) redactValue(v any) any {
+	return RedactSharedValue(v, o.tc, o.projectLocalPaths()...)
+}
+
 // finish ends the active run with a terminal status.
 func (o *op) finish(status RunStatus, detail string) error {
 	now := o.e.Now()
@@ -681,14 +707,14 @@ func (o *op) finish(status RunStatus, detail string) error {
 	}
 	payload := map[string]any{"workflow": o.run.Workflow, "status": string(status)}
 	if detail != "" {
-		payload["detail"] = RedactHostPaths(detail, o.tc)
+		payload["detail"] = o.redact(detail)
 	}
 	return o.event(EventRunFinished, payload)
 }
 
 // attention stops the active run until a person acts.
 func (o *op) attention(kind, stepID, reason string) error {
-	reason = RedactHostPaths(reason, o.tc)
+	reason = o.redact(reason)
 	o.run.Status = RunAttention
 	o.run.State.Attention = &Attention{Kind: kind, Reason: reason, StepID: stepID, State: o.task.State}
 	return o.event(EventAttention, map[string]any{"kind": kind, "reason": reason, "stepId": stepID})

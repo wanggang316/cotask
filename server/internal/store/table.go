@@ -111,6 +111,12 @@ func (s *Store) SetStateLine(ctx context.Context, id string, in StateLine) (*mod
 		cur.Handler, nullStr(cur.AgentID), nullStr(cur.SkillID), nullStr(cur.NextStateID), nullStr(cur.BackStateID), id); err != nil {
 		return nil, err
 	}
+	// Disarm direct-agent assignments atomically whenever state-table handlers
+	// are added or removed so direct execution never revives unexpectedly.
+	cancelDirect := cur.Handler != workflow.HandlerNone
+	if err := disarmProjectDirectTasksTx(ctx, tx, cur.ProjectID, cancelDirect); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -250,6 +256,9 @@ func (s *Store) InstallStandardTable(ctx context.Context, projectID, agentID str
 	}
 	// The state table replaces the workflows of the library.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM project_workflows WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	if err := disarmProjectDirectTasksTx(ctx, tx, projectID, true); err != nil {
 		return err
 	}
 	return tx.Commit()
