@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiClient, projectResourceSchema } from "../src";
+import { ApiClient, buildTaskQuery, projectResourceSchema, projectSchema, taskSchema } from "../src";
 
 describe("projectResourceSchema", () => {
   it("parses git_repo and normalizes optional fields", () => {
@@ -107,5 +107,129 @@ describe("ApiClient.projects resource methods", () => {
       "PATCH http://localhost:8080/api/projects/p1/resources/res-1",
       "DELETE http://localhost:8080/api/projects/p1/resources/res-1",
     ]);
+  });
+});
+
+describe("direct agent assignment and PR merge policy", () => {
+  it("parses project prMergePolicy and defaults missing values to done", () => {
+    const base = {
+      id: "p1",
+      key: "ENG",
+      name: "Engineering",
+      color: "#5566ff",
+      status: "active",
+      taskCounter: 1,
+      position: 0,
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-01T00:00:00Z",
+    };
+    expect(projectSchema.parse(base).prMergePolicy).toBe("done");
+    expect(projectSchema.parse({ ...base, prMergePolicy: "wake_owner" }).prMergePolicy).toBe("wake_owner");
+    expect(projectSchema.parse({ ...base, prMergePolicy: "none" }).prMergePolicy).toBe("none");
+  });
+
+  it("parses task assigneeAgentId and closeOnMerge with null defaults", () => {
+    const base = {
+      id: "t1",
+      number: 1,
+      identifier: "TSK-1",
+      title: "Direct work",
+      status: "todo",
+      priority: 0,
+      projectId: null,
+      assigneeId: null,
+      estimate: null,
+      dueDate: null,
+      position: 1000,
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-01T00:00:00Z",
+      completedAt: null,
+    };
+    const fallback = taskSchema.parse(base);
+    expect(fallback.assigneeAgentId).toBeNull();
+    expect(fallback.closeOnMerge).toBeNull();
+
+    const setTrue = taskSchema.parse({ ...base, assigneeAgentId: "ag-1", closeOnMerge: true });
+    expect(setTrue.assigneeAgentId).toBe("ag-1");
+    expect(setTrue.closeOnMerge).toBe(true);
+
+    const setFalse = taskSchema.parse({ ...base, assigneeAgentId: null, closeOnMerge: false });
+    expect(setFalse.assigneeAgentId).toBeNull();
+    expect(setFalse.closeOnMerge).toBe(false);
+  });
+
+  it("serializes null clears separately from omitted fields and builds assigneeAgentId query", async () => {
+    expect(buildTaskQuery({ assigneeAgentId: "ag-42", noProject: true })).toBe(
+      "?noProject=true&assigneeAgentId=ag-42",
+    );
+
+    const bodies: Record<string, unknown>[] = [];
+    const urls: string[] = [];
+    const taskResp = {
+      id: "t1",
+      number: 1,
+      identifier: "TSK-1",
+      title: "Direct work",
+      status: "todo",
+      priority: 0,
+      projectId: null,
+      assigneeId: null,
+      assigneeAgentId: null,
+      closeOnMerge: null,
+      estimate: null,
+      dueDate: null,
+      position: 1000,
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-01T00:00:00Z",
+      completedAt: null,
+    };
+    const projectResp = {
+      id: "p1",
+      key: "ENG",
+      name: "Engineering",
+      color: "#5566ff",
+      status: "active",
+      taskCounter: 1,
+      prMergePolicy: "wake_owner",
+      position: 0,
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-01T00:00:00Z",
+    };
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(`${init?.method ?? "GET"} ${String(input)}`);
+      if (init?.body) {
+        bodies.push(JSON.parse(String(init.body)));
+      }
+      if (String(input).includes("/projects/")) {
+        return new Response(JSON.stringify(projectResp), { status: 200 });
+      }
+      if (String(input).includes("/tasks?")) {
+        return new Response(JSON.stringify([taskResp]), { status: 200 });
+      }
+      return new Response(JSON.stringify(taskResp), { status: 200 });
+    });
+
+    const client = new ApiClient({
+      baseUrl: "http://localhost:8080/api",
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    await client.tasks.list({ assigneeAgentId: "ag-1" });
+    await client.tasks.update("t1", { title: "Keep agent" });
+    await client.tasks.update("t1", { assigneeAgentId: null, closeOnMerge: null });
+    await client.projects.update("p1", { prMergePolicy: "wake_owner" });
+
+    expect(urls).toEqual([
+      "GET http://localhost:8080/api/tasks?assigneeAgentId=ag-1",
+      "PATCH http://localhost:8080/api/tasks/t1",
+      "PATCH http://localhost:8080/api/tasks/t1",
+      "PATCH http://localhost:8080/api/projects/p1",
+    ]);
+    expect(bodies[0]).toEqual({ title: "Keep agent" });
+    expect("assigneeAgentId" in bodies[0]).toBe(false);
+    expect("closeOnMerge" in bodies[0]).toBe(false);
+    expect(bodies[1]).toEqual({ assigneeAgentId: null, closeOnMerge: null });
+    expect(bodies[2]).toEqual({ prMergePolicy: "wake_owner" });
   });
 });

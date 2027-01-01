@@ -924,6 +924,7 @@ struct TaskQuery: Equatable {
     var priority: Priority?
     var projectId: String?
     var noProject: Bool = false
+    var assigneeAgentId: String?
     var search: String = ""
     var sortBy: SortBy = .updated
     var sortDir: SortDir = .desc
@@ -971,6 +972,9 @@ struct TaskQuery: Equatable {
             items.append(URLQueryItem(name: "noProject", value: "true"))
         } else if let projectId {
             items.append(URLQueryItem(name: "projectId", value: projectId))
+        }
+        if let assigneeAgentId, !assigneeAgentId.isEmpty {
+            items.append(URLQueryItem(name: "assigneeAgentId", value: assigneeAgentId))
         }
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { items.append(URLQueryItem(name: "search", value: trimmed)) }

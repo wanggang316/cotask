@@ -340,6 +340,31 @@ struct WorkflowView: View {
             .disabled(readOnly)
 
             GroupSection {
+                Picker("PR merge policy", selection: Binding(
+                    get: { project.effectivePRMergePolicy },
+                    set: { policy in
+                        _Concurrency.Task {
+                            await save {
+                                _ = try await api.updateProject(
+                                    id: project.id,
+                                    fields: ["prMergePolicy": AnyEncodable(policy.rawValue)]
+                                )
+                            }
+                        }
+                    }
+                )) {
+                    ForEach(PRMergePolicy.allCases) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+            } header: {
+                Text("PR merge policy")
+            } footer: {
+                Text("What happens when the linked pull request of an issue merges. Individual issues can override this.")
+            }
+            .disabled(readOnly)
+
+            GroupSection {
                 AgentPicker(title: "Bot", agents: bindable(project.botAgentId), selection: Binding(
                     get: { project.botAgentId ?? "" },
                     set: { id in

@@ -73,6 +73,7 @@ import {
   type JoinLinkRole,
   type PendingTask,
   type Priority,
+  type PRMergePolicy,
   type Project,
   type ProjectRepo,
   type ProjectResource,
@@ -222,6 +223,7 @@ export interface CreateProjectInput {
   /** owner/name on GitHub, an https or an ssh URL of a git repository. */
   repoUrl?: string;
   repoBranch?: string;
+  prMergePolicy?: PRMergePolicy;
 }
 
 export interface UpdateProjectInput {
@@ -238,6 +240,7 @@ export interface UpdateProjectInput {
   /** An empty string removes the repository. */
   repoUrl?: string;
   repoBranch?: string;
+  prMergePolicy?: PRMergePolicy;
 }
 
 export interface CreateProjectResourceInput {
@@ -278,6 +281,8 @@ export interface CreateTaskInput {
   /** The parent task; the new task is a sub-task of it. */
   parentId?: string | null;
   assigneeId?: string | null;
+  assigneeAgentId?: string | null;
+  closeOnMerge?: boolean | null;
   estimate?: number | null;
   dueDate?: string | null;
   labelIds?: string[];
@@ -300,6 +305,10 @@ export interface UpdateTaskInput {
   projectId?: string | null;
   /** null clears the assignee. */
   assigneeId?: string | null;
+  /** null clears the directly assigned agent. */
+  assigneeAgentId?: string | null;
+  /** null inherits the project PR merge policy. */
+  closeOnMerge?: boolean | null;
   /** null clears the estimate. */
   estimate?: number | null;
   /** null clears the due date. */
@@ -317,6 +326,7 @@ export interface TaskFilter {
   projectId?: string;
   noProject?: boolean;
   assigneeId?: string;
+  assigneeAgentId?: string;
   /** Only the sub-tasks of this task. */
   parentId?: string;
   /** Label IDs (ANY match). */
@@ -1527,6 +1537,7 @@ export function buildTaskQuery(filter: TaskFilter): string {
   if (filter.projectId) params.set("projectId", filter.projectId);
   if (filter.noProject) params.set("noProject", "true");
   if (filter.assigneeId) params.set("assigneeId", filter.assigneeId);
+  if (filter.assigneeAgentId) params.set("assigneeAgentId", filter.assigneeAgentId);
   if (filter.parentId) params.set("parentId", filter.parentId);
   if (filter.label?.length) params.set("label", filter.label.join(","));
   if (filter.search) params.set("search", filter.search);

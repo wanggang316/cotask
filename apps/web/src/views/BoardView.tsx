@@ -30,6 +30,7 @@ import { BoardCard } from "@/components/BoardCard";
 import { StatusIcon } from "@/components/StatusIcon";
 import {
   queryKeys,
+  useAgents,
   useProjects,
   useTasks,
   useUpdateTask,
@@ -135,6 +136,7 @@ export function BoardView() {
   const tasks = useTasks(filter);
   const projects = useProjects();
   const users = useUsers();
+  const agents = useAgents();
   const updateTask = useUpdateTask();
   const openCreateTask = useUIStore((s) => s.openCreateTask);
   const roomTaskId = useUIStore((s) => s.roomTaskId);
@@ -153,6 +155,10 @@ export function BoardView() {
   const userMap = useMemo(
     () => new Map((users.data ?? []).map((u) => [u.id, u])),
     [users.data],
+  );
+  const agentMap = useMemo(
+    () => new Map((agents.data ?? []).map((a) => [a.id, a])),
+    [agents.data],
   );
 
   const sensors = useSensors(
@@ -342,6 +348,7 @@ export function BoardView() {
                       task={t}
                       project={t.projectId ? projectMap.get(t.projectId) : undefined}
                       assignee={t.assigneeId ? userMap.get(t.assigneeId) : undefined}
+                      assignedAgent={t.assigneeAgentId ? agentMap.get(t.assigneeAgentId) : undefined}
                       selected={t.id === roomTaskId}
                       onClick={() => openTask(t)}
                     />
@@ -362,6 +369,9 @@ export function BoardView() {
             }
             assignee={
               activeTask.assigneeId ? userMap.get(activeTask.assigneeId) : undefined
+            }
+            assignedAgent={
+              activeTask.assigneeAgentId ? agentMap.get(activeTask.assigneeAgentId) : undefined
             }
             onClick={() => {}}
             overlay

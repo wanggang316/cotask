@@ -12,7 +12,9 @@ import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
 import { FieldLabel, Input, Textarea } from "./ui/Field";
 import {
+  AgentAssigneePicker,
   AssigneePicker,
+  CloseOnMergePicker,
   LabelsPicker,
   PriorityPicker,
   ProjectPicker,
@@ -66,6 +68,8 @@ interface FormState {
   priority: Priority;
   projectId: string | null;
   assigneeId: string | null;
+  assigneeAgentId: string | null;
+  closeOnMerge: boolean | null;
   estimate: string;
   dueDate: string;
   labelIds: string[];
@@ -84,6 +88,8 @@ function emptyState(
     priority: 0,
     projectId: defaultProjectId,
     assigneeId: null,
+    assigneeAgentId: null,
+    closeOnMerge: null,
     estimate: "",
     dueDate: "",
     labelIds: [],
@@ -99,6 +105,8 @@ function fromTask(t: Task): FormState {
     priority: t.priority,
     projectId: t.projectId,
     assigneeId: t.assigneeId,
+    assigneeAgentId: t.assigneeAgentId,
+    closeOnMerge: t.closeOnMerge,
     estimate: t.estimate != null ? String(t.estimate) : "",
     dueDate: toDateInputValue(t.dueDate),
     labelIds: t.labels.map((l) => l.id),
@@ -128,6 +136,8 @@ export function TaskModal({
   );
   // Whether the person, or the place the modal was opened from, chose the state.
   const [stateChosen, setStateChosen] = useState(false);
+  // Whether the user explicitly changed the status/state inside the dialog.
+  const [userPickedState, setUserPickedState] = useState(false);
   const states = useProjectStates(form.projectId);
   const enabled = useProjectWorkflows(form.projectId ?? undefined);
   const library = useWorkflows();
@@ -143,9 +153,9 @@ export function TaskModal({
   const hasWorkflow = usesTable || (enabled.data ?? []).length > 0;
   useEffect(() => {
     if (!open || isEdit || stateChosen) return;
-    const status = form.projectId && hasWorkflow ? "backlog" : "todo";
+    const status = form.projectId && hasWorkflow && !form.assigneeAgentId ? "backlog" : "todo";
     setForm((f) => (f.status === status && f.stateId === null ? f : { ...f, status, stateId: null }));
-  }, [open, isEdit, stateChosen, form.projectId, hasWorkflow]);
+  }, [open, isEdit, stateChosen, form.projectId, hasWorkflow, form.assigneeAgentId]);
   const [error, setError] = useState<string | null>(null);
   // The files of a new issue wait until the issue exists.
   const [files, setFiles] = useState<File[]>([]);
@@ -159,6 +169,7 @@ export function TaskModal({
     setFiles([]);
     setCreated(null);
     setStateChosen(defaultStatus !== undefined || !!defaultStateId);
+    setUserPickedState(false);
     setForm(
       task
         ? fromTask(task)
@@ -202,6 +213,8 @@ export function TaskModal({
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
+          assigneeAgentId: form.assigneeAgentId,
+          closeOnMerge: form.closeOnMerge,
           estimate: Number.isNaN(estimate as number) ? null : estimate,
           dueDate,
           labelIds: form.labelIds,
@@ -216,6 +229,8 @@ export function TaskModal({
           priority: form.priority,
           projectId: form.projectId,
           assigneeId: form.assigneeId,
+          assigneeAgentId: form.assigneeAgentId,
+          closeOnMerge: form.closeOnMerge,
           estimate: Number.isNaN(estimate as number) ? null : estimate,
           dueDate,
           labelIds: form.labelIds,
@@ -341,6 +356,7 @@ export function TaskModal({
               states={states.data}
               onChange={(s) => {
                 setStateChosen(true);
+                setUserPickedState(true);
                 setForm((f) => ({ ...f, stateId: s.id, status: s.category }));
               }}
             />
@@ -349,6 +365,7 @@ export function TaskModal({
               value={form.status}
               onChange={(s) => {
                 setStateChosen(true);
+                setUserPickedState(true);
                 patch("status", s);
               }}
             />
@@ -367,6 +384,25 @@ export function TaskModal({
             value={form.assigneeId}
             users={users.data ?? []}
             onChange={(id) => patch("assigneeId", id)}
+          />
+          <AgentAssigneePicker
+            value={form.assigneeAgentId}
+            agents={agents.data ?? []}
+            onChange={(id) => {
+              setForm((f) => {
+                if (!isEdit && id && !userPickedState && f.status === "backlog") {
+                  return { ...f, assigneeAgentId: id, status: "todo", stateId: null };
+                }
+                return { ...f, assigneeAgentId: id };
+              });
+              if (!isEdit && id && !userPickedState && form.status === "backlog") {
+                setStateChosen(true);
+              }
+            }}
+          />
+          <CloseOnMergePicker
+            value={form.closeOnMerge}
+            onChange={(next) => patch("closeOnMerge", next)}
           />
           <LabelsPicker
             value={form.labelIds}

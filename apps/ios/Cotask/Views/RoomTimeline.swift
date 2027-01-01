@@ -292,6 +292,27 @@ struct RoomEventRow: View {
                     actor + plain(" assigned the issue to ") + strong(to)
                 }
             }
+        case "assigneeAgentId":
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("cpu")
+            } text: {
+                if to.isEmpty {
+                    actor + plain(" unassigned agent ") + strong(from.isEmpty ? "from the issue" : from)
+                } else {
+                    actor + plain(" assigned agent ") + strong(to)
+                }
+            }
+        case "closeOnMerge":
+            let label: String = switch p["to"] {
+            case .bool(true): "Auto-close"
+            case .bool(false): "Keep open"
+            default: "Inherit"
+            }
+            ActivityLine(time: event.createdAt) {
+                LineSymbol("arrow.triangle.merge")
+            } text: {
+                actor + plain(" set PR merge behavior to ") + strong(label)
+            }
         case "labels":
             let added = p.strings("added")
             let removed = p.strings("removed")

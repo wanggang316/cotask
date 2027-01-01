@@ -16,6 +16,9 @@ struct CreateTaskView: View {
     @State private var priority: Priority = .none
     @State private var projectId: String?
     @State private var assigneeId: String?
+    @State private var assigneeAgentId: String?
+    @State private var closeOnMerge: Bool?
+    @State private var userPickedState = false
     @State private var hasDueDate = false
     @State private var dueDate = Date()
     @State private var choosingDueDate = false
@@ -95,6 +98,7 @@ struct CreateTaskView: View {
             if let id = stateId, !states.contains(where: { $0.id == id }) { stateId = nil }
         }
         .task {
+            await data.ensureAgentsLoaded()
             // The keyboard opens once the sheet is up.
             try? await _Concurrency.Task.sleep(for: .milliseconds(400))
             if focus == nil { focus = .title }
@@ -157,6 +161,8 @@ struct CreateTaskView: View {
                 if states.isEmpty { statusChip } else { stateChip }
                 priorityChip
                 if !data.users.isEmpty { assigneeChip }
+                if !data.agents.isEmpty { agentChip }
+                closeOnMergeChip
                 if !data.labels.isEmpty { labelsChip }
                 dueDateChip
             }
@@ -171,7 +177,13 @@ struct CreateTaskView: View {
 
     private var statusChip: some View {
         Menu {
-            StatusMenuItems(selection: $status)
+            StatusMenuItems(selection: Binding(
+                get: { status },
+                set: {
+                    userPickedState = true
+                    status = $0
+                }
+            ))
         } label: {
             PropertyPill(text: status.title, active: true) { StatusIcon(status: status, size: 14) }
         }
@@ -183,7 +195,10 @@ struct CreateTaskView: View {
         return Menu {
             StateMenuItems(states: states, selection: Binding(
                 get: { current?.id ?? "" },
-                set: { stateId = $0 }
+                set: {
+                    userPickedState = true
+                    stateId = $0
+                }
             ))
         } label: {
             PropertyPill(text: current?.name ?? "State", active: true) {
@@ -213,6 +228,66 @@ struct CreateTaskView: View {
                 PropertyPill(text: user.name, active: true) { UserAvatar(name: user.name, avatarUrl: user.avatarUrl, size: 20) }
             } else {
                 PropertyPill(text: "Assignee", active: false) { Image(systemName: "person.crop.circle.dashed") }
+            }
+        }
+    }
+
+    private var agentChip: some View {
+        let activeAgents = data.agents.filter { !$0.isArchived || $0.id == assigneeAgentId }
+        return Menu {
+            Button {
+                assigneeAgentId = nil
+            } label: {
+                if assigneeAgentId == nil {
+                    SwiftUI.Label("No agent", systemImage: "checkmark")
+                } else {
+                    Text("No agent")
+                }
+            }
+            Divider()
+            ForEach(activeAgents) { agent in
+                Button {
+                    assigneeAgentId = agent.id
+                    if !userPickedState && status == .backlog {
+                        status = .todo
+                        stateId = states.first(where: { $0.category == .todo })?.id
+                    }
+                } label: {
+                    if assigneeAgentId == agent.id {
+                        SwiftUI.Label(agent.name, systemImage: "checkmark")
+                    } else {
+                        Text(agent.name)
+                    }
+                }
+            }
+        } label: {
+            if let agent = data.agent(for: assigneeAgentId) {
+                PropertyPill(text: agent.name, active: true) { Image(systemName: "cpu") }
+            } else {
+                PropertyPill(text: "Agent", active: false) { Image(systemName: "cpu") }
+            }
+        }
+    }
+
+    private var closeOnMergeChip: some View {
+        let labelText: String = switch closeOnMerge {
+        case nil: "PR merge: Inherit"
+        case true: "PR merge: Auto-close"
+        case false: "PR merge: Keep open"
+        }
+        return Menu {
+            Button { closeOnMerge = nil } label: {
+                if closeOnMerge == nil { SwiftUI.Label("Inherit", systemImage: "checkmark") } else { Text("Inherit") }
+            }
+            Button { closeOnMerge = true } label: {
+                if closeOnMerge == true { SwiftUI.Label("Auto-close", systemImage: "checkmark") } else { Text("Auto-close") }
+            }
+            Button { closeOnMerge = false } label: {
+                if closeOnMerge == false { SwiftUI.Label("Keep open", systemImage: "checkmark") } else { Text("Keep open") }
+            }
+        } label: {
+            PropertyPill(text: labelText, active: closeOnMerge != nil) {
+                Image(systemName: "arrow.triangle.merge")
             }
         }
     }
@@ -388,6 +463,8 @@ struct CreateTaskView: View {
             projectId: projectId,
             parentId: parentId,
             assigneeId: assigneeId,
+            assigneeAgentId: assigneeAgentId,
+            closeOnMerge: closeOnMerge,
             estimate: nil,
             dueDate: hasDueDate ? Self.dueDateFormatter.string(from: dueDate) : nil,
             labelIds: Array(selectedLabelIds)

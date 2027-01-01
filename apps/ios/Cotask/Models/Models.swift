@@ -73,6 +73,23 @@ enum ProjectStatus: String, Codable, Hashable {
     case archived
 }
 
+/// How merged pull requests affect tasks of a project.
+enum PRMergePolicy: String, Codable, CaseIterable, Identifiable, Hashable {
+    case done = "done"
+    case wakeOwner = "wake_owner"
+    case none = "none"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .done: return "Move to Done"
+        case .wakeOwner: return "Wake owner"
+        case .none: return "Keep open"
+        }
+    }
+}
+
 // MARK: - Domain types
 
 struct User: Codable, Identifiable, Hashable {
@@ -131,6 +148,8 @@ struct Project: Codable, Identifiable, Hashable {
     let repoUrl: String?
     /// The base branch of repoUrl; empty is the default branch of the remote.
     let repoBranch: String?
+    /// How merged pull requests affect tasks of this project.
+    let prMergePolicy: PRMergePolicy?
     let position: Double
     let createdAt: String
     let updatedAt: String
@@ -142,6 +161,7 @@ struct Project: Codable, Identifiable, Hashable {
     var botStatus: String?
 
     var isArchived: Bool { status == .archived }
+    var effectivePRMergePolicy: PRMergePolicy { prMergePolicy ?? .done }
 
     /// What the bot of the project does; nil when it has no bot. An unknown
     /// value of a newer server is idle.
@@ -272,6 +292,10 @@ struct Task: Decodable, Identifiable, Hashable {
     let priority: Priority
     let projectId: String?
     let assigneeId: String?
+    /// The agent directly assigned to execute this task outside a workflow.
+    let assigneeAgentId: String?
+    /// Task-level override for PR merge behavior; nil inherits project policy.
+    let closeOnMerge: Bool?
     let estimate: Int?
     let dueDate: String?
     let position: Double
@@ -289,7 +313,7 @@ struct Task: Decodable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, number, identifier, title, description, version, doneMeans, waitingNote, waitingSince, closeReason, status, priority
         case stateId, state, parentId, roomStatus, roomDetail
-        case projectId, assigneeId, estimate, dueDate, position, labels, pullRequests
+        case projectId, assigneeId, assigneeAgentId, closeOnMerge, estimate, dueDate, position, labels, pullRequests
         case createdBy, createdAt, updatedAt, completedAt
     }
 
@@ -315,6 +339,8 @@ struct Task: Decodable, Identifiable, Hashable {
         priority = (try? c.decode(Priority.self, forKey: .priority)) ?? .none
         projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
         assigneeId = try c.decodeIfPresent(String.self, forKey: .assigneeId)
+        assigneeAgentId = (try? c.decodeIfPresent(String.self, forKey: .assigneeAgentId)) ?? nil
+        closeOnMerge = (try? c.decodeIfPresent(Bool.self, forKey: .closeOnMerge)) ?? nil
         estimate = try c.decodeIfPresent(Int.self, forKey: .estimate)
         dueDate = try c.decodeIfPresent(String.self, forKey: .dueDate)
         position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
@@ -371,6 +397,8 @@ struct TaskCreateRequest: Encodable {
     /// The parent task; the new task is a sub-task of it.
     var parentId: String? = nil
     var assigneeId: String?
+    var assigneeAgentId: String? = nil
+    var closeOnMerge: Bool? = nil
     var estimate: Int?
     var dueDate: String?
     var labelIds: [String]
@@ -384,6 +412,7 @@ struct ProjectCreateRequest: Encodable {
     var icon: String
     /// owner/name on GitHub, an https or an ssh URL; empty for none.
     var repoUrl: String = ""
+    var prMergePolicy: String? = nil
 }
 
 // MARK: - Helpers

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Plus, Workflow as WorkflowIcon } from "lucide-react";
-import type { Agent, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
+import type { Agent, PRMergePolicy, Project, ProjectWorkflow, Runtime, Workflow } from "@cotask/core";
 import { useAgents, useProjects, useRuntimes, useUpdateProject } from "@/hooks/queries";
 import { useAuth } from "@/auth/AuthContext";
 import { usePermissions } from "@/hooks/teamQueries";
@@ -158,6 +158,7 @@ export function WorkflowPage() {
                 )}
 
                 {project && <OwnerSettings project={project} agents={agents.data ?? []} />}
+                {project && <PRMergePolicySettings project={project} />}
                 {project && <BotSettings project={project} agents={agents.data ?? []} />}
 
                 <section className="flex flex-col gap-2">
@@ -619,6 +620,39 @@ function OwnerSettings({ project, agents }: { project: Project; agents: Agent[] 
             </span>
           </span>
         </label>
+      </div>
+      {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
+    </section>
+  );
+}
+
+function PRMergePolicySettings({ project }: { project: Project }) {
+  const update = useUpdateProject();
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={sectionTitle}>PR merge policy</h2>
+        <span className="text-[12.5px] text-[var(--color-muted)]">
+          What happens when the linked pull request of an issue merges. Individual issues can override this.
+        </span>
+      </div>
+      <div className="panel-raised rounded-[var(--radius-lg)] border border-[var(--color-border)] px-3 py-2.5">
+        <select
+          value={project.prMergePolicy}
+          disabled={update.isPending}
+          onChange={(e) =>
+            update.mutate({
+              id: project.id,
+              input: { prMergePolicy: e.target.value as PRMergePolicy },
+            })
+          }
+          aria-label="PR merge policy"
+          className={cn(selectCls, "w-full max-w-[320px] flex-none")}
+        >
+          <option value="done">Move issue to Done (default)</option>
+          <option value="wake_owner">Wake project owner</option>
+          <option value="none">Keep issue open (do nothing)</option>
+        </select>
       </div>
       {update.error && <p className="text-[12px] text-[var(--color-danger-fg)]">{update.error.message}</p>}
     </section>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlarmClock,
   AlertTriangle,
+  Bot,
   Boxes,
   Calendar,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Download,
   FolderGit2,
   Gauge,
+  GitMerge,
   Layers,
   Paperclip,
   Pencil,
@@ -784,6 +786,29 @@ function FieldChange({ ev, me, roles }: { ev: RoomEvent; me: string | undefined;
           )}
         </Line>
       );
+    case "assigneeAgentId":
+      return (
+        <Line time={ev.createdAt} icon={<Bot size={13} />}>
+          {who}{" "}
+          {!to ? (
+            <>
+              unassigned agent <Strong>{from || "from the issue"}</Strong>
+            </>
+          ) : (
+            <>
+              assigned agent <Strong>{to}</Strong>
+            </>
+          )}
+        </Line>
+      );
+    case "closeOnMerge": {
+      const label = p.to === true ? "Auto-close" : p.to === false ? "Keep open" : "Inherit";
+      return (
+        <Line time={ev.createdAt} icon={<GitMerge size={13} />}>
+          {who} set PR merge behavior to <Strong>{label}</Strong>
+        </Line>
+      );
+    }
     case "labels": {
       const added = names(p.added);
       const removed = names(p.removed);

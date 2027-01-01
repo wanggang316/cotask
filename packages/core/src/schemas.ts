@@ -30,6 +30,10 @@ export type Priority = z.infer<typeof prioritySchema>;
 export const projectStatusSchema = z.enum(["active", "archived"]);
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 
+export const PR_MERGE_POLICIES = ["done", "wake_owner", "none"] as const;
+export const prMergePolicySchema = z.enum(PR_MERGE_POLICIES);
+export type PRMergePolicy = z.infer<typeof prMergePolicySchema>;
+
 export const userSchema = z.object({
   id: z.string(),
   email: z.string(),
@@ -167,6 +171,11 @@ export const projectSchema = z.object({
     .nullable()
     .optional()
     .transform((v) => v ?? ""),
+  /** How merged pull requests affect tasks of this project. */
+  prMergePolicy: prMergePolicySchema
+    .optional()
+    .catch("done")
+    .transform((v) => v ?? "done"),
   position: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -376,6 +385,18 @@ export const taskSchema = z.object({
     .optional()
     .transform((v) => v ?? null),
   assigneeId: z.string().nullable(),
+  /** The agent directly assigned to run the task outside a workflow. */
+  assigneeAgentId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  /** Overrides the project PR merge policy; null inherits the project default. */
+  closeOnMerge: z
+    .boolean()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
   estimate: z.number().nullable(),
   dueDate: z.string().nullable(),
   position: z.number(),

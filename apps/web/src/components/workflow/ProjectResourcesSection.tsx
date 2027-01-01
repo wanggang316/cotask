@@ -239,7 +239,7 @@ export function ProjectResourcesSection({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          aria-label={`Remove ${r.name}`}
+                          aria-label={`Unlink resource ${r.name}`}
                           disabled={deleteResource.isPending}
                           onClick={() => deleteResource.mutate(r.id)}
                         >
