@@ -1228,3 +1228,572 @@ exec %q "$@"
 		t.Fatalf("git worktree registration leaked after retry cleanup:\n%s", wtList)
 	}
 }
+
+func TestR5Swap(t *testing.T) {
+	t.Run("scratch_swap_inside_fileIdentityFunc_preserves_replacement", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		res, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "owner-swap",
+			Name:          "SWP-1",
+			StorageKey:    "swap-scratch-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err != nil {
+			t.Fatalf("provision scratch: %v", err)
+		}
+		keepFile := filepath.Join(res.Path, "keep")
+		origFn := fileIdentityFunc
+		swapped := false
+		fileIdentityFunc = func(fi os.FileInfo) (uint64, uint64, bool) {
+			if !swapped {
+				swapped = true
+				// Simulate a concurrent replacement installed at res.Path while
+				// identity verification runs. Because stage-then-verify already
+				// moved the original into .trash/, res.Path is distinct and must
+				// never be touched by deletion.
+				if err := os.MkdirAll(res.Path, 0o755); err != nil {
+					t.Errorf("mkdir replacement: %v", err)
+				}
+				if err := os.WriteFile(keepFile, []byte("keep-replacement"), 0o600); err != nil {
+					t.Errorf("write keep: %v", err)
+				}
+			}
+			return origFn(fi)
+		}
+		defer func() { fileIdentityFunc = origFn }()
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-swap",
+			StorageKey:    "swap-scratch-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanupWorkspace failed: %v", err)
+		}
+		if !swapped {
+			t.Fatal("expected fileIdentityFunc hook to execute")
+		}
+		if data, err := os.ReadFile(keepFile); err != nil || string(data) != "keep-replacement" {
+			t.Fatalf("replacement keep file was deleted or damaged: %q err=%v", data, err)
+		}
+	})
+
+	t.Run("scratch_pre_stage_swap_restores_replacement_and_preserves_ledger", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		wsBase := filepath.Join(home, "cotask_workspaces")
+		res, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "owner-pre",
+			Name:          "SWP-2",
+			StorageKey:    "swap-pre-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err != nil {
+			t.Fatalf("provision scratch: %v", err)
+		}
+		aside := filepath.Join(t.TempDir(), "orig-aside")
+		if err := os.Rename(res.Path, aside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(res.Path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(res.Path, "keep")
+		if err := os.WriteFile(keepFile, []byte("keep-me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err = cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-pre",
+			StorageKey:    "swap-pre-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+			t.Fatalf("expected identity mismatch error, got %v", err)
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-me" {
+			t.Fatalf("pre-stage replacement keep must survive restored at original path: %q err=%v", data, rerr)
+		}
+		if _, lerr := os.Stat(filepath.Join(wsBase, ".allocations", "swap-pre-k1.json")); lerr != nil {
+			t.Fatalf("retryable ledger must remain on mismatch: %v", lerr)
+		}
+	})
+
+	t.Run("git_worktree_swap_inside_fileIdentityFunc_preserves_replacement", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		res, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "owner-wt",
+			Name:          "SWT-1",
+			Branch:        "cotask/swt-1",
+			StorageKey:    "swap-wt-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err != nil {
+			t.Fatalf("provision worktree: %v", err)
+		}
+		keepFile := filepath.Join(res.Path, "keep")
+		origFn := fileIdentityFunc
+		swapped := false
+		fileIdentityFunc = func(fi os.FileInfo) (uint64, uint64, bool) {
+			if !swapped {
+				if _, serr := os.Stat(res.Path); os.IsNotExist(serr) {
+					swapped = true
+					if err := os.MkdirAll(res.Path, 0o755); err != nil {
+						t.Errorf("mkdir replacement worktree dir: %v", err)
+					}
+					if err := os.WriteFile(keepFile, []byte("keep-wt"), 0o600); err != nil {
+						t.Errorf("write keep: %v", err)
+					}
+				}
+			}
+			return origFn(fi)
+		}
+		defer func() { fileIdentityFunc = origFn }()
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-wt",
+			StorageKey:    "swap-wt-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup worktree: %v", err)
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-wt" {
+			t.Fatalf("replacement at original worktree path was deleted: %q err=%v", data, rerr)
+		}
+		wtList, gerr := git(t.Context(), repo, "worktree", "list", "--porcelain")
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if strings.Contains(wtList, "swap-wt-k1") || strings.Contains(wtList, "cotask/swt-1") {
+			t.Fatalf("git worktree registration remained after staged removal:\n%s", wtList)
+		}
+	})
+}
+
+func TestR5FallbackSwap(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	canonBase, err := canonicalWorkspaceBase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	mpath, dirID, fileID, err := writeWorkspaceManifest(root, canonBase, "fb-job", workspaceManifest{
+		TaskName:      "fb-job",
+		WorkspacePath: t.TempDir(),
+		ExecutionMode: models.ExecutionModeWorktree,
+	})
+	if err != nil {
+		t.Fatalf("writeWorkspaceManifest: %v", err)
+	}
+	origFn := fileIdentityFunc
+	swapped := false
+	fileIdentityFunc = func(fi os.FileInfo) (uint64, uint64, bool) {
+		if !swapped && !fi.IsDir() {
+			swapped = true
+			if err := os.WriteFile(mpath, []byte("keep-replacement-manifest"), 0o600); err != nil {
+				t.Errorf("write replacement manifest: %v", err)
+			}
+		}
+		return origFn(fi)
+	}
+	defer func() { fileIdentityFunc = origFn }()
+
+	// Cleanup stages & deletes only the original resources.json; the replacement
+	// written at mpath makes .meta/fb-job non-empty so directory removal also
+	// fails closed and restores .meta/fb-job with the replacement intact.
+	_ = cleanupVerifiedManifest(root, dirID, fileID)
+	if !swapped {
+		t.Fatal("expected fileIdentityFunc hook to fire for resources.json")
+	}
+	data, rerr := os.ReadFile(mpath)
+	if rerr != nil || string(data) != "keep-replacement-manifest" {
+		t.Fatalf("replacement manifest file must survive cleanup: %q err=%v", data, rerr)
+	}
+}
+
+func TestR5GitHook(t *testing.T) {
+	installFailingPostCheckout := func(t *testing.T, repo string) {
+		t.Helper()
+		hookPath := filepath.Join(repo, ".git", "hooks", "post-checkout")
+		if err := os.WriteFile(hookPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("primary_post_checkout_failure_cleans_worktree_registration", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+		installFailingPostCheckout(t, repo)
+
+		_, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-hook-pri",
+			Name:          "HK-1",
+			Branch:        "cotask/hk-1",
+			StorageKey:    "hook-pri-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil {
+			t.Fatal("expected provisionWorkspace error when post-checkout hook exits 1")
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "task-hook-pri",
+			StorageKey:    "hook-pri-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanupWorkspace after hook failure: %v", err)
+		}
+		wtList, gerr := git(t.Context(), repo, "worktree", "list", "--porcelain")
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if strings.Contains(wtList, "hook-pri-k1") || strings.Contains(wtList, "cotask/hk-1") {
+			t.Fatalf("failed post-checkout worktree leaked in git worktree list:\n%s", wtList)
+		}
+	})
+
+	t.Run("primary_hook_failure_with_rollback_fault_persists_ledger_and_recovers", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		wsBase := filepath.Join(home, "cotask_workspaces")
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+		installFailingPostCheckout(t, repo)
+
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shimDir := t.TempDir()
+		failFlag := filepath.Join(shimDir, "fail-remove")
+		if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shimScript := fmt.Sprintf(`#!/bin/sh
+if [ -f %q ]; then
+  case " $* " in
+    *" worktree remove "*)
+      echo "simulated worktree remove failure" >&2
+      exit 1
+      ;;
+  esac
+fi
+exec %q "$@"
+`, failFlag, realGit)
+		if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, err = provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-hook-rec",
+			Name:          "HK-2",
+			Branch:        "cotask/hk-2",
+			StorageKey:    "hook-rec-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil {
+			t.Fatal("expected provisionWorkspace error")
+		}
+		ledgerPath := filepath.Join(wsBase, ".allocations", "hook-rec-k1.json")
+		if _, serr := os.Stat(ledgerPath); serr != nil {
+			t.Fatalf("expected ledger persisted when hook rollback fails: %v", serr)
+		}
+		if err := os.Remove(failFlag); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "task-hook-rec",
+			StorageKey:    "hook-rec-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("recovery cleanupWorkspace: %v", err)
+		}
+		wtList, gerr := git(t.Context(), repo, "worktree", "list", "--porcelain")
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if strings.Contains(wtList, "hook-rec-k1") || strings.Contains(wtList, "cotask/hk-2") {
+			t.Fatalf("git worktree registration leaked after recovery cleanup:\n%s", wtList)
+		}
+	})
+
+	t.Run("secondary_post_checkout_failure_cleans_primary_and_secondary", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		primaryRepo := t.TempDir()
+		initMultiDirRepo(t, primaryRepo)
+		secondaryRepo := t.TempDir()
+		initMultiDirRepo(t, secondaryRepo)
+		installFailingPostCheckout(t, secondaryRepo)
+
+		_, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-hook-sec",
+			Name:          "HK-3",
+			Branch:        "cotask/hk-3",
+			StorageKey:    "hook-sec-k1",
+			Root:          primaryRepo,
+			ExecutionMode: models.ExecutionModeWorktree,
+			Resources: []models.WorkspaceResource{
+				{ID: "r1", Kind: models.ResourceKindLocalDirectory, Name: "primary", LocalPath: primaryRepo, ExecutionMode: models.ExecutionModeWorktree, IsPrimary: true},
+				{ID: "r2", Kind: models.ResourceKindLocalDirectory, Name: "sec-hook", LocalPath: secondaryRepo, ExecutionMode: models.ExecutionModeWorktree, IsPrimary: false},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected provisionWorkspace error when secondary post-checkout hook exits 1")
+		}
+		for label, r := range map[string]string{"primary": primaryRepo, "secondary": secondaryRepo} {
+			wtList, gerr := git(t.Context(), r, "worktree", "list", "--porcelain")
+			if gerr != nil {
+				t.Fatal(gerr)
+			}
+			if strings.Contains(wtList, "hook-sec-k1") || strings.Contains(wtList, "cotask/hk-3") {
+				t.Fatalf("%s repo leaked worktree registration after secondary hook failure:\n%s", label, wtList)
+			}
+		}
+	})
+
+	t.Run("pending_worktree_quarantines_foreign_directory", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		canonBase, err := canonicalWorkspaceBase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(canonBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		// Place an unrelated non-git directory at the pending target path.
+		foreignDir := filepath.Join(canonBase, "foreign-repo", "pending-k1")
+		if err := os.MkdirAll(foreignDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(foreignDir, "keep")
+		if err := os.WriteFile(keepFile, []byte("foreign"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeAllocationLedger(root, "pending-k1", &allocationLedger{
+			StorageKey:    "pending-k1",
+			TaskID:        "task-foreign",
+			ExecutionMode: models.ExecutionModeWorktree,
+			PendingWorktrees: []pendingWorktreeRecord{{
+				RepoRoot: repo,
+				Rel:      "foreign-repo/pending-k1",
+				AbsPath:  foreignDir,
+				Branch:   "cotask/foreign",
+				Primary:  true,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "task-foreign",
+			StorageKey:    "pending-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil || !strings.Contains(err.Error(), "quarantining unverified directory") {
+			t.Fatalf("expected quarantine error for foreign directory, got %v", err)
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "foreign" {
+			t.Fatalf("foreign directory file must survive pending quarantine: %q err=%v", data, rerr)
+		}
+	})
+
+	t.Run("existing_branch_post_checkout_failure_cleans_registration", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		// First provision + cleanup leaves owned branch cotask/hk-4 on the repo.
+		if _, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-hook-reuse",
+			Name:          "HK-4",
+			Branch:        "cotask/hk-4",
+			StorageKey:    "hook-reuse-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("initial provision: %v", err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "task-hook-reuse",
+			StorageKey:    "hook-reuse-k1",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("initial cleanup: %v", err)
+		}
+
+		// Now install failing post-checkout hook and re-provision the same branch.
+		installFailingPostCheckout(t, repo)
+		if _, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-hook-reuse",
+			Name:          "HK-4",
+			Branch:        "cotask/hk-4",
+			StorageKey:    "hook-reuse-k2",
+			Root:          repo,
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected provisionWorkspace error on existing-branch hook failure")
+		}
+		wtList, gerr := git(t.Context(), repo, "worktree", "list", "--porcelain")
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if strings.Contains(wtList, "hook-reuse-k2") || strings.Contains(wtList, "cotask/hk-4") {
+			t.Fatalf("existing-branch hook failure leaked registration:\n%s", wtList)
+		}
+	})
+
+	t.Run("cleanup_joins_ledger_rewrite_error", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		wsBase := filepath.Join(home, "cotask_workspaces")
+		res, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "provision",
+			TaskID:        "task-rwerr",
+			Name:          "RWE-1",
+			StorageKey:    "rwerr-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Replace scratch dir so cleanupLedgerLocked fails with identity mismatch.
+		aside := filepath.Join(t.TempDir(), "aside")
+		if err := os.Rename(res.Path, aside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(res.Path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Make .allocations read-only so writeAllocationLedger also fails!
+		allocDir := filepath.Join(wsBase, ".allocations")
+		if err := os.Chmod(allocDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(allocDir, 0o700)
+
+		err = cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "task-rwerr",
+			StorageKey:    "rwerr-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") || !strings.Contains(err.Error(), "write allocation ledger") {
+			t.Fatalf("expected joined identity mismatch + ledger rewrite error, got %v", err)
+		}
+	})
+}
+
+func TestR5Tomb(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	wsBase := filepath.Join(home, "cotask_workspaces")
+
+	if _, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "provision",
+		TaskID:        "owner",
+		Name:          "TMB-1",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        "owner",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err != nil {
+		t.Fatalf("initial owner cleanup: %v", err)
+	}
+
+	// Replay as a different task owner MUST fail.
+	if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        "other",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err == nil {
+		t.Fatal("expected error replaying tombstone cleanup as different owner")
+	}
+	// Replay with empty TaskID MUST fail.
+	if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        "",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err == nil {
+		t.Fatal("expected error replaying tombstone cleanup with empty taskId")
+	}
+	// Replay as original owner succeeds idempotently.
+	if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        "owner",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err != nil {
+		t.Fatalf("owner tombstone replay should succeed: %v", err)
+	}
+
+	// Corrupted tombstone MUST fail replay AND still block reprovision.
+	tombPath := filepath.Join(wsBase, ".allocations", "tomb-k1.tombstone")
+	if err := os.WriteFile(tombPath, []byte("not-valid-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        "owner",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err == nil {
+		t.Fatal("expected error on corrupted tombstone replay")
+	}
+	if _, err := provisionWorkspace(t.Context(), &models.WorkspaceOp{
+		Op:            "provision",
+		TaskID:        "owner",
+		Name:          "TMB-1",
+		StorageKey:    "tomb-k1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err == nil {
+		t.Fatal("expected tombstone to continue blocking reprovision")
+	}
+}

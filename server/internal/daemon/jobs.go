@@ -1414,6 +1414,14 @@ type secondaryWorktreeRecord struct {
 	Dir      dirIdentity `json:"dir"`
 }
 
+type pendingWorktreeRecord struct {
+	RepoRoot string `json:"repoRoot"`
+	Rel      string `json:"rel"`
+	AbsPath  string `json:"absPath"`
+	Branch   string `json:"branch"`
+	Primary  bool   `json:"primary,omitempty"`
+}
+
 type allocationLedger struct {
 	StorageKey         string                    `json:"storageKey"`
 	TaskID             string                    `json:"taskId"`
@@ -1423,6 +1431,7 @@ type allocationLedger struct {
 	Scratch            *dirIdentity              `json:"scratch,omitempty"`
 	Secondary          *dirIdentity              `json:"secondary,omitempty"`
 	SecondaryWorktrees []secondaryWorktreeRecord `json:"secondaryWorktrees,omitempty"`
+	PendingWorktrees   []pendingWorktreeRecord   `json:"pendingWorktrees,omitempty"`
 	Meta               *dirIdentity              `json:"meta,omitempty"`
 }
 
@@ -1567,6 +1576,45 @@ type allocationTombstone struct {
 	TaskID     string `json:"taskId"`
 }
 
+// readAllocationTombstone validates that .allocations/<storageKey>.tombstone is
+// a regular non-symlink file and decodes its JSON strictly.
+func readAllocationTombstone(root *os.Root, storageKey string) (*allocationTombstone, bool, error) {
+	if err := validDirSegment(storageKey); err != nil {
+		return nil, false, err
+	}
+	ok, err := verifyNoFollowExistingDir(root, ".allocations")
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	rel := tombstoneRel(storageKey)
+	fi, lerr := root.Lstat(rel)
+	if os.IsNotExist(lerr) {
+		return nil, false, nil
+	}
+	if lerr != nil {
+		return nil, false, lerr
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("refusing symlinked or non-regular allocation tombstone %q", storageKey)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, true, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, true, err
+	}
+	var tomb allocationTombstone
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&tomb); err != nil {
+		return nil, true, fmt.Errorf("invalid allocation tombstone %q: %w", storageKey, err)
+	}
+	return &tomb, true, nil
+}
+
 func writeAllocationTombstone(root *os.Root, storageKey, taskID string) error {
 	if err := validDirSegment(storageKey); err != nil {
 		return err
@@ -1634,7 +1682,74 @@ func worktreeRegistered(ctx context.Context, repoRoot, targetPath string) (bool,
 	return false, nil
 }
 
-func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, relDir, branch, baseBranch, taskID, storageKey string, sparsePaths []string) (usedBranch, usedBase string, dirID *dirIdentity, err error) {
+// worktreeOwnedByRepo reports whether relDir under root is a real non-symlink
+// directory whose .git file points inside <canonRepoRoot>/.git/worktrees/.
+// This proves Git created the checkout for repoRoot and prevents adopting an
+// unverified foreign directory on failed or canceled worktree creation.
+func worktreeOwnedByRepo(root *os.Root, relDir, repoRoot string) bool {
+	if root == nil || relDir == "" || strings.TrimSpace(repoRoot) == "" {
+		return false
+	}
+	fi, err := root.Lstat(relDir)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return false
+	}
+	gitFileRel := relDir + "/.git"
+	gfi, err := root.Lstat(gitFileRel)
+	if err != nil || gfi.Mode()&os.ModeSymlink != 0 || !gfi.Mode().IsRegular() {
+		return false
+	}
+	f, err := root.Open(gitFileRel)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 8192))
+	if err != nil {
+		return false
+	}
+	line := strings.TrimSpace(string(raw))
+	gitDir, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return false
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	if gitDir == "" || !filepath.IsAbs(gitDir) {
+		return false
+	}
+	canonGitDir := filepath.Clean(gitDir)
+	if resolved, rerr := filepath.EvalSymlinks(gitDir); rerr == nil {
+		canonGitDir = filepath.Clean(resolved)
+	}
+	canonRepo := canonicalRepoPath(repoRoot)
+	wantPrefix := filepath.Join(canonRepo, ".git", "worktrees") + string(filepath.Separator)
+	if strings.HasPrefix(canonGitDir, wantPrefix) {
+		return true
+	}
+	// Bare/mirror clone stores worktrees directly under <canonRepo>/worktrees/.
+	wantBarePrefix := filepath.Join(canonRepo, "worktrees") + string(filepath.Separator)
+	return strings.HasPrefix(canonGitDir, wantBarePrefix)
+}
+
+func removePendingWorktree(ledger *allocationLedger, repoRoot, relDir string) {
+	if ledger == nil || len(ledger.PendingWorktrees) == 0 {
+		return
+	}
+	out := ledger.PendingWorktrees[:0]
+	for _, pw := range ledger.PendingWorktrees {
+		if pw.RepoRoot == repoRoot && pw.Rel == relDir {
+			continue
+		}
+		out = append(out, pw)
+	}
+	if len(out) == 0 {
+		ledger.PendingWorktrees = nil
+	} else {
+		ledger.PendingWorktrees = out
+	}
+}
+
+func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, relDir, branch, baseBranch, taskID, storageKey string, sparsePaths []string, ledger *allocationLedger, ledgerKey string, isPrimary bool) (usedBranch, usedBase string, dirID *dirIdentity, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", nil, err
 	}
@@ -1705,21 +1820,92 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 		}
 	}
 
-	if reuseExisting {
-		if _, err := git(ctx, repoRoot, "worktree", "add", dir, usedBranch); err != nil {
-			return "", "", nil, err
+	// Persist pending worktree intent BEFORE invoking git worktree add so any
+	// crash, cancellation, or failing hook (e.g. post-checkout) leaves a durable
+	// record for reconciliation and cleanup.
+	if ledger != nil && ledgerKey != "" {
+		ledger.PendingWorktrees = append(ledger.PendingWorktrees, pendingWorktreeRecord{
+			RepoRoot: repoRoot,
+			Rel:      relDir,
+			AbsPath:  dir,
+			Branch:   usedBranch,
+			Primary:  isPrimary,
+		})
+		if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
+			removePendingWorktree(ledger, repoRoot, relDir)
+			return "", "", nil, fmt.Errorf("persist pending worktree intent: %w", werr)
 		}
+	}
+
+	var gitErr error
+	if reuseExisting {
+		_, gitErr = git(ctx, repoRoot, "worktree", "add", dir, usedBranch)
 	} else {
 		sp := startPoint(ctx, repoRoot, baseBranch)
-		if _, err := git(ctx, repoRoot, "worktree", "add", "--no-track", "-b", usedBranch, dir, sp); err != nil {
-			return "", "", nil, err
+		_, gitErr = git(ctx, repoRoot, "worktree", "add", "--no-track", "-b", usedBranch, dir, sp)
+		if gitErr == nil {
+			_, _ = git(ctx, repoRoot, "config", "branch."+usedBranch+".cotaskTaskId", ownerID)
 		}
-		_, _ = git(ctx, repoRoot, "config", "branch."+usedBranch+".cotaskTaskId", ownerID)
+	}
+
+	if gitErr != nil {
+		// Reconcile partial checkout or Git registration on failure/cancellation.
+		if worktreeOwnedByRepo(root, relDir, repoRoot) {
+			if captured, cerr := captureDirIdentity(root, relDir); cerr == nil && captured != nil {
+				if ledger != nil && ledgerKey != "" {
+					removePendingWorktree(ledger, repoRoot, relDir)
+					if isPrimary {
+						ledger.PrimaryRepoRoot = repoRoot
+						ledger.PrimaryWorktree = captured
+					} else {
+						ledger.SecondaryWorktrees = append(ledger.SecondaryWorktrees, secondaryWorktreeRecord{
+							RepoRoot: repoRoot,
+							Dir:      *captured,
+						})
+					}
+					if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
+						return usedBranch, baseBranch, captured, errors.Join(gitErr, werr)
+					}
+				}
+				return usedBranch, baseBranch, captured, gitErr
+			}
+			// Keep pending intent in ledger for retry/quarantine.
+			return usedBranch, baseBranch, nil, gitErr
+		}
+		if _, lerr := root.Lstat(relDir); os.IsNotExist(lerr) {
+			if reg, rerr := worktreeRegistered(context.Background(), repoRoot, dir); rerr == nil && reg {
+				_, _ = git(context.Background(), repoRoot, "worktree", "prune")
+			}
+			if reg, rerr := worktreeRegistered(context.Background(), repoRoot, dir); rerr == nil && !reg {
+				if ledger != nil && ledgerKey != "" {
+					removePendingWorktree(ledger, repoRoot, relDir)
+					if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
+						return "", "", nil, errors.Join(gitErr, werr)
+					}
+				}
+			}
+		}
+		return "", "", nil, gitErr
 	}
 
 	dirID, aerr := captureDirIdentity(root, relDir)
 	if aerr != nil {
 		return usedBranch, baseBranch, nil, fmt.Errorf("worktree leaf %q is not a real directory after creation: %w", relDir, aerr)
+	}
+	if ledger != nil && ledgerKey != "" {
+		removePendingWorktree(ledger, repoRoot, relDir)
+		if isPrimary {
+			ledger.PrimaryRepoRoot = repoRoot
+			ledger.PrimaryWorktree = dirID
+		} else {
+			ledger.SecondaryWorktrees = append(ledger.SecondaryWorktrees, secondaryWorktreeRecord{
+				RepoRoot: repoRoot,
+				Dir:      *dirID,
+			})
+		}
+		if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
+			return usedBranch, baseBranch, dirID, fmt.Errorf("persist worktree ledger: %w", werr)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return usedBranch, baseBranch, dirID, err
@@ -1761,82 +1947,154 @@ func writeWorkspaceManifest(root *os.Root, canonBase, storageKey string, m works
 	return filepath.Join(canonBase, ".meta", key, "resources.json"), metaID, fileID, nil
 }
 
-// verifyFileIdentity checks every parent segment through anchored root.Lstat,
-// verifies the leaf is a real non-symlink regular file, and confirms its OS
-// (Dev, Ino) matches the recorded identity. Fails closed if OS identity is
-// unavailable or mismatched.
-func verifyFileIdentity(root *os.Root, id *dirIdentity) (bool, error) {
-	if id == nil || id.Rel == "" {
-		return false, nil
+// stageForVerifiedDeletion eliminates the TOCTOU window between Lstat/identity
+// verification and removal:
+//  1. Verifies parent components and checks that id.Rel is a non-symlink entry
+//     of the expected type (without calling fileIdentityFunc yet).
+//  2. Atomically renames id.Rel into an exclusive daemon-owned staging directory
+//     (.trash/op-<rand>/target) under root.
+//  3. Calls root.Lstat + fileIdentityFunc on the already-staged entry.
+//  4. On identity mismatch or unavailable OS identity, restores stagedRel back
+//     to id.Rel only if id.Rel does not exist (otherwise leaves it quarantined
+//     in .trash/) and returns an error without deleting anything.
+func stageForVerifiedDeletion(root *os.Root, id *dirIdentity, expectDir bool) (opRel, stagedRel string, staged bool, err error) {
+	if root == nil || id == nil || id.Rel == "" {
+		return "", "", false, nil
 	}
 	parts := strings.Split(id.Rel, "/")
 	if len(parts) > 1 {
-		ok, err := verifyNoFollowExistingDir(root, parts[:len(parts)-1]...)
-		if err != nil || !ok {
-			return false, err
+		ok, verr := verifyNoFollowExistingDir(root, parts[:len(parts)-1]...)
+		if verr != nil || !ok {
+			return "", "", false, verr
 		}
 	}
 	if err := validDirSegment(parts[len(parts)-1]); err != nil {
-		return false, err
+		return "", "", false, err
 	}
 	fi, lerr := root.Lstat(id.Rel)
 	if os.IsNotExist(lerr) {
-		return false, nil
+		return "", "", false, nil
 	}
 	if lerr != nil {
-		return false, lerr
+		return "", "", false, lerr
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return false, fmt.Errorf("refusing symlinked or non-regular daemon file %q", id.Rel)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", "", false, fmt.Errorf("refusing symlinked daemon path %q", id.Rel)
 	}
-	dev, ino, ok := fileIdentityFunc(fi)
+	if expectDir && !fi.IsDir() {
+		return "", "", false, fmt.Errorf("refusing non-directory daemon path %q", id.Rel)
+	}
+	if !expectDir && !fi.Mode().IsRegular() {
+		return "", "", false, fmt.Errorf("refusing non-regular daemon file %q", id.Rel)
+	}
+
+	if _, err := ensureNoFollowSubDir(root, 0o700, ".trash"); err != nil {
+		return "", "", false, fmt.Errorf("prepare staging dir: %w", err)
+	}
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", "", false, err
+	}
+	opSeg := "op-" + hex.EncodeToString(rnd[:])
+	opRel = ".trash/" + opSeg
+	if err := root.Mkdir(opRel, 0o700); err != nil {
+		return "", "", false, fmt.Errorf("create staging dir: %w", err)
+	}
+	stagedRel = opRel + "/target"
+
+	if rerr := root.Rename(id.Rel, stagedRel); rerr != nil {
+		_ = root.Remove(opRel)
+		if os.IsNotExist(rerr) {
+			return "", "", false, nil
+		}
+		return "", "", false, rerr
+	}
+
+	restoreIfAbsent := func() {
+		if _, checkErr := root.Lstat(id.Rel); os.IsNotExist(checkErr) {
+			if root.Rename(stagedRel, id.Rel) == nil {
+				_ = root.Remove(opRel)
+			}
+		}
+	}
+
+	sfi, serr := root.Lstat(stagedRel)
+	if serr != nil {
+		restoreIfAbsent()
+		return "", "", false, serr
+	}
+	if sfi.Mode()&os.ModeSymlink != 0 || (expectDir && !sfi.IsDir()) || (!expectDir && !sfi.Mode().IsRegular()) {
+		restoreIfAbsent()
+		return "", "", false, fmt.Errorf("refusing unexpected staged entry type for %q", id.Rel)
+	}
+	dev, ino, ok := fileIdentityFunc(sfi)
 	if !ok {
-		return false, fmt.Errorf("quarantining file %q: OS file identity unavailable", id.Rel)
+		restoreIfAbsent()
+		return "", "", false, fmt.Errorf("quarantining path %q: OS file identity unavailable", id.Rel)
 	}
 	if id.Dev == 0 && id.Ino == 0 {
-		return false, fmt.Errorf("quarantining file %q: missing recorded allocation identity", id.Rel)
+		restoreIfAbsent()
+		return "", "", false, fmt.Errorf("quarantining path %q: missing recorded allocation identity", id.Rel)
 	}
 	if dev != id.Dev || ino != id.Ino {
-		return false, fmt.Errorf("quarantining replaced file %q: file identity mismatch", id.Rel)
+		restoreIfAbsent()
+		if expectDir {
+			return "", "", false, fmt.Errorf("quarantining replaced directory %q: directory identity mismatch", id.Rel)
+		}
+		return "", "", false, fmt.Errorf("quarantining replaced file %q: file identity mismatch", id.Rel)
 	}
-	return true, nil
+	return opRel, stagedRel, true, nil
 }
 
 // cleanupVerifiedManifest removes only the verified fallback manifest file and
-// its empty verified meta directory via anchored root.Remove, quarantining any
-// replacement directory or foreign files untouched.
+// its empty verified meta directory via atomic stage-then-verify and anchored
+// root.Remove, quarantining any replacement or foreign files untouched.
 func cleanupVerifiedManifest(root *os.Root, dirID, fileID *dirIdentity) error {
 	if root == nil || dirID == nil || dirID.Rel == "" {
 		return nil
 	}
-	dirExists, derr := verifyDirIdentity(root, dirID)
-	if derr != nil {
-		return derr
-	}
-	if !dirExists {
-		return nil
-	}
 	if fileID != nil && fileID.Rel != "" {
-		fileExists, ferr := verifyFileIdentity(root, fileID)
+		fOpRel, _, fStaged, ferr := stageForVerifiedDeletion(root, fileID, false)
 		if ferr != nil {
 			return ferr
 		}
-		if fileExists {
-			if err := root.Remove(fileID.Rel); err != nil && !os.IsNotExist(err) {
-				return err
+		if fStaged {
+			stagedRoot, oerr := root.OpenRoot(fOpRel)
+			if oerr != nil {
+				return oerr
 			}
+			rerr := stagedRoot.Remove("target")
+			_ = stagedRoot.Close()
+			if rerr != nil && !os.IsNotExist(rerr) {
+				return rerr
+			}
+			_ = root.Remove(fOpRel)
 		}
 	}
-	dirExistsNow, derr2 := verifyDirIdentity(root, dirID)
-	if derr2 != nil {
-		return derr2
+	dOpRel, dStagedRel, dStaged, derr := stageForVerifiedDeletion(root, dirID, true)
+	if derr != nil {
+		return derr
 	}
-	if !dirExistsNow {
+	if !dStaged {
 		return nil
 	}
-	if err := root.Remove(dirID.Rel); err != nil && !os.IsNotExist(err) {
-		return err
+	stagedRoot, oerr := root.OpenRoot(dOpRel)
+	if oerr != nil {
+		return oerr
 	}
+	rerr := stagedRoot.Remove("target")
+	_ = stagedRoot.Close()
+	if rerr != nil && !os.IsNotExist(rerr) {
+		// Directory was not empty (e.g., foreign file added): restore if absent
+		// and fail closed without deleting foreign contents.
+		if _, checkErr := root.Lstat(dirID.Rel); os.IsNotExist(checkErr) {
+			if root.Rename(dStagedRel, dirID.Rel) == nil {
+				_ = root.Remove(dOpRel)
+			}
+		}
+		return rerr
+	}
+	_ = root.Remove(dOpRel)
 	return nil
 }
 
@@ -1846,47 +2104,6 @@ type createdArtifact struct {
 	dir      dirIdentity
 }
 
-// verifyDirIdentity checks every parent segment through anchored root.Lstat,
-// verifies the leaf is a real non-symlink directory, and confirms its OS
-// (Dev, Ino) matches the recorded allocation identity. Any mismatch fails
-// closed without touching the directory.
-func verifyDirIdentity(root *os.Root, id *dirIdentity) (bool, error) {
-	if id == nil || id.Rel == "" {
-		return false, nil
-	}
-	parts := strings.Split(id.Rel, "/")
-	if len(parts) > 1 {
-		ok, err := verifyNoFollowExistingDir(root, parts[:len(parts)-1]...)
-		if err != nil || !ok {
-			return false, err
-		}
-	}
-	if err := validDirSegment(parts[len(parts)-1]); err != nil {
-		return false, err
-	}
-	fi, lerr := root.Lstat(id.Rel)
-	if os.IsNotExist(lerr) {
-		return false, nil
-	}
-	if lerr != nil {
-		return false, lerr
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return false, fmt.Errorf("refusing symlinked or non-directory daemon path %q", id.Rel)
-	}
-	dev, ino, ok := fileIdentityFunc(fi)
-	if !ok {
-		return false, fmt.Errorf("quarantining directory %q: OS file identity unavailable", id.Rel)
-	}
-	if id.Dev == 0 && id.Ino == 0 {
-		return false, fmt.Errorf("quarantining directory %q: missing recorded allocation identity", id.Rel)
-	}
-	if dev != id.Dev || ino != id.Ino {
-		return false, fmt.Errorf("quarantining replaced directory %q: directory identity mismatch", id.Rel)
-	}
-	return true, nil
-}
-
 func removeVerifiedRelWithID(ctx context.Context, root *os.Root, canonBase string, id *dirIdentity, protected []string) error {
 	if id == nil || id.Rel == "" {
 		return nil
@@ -1894,35 +2111,45 @@ func removeVerifiedRelWithID(ctx context.Context, root *os.Root, canonBase strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	exists, verr := verifyDirIdentity(root, id)
-	if verr != nil {
-		return verr
-	}
-	if !exists {
-		return nil
-	}
 	parts := strings.Split(id.Rel, "/")
 	full := filepath.Join(append([]string{canonBase}, parts...)...)
 	if overlapsProtected(full, protected) {
 		return fmt.Errorf("refusing cleanup: path overlaps protected in_place directory")
 	}
-	if err := root.RemoveAll(id.Rel); err != nil {
+	opRel, _, staged, err := stageForVerifiedDeletion(root, id, true)
+	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if !staged {
+		return nil
 	}
-	if _, lerr := root.Lstat(id.Rel); !os.IsNotExist(lerr) {
-		return fmt.Errorf("directory %q still exists after cleanup", id.Rel)
+	stagedRoot, oerr := root.OpenRoot(opRel)
+	if oerr != nil {
+		return oerr
 	}
-	return nil
+	rerr := stagedRoot.RemoveAll("target")
+	if rerr == nil {
+		if _, lerr := stagedRoot.Lstat("target"); !os.IsNotExist(lerr) {
+			rerr = fmt.Errorf("staged directory %q still exists after cleanup", id.Rel)
+		}
+	}
+	_ = stagedRoot.Close()
+	if rerr != nil {
+		return rerr
+	}
+	_ = root.Remove(opRel)
+	return ctx.Err()
 }
 
-// removeVerifiedWorktreeWithID removes a recorded git worktree using two-phase
-// verification: verifies (Dev, Ino) identity before running git worktree remove,
-// prunes stale registrations when the directory is already absent, refuses any
-// blind RemoveAll fallback on git failure, and requires both filesystem absence
-// and absence from git worktree list --porcelain before returning nil.
+// removeVerifiedWorktreeWithID removes a recorded git worktree using atomic
+// stage-then-verify under lockRepo:
+//  1. Moves the worktree atomically into .trash/op-<rand>/target and verifies
+//     its (Dev, Ino) identity inside the private staging directory.
+//  2. Repairs Git's worktree pointer to the staged path and runs
+//     git worktree remove --force against the staged path ONLY, so Git never
+//     touches origAbsPath even if a replacement directory was swapped in there.
+//  3. Requires both !worktreeRegistered(origAbsPath) and
+//     !worktreeRegistered(stagedAbsPath) with ctx.Err() == nil.
 func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase, repoRoot string, id *dirIdentity, protected []string) error {
 	if id == nil || id.Rel == "" {
 		return nil
@@ -1930,17 +2157,13 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	exists, verr := verifyDirIdentity(root, id)
-	if verr != nil {
-		return verr
-	}
 	parts := strings.Split(id.Rel, "/")
 	full := filepath.Join(append([]string{canonBase}, parts...)...)
-	if exists && overlapsProtected(full, protected) {
+	if overlapsProtected(full, protected) {
 		return fmt.Errorf("refusing cleanup: worktree overlaps protected in_place directory")
 	}
 	if repoRoot == "" {
-		if exists {
+		if _, lerr := root.Lstat(id.Rel); lerr == nil {
 			return fmt.Errorf("refusing worktree cleanup for %q without recorded repository root", id.Rel)
 		}
 		return nil
@@ -1950,19 +2173,36 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if exists {
-		// Re-verify identity under repoMu right before invoking git.
-		existsNow, verr2 := verifyDirIdentity(root, id)
-		if verr2 != nil {
-			return verr2
-		}
-		if existsNow {
-			if _, gerr := git(ctx, repoRoot, "worktree", "remove", "--force", full); gerr != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+
+	opRel, stagedRel, staged, serr := stageForVerifiedDeletion(root, id, true)
+	if serr != nil {
+		return serr
+	}
+	if staged {
+		stagedAbs := filepath.Join(canonBase, filepath.FromSlash(stagedRel))
+		_, _ = git(ctx, repoRoot, "worktree", "repair", stagedAbs)
+		if _, gerr := git(ctx, repoRoot, "worktree", "remove", "--force", stagedAbs); gerr != nil {
+			// Restore staged worktree back to original location if vacant so a
+			// subsequent retry finds it cleanly with matching (Dev, Ino).
+			if _, checkErr := root.Lstat(id.Rel); os.IsNotExist(checkErr) {
+				if root.Rename(stagedRel, id.Rel) == nil {
+					_, _ = git(context.Background(), repoRoot, "worktree", "repair", full)
+					_ = root.Remove(opRel)
 				}
-				return fmt.Errorf("git worktree remove %q: %w", id.Rel, gerr)
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("git worktree remove %q: %w", id.Rel, gerr)
+		}
+		_ = root.Remove(opRel)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if reg, rerr := worktreeRegistered(ctx, repoRoot, stagedAbs); rerr != nil {
+			return rerr
+		} else if reg {
+			return fmt.Errorf("staged worktree %q is still registered in git after cleanup", id.Rel)
 		}
 	} else {
 		reg, rerr := worktreeRegistered(ctx, repoRoot, full)
@@ -1981,9 +2221,6 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, lerr := root.Lstat(id.Rel); !os.IsNotExist(lerr) {
-		return fmt.Errorf("worktree directory %q still exists after cleanup", id.Rel)
-	}
 	reg, rerr := worktreeRegistered(ctx, repoRoot, full)
 	if rerr != nil {
 		return rerr
@@ -1994,6 +2231,52 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 	return nil
 }
 
+// reconcilePendingWorktreeLocked cleans up a pending worktree intent recorded
+// prior to git worktree add (e.g., after a crash, cancel, or hook failure).
+// It ONLY removes a directory on disk if worktreeOwnedByRepo proves Git created
+// it for pw.RepoRoot; otherwise it quarantines any foreign directory.
+func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBase string, pw pendingWorktreeRecord, protected []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if pw.Rel == "" || pw.RepoRoot == "" {
+		return nil
+	}
+	fi, lerr := root.Lstat(pw.Rel)
+	if os.IsNotExist(lerr) {
+		unlock := lockRepo(pw.RepoRoot)
+		defer unlock()
+		reg, rerr := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+		if rerr != nil {
+			return rerr
+		}
+		if reg {
+			if _, perr := git(ctx, pw.RepoRoot, "worktree", "prune"); perr != nil {
+				return fmt.Errorf("git worktree prune: %w", perr)
+			}
+		}
+		reg, rerr = worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+		if rerr != nil {
+			return rerr
+		}
+		if reg {
+			return fmt.Errorf("pending worktree %q is still registered in git after prune", pw.Rel)
+		}
+		return nil
+	}
+	if lerr != nil {
+		return lerr
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() || !worktreeOwnedByRepo(root, pw.Rel, pw.RepoRoot) {
+		return fmt.Errorf("quarantining unverified directory %q for pending worktree", pw.Rel)
+	}
+	dirID, cerr := captureDirIdentity(root, pw.Rel)
+	if cerr != nil {
+		return cerr
+	}
+	return removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, dirID, protected)
+}
+
 // cleanupLedgerLocked removes verified artifacts recorded in rec in reverse
 // dependency order, updating rec in memory as each entry succeeds so any failed
 // cleanup (including provision rollback) retains only the uncleaned entries in
@@ -2001,6 +2284,14 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 func cleanupLedgerLocked(ctx context.Context, root *os.Root, canonBase string, rec *allocationLedger, op *models.WorkspaceOp, protected []string) error {
 	if rec == nil {
 		return nil
+	}
+	for len(rec.PendingWorktrees) > 0 {
+		last := len(rec.PendingWorktrees) - 1
+		pw := rec.PendingWorktrees[last]
+		if err := reconcilePendingWorktreeLocked(ctx, root, canonBase, pw, protected); err != nil {
+			return err
+		}
+		rec.PendingWorktrees = rec.PendingWorktrees[:last]
 	}
 	for len(rec.SecondaryWorktrees) > 0 {
 		last := len(rec.SecondaryWorktrees) - 1
@@ -2170,15 +2461,13 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (res *works
 			if uerr := cleanupLedgerLocked(context.Background(), root, canonBase, ledger, op, protected); uerr != nil {
 				// Preserve the ledger with any remaining uncleaned artifacts so
 				// a subsequent cleanupWorkspace retry finishes cleaning them.
-				_ = writeAllocationLedger(root, storageKey, ledger)
-				if retErr != nil {
-					retErr = fmt.Errorf("%w (rollback incomplete: %v)", retErr, uerr)
-				} else {
-					retErr = fmt.Errorf("rollback incomplete: %w", uerr)
-				}
+				werr := writeAllocationLedger(root, storageKey, ledger)
+				retErr = errors.Join(retErr, fmt.Errorf("rollback incomplete: %w", uerr), werr)
 				return
 			}
-			_ = removeAllocationLedger(root, storageKey)
+			if rerr := removeAllocationLedger(root, storageKey); rerr != nil {
+				retErr = errors.Join(retErr, rerr)
+			}
 		}
 	}()
 
@@ -2237,17 +2526,9 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (res *works
 			}
 			wtRel := repoSlug + "/" + storageKey
 			dir := filepath.Join(canonBase, repoSlug, storageKey)
-			usedBranch, baseBranch, wtID, err := provisionWorktree(ctx, root, canonBase, canonRepoRoot, wtRel, op.Branch, op.Base, taskID, storageKey, op.SparsePaths)
+			usedBranch, baseBranch, wtID, err := provisionWorktree(ctx, root, canonBase, canonRepoRoot, wtRel, op.Branch, op.Base, taskID, storageKey, op.SparsePaths, ledger, storageKey, true)
 			if wtID != nil {
 				created = append(created, createdArtifact{kind: "worktree", repoRoot: canonRepoRoot, dir: *wtID})
-				ledger.PrimaryRepoRoot = canonRepoRoot
-				ledger.PrimaryWorktree = wtID
-				if lerr := writeAllocationLedger(root, storageKey, ledger); lerr != nil {
-					if err != nil {
-						return nil, fmt.Errorf("%w (ledger update failed: %v)", err, lerr)
-					}
-					return nil, lerr
-				}
 			}
 			if err != nil {
 				return nil, err
@@ -2396,13 +2677,6 @@ func provisionSecondaryResources(
 		secParentCreated = true
 		return nil
 	}
-	recordSecondaryWorktree := func(repoRoot string, dirID dirIdentity) error {
-		ledger.SecondaryWorktrees = append(ledger.SecondaryWorktrees, secondaryWorktreeRecord{
-			RepoRoot: repoRoot,
-			Dir:      dirID,
-		})
-		return writeAllocationLedger(root, storageKey, ledger)
-	}
 
 	usedSlugs := map[string]bool{}
 	nextSlug := func(r models.WorkspaceResource, idx int) string {
@@ -2452,15 +2726,9 @@ func provisionSecondaryResources(
 			}
 			canonSecRoot := canonicalRepoPath(secRoot)
 			secWorktreeRel := ".secondary/" + storageKey + "/" + slug
-			usedBranch, secBase, secWtID, err := provisionWorktree(ctx, root, canonBase, canonSecRoot, secWorktreeRel, secBranch, r.BaseBranch, taskID, storageKey+"-"+slug, r.SparsePaths)
+			usedBranch, secBase, secWtID, err := provisionWorktree(ctx, root, canonBase, canonSecRoot, secWorktreeRel, secBranch, r.BaseBranch, taskID, storageKey+"-"+slug, r.SparsePaths, ledger, storageKey, false)
 			if secWtID != nil {
 				*created = append(*created, createdArtifact{kind: "worktree", repoRoot: canonSecRoot, dir: *secWtID})
-				if lerr := recordSecondaryWorktree(canonSecRoot, *secWtID); lerr != nil {
-					if err != nil {
-						return nil, fmt.Errorf("secondary resource %q: %w (ledger update failed: %v)", r.Name, err, lerr)
-					}
-					return nil, fmt.Errorf("secondary resource %q: %w", r.Name, lerr)
-				}
 			}
 			if err != nil {
 				return nil, fmt.Errorf("secondary resource %q: %w", r.Name, err)
@@ -2511,15 +2779,9 @@ func provisionSecondaryResources(
 				}
 				canonAbsSec := canonicalRepoPath(absSec)
 				secWorktreeRel := ".secondary/" + storageKey + "/" + slug
-				usedBranch, secBase, secWtID, err := provisionWorktree(ctx, root, canonBase, canonAbsSec, secWorktreeRel, secBranch, r.BaseBranch, taskID, storageKey+"-"+slug, r.SparsePaths)
+				usedBranch, secBase, secWtID, err := provisionWorktree(ctx, root, canonBase, canonAbsSec, secWorktreeRel, secBranch, r.BaseBranch, taskID, storageKey+"-"+slug, r.SparsePaths, ledger, storageKey, false)
 				if secWtID != nil {
 					*created = append(*created, createdArtifact{kind: "worktree", repoRoot: canonAbsSec, dir: *secWtID})
-					if lerr := recordSecondaryWorktree(canonAbsSec, *secWtID); lerr != nil {
-						if err != nil {
-							return nil, fmt.Errorf("secondary local resource %q: %w (ledger update failed: %v)", r.Name, err, lerr)
-						}
-						return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, lerr)
-					}
 				}
 				if err != nil {
 					return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
@@ -2662,9 +2924,15 @@ func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 		return err
 	}
 	if !found || rec == nil {
-		if tomb, terr := hasAllocationTombstone(root, storageKey); terr != nil {
+		tomb, tombFound, terr := readAllocationTombstone(root, storageKey)
+		if terr != nil {
 			return terr
-		} else if tomb {
+		}
+		if tombFound {
+			tombOwner := strings.TrimSpace(tomb.TaskID)
+			if tomb.StorageKey != storageKey || tombOwner == "" || tombOwner != reqTaskID {
+				return fmt.Errorf("refusing cleanup replay: tombstone owner %q / key %q does not match taskId %q / key %q", tombOwner, tomb.StorageKey, reqTaskID, storageKey)
+			}
 			return nil
 		}
 		// Cleanup arrived before (or without) an allocation ledger: atomically
@@ -2689,8 +2957,8 @@ func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 	}
 
 	if err := cleanupLedgerLocked(ctx, root, canonBase, rec, op, protected); err != nil {
-		_ = writeAllocationLedger(root, storageKey, rec)
-		return err
+		werr := writeAllocationLedger(root, storageKey, rec)
+		return errors.Join(err, werr)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
