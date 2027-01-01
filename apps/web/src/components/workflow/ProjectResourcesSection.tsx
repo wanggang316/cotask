@@ -101,7 +101,8 @@ export function ProjectResourcesSection({
 
   function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    const sparsePaths = parseSparsePaths(sparseText);
+    const sparsePaths = executionMode === "in_place" ? [] : parseSparsePaths(sparseText);
+    const primaryField = isPrimary ? { isPrimary: true } : {};
     if (kind === "git_repo") {
       createResource.mutate(
         {
@@ -111,7 +112,7 @@ export function ProjectResourcesSection({
           baseBranch: baseBranch.trim(),
           sparsePaths,
           executionMode: "worktree",
-          isPrimary,
+          ...primaryField,
         },
         { onSuccess: resetAddForm },
       );
@@ -126,14 +127,14 @@ export function ProjectResourcesSection({
         baseBranch: baseBranch.trim(),
         sparsePaths,
         executionMode,
-        isPrimary,
+        ...primaryField,
       },
       { onSuccess: resetAddForm },
     );
   }
 
   function handleSaveEdit(r: ProjectResource) {
-    const sparsePaths = parseSparsePaths(editSparse);
+    const sparsePaths = editMode === "in_place" ? [] : parseSparsePaths(editSparse);
     updateResource.mutate(
       {
         resourceId: r.id,
@@ -289,8 +290,9 @@ export function ProjectResourcesSection({
                         Sparse paths (comma-separated)
                         <Input
                           value={editSparse}
+                          disabled={editMode === "in_place"}
                           onChange={(e) => setEditSparse(e.target.value)}
-                          placeholder="services/api, libs/shared"
+                          placeholder={editMode === "in_place" ? "Not supported in in_place mode" : "services/api, libs/shared"}
                           className="font-mono text-[12px]"
                         />
                       </label>
@@ -299,7 +301,11 @@ export function ProjectResourcesSection({
                           Execution mode
                           <select
                             value={editMode}
-                            onChange={(e) => setEditMode(e.target.value as ResourceExecutionMode)}
+                            onChange={(e) => {
+                              const next = e.target.value as ResourceExecutionMode;
+                              setEditMode(next);
+                              if (next === "in_place") setEditSparse("");
+                            }}
                             className={selectCls}
                           >
                             <option value="worktree">worktree (isolated per task)</option>
@@ -395,7 +401,11 @@ export function ProjectResourcesSection({
                 <select
                   aria-label="Execution mode"
                   value={executionMode}
-                  onChange={(e) => setExecutionMode(e.target.value as ResourceExecutionMode)}
+                  onChange={(e) => {
+                    const next = e.target.value as ResourceExecutionMode;
+                    setExecutionMode(next);
+                    if (next === "in_place") setSparseText("");
+                  }}
                   className={selectCls}
                 >
                   <option value="worktree">worktree (isolated per task)</option>
@@ -428,8 +438,9 @@ export function ProjectResourcesSection({
             Sparse paths (optional, comma-separated)
             <Input
               value={sparseText}
+              disabled={executionMode === "in_place"}
               onChange={(e) => setSparseText(e.target.value)}
-              placeholder="services/api, libs/shared"
+              placeholder={executionMode === "in_place" ? "Not supported in in_place mode" : "services/api, libs/shared"}
               className="font-mono text-[12px]"
             />
           </label>

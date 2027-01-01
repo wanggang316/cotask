@@ -943,15 +943,22 @@ private struct ProjectResourceEditorSheet: View {
                             Text(m.label).tag(m)
                         }
                     }
+                    .onChange(of: executionMode) { _, next in
+                        if next == .inPlace { sparseText = "" }
+                    }
                 }
                 TextField("Base branch (optional)", text: $baseBranch)
                     .font(.footnote.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Sparse paths (comma-separated)", text: $sparseText)
+                TextField(
+                    executionMode == .inPlace ? "Sparse paths not supported in place" : "Sparse paths (comma-separated)",
+                    text: $sparseText
+                )
                     .font(.footnote.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .disabled(executionMode == .inPlace)
                 Toggle("Primary resource", isOn: $isPrimary)
                     .tint(Theme.accent)
             }
@@ -998,16 +1005,20 @@ private struct ProjectResourceEditorSheet: View {
     }
 
     private func buildPayload() -> [String: AnyEncodable] {
-        let sparse = sparseText
-            .split(whereSeparator: { $0 == "," || $0 == "\n" })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let sparse: [String] = executionMode == .inPlace
+            ? []
+            : sparseText
+                .split(whereSeparator: { $0 == "," || $0 == "\n" })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
         var body: [String: AnyEncodable] = [
             "name": AnyEncodable(name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "baseBranch": AnyEncodable(baseBranch.trimmingCharacters(in: .whitespacesAndNewlines)),
             "sparsePaths": AnyEncodable(sparse),
-            "isPrimary": AnyEncodable(isPrimary),
         ]
+        if existing != nil || isPrimary {
+            body["isPrimary"] = AnyEncodable(isPrimary)
+        }
         if existing == nil {
             body["kind"] = AnyEncodable(kind.rawValue)
         }

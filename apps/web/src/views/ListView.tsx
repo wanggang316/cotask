@@ -72,7 +72,7 @@ export function ListView() {
     [agents.data],
   );
 
-  // The list is always grouped by status, as in Linear; the sort orders the
+  // The list is always grouped by status; the sort orders the
   // issues inside each group. The list of one project has a group for each
   // state of the project; the list of several projects has a group for each
   // category. Groups follow STATUS_GROUP_ORDER: active work first.

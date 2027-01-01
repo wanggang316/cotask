@@ -161,7 +161,7 @@ struct CreateTaskView: View {
                 if states.isEmpty { statusChip } else { stateChip }
                 priorityChip
                 if !data.users.isEmpty { assigneeChip }
-                if !data.agents.isEmpty { agentChip }
+                if data.agents.contains(where: { !$0.isArchived && $0.canBind }) || assigneeAgentId != nil { agentChip }
                 closeOnMergeChip
                 if !data.labels.isEmpty { labelsChip }
                 dueDateChip
@@ -233,7 +233,7 @@ struct CreateTaskView: View {
     }
 
     private var agentChip: some View {
-        let activeAgents = data.agents.filter { !$0.isArchived || $0.id == assigneeAgentId }
+        let bindableAgents = data.agents.filter { !$0.isArchived && $0.canBind }
         return Menu {
             Button {
                 assigneeAgentId = nil
@@ -244,19 +244,21 @@ struct CreateTaskView: View {
                     Text("No agent")
                 }
             }
-            Divider()
-            ForEach(activeAgents) { agent in
-                Button {
-                    assigneeAgentId = agent.id
-                    if !userPickedState && status == .backlog {
-                        status = .todo
-                        stateId = states.first(where: { $0.category == .todo })?.id
-                    }
-                } label: {
-                    if assigneeAgentId == agent.id {
-                        SwiftUI.Label(agent.name, systemImage: "checkmark")
-                    } else {
-                        Text(agent.name)
+            if !bindableAgents.isEmpty {
+                Divider()
+                ForEach(bindableAgents) { agent in
+                    Button {
+                        assigneeAgentId = agent.id
+                        if !userPickedState && status == .backlog {
+                            status = .todo
+                            stateId = states.first(where: { $0.category == .todo })?.id
+                        }
+                    } label: {
+                        if assigneeAgentId == agent.id {
+                            SwiftUI.Label(agent.name, systemImage: "checkmark")
+                        } else {
+                            Text(agent.name)
+                        }
                     }
                 }
             }

@@ -316,7 +316,7 @@ export function AgentAssigneePicker({
   agents: Agent[];
   onChange: (id: string | null) => void;
 }) {
-  const active = agents.filter((a) => !a.archivedAt || a.id === value);
+  const selectable = agents.filter((a) => !a.archivedAt && a.canBind);
   const current = agents.find((a) => a.id === value) ?? null;
   return (
     <Dropdown
@@ -341,7 +341,7 @@ export function AgentAssigneePicker({
           >
             No agent
           </DropdownItem>
-          {active.map((a) => (
+          {selectable.map((a) => (
             <DropdownItem
               key={a.id}
               selected={a.id === value}

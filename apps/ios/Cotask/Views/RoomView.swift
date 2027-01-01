@@ -281,7 +281,7 @@ struct RoomView: View {
             }
 
             let assignedAgent = app.data.agent(for: task.assigneeAgentId)
-            let activeAgents = app.data.agents.filter { !$0.isArchived || $0.id == task.assigneeAgentId }
+            let bindableAgents = app.data.agents.filter { !$0.isArchived && $0.canBind }
             Menu {
                 Button {
                     _Concurrency.Task {
@@ -294,9 +294,9 @@ struct RoomView: View {
                         Text("No agent")
                     }
                 }
-                if !activeAgents.isEmpty {
+                if !bindableAgents.isEmpty {
                     Divider()
-                    ForEach(activeAgents) { agent in
+                    ForEach(bindableAgents) { agent in
                         Button {
                             _Concurrency.Task {
                                 await store.update(["assigneeAgentId": AnyEncodable(agent.id)])
