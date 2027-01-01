@@ -941,6 +941,9 @@ func (d *daemonRun) runWorkspace(ctx context.Context, t *models.ClaimedTask) {
 		d.finishJob(t.ID, "", "", fmt.Errorf("the workspace job has no operation"))
 		return
 	}
+	if len(op.Resources) == 0 && len(t.ProjectResources) > 0 {
+		op.Resources = t.ProjectResources
+	}
 	switch op.Op {
 	case "provision":
 		ws, err := provisionWorkspace(ctx, op)
@@ -957,12 +960,35 @@ func (d *daemonRun) runWorkspace(ctx context.Context, t *models.ClaimedTask) {
 	}
 }
 
+type provisionedResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"`
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
+}
+
+type workspaceManifest struct {
+	TaskName      string                `json:"taskName"`
+	WorkspacePath string                `json:"workspacePath"`
+	ExecutionMode string                `json:"executionMode"`
+	Resources     []provisionedResource `json:"resources"`
+}
+
 // workspaceResult is what a provision reports to the engine.
 type workspaceResult struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Git    bool   `json:"git,omitempty"`
+	Path          string                `json:"path"`
+	Branch        string                `json:"branch,omitempty"`
+	Base          string                `json:"base,omitempty"`
+	Git           bool                  `json:"git,omitempty"`
+	ExecutionMode string                `json:"executionMode,omitempty"`
+	ManifestPath  string                `json:"manifestPath,omitempty"`
+	Resources     []provisionedResource `json:"resources,omitempty"`
 }
 
 // expandHome replaces a leading "~" with the home directory. A person types
@@ -978,10 +1004,115 @@ func expandHome(path string) string {
 	return filepath.Join(home, path[1:])
 }
 
+func safeSubDir(parent, name string) (string, error) {
+	clean := safeName(name)
+	if clean == "" || clean == "." || clean == ".." {
+		return "", fmt.Errorf("invalid directory name %q", name)
+	}
+	target := filepath.Join(parent, clean)
+	rel, err := filepath.Rel(parent, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsRune(rel, filepath.Separator) {
+		return "", fmt.Errorf("directory name %q escapes parent", name)
+	}
+	return target, nil
+}
+
+func validateInPlaceDir(raw string) (string, error) {
+	expanded := strings.TrimSpace(expandHome(raw))
+	if expanded == "" {
+		return "", fmt.Errorf("in_place mode requires a local directory path")
+	}
+	absPath, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("resolve local directory %q: %w", raw, err)
+	}
+	if filepath.Dir(absPath) == absPath {
+		return "", fmt.Errorf("in_place mode refuses filesystem root %q", absPath)
+	}
+	fi, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("local directory %q: %w", absPath, err)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", absPath)
+	}
+	return absPath, nil
+}
+
+func applySparseCheckout(ctx context.Context, dir string, rawPaths []string) error {
+	if len(rawPaths) == 0 {
+		return nil
+	}
+	sparse, err := models.NormalizeSparsePaths(rawPaths)
+	if err != nil {
+		return fmt.Errorf("sparse paths: %w", err)
+	}
+	if len(sparse) == 0 {
+		return nil
+	}
+	if _, err := git(ctx, dir, "sparse-checkout", "init", "--cone"); err != nil {
+		return fmt.Errorf("sparse-checkout init: %w", err)
+	}
+	args := append([]string{"sparse-checkout", "set", "--"}, sparse...)
+	if _, err := git(ctx, dir, args...); err != nil {
+		return fmt.Errorf("sparse-checkout set: %w", err)
+	}
+	return nil
+}
+
+func provisionWorktree(ctx context.Context, repoRoot, dir, branch, baseBranch string, sparsePaths []string) (string, error) {
+	if _, err := git(ctx, repoRoot, "rev-parse", "--git-dir"); err != nil {
+		return "", fmt.Errorf("%s is not a git repository", repoRoot)
+	}
+	if baseBranch == "" {
+		baseBranch = defaultBranch(ctx, repoRoot)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+			return "", err
+		}
+		// The branch can exist from an earlier workspace of the same task.
+		if _, err := git(ctx, repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+			if _, err := git(ctx, repoRoot, "worktree", "add", dir, branch); err != nil {
+				return "", err
+			}
+		} else {
+			if _, err := git(ctx, repoRoot, "worktree", "add", "--no-track", "-b", branch, dir, startPoint(ctx, repoRoot, baseBranch)); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err := applySparseCheckout(ctx, dir, sparsePaths); err != nil {
+		return "", err
+	}
+	return baseBranch, nil
+}
+
+func writeWorkspaceManifest(base, taskName string, m workspaceManifest) (string, error) {
+	metaDir, err := safeSubDir(filepath.Join(base, ".meta"), taskName)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		return "", fmt.Errorf("create workspace meta dir: %w", err)
+	}
+	manifestPath := filepath.Join(metaDir, "resources.json")
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		return "", fmt.Errorf("write resources manifest: %w", err)
+	}
+	return manifestPath, nil
+}
+
 // provisionWorkspace creates the working directory of a task. With a
-// repository it is a git worktree on a branch of its own; without one it is
-// an empty directory. A directory that exists is used again, so that a task
-// keeps its work across runs.
+// repository it is a git worktree on a branch of its own (with optional cone
+// sparse-checkout), or the local directory directly in in_place mode; without
+// one it is an empty directory. A directory that exists is used again, so that
+// a task keeps its work across runs.
 func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspaceResult, error) {
 	base, err := workspaceBase()
 	if err != nil {
@@ -991,48 +1122,273 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspace
 	if name == "" {
 		return nil, fmt.Errorf("the workspace has no name")
 	}
-	op.Root = expandHome(op.Root)
-	if op.Root == "" && op.URL != "" {
-		root, err := ensureClone(ctx, base, op.URL)
+	mode := op.ExecutionMode
+	if mode == "" {
+		mode = models.ExecutionModeWorktree
+	}
+	origRoot := strings.TrimSpace(expandHome(op.Root))
+	origURL := strings.TrimSpace(op.URL)
+
+	var res *workspaceResult
+	switch mode {
+	case models.ExecutionModeInPlace:
+		if origRoot == "" {
+			return nil, fmt.Errorf("in_place execution mode is only supported for local_directory resources")
+		}
+		absPath, err := validateInPlaceDir(origRoot)
 		if err != nil {
 			return nil, err
 		}
-		op.Root = root
-	}
-	if op.Root == "" {
-		dir := filepath.Join(base, "scratch", name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+		isGit := false
+		curBranch := ""
+		baseBranch := op.Base
+		if _, gerr := git(ctx, absPath, "rev-parse", "--git-dir"); gerr == nil {
+			isGit = true
+			if b, berr := git(ctx, absPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && b != "HEAD" {
+				curBranch = b
+			}
+			if baseBranch == "" {
+				baseBranch = defaultBranch(ctx, absPath)
+			}
 		}
-		return &workspaceResult{Path: dir}, nil
+		res = &workspaceResult{
+			Path:          absPath,
+			Branch:        curBranch,
+			Base:          baseBranch,
+			Git:           isGit,
+			ExecutionMode: models.ExecutionModeInPlace,
+		}
+	case models.ExecutionModeWorktree:
+		root := origRoot
+		if root == "" && origURL != "" {
+			cloned, err := ensureClone(ctx, base, origURL)
+			if err != nil {
+				return nil, err
+			}
+			root = cloned
+		}
+		if root == "" {
+			dir := filepath.Join(base, "scratch", name)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, err
+			}
+			res = &workspaceResult{Path: dir, ExecutionMode: models.ExecutionModeWorktree}
+		} else {
+			dir := filepath.Join(base, safeName(filepath.Base(root)), name)
+			baseBranch, err := provisionWorktree(ctx, root, dir, op.Branch, op.Base, op.SparsePaths)
+			if err != nil {
+				return nil, err
+			}
+			res = &workspaceResult{
+				Path:          dir,
+				Branch:        op.Branch,
+				Base:          baseBranch,
+				Git:           true,
+				ExecutionMode: models.ExecutionModeWorktree,
+			}
+		}
+	default:
+		return nil, fmt.Errorf("unsupported execution mode %q", mode)
 	}
 
-	if _, err := git(ctx, op.Root, "rev-parse", "--git-dir"); err != nil {
-		return nil, fmt.Errorf("%s is not a git repository", op.Root)
-	}
-	baseBranch := op.Base
-	if baseBranch == "" {
-		baseBranch = defaultBranch(ctx, op.Root)
-	}
-	dir := filepath.Join(base, safeName(filepath.Base(op.Root)), name)
-	res := &workspaceResult{Path: dir, Branch: op.Branch, Base: baseBranch, Git: true}
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-		return res, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	// Build resolved resources list and provision any secondary resources outside
+	// the primary working tree.
+	manifestResources, err := provisionSecondaryResources(ctx, base, name, op, origRoot, origURL, res)
+	if err != nil {
 		return nil, err
 	}
-	// The branch can exist from an earlier workspace of the same task.
-	if _, err := git(ctx, op.Root, "rev-parse", "--verify", "--quiet", "refs/heads/"+op.Branch); err == nil {
-		if _, err := git(ctx, op.Root, "worktree", "add", dir, op.Branch); err != nil {
+	res.Resources = manifestResources
+	if len(manifestResources) > 0 {
+		manifestPath, err := writeWorkspaceManifest(base, name, workspaceManifest{
+			TaskName:      name,
+			WorkspacePath: res.Path,
+			ExecutionMode: res.ExecutionMode,
+			Resources:     manifestResources,
+		})
+		if err != nil {
 			return nil, err
 		}
-		return res, nil
-	}
-	if _, err := git(ctx, op.Root, "worktree", "add", "--no-track", "-b", op.Branch, dir, startPoint(ctx, op.Root, baseBranch)); err != nil {
-		return nil, err
+		res.ManifestPath = manifestPath
 	}
 	return res, nil
+}
+
+func provisionSecondaryResources(
+	ctx context.Context,
+	base, taskName string,
+	op *models.WorkspaceOp,
+	origRoot, origURL string,
+	primaryRes *workspaceResult,
+) ([]provisionedResource, error) {
+	if len(op.Resources) == 0 {
+		if origRoot == "" && origURL == "" {
+			return nil, nil
+		}
+		kind := models.ResourceKindGitRepo
+		if origRoot != "" {
+			kind = models.ResourceKindLocalDirectory
+		}
+		return []provisionedResource{{
+			ID:            "primary",
+			Kind:          kind,
+			Name:          "primary",
+			Path:          primaryRes.Path,
+			RepoURL:       origURL,
+			BaseBranch:    primaryRes.Base,
+			Branch:        primaryRes.Branch,
+			SparsePaths:   op.SparsePaths,
+			ExecutionMode: primaryRes.ExecutionMode,
+			IsPrimary:     true,
+		}}, nil
+	}
+
+	primaryIdx := -1
+	absOrigRoot := ""
+	if origRoot != "" {
+		if a, err := filepath.Abs(origRoot); err == nil {
+			absOrigRoot = a
+		}
+	}
+	for i, r := range op.Resources {
+		if r.Kind == models.ResourceKindLocalDirectory && absOrigRoot != "" {
+			if a, err := filepath.Abs(expandHome(r.LocalPath)); err == nil && a == absOrigRoot {
+				if r.IsPrimary || primaryIdx == -1 {
+					primaryIdx = i
+				}
+			}
+		} else if r.Kind == models.ResourceKindGitRepo && origRoot == "" && origURL != "" && r.RepoURL == origURL {
+			if r.IsPrimary || primaryIdx == -1 {
+				primaryIdx = i
+			}
+		}
+	}
+
+	out := make([]provisionedResource, 0, len(op.Resources))
+	if primaryIdx >= 0 {
+		p := op.Resources[primaryIdx]
+		out = append(out, provisionedResource{
+			ID:            p.ID,
+			Kind:          p.Kind,
+			Name:          p.Name,
+			Path:          primaryRes.Path,
+			RepoURL:       p.RepoURL,
+			BaseBranch:    primaryRes.Base,
+			Branch:        primaryRes.Branch,
+			SparsePaths:   p.SparsePaths,
+			ExecutionMode: primaryRes.ExecutionMode,
+			IsPrimary:     true,
+		})
+	}
+
+	secTaskDir, err := safeSubDir(filepath.Join(base, ".secondary"), taskName)
+	if err != nil {
+		return nil, err
+	}
+	usedSlugs := map[string]bool{}
+	nextSlug := func(r models.WorkspaceResource, idx int) string {
+		slug := safeName(r.Name)
+		if slug == "" {
+			slug = safeName(r.ID)
+		}
+		if slug == "" {
+			slug = fmt.Sprintf("resource-%d", idx)
+		}
+		if usedSlugs[slug] {
+			suffix := safeName(r.ID)
+			if suffix == "" {
+				suffix = fmt.Sprintf("%d", idx)
+			}
+			slug = slug + "-" + suffix
+		}
+		usedSlugs[slug] = true
+		return slug
+	}
+
+	secBranch := op.Branch
+	if secBranch == "" {
+		secBranch = "cotask/" + strings.ToLower(taskName)
+	}
+
+	for i, r := range op.Resources {
+		if i == primaryIdx {
+			continue
+		}
+		switch r.Kind {
+		case models.ResourceKindGitRepo:
+			if strings.TrimSpace(r.RepoURL) == "" {
+				continue
+			}
+			secRoot, err := ensureClone(ctx, base, r.RepoURL)
+			if err != nil {
+				return nil, fmt.Errorf("secondary resource %q: %w", r.Name, err)
+			}
+			secDir, err := safeSubDir(secTaskDir, nextSlug(r, i))
+			if err != nil {
+				return nil, err
+			}
+			secBase, err := provisionWorktree(ctx, secRoot, secDir, secBranch, r.BaseBranch, r.SparsePaths)
+			if err != nil {
+				return nil, fmt.Errorf("secondary resource %q: %w", r.Name, err)
+			}
+			out = append(out, provisionedResource{
+				ID:            r.ID,
+				Kind:          r.Kind,
+				Name:          r.Name,
+				Path:          secDir,
+				RepoURL:       r.RepoURL,
+				BaseBranch:    secBase,
+				Branch:        secBranch,
+				SparsePaths:   r.SparsePaths,
+				ExecutionMode: models.ExecutionModeWorktree,
+				IsPrimary:     false,
+			})
+		case models.ResourceKindLocalDirectory:
+			if strings.TrimSpace(r.LocalPath) == "" {
+				continue
+			}
+			absSec, err := validateInPlaceDir(r.LocalPath)
+			if err != nil {
+				return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
+			}
+			secMode := r.ExecutionMode
+			if secMode == "" {
+				secMode = models.ExecutionModeWorktree
+			}
+			if secMode == models.ExecutionModeInPlace {
+				out = append(out, provisionedResource{
+					ID:            r.ID,
+					Kind:          r.Kind,
+					Name:          r.Name,
+					Path:          absSec,
+					BaseBranch:    r.BaseBranch,
+					SparsePaths:   r.SparsePaths,
+					ExecutionMode: models.ExecutionModeInPlace,
+					IsPrimary:     false,
+				})
+			} else {
+				secDir, err := safeSubDir(secTaskDir, nextSlug(r, i))
+				if err != nil {
+					return nil, err
+				}
+				secBase, err := provisionWorktree(ctx, absSec, secDir, secBranch, r.BaseBranch, r.SparsePaths)
+				if err != nil {
+					return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
+				}
+				out = append(out, provisionedResource{
+					ID:            r.ID,
+					Kind:          r.Kind,
+					Name:          r.Name,
+					Path:          secDir,
+					BaseBranch:    secBase,
+					Branch:        secBranch,
+					SparsePaths:   r.SparsePaths,
+					ExecutionMode: models.ExecutionModeWorktree,
+					IsPrimary:     false,
+				})
+			}
+		}
+	}
+	return out, nil
 }
 
 // startPoint returns the commit a new task branch starts from. With a remote
@@ -1050,13 +1406,37 @@ func startPoint(ctx context.Context, root, base string) string {
 	return "origin/" + base
 }
 
-// cleanupWorkspace removes the working directory of a task. It keeps the
-// branch, and git refuses to remove a worktree with uncommitted changes, so
-// no work is lost.
+func cleanupTaskMetaAndSecondary(ctx context.Context, base, taskName string) {
+	if strings.TrimSpace(taskName) == "" {
+		return
+	}
+	if secDir, err := safeSubDir(filepath.Join(base, ".secondary"), taskName); err == nil {
+		if entries, rerr := os.ReadDir(secDir); rerr == nil {
+			for _, e := range entries {
+				sub := filepath.Join(secDir, e.Name())
+				if common, gerr := git(ctx, sub, "rev-parse", "--path-format=absolute", "--git-common-dir"); gerr == nil && common != "" {
+					_, _ = git(ctx, common, "worktree", "remove", "--force", sub)
+				}
+			}
+		}
+		_ = os.RemoveAll(secDir)
+	}
+	if metaDir, err := safeSubDir(filepath.Join(base, ".meta"), taskName); err == nil {
+		_ = os.RemoveAll(metaDir)
+	}
+}
+
+// cleanupWorkspace removes the working directory of a task. For in_place mode
+// it is a strict no-op on op.Path (never deleting files or running git worktree
+// remove against it), cleaning only daemon-owned .meta and .secondary dirs.
 func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 	base, err := workspaceBase()
 	if err != nil {
 		return err
+	}
+	cleanupTaskMetaAndSecondary(ctx, base, op.Name)
+	if op.ExecutionMode == models.ExecutionModeInPlace {
+		return nil
 	}
 	rel, err := filepath.Rel(base, op.Path)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {

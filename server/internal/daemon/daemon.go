@@ -502,7 +502,46 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 		inputCh = inputs.ch
 	}
 
-	env := d.jobEnv(t.Env)
+	var extraEnv []string
+	var tempMetaDir string
+	defer func() {
+		if tempMetaDir != "" {
+			_ = os.RemoveAll(tempMetaDir)
+		}
+	}()
+	if !t.ReadOnly && len(t.ProjectResources) > 0 && strings.TrimSpace(t.Env["COTASK_PROJECT_RESOURCES"]) == "" {
+		if base, berr := workspaceBase(); berr == nil {
+			items := make([]provisionedResource, 0, len(t.ProjectResources))
+			for _, r := range t.ProjectResources {
+				p := r.LocalPath
+				if p == "" && r.IsPrimary {
+					p = workDir
+				}
+				items = append(items, provisionedResource{
+					ID:            r.ID,
+					Kind:          r.Kind,
+					Name:          r.Name,
+					Path:          p,
+					RepoURL:       r.RepoURL,
+					BaseBranch:    r.BaseBranch,
+					SparsePaths:   r.SparsePaths,
+					ExecutionMode: r.ExecutionMode,
+					IsPrimary:     r.IsPrimary,
+				})
+			}
+			if mpath, merr := writeWorkspaceManifest(base, t.ID, workspaceManifest{
+				TaskName:      safeName(t.ID),
+				WorkspacePath: workDir,
+				ExecutionMode: models.ExecutionModeWorktree,
+				Resources:     items,
+			}); merr == nil {
+				tempMetaDir = filepath.Dir(mpath)
+				extraEnv = append(extraEnv, "COTASK_PROJECT_RESOURCES="+mpath)
+			}
+		}
+	}
+
+	env := d.jobEnv(t.Env, extraEnv...)
 	prompt := t.Prompt
 	if d.turnWarning != nil {
 		if warning := d.turnWarning(execCtx, jobPath(env), d.register.CLIVersion); warning != "" {
