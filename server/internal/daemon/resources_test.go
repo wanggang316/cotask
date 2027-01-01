@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2775,4 +2776,259 @@ func TestR8Limits(t *testing.T) {
 	if _, err := root.Lstat(allocationRel("lim-ledg-big")); !os.IsNotExist(err) {
 		t.Fatalf("oversized ledger must not be written to disk: %v", err)
 	}
+}
+
+func TestR9Pending(t *testing.T) {
+	setupPending := func(t *testing.T, key, taskID, branch string) (string, *os.Root, string, pendingWorktreeRecord) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		canonBase, err := canonicalWorkspaceBase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(canonBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		containerID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce := "99887766554433221100aabbccddeeff"
+		markerRel := containerID.Rel + "/" + worktreeOwnerMarkerFile
+		markerJSON, _ := json.Marshal(worktreeOwnerMarker{StorageKey: key, TaskID: taskID, Nonce: nonce})
+		if err := writeAtomicRootFile(root, markerRel, append(markerJSON, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markerID, err := captureFileIdentity(root, markerRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key, "wt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtRel := containerID.Rel + "/wt"
+		wtAbs := filepath.Join(canonBase, filepath.FromSlash(wtRel))
+		pw := pendingWorktreeRecord{
+			RepoRoot:  canonicalRepoPath(repo),
+			Container: containerID,
+			Marker:    markerID,
+			Nonce:     nonce,
+			Rel:       wtRel,
+			AbsPath:   wtAbs,
+			Branch:    branch,
+			Primary:   true,
+			Worktree:  wtID,
+		}
+		if err := writeAllocationLedger(root, key, &allocationLedger{
+			StorageKey:       key,
+			TaskID:           taskID,
+			ExecutionMode:    models.ExecutionModeWorktree,
+			PendingWorktrees: []pendingWorktreeRecord{pw},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return canonBase, root, repo, pw
+	}
+
+	t.Run("trace", func(t *testing.T) {
+		canonBase, root, _, pw := setupPending(t, "r9-trace", "owner-r9", "cotask/r9-trace")
+		rec, found, err := readAllocationLedger(root, "r9-trace")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		rec.PendingWorktrees[0].StagedAsEmptyDir = true
+		persist := func() error { return writeAllocationLedger(root, "r9-trace", rec) }
+		opRel, _, staged, err := stageForVerifiedDeletion(root, rec.PendingWorktrees[0].Worktree, true, persist)
+		if err != nil || !staged {
+			t.Fatalf("stage empty wt: staged=%v err=%v", staged, err)
+		}
+
+		// Wrap git via a PATH shim that counts every git invocation.
+		shimDir := t.TempDir()
+		countFile := filepath.Join(shimDir, "git-count.log")
+		shimScript := "#!/bin/sh\necho call >> " + countFile + "\nexit 99\n"
+		if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir)
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r9",
+			StorageKey:    "r9-trace",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("flagged StagedAsEmptyDir resume failed: %v", err)
+		}
+		if data, rerr := os.ReadFile(countFile); rerr == nil && len(bytes.TrimSpace(data)) > 0 {
+			t.Fatalf("expected 0 git invocations on persisted StagedAsEmptyDir resume, got:\n%s", string(data))
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(opRel))); !os.IsNotExist(serr) {
+			t.Fatalf("staging op dir %s remained: %v", opRel, serr)
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(pw.Container.Rel))); !os.IsNotExist(serr) {
+			t.Fatalf("container remained: %v", serr)
+		}
+		if _, found, err := readAllocationLedger(root, "r9-trace"); err != nil || found {
+			t.Fatalf("ledger was not retired: found=%v err=%v", found, err)
+		}
+	})
+
+	t.Run("nogit", func(t *testing.T) {
+		_, root, _, _ := setupPending(t, "r9-nogit", "owner-r9", "cotask/r9-nogit")
+		rec, found, err := readAllocationLedger(root, "r9-nogit")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		rec.PendingWorktrees[0].StagedAsEmptyDir = true
+		persist := func() error { return writeAllocationLedger(root, "r9-nogit", rec) }
+		if _, _, staged, err := stageForVerifiedDeletion(root, rec.PendingWorktrees[0].Worktree, true, persist); err != nil || !staged {
+			t.Fatalf("stage empty wt: staged=%v err=%v", staged, err)
+		}
+
+		// Empty PATH: git binary is completely absent.
+		t.Setenv("PATH", t.TempDir())
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r9",
+			StorageKey:    "r9-nogit",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup with persisted StagedAsEmptyDir failed without git in PATH: %v", err)
+		}
+		if _, found, err := readAllocationLedger(root, "r9-nogit"); err != nil || found {
+			t.Fatalf("ledger was not retired: found=%v err=%v", found, err)
+		}
+	})
+
+	t.Run("nearLimit", func(t *testing.T) {
+		// 1. Largest admissible pending allocation (padded right up to maxLedgerAdmissionBytes)
+		// must survive interrupted staging and full cleanup to .tombstone.
+		_, root, repo, _ := setupPending(t, "r9-near", "owner-r9", "cotask/r9-near")
+		rec, found, err := readAllocationLedger(root, "r9-near")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		realRepo := canonicalRepoPath(repo)
+		padSeg := strings.Repeat("a", 120)
+		// Build realistic secondary entries referencing the real repository with
+		// multi-segment non-existent paths under .secondary/ so cleanup retires all
+		// entries cleanly to .tombstone.
+		for i := 0; i < 60; i++ {
+			baseRel := fmt.Sprintf(".secondary/r9-near/s-%03d/%s/%s/%s/%s/%s/%s/%s/%s", i, padSeg, padSeg, padSeg, padSeg, padSeg, padSeg, padSeg, padSeg)
+			r := secondaryWorktreeRecord{
+				RepoRoot:  realRepo,
+				Dir:       dirIdentity{Rel: baseRel + "/wt", Dev: 1, Ino: uint64(i + 1)},
+				Container: &dirIdentity{Rel: baseRel, Dev: 1, Ino: uint64(i + 501)},
+				Marker:    &dirIdentity{Rel: baseRel + "/.cotask-owner", Dev: 1, Ino: uint64(i + 1001)},
+			}
+			rec.SecondaryWorktrees = append(rec.SecondaryWorktrees, r)
+		}
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := maxLedgerAdmissionBytes - len(raw) - 1
+		if pad <= 0 {
+			t.Fatalf("expected positive admission headroom pad, got %d (raw=%d)", pad, len(raw))
+		}
+		// Pad Branch on PendingWorktrees[0] to hit exact maxLedgerAdmissionBytes.
+		rec.PendingWorktrees[0].Branch += "-" + strings.Repeat("b", pad-1)
+		if err := writeAllocationLedger(root, "r9-near", rec); err != nil {
+			t.Fatalf("admit max-size ledger: %v", err)
+		}
+		fi, err := root.Stat(allocationRel("r9-near"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Size() != maxLedgerAdmissionBytes {
+			t.Fatalf("admitted ledger size = %d, want exact maxLedgerAdmissionBytes (%d)", fi.Size(), maxLedgerAdmissionBytes)
+		}
+		// One byte past maxLedgerAdmissionBytes must be rejected at admission.
+		overRec := *rec
+		overRec.PendingWorktrees = append([]pendingWorktreeRecord(nil), rec.PendingWorktrees...)
+		overRec.PendingWorktrees[0].Branch += "z"
+		if err := writeAllocationLedger(root, "r9-near-over", &overRec); err == nil {
+			t.Fatal("ledger exceeding maxLedgerAdmissionBytes must be rejected at admission")
+		}
+
+		// Simulate interrupted staging on the max-admissible pending allocation, then clean up.
+		rec.PendingWorktrees[0].StagedAsEmptyDir = true
+		cleanupPersist := func() error { return writeAllocationLedgerForCleanup(root, "r9-near", rec) }
+		if _, _, staged, err := stageForVerifiedDeletion(root, rec.PendingWorktrees[0].Worktree, true, cleanupPersist); err != nil || !staged {
+			t.Fatalf("stage max-admissible pending wt: staged=%v err=%v", staged, err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r9",
+			StorageKey:    "r9-near",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup max-admissible ledger failed: %v", err)
+		}
+		if _, found, err := readAllocationLedger(root, "r9-near"); err != nil || found {
+			t.Fatalf("max-admissible ledger was not retired: found=%v err=%v", found, err)
+		}
+		if tomb, found, err := readAllocationTombstone(root, "r9-near"); err != nil || !found || tomb.TaskID != "owner-r9" {
+			t.Fatalf("expected tombstone after cleanup, got found=%v tomb=%+v err=%v", found, tomb, err)
+		}
+	})
+
+	t.Run("legacyIndentedExactLimit", func(t *testing.T) {
+		// An already-accepted legacy indented 262144-byte ledger on disk must
+		// compactly rewrite during cleanup and retire cleanly to .tombstone.
+		_, root, repo, _ := setupPending(t, "r9-ind", "owner-r9", "cotask/r9-ind")
+		rec, found, err := readAllocationLedger(root, "r9-ind")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		realRepo := canonicalRepoPath(repo)
+		padSeg := strings.Repeat("a", 120)
+		for i := 0; i < 40; i++ {
+			baseRel := fmt.Sprintf(".secondary/r9-ind/s-%03d/%s/%s/%s/%s/%s", i, padSeg, padSeg, padSeg, padSeg, padSeg)
+			rec.SecondaryWorktrees = append(rec.SecondaryWorktrees, secondaryWorktreeRecord{
+				RepoRoot:  realRepo,
+				Dir:       dirIdentity{Rel: baseRel + "/wt", Dev: 1, Ino: uint64(i + 1)},
+				Container: &dirIdentity{Rel: baseRel, Dev: 1, Ino: uint64(i + 501)},
+				Marker:    &dirIdentity{Rel: baseRel + "/.cotask-owner", Dev: 1, Ino: uint64(i + 1001)},
+			})
+		}
+		raw, err := json.MarshalIndent(rec, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := maxLedgerFileBytes - len(raw) - 1
+		if pad <= 0 {
+			t.Fatalf("expected positive pad for indented fixture, got %d", pad)
+		}
+		raw = append(raw, []byte(strings.Repeat(" ", pad))...)
+		raw = append(raw, '\n')
+		if len(raw) != maxLedgerFileBytes {
+			t.Fatalf("fixture size = %d, want %d", len(raw), maxLedgerFileBytes)
+		}
+		if err := writeAtomicRootFile(root, allocationRel("r9-ind"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r9",
+			StorageKey:    "r9-ind",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("cleanup of exact-limit legacy indented ledger failed: %v", err)
+		}
+		if _, found, err := readAllocationLedger(root, "r9-ind"); err != nil || found {
+			t.Fatalf("legacy indented ledger was not retired: found=%v err=%v", found, err)
+		}
+		if tomb, found, err := readAllocationTombstone(root, "r9-ind"); err != nil || !found || tomb.TaskID != "owner-r9" {
+			t.Fatalf("expected tombstone after legacy ledger cleanup, got found=%v tomb=%+v err=%v", found, tomb, err)
+		}
+	})
 }

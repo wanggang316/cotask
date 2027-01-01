@@ -1568,7 +1568,7 @@ func readAllocationLedger(root *os.Root, storageKey string) (*allocationLedger, 
 	return &rec, true, nil
 }
 
-func writeAllocationLedger(root *os.Root, storageKey string, rec *allocationLedger) error {
+func writeAllocationLedgerWithLimit(root *os.Root, storageKey string, rec *allocationLedger, maxBytes int) error {
 	if err := validDirSegment(storageKey); err != nil {
 		return err
 	}
@@ -1579,18 +1579,35 @@ func writeAllocationLedger(root *os.Root, storageKey string, rec *allocationLedg
 	if fi, lerr := root.Lstat(rel); lerr == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular()) {
 		return fmt.Errorf("refusing symlinked allocation ledger")
 	}
-	data, err := json.MarshalIndent(rec, "", "  ")
+	// Encode compactly so ledgers avoid pretty-print indentation bloat and stay
+	// well within bounded recovery budgets during cleanup transitions.
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	if len(data) > maxLedgerFileBytes {
-		return fmt.Errorf("allocation ledger exceeds maximum size of %d bytes", maxLedgerFileBytes)
+	if len(data) > maxBytes {
+		return fmt.Errorf("allocation ledger exceeds maximum size of %d bytes", maxBytes)
 	}
 	if err := writeAtomicRootFile(root, rel, data, 0o600); err != nil {
 		return fmt.Errorf("write allocation ledger: %w", err)
 	}
 	return nil
+}
+
+// writeAllocationLedger persists a new or growing allocation ledger under the
+// admission cap (maxLedgerAdmissionBytes), reserving maxLedgerCleanupReserveBytes
+// below maxLedgerFileBytes so every admitted allocation always has headroom for
+// cleanup staging transitions and phase flags.
+func writeAllocationLedger(root *os.Root, storageKey string, rec *allocationLedger) error {
+	return writeAllocationLedgerWithLimit(root, storageKey, rec, maxLedgerAdmissionBytes)
+}
+
+// writeAllocationLedgerForCleanup persists cleanup and rollback progress using
+// compact JSON up to the hard read limit (maxLedgerFileBytes), consuming the
+// headroom reserved at admission and compacting any legacy indented ledger.
+func writeAllocationLedgerForCleanup(root *os.Root, storageKey string, rec *allocationLedger) error {
+	return writeAllocationLedgerWithLimit(root, storageKey, rec, maxLedgerFileBytes)
 }
 
 func removeAllocationLedger(root *os.Root, storageKey string) error {
@@ -1748,8 +1765,16 @@ const (
 	maxMarkerFileBytes = 8 * 1024
 	// maxTombstoneFileBytes bounds .allocations/<storageKey>.tombstone reads and writes.
 	maxTombstoneFileBytes = 8 * 1024
-	// maxLedgerFileBytes bounds variable-size .allocations/<storageKey>.json reads and writes.
+	// maxLedgerFileBytes is the hard read and cleanup rewrite bound for
+	// .allocations/<storageKey>.json.
 	maxLedgerFileBytes = 256 * 1024
+	// maxLedgerCleanupReserveBytes reserves headroom below maxLedgerFileBytes
+	// for staging paths and phase-transition flags persisted during cleanup.
+	maxLedgerCleanupReserveBytes = 8 * 1024
+	// maxLedgerAdmissionBytes caps newly admitted and growing allocation ledgers
+	// so every admitted ledger fits cleanup transitions without exceeding
+	// maxLedgerFileBytes.
+	maxLedgerAdmissionBytes = maxLedgerFileBytes - maxLedgerCleanupReserveBytes
 )
 
 // readBoundedFile reads at most limit+1 bytes from r and rejects any input
@@ -2649,43 +2674,12 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 		// Resume already-staged worktree or empty-reservation removal, or verify
 		// and stage using the pre-reserved (Dev, Ino) without ever overwriting pw.Worktree.
 		if pw.Worktree.StagedRel != "" {
-			stagedAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Worktree.StagedRel))
-			resumeEmpty := pw.StagedAsEmptyDir
-			if !resumeEmpty {
-				// Also detect an interrupted staged empty directory that has no
-				// .git pointer and no Git worktree registration at either path.
-				if _, gerr := root.Lstat(pw.Worktree.StagedRel + "/.git"); os.IsNotExist(gerr) {
-					unlock := lockRepo(pw.RepoRoot)
-					regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
-					regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
-					unlock()
-					if errOrig != nil {
-						return errOrig
-					}
-					if errStaged != nil {
-						return errStaged
-					}
-					if !regOrig && !regStaged {
-						resumeEmpty = true
-					}
-				}
-			}
-			if resumeEmpty {
+			if pw.StagedAsEmptyDir {
+				// StagedAsEmptyDir was durably persisted after verifying under
+				// lockRepo that the reserved wt directory was never populated
+				// as a Git checkout. Resume under lockRepo using verified
+				// non-recursive rmdir with zero Git subprocess invocations.
 				unlock := lockRepo(pw.RepoRoot)
-				regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
-				regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
-				if errOrig != nil {
-					unlock()
-					return errOrig
-				}
-				if errStaged != nil {
-					unlock()
-					return errStaged
-				}
-				if regOrig || regStaged {
-					unlock()
-					return fmt.Errorf("quarantining pending worktree %q: staged empty reservation is registered in git", pw.Rel)
-				}
 				err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
 				unlock()
 				if err != nil {
@@ -2699,8 +2693,38 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 				}
 				pw.StagedAsEmptyDir = false
 			} else {
-				if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
-					return err
+				stagedAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Worktree.StagedRel))
+				resumeEmpty := false
+				// For unflagged legacy staged states, conservatively verify
+				// absence of .git and absence of Git worktree registration at
+				// both original and staged paths before using non-recursive rmdir.
+				if _, gerr := root.Lstat(pw.Worktree.StagedRel + "/.git"); os.IsNotExist(gerr) {
+					unlock := lockRepo(pw.RepoRoot)
+					regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+					regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
+					if errOrig != nil {
+						unlock()
+						return errOrig
+					}
+					if errStaged != nil {
+						unlock()
+						return errStaged
+					}
+					if !regOrig && !regStaged {
+						resumeEmpty = true
+						err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
+						unlock()
+						if err != nil {
+							return err
+						}
+					} else {
+						unlock()
+					}
+				}
+				if !resumeEmpty {
+					if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+						return err
+					}
 				}
 			}
 		} else {
@@ -2819,7 +2843,7 @@ func cleanupLedgerLocked(ctx context.Context, root *os.Root, canonBase string, r
 		if rec.StorageKey == "" {
 			return nil
 		}
-		return writeAllocationLedger(root, rec.StorageKey, rec)
+		return writeAllocationLedgerForCleanup(root, rec.StorageKey, rec)
 	}
 	for len(rec.PendingWorktrees) > 0 {
 		last := len(rec.PendingWorktrees) - 1
@@ -3061,7 +3085,7 @@ func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (res *works
 			if uerr := cleanupLedgerLocked(context.Background(), root, canonBase, ledger, op, protected); uerr != nil {
 				// Preserve the ledger with any remaining uncleaned artifacts so
 				// a subsequent cleanupWorkspace retry finishes cleaning them.
-				werr := writeAllocationLedger(root, storageKey, ledger)
+				werr := writeAllocationLedgerForCleanup(root, storageKey, ledger)
 				retErr = errors.Join(retErr, fmt.Errorf("rollback incomplete: %w", uerr), werr)
 				return
 			}
@@ -3559,7 +3583,7 @@ func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
 	}
 
 	if err := cleanupLedgerLocked(ctx, root, canonBase, rec, op, protected); err != nil {
-		werr := writeAllocationLedger(root, storageKey, rec)
+		werr := writeAllocationLedgerForCleanup(root, storageKey, rec)
 		return errors.Join(err, werr)
 	}
 	if err := ctx.Err(); err != nil {
