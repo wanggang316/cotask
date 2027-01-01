@@ -1153,3 +1153,148 @@ steps:
 		t.Fatalf("safe refs altered: %+v", detailMap)
 	}
 }
+
+func TestR9Text(t *testing.T) {
+	extra := []string{"/data/team", "/secret/deeper"}
+	cases := []struct {
+		name           string
+		in             string
+		wantText       string
+		wantStructured string
+	}{
+		{
+			name:           "url_followed_by_cjk_punctuation_and_path",
+			in:             "https://github.com/org/repo，输出目录：/outside/private/file",
+			wantText:       "https://github.com/org/repo，输出目录：<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "url_followed_by_nbsp_and_flag",
+			in:             "https://github.com/org/repo\u00a0-isystem/opt/private/include",
+			wantText:       "https://github.com/org/repo\u00a0-isystem<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "url_followed_by_arrow_and_path",
+			in:             "https://github.com/org/repo→/outside/private/file",
+			wantText:       "https://github.com/org/repo→<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "url_followed_by_colon_unicode_and_flag",
+			in:             "https://github.com/org/repo:错误→-I/outside/private/file",
+			wantText:       "https://github.com/org/repo:错误→-I<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "url_followed_by_arrow_and_multiletter_flag",
+			in:             "https://github.com/org/repo→-isystem/opt/private/include",
+			wantText:       "https://github.com/org/repo→-isystem<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "earliest_overlapping_known_prefix_in_url",
+			in:             "https://host/data/team/secret/deeper",
+			wantText:       "https://host/<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "earliest_overlapping_known_prefix_in_text",
+			in:             "open /data/team/secret/deeper: denied",
+			wantText:       "open <local-path>: denied",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "parenthesized_spaced_filename_copy",
+			in:             "/data/team/Final Report (copy)",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "parenthesized_spaced_filename_numbered",
+			in:             "/data/team/Final Report (1)",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "parenthesized_spaced_filename_wrapped_in_outer_parens",
+			in:             "failed (/data/team/Final Report (copy))",
+			wantText:       "failed (<local-path>)",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "safe_repo_url_preserved",
+			in:             "https://github.com/org/repo",
+			wantText:       "https://github.com/org/repo",
+			wantStructured: "https://github.com/org/repo",
+		},
+		{
+			name:           "safe_git_refs_preserved",
+			in:             "origin/main cotask/eng-1",
+			wantText:       "origin/main cotask/eng-1",
+			wantStructured: "origin/main cotask/eng-1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactHostPaths(tc.in, nil, extra...); got != tc.wantText {
+				t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.wantText)
+			}
+			if got := RedactSharedValue(tc.in, nil, extra...); got != tc.wantStructured {
+				t.Fatalf("RedactSharedValue(%q) = %q, want %q", tc.in, got, tc.wantStructured)
+			}
+		})
+	}
+}
+
+func TestR9Exec(t *testing.T) {
+	def := yamlDef(t, `
+name: exec-r9
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team", "/secret/deeper"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"https://github.com/org/repo→/outside/private/file","detail":{"cjk":"https://github.com/org/repo，输出目录：/outside/private/file","nbsp":"https://github.com/org/repo\u00a0-isystem/opt/private/include","arrow":"https://github.com/org/repo→/outside/private/file","stderr":"https://github.com/org/repo:错误→-I/outside/private/file","combo":"https://github.com/org/repo→-isystem/opt/private/include","https://github.com/org/repo，输出目录：/outside/private/file":"https://github.com/org/repo\u00a0-isystem/opt/private/include","url":"https://github.com/org/repo","refs":"origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("outcome = %v, want \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap, ok := execEv.Payload["detail"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected detail map, got %T %+v", execEv.Payload["detail"], execEv.Payload["detail"])
+	}
+	for k, v := range detailMap {
+		for _, bad := range []string{"/outside/private", "/opt/private", "-isystem", "-I/"} {
+			if strings.Contains(k, bad) {
+				t.Fatalf("EventExec detail key leaked %q: %q", bad, k)
+			}
+			if s, ok := v.(string); ok && strings.Contains(s, bad) {
+				t.Fatalf("EventExec detail[%q] leaked %q: %q", k, bad, s)
+			}
+		}
+	}
+	if detailMap["url"] != "https://github.com/org/repo" {
+		t.Fatalf("safe url altered: %+v", detailMap)
+	}
+	if detailMap["refs"] != "origin/main cotask/eng-1" {
+		t.Fatalf("safe refs altered: %+v", detailMap)
+	}
+}
