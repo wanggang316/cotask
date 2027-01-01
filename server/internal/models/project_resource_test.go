@@ -87,3 +87,32 @@ func TestValidateResourceName(t *testing.T) {
 		t.Fatal("121 runes should fail")
 	}
 }
+
+func TestEffectivePRMergePolicy(t *testing.T) {
+	bTrue, bFalse := true, false
+	cases := []struct {
+		name       string
+		projPolicy string
+		hasProject bool
+		close      *bool
+		want       string
+	}{
+		{"project-less inherit", "", false, nil, PRMergePolicyDone},
+		{"project-less close=true", "", false, &bTrue, PRMergePolicyDone},
+		{"project-less close=false", "", false, &bFalse, PRMergePolicyNone},
+		{"done + inherit", PRMergePolicyDone, true, nil, PRMergePolicyDone},
+		{"done + true", PRMergePolicyDone, true, &bTrue, PRMergePolicyDone},
+		{"done + false", PRMergePolicyDone, true, &bFalse, PRMergePolicyNone},
+		{"wake_owner + inherit", PRMergePolicyWakeOwner, true, nil, PRMergePolicyWakeOwner},
+		{"wake_owner + true", PRMergePolicyWakeOwner, true, &bTrue, PRMergePolicyDone},
+		{"wake_owner + false", PRMergePolicyWakeOwner, true, &bFalse, PRMergePolicyWakeOwner},
+		{"none + inherit", PRMergePolicyNone, true, nil, PRMergePolicyNone},
+		{"none + true", PRMergePolicyNone, true, &bTrue, PRMergePolicyDone},
+		{"none + false", PRMergePolicyNone, true, &bFalse, PRMergePolicyNone},
+	}
+	for _, tc := range cases {
+		if got := EffectivePRMergePolicy(tc.projPolicy, tc.hasProject, tc.close); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

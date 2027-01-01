@@ -50,7 +50,35 @@ type ProjectStatus string
 const (
 	ProjectActive   ProjectStatus = "active"
 	ProjectArchived ProjectStatus = "archived"
+
+	PRMergePolicyDone      = "done"
+	PRMergePolicyWakeOwner = "wake_owner"
+	PRMergePolicyNone      = "none"
 )
+
+func ValidPRMergePolicy(policy string) bool {
+	return policy == PRMergePolicyDone || policy == PRMergePolicyWakeOwner || policy == PRMergePolicyNone
+}
+
+// EffectivePRMergePolicy resolves the effective pull request merge policy from
+// the project's pr_merge_policy (default "done" when project-less or unset)
+// and the task's optional close_on_merge override.
+func EffectivePRMergePolicy(projectPolicy string, hasProject bool, closeOnMerge *bool) string {
+	base := PRMergePolicyDone
+	if hasProject && ValidPRMergePolicy(projectPolicy) {
+		base = projectPolicy
+	}
+	if closeOnMerge != nil {
+		if *closeOnMerge {
+			return PRMergePolicyDone
+		}
+		if base == PRMergePolicyWakeOwner {
+			return PRMergePolicyWakeOwner
+		}
+		return PRMergePolicyNone
+	}
+	return base
+}
 
 type User struct {
 	ID        string    `json:"id"`
@@ -83,6 +111,9 @@ type Project struct {
 	RepoURL string `json:"repoUrl"`
 	// RepoBranch is the base branch of RepoURL; empty is the default branch.
 	RepoBranch string `json:"repoBranch"`
+	// PRMergePolicy controls what happens when a pull request of a task merges:
+	// done (default), wake_owner, or none.
+	PRMergePolicy string `json:"prMergePolicy"`
 	// CreatedBy is the user who created the project.
 	CreatedBy *string   `json:"createdBy"`
 	Position  float64   `json:"position"`
@@ -121,10 +152,12 @@ type Task struct {
 	RoomStatus  string     `json:"roomStatus"`
 	RoomDetail  string     `json:"roomDetail"`
 	Priority    Priority   `json:"priority"`
-	ProjectID   *string    `json:"projectId"`
-	ParentID    *string    `json:"parentId"`
-	AssigneeID  *string    `json:"assigneeId"`
-	CreatedBy   *string    `json:"createdBy"`
+	ProjectID       *string `json:"projectId"`
+	ParentID        *string `json:"parentId"`
+	AssigneeID      *string `json:"assigneeId"`
+	AssigneeAgentID *string `json:"assigneeAgentId"`
+	CloseOnMerge    *bool   `json:"closeOnMerge"`
+	CreatedBy       *string `json:"createdBy"`
 	Estimate    *int       `json:"estimate"`
 	DueDate     *string    `json:"dueDate"`
 	Position    float64    `json:"position"`

@@ -349,10 +349,6 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 	}
 	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {
 		ws := o.tc.Workspace
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
-		if err != nil {
-			return result{}, err
-		}
 		op := &WorkspaceOp{
 			Op:            "cleanup",
 			Path:          ws.Path,
@@ -360,10 +356,14 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 			Name:          o.task.Identifier,
 			ExecutionMode: ws.ExecutionMode,
 		}
-		if repo != nil {
-			op.Root, op.URL = repo.Root, repo.URL
-		}
 		if o.task.ProjectID != "" {
+			repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
+			if err != nil {
+				return result{}, err
+			}
+			if repo != nil {
+				op.Root, op.URL = repo.Root, repo.URL
+			}
 			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID); rerr == nil {
 				op.Resources = resources
 			}
@@ -579,6 +579,7 @@ func (o *op) env(c *Cursor) map[string]any {
 			"title":       o.task.Title,
 			"description": o.task.Description,
 			"state":       o.task.State,
+			"category":    o.task.Category,
 			"labels":      labels,
 			"priority":    o.task.Priority,
 		},

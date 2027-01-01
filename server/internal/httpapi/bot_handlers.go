@@ -1051,10 +1051,10 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 	}
 	switch {
 	case r.Method == http.MethodPatch && sub == "":
-		// Only the owner settings: the name, the status and the bot of the
-		// project stay with the people.
+		// Only the owner and PR merge policy settings: the name, status and bot
+		// of the project stay with the people.
 		for k := range fields {
-			if k != "ownerAgentId" && k != "ownerMayMerge" {
+			if k != "ownerAgentId" && k != "ownerMayMerge" && k != "prMergePolicy" {
 				return "", false
 			}
 		}
@@ -1081,7 +1081,10 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 		if raw, has := fields["ownerMayMerge"]; has {
 			parts = append(parts, "the owner may approve a merge: "+string(raw))
 		}
-		return "change the owner settings: " + strings.Join(parts, ", "), true
+		if _, has := fields["prMergePolicy"]; has {
+			parts = append(parts, "PR merge policy "+str("prMergePolicy"))
+		}
+		return "change the project settings: " + strings.Join(parts, ", "), true
 	case "/states":
 		return "add the state " + str("name"), true
 	case "/repos":

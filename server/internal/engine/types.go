@@ -384,13 +384,16 @@ type Task struct {
 	State       string // state name; empty for a task without a project
 	Category    string
 	Labels      []string
-	Priority           int
-	ProjectID          string
-	ProjectKey         string
-	ProjectName        string
-	ProjectDescription string
-	ProjectResources   []ProjectResourceSummary
-	ParentID           string
+	Priority             int
+	ProjectID            string
+	ProjectKey           string
+	ProjectName          string
+	ProjectDescription   string
+	ProjectResources     []ProjectResourceSummary
+	ProjectPRMergePolicy string
+	AssigneeAgentID      string
+	CloseOnMerge         *bool
+	ParentID             string
 }
 
 // Binding is one workflow that a project enables, at its current version.

@@ -16,8 +16,9 @@ type projectCreateRequest struct {
 	Description string `json:"description"`
 	Color       string `json:"color"`
 	Icon        string `json:"icon"`
-	RepoURL     string `json:"repoUrl"`
-	RepoBranch  string `json:"repoBranch"`
+	RepoURL       string `json:"repoUrl"`
+	RepoBranch    string `json:"repoBranch"`
+	PRMergePolicy string `json:"prMergePolicy"`
 }
 
 func (a *API) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -70,15 +71,21 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	policy := strings.TrimSpace(req.PRMergePolicy)
+	if policy != "" && !models.ValidPRMergePolicy(policy) {
+		writeErr(w, http.StatusBadRequest, "prMergePolicy must be done, wake_owner, or none")
+		return
+	}
 	p, err := a.store.CreateProject(r.Context(), teamIDFrom(r.Context()), store.ProjectInput{
-		Key:         req.Key,
-		Name:        req.Name,
-		Description: req.Description,
-		Color:       req.Color,
-		Icon:        req.Icon,
-		RepoURL:     repoURL,
-		RepoBranch:  strings.TrimSpace(req.RepoBranch),
-		CreatedBy:   userIDFrom(r.Context()),
+		Key:           req.Key,
+		Name:          req.Name,
+		Description:   req.Description,
+		Color:         req.Color,
+		Icon:          req.Icon,
+		RepoURL:       repoURL,
+		RepoBranch:    strings.TrimSpace(req.RepoBranch),
+		PRMergePolicy: policy,
+		CreatedBy:     userIDFrom(r.Context()),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -115,6 +122,8 @@ type projectUpdateRequest struct {
 	// BotAgentID is the agent that is the bot of the project; "" removes the
 	// bot.
 	BotAgentID *string `json:"botAgentId"`
+	// PRMergePolicy is done, wake_owner, or none.
+	PRMergePolicy *string `json:"prMergePolicy"`
 }
 
 func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +134,7 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// The owner agent is a setting of the project; the other fields belong to
 	// whoever may delete the project.
-	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil || req.BotAgentID != nil {
+	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil || req.BotAgentID != nil || req.PRMergePolicy != nil {
 		if !canManageTeam(r.Context()) {
 			writeForbidden(w)
 			return
@@ -199,6 +208,14 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.OwnerMayMerge != nil {
 		fields["owner_may_merge"] = *req.OwnerMayMerge
+	}
+	if req.PRMergePolicy != nil {
+		pol := strings.TrimSpace(*req.PRMergePolicy)
+		if !models.ValidPRMergePolicy(pol) {
+			writeErr(w, http.StatusBadRequest, "prMergePolicy must be done, wake_owner, or none")
+			return
+		}
+		fields["pr_merge_policy"] = pol
 	}
 	if req.BotAgentID != nil {
 		if *req.BotAgentID == "" {

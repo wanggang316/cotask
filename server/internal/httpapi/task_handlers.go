@@ -45,6 +45,9 @@ func (a *API) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if aid := q.Get("assigneeId"); aid != "" {
 		f.AssigneeID = &aid
 	}
+	if aaid := q.Get("assigneeAgentId"); aaid != "" {
+		f.AssigneeAgentID = &aaid
+	}
 	f.LabelIDs = splitCSV(q, "label")
 	if l := q.Get("limit"); l != "" {
 		if n, err := strconv.Atoi(l); err == nil {
@@ -76,10 +79,12 @@ type taskCreateRequest struct {
 	Status      string   `json:"status"`
 	StateID     *string  `json:"stateId"`
 	Priority    int      `json:"priority"`
-	ProjectID   *string  `json:"projectId"`
-	ParentID    *string  `json:"parentId"`
-	AssigneeID  *string  `json:"assigneeId"`
-	Estimate    *int     `json:"estimate"`
+	ProjectID       *string  `json:"projectId"`
+	ParentID        *string  `json:"parentId"`
+	AssigneeID      *string  `json:"assigneeId"`
+	AssigneeAgentID *string  `json:"assigneeAgentId"`
+	CloseOnMerge    *bool    `json:"closeOnMerge"`
+	Estimate        *int     `json:"estimate"`
 	DueDate     *string  `json:"dueDate"`
 	LabelIDs    []string `json:"labelIds"`
 }
@@ -112,6 +117,11 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	team := teamIDFrom(r.Context())
 	if !a.assignable(r, team, emptyToNil(req.AssigneeID)) {
 		writeErr(w, http.StatusBadRequest, errNotAMember)
+		return
+	}
+	assigneeAgentID := emptyToNil(req.AssigneeAgentID)
+	if msg, ok := a.assignableAgent(r, team, assigneeAgentID); !ok {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 	parentID := emptyToNil(req.ParentID)
@@ -148,10 +158,12 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		Status:      status,
 		StateID:     emptyToNil(req.StateID),
 		Priority:    priority,
-		ProjectID:   emptyToNil(req.ProjectID),
-		ParentID:    parentID,
-		AssigneeID:  emptyToNil(req.AssigneeID),
-		Estimate:    req.Estimate,
+		ProjectID:       emptyToNil(req.ProjectID),
+		ParentID:        parentID,
+		AssigneeID:      emptyToNil(req.AssigneeID),
+		AssigneeAgentID: assigneeAgentID,
+		CloseOnMerge:    req.CloseOnMerge,
+		Estimate:        req.Estimate,
 		DueDate:     emptyToNil(req.DueDate),
 		LabelIDs:    req.LabelIDs,
 		CreatedBy:   userIDFrom(r.Context()),
@@ -302,6 +314,15 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fields["assignee_id"] = v
+		case "assigneeAgentId":
+			fields["assignee_agent_id"] = nullableString(msg)
+		case "closeOnMerge":
+			v, ok := nullableBoolInt(msg)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "closeOnMerge must be a boolean or null")
+				return
+			}
+			fields["close_on_merge"] = v
 		case "estimate":
 			fields["estimate"] = nullableInt(msg)
 		case "dueDate":
@@ -328,6 +349,16 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreErr(w, err)
 		return
+	}
+	if rawAgent, has := fields["assignee_agent_id"]; has {
+		if aid, ok := rawAgent.(string); ok && aid != "" {
+			if before.AssigneeAgentID == nil || *before.AssigneeAgentID != aid {
+				if msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &aid); !valid {
+					writeErr(w, http.StatusBadRequest, msg)
+					return
+				}
+			}
+		}
 	}
 	by := a.actor(r)
 	if by.By == engine.OwnerRole {
@@ -400,6 +431,16 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		if parent, err := a.store.NoteParent(r.Context(), id); err == nil && parent != "" {
 			a.reconcile(r, parent)
 		}
+	} else if t.ProjectID == nil && t.Status != before.Status {
+		ev := engine.Event{Type: engine.EventStateChanged, Payload: by.Stamp(map[string]any{
+			"from": string(before.Status), "to": string(t.Status),
+		})}
+		if err := a.engine.Emit(r.Context(), id, ev); err != nil {
+			slog.Warn("reconcile", "task", id, "err", err)
+		}
+		if parent, err := a.store.NoteParent(r.Context(), id); err == nil && parent != "" {
+			a.reconcile(r, parent)
+		}
 	} else {
 		a.reconcile(r, id)
 	}
@@ -456,6 +497,34 @@ func (a *API) assignable(r *http.Request, team string, userID *string) bool {
 	}
 	_, err := a.store.MemberTeam(r.Context(), *userID, team)
 	return err == nil
+}
+
+func (a *API) assignableAgent(r *http.Request, team string, agentID *string) (string, bool) {
+	if agentID == nil {
+		return "", true
+	}
+	ag, err := a.store.GetAgent(r.Context(), team, *agentID)
+	if err != nil {
+		return "the assigned agent does not exist in this team", false
+	}
+	if ag.ArchivedAt != nil {
+		return "the assigned agent is archived", false
+	}
+	return "", true
+}
+
+func nullableBoolInt(msg json.RawMessage) (any, bool) {
+	if strings.TrimSpace(string(msg)) == "null" {
+		return nil, true
+	}
+	var v bool
+	if err := json.Unmarshal(msg, &v); err != nil {
+		return nil, false
+	}
+	if v {
+		return 1, true
+	}
+	return 0, true
 }
 
 // nullableString returns nil for JSON null/empty, else the string value.

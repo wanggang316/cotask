@@ -118,6 +118,13 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 		}
 
 		if task.ProjectID == nil {
+			if task.AssigneeAgentID != nil && *task.AssigneeAgentID != "" {
+				r := models.RoomRole{Role: workflow.RoleOf(*task.AssigneeAgentID), AgentID: *task.AssigneeAgentID, Label: "Assigned agent"}
+				if a, err := tx.Agent(ctx, *task.AssigneeAgentID); err == nil {
+					r.AgentName, r.AgentProvider = a.Name, a.Provider
+				}
+				room.Roles = append(room.Roles, r)
+			}
 			return nil
 		}
 		set, err := tx.Settings(ctx, *task.ProjectID)

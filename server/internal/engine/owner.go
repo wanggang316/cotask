@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/workflow"
 )
 
@@ -251,6 +252,11 @@ func (o *op) wakes(events []RoomEvent, rows []workflow.Row, os *OwnerState, retr
 				out = append(out, wake{text: fmt.Sprintf("The checks of the pull request %s failed.", fence(str(ev, "url"))), key: "checks:" + str(ev, "url")})
 			case "closed":
 				out = append(out, wake{text: fmt.Sprintf("The pull request %s was closed without a merge.", fence(str(ev, "url")))})
+			case "merged":
+				policy := models.EffectivePRMergePolicy(o.task.ProjectPRMergePolicy, o.task.ProjectID != "", o.task.CloseOnMerge)
+				if policy == models.PRMergePolicyWakeOwner || policy == models.PRMergePolicyDone {
+					out = append(out, wake{text: fmt.Sprintf("The pull request %s was merged.", fence(str(ev, "url")))})
+				}
 			}
 		case EventWakeup:
 			text := "A wakeup of the task fired."

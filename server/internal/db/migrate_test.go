@@ -814,3 +814,55 @@ func TestProjectResourcesMigration(t *testing.T) {
 		t.Fatalf("project_resources should cascade delete, got %d", n)
 	}
 }
+
+func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
+	d := openAt(t, "0048_project_resources.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO runtimes (id, user_id, daemon_id, provider, name, status, created_at, updated_at) VALUES ('rt1', 'u1', 'd1', 'opencode', 'mac', 'online', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO agents (id, team_id, user_id, runtime_id, name, created_at, updated_at) VALUES ('ag1', 't1', 'u1', 'rt1', 'Worker', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO tasks (id, team_id, number, identifier, title, status, priority, position, created_at, updated_at) VALUES ('tk1', 't1', 1, 'TASK-1', 'Standalone', 'todo', 0, 1.0, ?, ?)`, now, now)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0048 to 0049: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	var policy string
+	if err := d.QueryRow(`SELECT pr_merge_policy FROM projects WHERE id = 'p1'`).Scan(&policy); err != nil {
+		t.Fatalf("scan pr_merge_policy: %v", err)
+	}
+	if policy != "done" {
+		t.Fatalf("default pr_merge_policy = %q, want done", policy)
+	}
+
+	var assigneeAgent sql.NullString
+	var closeOnMerge sql.NullInt64
+	if err := d.QueryRow(`SELECT assignee_agent_id, close_on_merge FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent, &closeOnMerge); err != nil {
+		t.Fatalf("scan task direct columns: %v", err)
+	}
+	if assigneeAgent.Valid || closeOnMerge.Valid {
+		t.Fatalf("expected NULL defaults on existing task, got %v %v", assigneeAgent, closeOnMerge)
+	}
+
+	// CHECK constraints reject invalid values.
+	if _, err := d.Exec(`UPDATE projects SET pr_merge_policy = 'invalid' WHERE id = 'p1'`); err == nil {
+		t.Fatal("invalid pr_merge_policy should violate CHECK")
+	}
+	if _, err := d.Exec(`UPDATE tasks SET close_on_merge = 2 WHERE id = 'tk1'`); err == nil {
+		t.Fatal("close_on_merge=2 should violate CHECK")
+	}
+
+	// Deleting an assigned agent sets assignee_agent_id to NULL.
+	exec(t, d, `UPDATE tasks SET assignee_agent_id = 'ag1', close_on_merge = 1 WHERE id = 'tk1'`)
+	exec(t, d, `DELETE FROM agents WHERE id = 'ag1'`)
+	if err := d.QueryRow(`SELECT assignee_agent_id FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent); err != nil {
+		t.Fatalf("scan assignee_agent_id after delete: %v", err)
+	}
+	if assigneeAgent.Valid {
+		t.Fatalf("expected assignee_agent_id to become NULL on agent delete, got %q", assigneeAgent.String)
+	}
+}

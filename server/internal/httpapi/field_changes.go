@@ -27,6 +27,12 @@ func (a *API) fieldChanges(r *http.Request, before, after *models.Task) []map[st
 	if str(before.AssigneeID) != str(after.AssigneeID) {
 		change("assignee", a.userName(r, before.AssigneeID), a.userName(r, after.AssigneeID))
 	}
+	if str(before.AssigneeAgentID) != str(after.AssigneeAgentID) {
+		change("assigneeAgentId", a.agentName(r, before.AssigneeAgentID), a.agentName(r, after.AssigneeAgentID))
+	}
+	if !boolPtrEqual(before.CloseOnMerge, after.CloseOnMerge) {
+		change("closeOnMerge", boolPtrAny(before.CloseOnMerge), boolPtrAny(after.CloseOnMerge))
+	}
 	if str(before.ProjectID) != str(after.ProjectID) {
 		change("project", a.projectName(r, before.ProjectID), a.projectName(r, after.ProjectID))
 	}
@@ -66,6 +72,34 @@ func (a *API) projectName(r *http.Request, id *string) string {
 		return ""
 	}
 	return p.Name
+}
+
+func (a *API) agentName(r *http.Request, id *string) string {
+	if id == nil || *id == "" {
+		return ""
+	}
+	ag, err := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), *id)
+	if err != nil {
+		return *id
+	}
+	return ag.Name
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func boolPtrAny(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // labelDiff returns the names of the labels that an update added and removed.

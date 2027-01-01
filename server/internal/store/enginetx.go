@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gump/cotask/server/internal/engine"
+	"github.com/gump/cotask/server/internal/models"
 	"github.com/gump/cotask/server/internal/workflow"
 )
 
@@ -41,17 +42,20 @@ type engineTx struct {
 
 func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error) {
 	var t engine.Task
-	var projectID, key, name, projectDesc, parent sql.NullString
+	var projectID, key, name, projectDesc, projectPolicy, assigneeAgent, parent sql.NullString
+	var closeOnMerge sql.NullInt64
 	err := e.tx.QueryRowContext(ctx,
 		`SELECT t.id, t.identifier, t.title, t.description, t.done_means, t.waiting_note, t.version,
-		        COALESCE(ps.name, ''), t.status, t.priority,
-		        t.project_id, p.key, p.name, p.description, t.parent_id, t.transfer_generation
+		        COALESCE(ps.name, t.status), t.status, t.priority,
+		        t.project_id, p.key, p.name, p.description, COALESCE(p.pr_merge_policy, 'done'),
+		        t.assignee_agent_id, t.close_on_merge, t.parent_id, t.transfer_generation
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
 		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.DoneMeans, &t.WaitingNote, &t.Version,
-			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &projectDesc, &parent, &t.TransferGeneration)
+			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &projectDesc, &projectPolicy,
+			&assigneeAgent, &closeOnMerge, &parent, &t.TransferGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
@@ -59,6 +63,9 @@ func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error
 		return nil, err
 	}
 	t.ProjectID, t.ProjectKey, t.ProjectName, t.ProjectDescription = projectID.String, key.String, name.String, projectDesc.String
+	t.ProjectPRMergePolicy = projectPolicy.String
+	t.AssigneeAgentID = assigneeAgent.String
+	t.CloseOnMerge = boolPtr(closeOnMerge)
 	t.ParentID = parent.String
 
 	if t.ProjectID != "" {
@@ -150,6 +157,31 @@ func (e *engineTx) Bindings(ctx context.Context, projectID string) ([]engine.Bin
 // version can be older than the current one, and the project can have
 // disabled the workflow since the run started.
 func (e *engineTx) Binding(ctx context.Context, versionID, projectID string) (*engine.Binding, error) {
+	if strings.HasPrefix(versionID, workflow.DirectPrefix) {
+		todoStates, inProgressStates, terminalStates, err := e.directStateGroups(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		if versionID == workflow.DirectCleanupID {
+			u := workflow.CompileDirectCleanup(terminalStates)
+			return &engine.Binding{
+				WorkflowID: u.ID, VersionID: u.ID, Slug: u.Def.Name, Def: u.Def,
+				RoleAgents: u.RoleAgents, Inputs: map[string]any{},
+			}, nil
+		}
+		if agentID, ok := strings.CutPrefix(versionID, workflow.DirectWorkPrefix); ok && agentID != "" {
+			u := workflow.CompileDirectWork(agentID, todoStates, inProgressStates)
+			return &engine.Binding{
+				WorkflowID: u.ID, VersionID: u.ID, Slug: u.Def.Name, Def: u.Def,
+				RoleAgents: u.RoleAgents, Inputs: map[string]any{},
+			}, nil
+		}
+		return &engine.Binding{
+			WorkflowID: versionID, VersionID: versionID, Slug: "removed",
+			Def:        &workflow.Definition{Name: "removed"},
+			RoleAgents: map[string]string{}, Inputs: map[string]any{},
+		}, nil
+	}
 	if strings.HasPrefix(versionID, workflow.GeneratedPrefix) {
 		// The table is compiled when it is read: a run follows the line of
 		// its state as it is now.
@@ -615,6 +647,38 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 		}
 		return err
 	}
+	now := nowStr()
+	if !projectID.Valid || projectID.String == "" {
+		st := models.TaskStatus(strings.ToLower(strings.TrimSpace(state)))
+		if !st.Valid() {
+			return engine.ErrUnknownState
+		}
+		if st.Terminal() {
+			if _, err := e.tx.ExecContext(ctx,
+				`UPDATE tasks
+				    SET state_id = NULL, status = ?, completed_at = ?,
+				        waiting_note = '', waiting_since = NULL, waiting_checked_at = NULL,
+				        version = version + 1, updated_at = ?
+				  WHERE id = ?`,
+				string(st), now, now, taskID); err != nil {
+				return err
+			}
+			if err := cancelTerminalTaskWaitsTx(ctx, e.tx, taskID, now); err != nil {
+				return err
+			}
+		} else {
+			if _, err := e.tx.ExecContext(ctx,
+				`UPDATE tasks
+				    SET state_id = NULL, status = ?, completed_at = NULL,
+				        version = version + 1, updated_at = ?
+				  WHERE id = ?`,
+				string(st), now, taskID); err != nil {
+				return err
+			}
+		}
+		_, err := noteParent(ctx, e.tx, taskID)
+		return err
+	}
 	st, err := stateByName(ctx, e.tx, projectID.String, state)
 	if err != nil {
 		return err
@@ -622,7 +686,6 @@ func (e *engineTx) SetTaskState(ctx context.Context, taskID, state string) error
 	if st == nil {
 		return engine.ErrUnknownState
 	}
-	now := nowStr()
 	if st.category.Terminal() {
 		_, err = e.tx.ExecContext(ctx,
 			`UPDATE tasks
@@ -743,13 +806,23 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 }
 
 // SweepTaskIDs lists the tasks that can have engine work: a task with a
-// live run, owner turn or pending transfer, or an open or tracked task in a workflow project.
+// live run, owner turn or pending transfer, an open task with a direct agent,
+// a terminal task that still has a task context to clean up, or an open or
+// tracked task in a workflow project.
 func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT task_id FROM runs WHERE status IN ('running', 'attention')
 		 UNION
 		 SELECT task_id FROM task_contexts WHERE json_extract(state, '$.owner.jobId') IS NOT NULL
 		    OR json_extract(state, '$.owner.transferPending') = 1
+		 UNION
+		 SELECT id FROM tasks
+		  WHERE status NOT IN ('done', 'canceled')
+		    AND assignee_agent_id IS NOT NULL AND assignee_agent_id != ''
+		 UNION
+		 SELECT c.task_id FROM task_contexts c
+		   JOIN tasks t ON t.id = c.task_id
+		  WHERE t.status IN ('done', 'canceled')
 		 UNION
 		 SELECT t.id FROM tasks t
 		  WHERE (t.project_id IN (SELECT project_id FROM project_workflows)
@@ -769,4 +842,25 @@ func (e *engineTx) SweepTaskIDs(ctx context.Context) ([]string, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (e *engineTx) directStateGroups(ctx context.Context, projectID string) (todo, inProgress, terminal []string, err error) {
+	if projectID == "" {
+		return []string{"todo"}, []string{"in_progress"}, []string{"done", "canceled"}, nil
+	}
+	rows, err := tableRows(ctx, e.tx, projectID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, r := range rows {
+		switch r.Category {
+		case "todo":
+			todo = append(todo, r.State)
+		case "in_progress":
+			inProgress = append(inProgress, r.State)
+		case "done", "canceled":
+			terminal = append(terminal, r.State)
+		}
+	}
+	return todo, inProgress, terminal, nil
 }

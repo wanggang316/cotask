@@ -24,10 +24,12 @@ type TaskInput struct {
 	Status      models.TaskStatus
 	StateID     *string // a state of the project; wins over Status
 	Priority    models.Priority
-	ProjectID   *string
-	ParentID    *string // the task that this task is a sub-task of
-	AssigneeID  *string
-	Estimate    *int
+	ProjectID       *string
+	ParentID        *string // the task that this task is a sub-task of
+	AssigneeID      *string
+	AssigneeAgentID *string
+	CloseOnMerge    *bool
+	Estimate        *int
 	DueDate     *string
 	LabelIDs    []string
 	CreatedBy   string // the user who creates the task
@@ -41,9 +43,10 @@ type TaskFilter struct {
 	Priorities []models.Priority
 	ProjectID  *string // filter to a specific project
 	ParentID   *string // only the sub-tasks of this task
-	NoProject  bool    // only tasks with no project (mutually exclusive w/ ProjectID)
-	AssigneeID *string
-	LabelIDs   []string // tasks having ANY of these labels
+	NoProject       bool // only tasks with no project (mutually exclusive w/ ProjectID)
+	AssigneeID      *string
+	AssigneeAgentID *string
+	LabelIDs        []string // tasks having ANY of these labels
 	Search     string   // substring match on title/identifier
 	SortBy     string   // position | created | updated | priority | title
 	SortDir    string   // asc | desc
@@ -146,10 +149,10 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 		waitingSince = now
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, team_id, number, identifier, title, description, done_means, waiting_note, waiting_since, status, state_id, priority, project_id, assignee_id, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, team_id, number, identifier, title, description, done_means, waiting_note, waiting_since, status, state_id, priority, project_id, assignee_id, assignee_agent_id, close_on_merge, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, teamID, number, identifier, in.Title, in.Description, in.DoneMeans, in.WaitingNote, waitingSince, string(in.Status), stateID, int(in.Priority),
-		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullInt(in.Estimate), nullStr(in.DueDate),
+		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullStr(in.AssigneeAgentID), nullBoolInt(in.CloseOnMerge), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt, nullStr(in.ParentID), nullIfEmpty(in.CreatedBy))
 	if err != nil {
 		return nil, false, err
@@ -246,6 +249,10 @@ func (s *Store) ListTasks(ctx context.Context, teamID string, f TaskFilter) ([]m
 	if f.AssigneeID != nil && *f.AssigneeID != "" {
 		where = append(where, "t.assignee_id = ?")
 		args = append(args, *f.AssigneeID)
+	}
+	if f.AssigneeAgentID != nil && *f.AssigneeAgentID != "" {
+		where = append(where, "t.assignee_agent_id = ?")
+		args = append(args, *f.AssigneeAgentID)
 	}
 	if len(f.LabelIDs) > 0 {
 		ph := make([]string, len(f.LabelIDs))
@@ -660,7 +667,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 
 // --- helpers ---
 
-const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
+const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.assignee_agent_id, t.close_on_merge, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
        t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id, t.created_by,
        t.version, t.done_means, t.waiting_note, t.waiting_since, t.close_reason
   FROM tasks t
@@ -775,11 +782,11 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var t models.Task
 	var status string
 	var priority int
-	var projectID, assigneeID, dueDate, completedAt, stateID, parentID, createdBy, waitingSince sql.NullString
-	var estimate sql.NullInt64
+	var projectID, assigneeID, assigneeAgentID, dueDate, completedAt, stateID, parentID, createdBy, waitingSince sql.NullString
+	var closeOnMerge, estimate sql.NullInt64
 	var created, updated string
 	if err := scan(&t.ID, &t.TeamID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
-		&projectID, &assigneeID, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
+		&projectID, &assigneeID, &assigneeAgentID, &closeOnMerge, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
 		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID, &createdBy,
 		&t.Version, &t.DoneMeans, &t.WaitingNote, &waitingSince, &t.CloseReason); err != nil {
 		return nil, err
@@ -800,6 +807,8 @@ func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	t.Priority = models.Priority(priority)
 	t.ProjectID = strPtr(projectID)
 	t.AssigneeID = strPtr(assigneeID)
+	t.AssigneeAgentID = strPtr(assigneeAgentID)
+	t.CloseOnMerge = boolPtr(closeOnMerge)
 	t.Estimate = intPtr(estimate)
 	t.DueDate = strPtr(dueDate)
 	t.CreatedAt = parseTime(created)
@@ -881,4 +890,22 @@ func nullInt(p *int) any {
 		return nil
 	}
 	return *p
+}
+
+func nullBoolInt(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	if *p {
+		return 1
+	}
+	return 0
+}
+
+func boolPtr(n sql.NullInt64) *bool {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64 != 0
+	return &v
 }

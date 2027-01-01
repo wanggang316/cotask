@@ -79,33 +79,33 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 
 func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier}
-	repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
-	if err != nil {
-		return result{}, err
-	}
-	if repo != nil {
-		op.Root, op.URL, op.Base = repo.Root, repo.URL, repo.Base
-		op.SparsePaths = append([]string(nil), repo.SparsePaths...)
-		op.ExecutionMode = repo.ExecutionMode
-		if op.ExecutionMode == "" {
-			op.ExecutionMode = "worktree"
-		}
-		if op.ExecutionMode != "in_place" {
-			op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
-		}
-	} else {
-		// An empty directory is correct only for a project without a
-		// repository. A path that is set for a different machine means that
-		// the path of this machine is missing.
-		elsewhere, err := o.tx.HasRepo(o.ctx, o.task.ProjectID)
+	if o.task.ProjectID != "" {
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
 		}
-		if elsewhere {
-			return attn(AttentionConfig, "the project has no repository path for the machine of the agent of the role %q; set it on the Workflow page", step.Role), nil
+		if repo != nil {
+			op.Root, op.URL, op.Base = repo.Root, repo.URL, repo.Base
+			op.SparsePaths = append([]string(nil), repo.SparsePaths...)
+			op.ExecutionMode = repo.ExecutionMode
+			if op.ExecutionMode == "" {
+				op.ExecutionMode = "worktree"
+			}
+			if op.ExecutionMode != "in_place" {
+				op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
+			}
+		} else {
+			// An empty directory is correct only for a project without a
+			// repository. A path that is set for a different machine means that
+			// the path of this machine is missing.
+			elsewhere, err := o.tx.HasRepo(o.ctx, o.task.ProjectID)
+			if err != nil {
+				return result{}, err
+			}
+			if elsewhere {
+				return attn(AttentionConfig, "the project has no repository path for the machine of the agent of the role %q; set it on the Workflow page", step.Role), nil
+			}
 		}
-	}
-	if o.task.ProjectID != "" {
 		resources, err := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
@@ -196,7 +196,12 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 		if ov := FormatProjectOverview(o.task.ProjectDescription, o.task.ProjectResources); ov != "" {
 			b.WriteString("\n\n" + ov)
 		}
-		if ws := o.tc.Workspace; ws != nil && (ws.ManifestPath != "" || len(ws.Resources) > 1 || ws.ExecutionMode == "in_place") {
+		if strings.HasPrefix(o.run.WorkflowID, workflow.DirectWorkPrefix) {
+			if files, ferr := o.filesSection(); ferr == nil && files != "" {
+				b.WriteString("\n" + files)
+			}
+		}
+		if ws := o.tc.Workspace; ws != nil && (ws.ManifestPath != "" || len(ws.Resources) > 1 || ws.ExecutionMode == "in_place" || strings.HasPrefix(o.run.WorkflowID, workflow.DirectWorkPrefix)) {
 			b.WriteString("\n" + formatWorkspaceSection(ws))
 		}
 	}
