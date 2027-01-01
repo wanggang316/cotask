@@ -398,10 +398,6 @@ func (o *op) reconcilePendingCleanups(stepID string, detachActive bool) error {
 		activeKey = o.tc.Workspace.StorageKey
 	}
 	activeProvisions := o.activeProvisionJobIDs()
-	runID := ""
-	if o.run != nil {
-		runID = o.run.ID
-	}
 
 	remaining := make([]PendingWorkspaceCleanup, 0, len(o.tc.PendingCleanups))
 	seen := map[string]bool{}
@@ -426,61 +422,28 @@ func (o *op) reconcilePendingCleanups(stepID string, detachActive bool) error {
 			continue
 		}
 
-		// Inspect existing cleanup job status if one was already enqueued.
-		if pc.CleanupJobID != "" {
-			cj, err := o.tx.Job(o.ctx, pc.CleanupJobID)
-			if err == nil && cj != nil {
-				if cj.Status == JobCompleted {
-					// Cleanup succeeded; retire this record.
-					continue
-				}
-				if cj.Active() {
-					// Cleanup is still in flight; keep tracking it.
-					remaining = append(remaining, pc)
-					continue
-				}
-			}
-			// Failed, cancelled, or missing cleanup job: retry idempotently.
-			pc.CleanupJobID = ""
-		}
-
 		userID := pc.UserID
 		if userID == "" {
 			userID = o.resolveContextUser(pc.DaemonID)
 		}
-		wsOp := &WorkspaceOp{
-			Op:            "cleanup",
-			TaskID:        o.task.ID,
-			Path:          pc.Path,
-			Branch:        pc.Branch,
-			Name:          o.task.Identifier,
-			StorageKey:    pc.StorageKey,
-			Root:          pc.Root,
-			URL:           pc.URL,
-			ExecutionMode: pc.ExecutionMode,
-		}
+		rootPath, repoURL := pc.Root, pc.URL
+		var resources []WorkspaceResource
 		if o.task.ProjectID != "" {
-			if wsOp.Root == "" && wsOp.URL == "" {
+			if rootPath == "" && repoURL == "" {
 				repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, pc.DaemonID)
 				if err != nil {
 					return err
 				}
 				if repo != nil {
-					wsOp.Root, wsOp.URL = repo.Root, repo.URL
+					rootPath, repoURL = repo.Root, repo.URL
 				}
 			}
-			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, pc.DaemonID); rerr == nil {
-				wsOp.Resources = resources
+			if resList, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, pc.DaemonID); rerr == nil {
+				resources = resList
 			}
 		}
-		jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
-			Kind: JobWorkspace, TaskID: o.task.ID, RunID: runID, StepID: stepID,
-			DaemonID: pc.DaemonID, UserID: userID, Workspace: wsOp,
-		})
-		if err != nil && !errors.Is(err, ErrNoAgent) {
-			return err
-		}
-		if rerr := o.tx.RecordWorkspaceCleanup(o.ctx, WorkspaceCleanupRecord{
+
+		jobID, completed, err := o.tx.EnqueueOrReuseWorkspaceCleanup(o.ctx, WorkspaceCleanupRecord{
 			StorageKey:    pc.StorageKey,
 			TaskID:        o.task.ID,
 			Identifier:    o.task.Identifier,
@@ -489,13 +452,18 @@ func (o *op) reconcilePendingCleanups(stepID string, detachActive bool) error {
 			DaemonID:      pc.DaemonID,
 			WorkspacePath: pc.Path,
 			Branch:        pc.Branch,
-			RepoRoot:      wsOp.Root,
-			RepoURL:       wsOp.URL,
+			RepoRoot:      rootPath,
+			RepoURL:       repoURL,
 			ExecutionMode: pc.ExecutionMode,
-			Resources:     wsOp.Resources,
-			CleanupJobID:  jobID,
-		}); rerr != nil {
-			return rerr
+			Resources:     resources,
+			CleanupJobID:  pc.CleanupJobID,
+		}, stepID)
+		if err != nil && !errors.Is(err, ErrNoAgent) {
+			return err
+		}
+		if completed {
+			// Cleanup already succeeded; retire this record.
+			continue
 		}
 		if errors.Is(err, ErrNoAgent) {
 			// Durable workspace_cleanups row stays pending with cleanup_job_id = NULL
@@ -633,10 +601,7 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := o.redact(lastLine(job.Error))
-		if reason == "" {
-			reason = "the command was stopped"
-		}
+		reason := o.safeJobError(JobExec, job.Status, job.Error)
 		if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": "failure", "detail": reason}); err != nil {
 			return result{}, err
 		}

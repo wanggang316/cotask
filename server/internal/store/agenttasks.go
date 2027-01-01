@@ -885,10 +885,7 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 					ExecutionMode: execMode,
 					Resources:     resources,
 				}
-				if err := upsertWorkspaceCleanupTx(ctx, tx, rec); err != nil {
-					return nil, err
-				}
-				if _, err := enqueueCleanupForRecordTx(ctx, tx, p.Workspace.StorageKey, "late-provision-cleanup"); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+				if _, _, err := enqueueOrReuseWorkspaceCleanupTx(ctx, tx, rec, "late-provision-cleanup"); err != nil && !errors.Is(err, engine.ErrNoAgent) {
 					return nil, err
 				}
 			}
@@ -908,6 +905,14 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 				`UPDATE workspace_cleanups SET status = 'completed', last_error = '', updated_at = ? WHERE cleanup_job_id = ?`,
 				now, taskID); err != nil {
 				return nil, err
+			}
+			if result.RoomTaskID == "" {
+				var linkedTaskID string
+				if err := tx.QueryRowContext(ctx,
+					`SELECT wc.task_id FROM workspace_cleanups wc JOIN tasks t ON t.id = wc.task_id WHERE wc.cleanup_job_id = ? LIMIT 1`,
+					taskID).Scan(&linkedTaskID); err == nil && linkedTaskID != "" {
+					result.RoomTaskID = linkedTaskID
+				}
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx,

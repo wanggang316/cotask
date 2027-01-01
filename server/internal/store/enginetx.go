@@ -488,7 +488,7 @@ func projectUsesDirectExecutionTx(ctx context.Context, q dbtx, projectID string)
 func disarmProjectDirectTasksTx(ctx context.Context, tx *sql.Tx, projectID string, cancelDirectRuns bool) error {
 	now := nowStr()
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE tasks SET direct_agent_armed = 0, updated_at = ?
+		`UPDATE tasks SET direct_agent_armed = 0, version = version + 1, updated_at = ?
 		  WHERE project_id = ? AND direct_agent_armed != 0`, now, projectID); err != nil {
 		return err
 	}
@@ -685,6 +685,103 @@ func (e *engineTx) RecordWorkspaceCleanup(ctx context.Context, rec engine.Worksp
 	return upsertWorkspaceCleanupTx(ctx, e.tx, rec)
 }
 
+// enqueueOrReuseWorkspaceCleanupTx is the single transactional scheduling path
+// for workspace cleanups keyed by storage_key:
+//   - upserts durable metadata in workspace_cleanups without overwriting an
+//     existing active job or completed status;
+//   - returns completed=true when the key is already completed (or its linked
+//     job reached completed);
+//   - reuses the existing cleanup_job_id when its agent_tasks row is still
+//     queued, dispatched, or running;
+//   - otherwise clears any stale failed/cancelled/missing link and enqueues at
+//     most one new detached cleanup job inside tx.
+func enqueueOrReuseWorkspaceCleanupTx(ctx context.Context, tx *sql.Tx, rec engine.WorkspaceCleanupRecord, stepID string) (string, bool, error) {
+	if strings.TrimSpace(rec.StorageKey) == "" || strings.TrimSpace(rec.DaemonID) == "" {
+		return "", true, nil
+	}
+	if rec.TeamID == "" && rec.TaskID != "" {
+		_ = tx.QueryRowContext(ctx, `SELECT team_id FROM tasks WHERE id = ?`, rec.TaskID).Scan(&rec.TeamID)
+	}
+	// Do not pass a caller-supplied stale CleanupJobID into upsert; preserve the
+	// authoritative cleanup_job_id currently tracked in workspace_cleanups.
+	meta := rec
+	meta.CleanupJobID = ""
+	if err := upsertWorkspaceCleanupTx(ctx, tx, meta); err != nil {
+		return "", false, err
+	}
+
+	var status string
+	var linkedJob sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status, cleanup_job_id FROM workspace_cleanups WHERE storage_key = ?`, rec.StorageKey).
+		Scan(&status, &linkedJob); err != nil {
+		return "", false, err
+	}
+	if status == "completed" {
+		return "", true, nil
+	}
+
+	now := nowStr()
+	// Check the durable linked job first, falling back to any job ID carried by
+	// task_contexts so pre-existing active jobs are also reused cleanly.
+	candidateJobID := strings.TrimSpace(linkedJob.String)
+	if candidateJobID == "" {
+		candidateJobID = strings.TrimSpace(rec.CleanupJobID)
+	}
+	if candidateJobID != "" {
+		var jobStatus string
+		var jobErr string
+		err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(error, '') FROM agent_tasks WHERE id = ?`, candidateJobID).
+			Scan(&jobStatus, &jobErr)
+		if err == nil {
+			switch jobStatus {
+			case "completed":
+				if _, uerr := tx.ExecContext(ctx,
+					`UPDATE workspace_cleanups SET status = 'completed', cleanup_job_id = ?, last_error = '', updated_at = ? WHERE storage_key = ?`,
+					candidateJobID, now, rec.StorageKey); uerr != nil {
+					return "", false, uerr
+				}
+				return "", true, nil
+			case "queued", "dispatched", "running":
+				if !linkedJob.Valid || linkedJob.String != candidateJobID {
+					if _, uerr := tx.ExecContext(ctx,
+						`UPDATE workspace_cleanups SET cleanup_job_id = ?, updated_at = ? WHERE storage_key = ?`,
+						candidateJobID, now, rec.StorageKey); uerr != nil {
+						return "", false, uerr
+					}
+				}
+				return candidateJobID, false, nil
+			}
+			// Linked job failed or was cancelled: clear it before retrying.
+			if _, uerr := tx.ExecContext(ctx,
+				`UPDATE workspace_cleanups SET cleanup_job_id = NULL, last_error = CASE WHEN ? != '' THEN ? ELSE last_error END, updated_at = ? WHERE storage_key = ?`,
+				jobErr, jobErr, now, rec.StorageKey); uerr != nil {
+				return "", false, uerr
+			}
+		} else if errors.Is(err, sql.ErrNoRows) {
+			if linkedJob.Valid {
+				if _, uerr := tx.ExecContext(ctx,
+					`UPDATE workspace_cleanups SET cleanup_job_id = NULL, updated_at = ? WHERE storage_key = ?`,
+					now, rec.StorageKey); uerr != nil {
+					return "", false, uerr
+				}
+			}
+		} else {
+			return "", false, err
+		}
+	}
+
+	jobID, err := enqueueCleanupForRecordTx(ctx, tx, rec.StorageKey, stepID)
+	if err != nil {
+		return "", false, err
+	}
+	return jobID, false, nil
+}
+
+func (e *engineTx) EnqueueOrReuseWorkspaceCleanup(ctx context.Context, rec engine.WorkspaceCleanupRecord, stepID string) (string, bool, error) {
+	return enqueueOrReuseWorkspaceCleanupTx(ctx, e.tx, rec, stepID)
+}
+
 func (e *engineTx) AllProjectLocalPaths(ctx context.Context, projectID string) ([]string, error) {
 	if strings.TrimSpace(projectID) == "" {
 		return nil, nil
@@ -873,10 +970,7 @@ func (e *engineTx) enqueueDetachedCleanup(ctx context.Context, teamID, taskID, i
 			rec.Resources = resources
 		}
 	}
-	if err := upsertWorkspaceCleanupTx(ctx, e.tx, rec); err != nil {
-		return err
-	}
-	if _, err := enqueueCleanupForRecordTx(ctx, e.tx, pc.StorageKey, stepID); err != nil && !errors.Is(err, engine.ErrNoAgent) {
+	if _, _, err := enqueueOrReuseWorkspaceCleanupTx(ctx, e.tx, rec, stepID); err != nil && !errors.Is(err, engine.ErrNoAgent) {
 		return err
 	}
 	return nil

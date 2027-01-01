@@ -190,7 +190,7 @@ func (o *op) pollOwner(os *OwnerState, agentID string) (running, again bool, err
 	reason := "the turn ended without a reply"
 	if job != nil && job.Status != JobCompleted {
 		reason = "the turn " + job.Status
-		if line := lastLine(job.Error); line != "" {
+		if line := o.safeJobError(JobTurn, job.Status, job.Error); line != "" {
 			reason += ": " + line
 		}
 	}

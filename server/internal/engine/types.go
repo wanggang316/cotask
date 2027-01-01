@@ -716,6 +716,11 @@ type Tx interface {
 	// RecordWorkspaceCleanup durably records a pending workspace cleanup intent
 	// outside task_contexts so it survives ErrNoAgent and hard task deletion.
 	RecordWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord) error
+	// EnqueueOrReuseWorkspaceCleanup atomically reconciles a storage_key in
+	// workspace_cleanups: returns completed=true if already cleaned, reuses an
+	// existing active cleanup job ID if one is already queued/dispatched/running,
+	// or enqueues at most one new cleanup job inside the current transaction.
+	EnqueueOrReuseWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord, stepID string) (jobID string, completed bool, err error)
 	// SweepWorkspaceCleanups retries pending workspace_cleanups rows whose
 	// cleanup job is missing, failed, or cancelled, and marks completed ones done.
 	SweepWorkspaceCleanups(ctx context.Context) error

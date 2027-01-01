@@ -281,6 +281,51 @@ func (s *fakeStore) RecordWorkspaceCleanup(_ context.Context, rec WorkspaceClean
 	return nil
 }
 
+func (s *fakeStore) EnqueueOrReuseWorkspaceCleanup(ctx context.Context, rec WorkspaceCleanupRecord, stepID string) (string, bool, error) {
+	if s.recordedCleanups == nil {
+		s.recordedCleanups = map[string]WorkspaceCleanupRecord{}
+	}
+	existing, has := s.recordedCleanups[rec.StorageKey]
+	checkJobID := ""
+	if has && existing.CleanupJobID != "" {
+		checkJobID = existing.CleanupJobID
+	} else if rec.CleanupJobID != "" {
+		checkJobID = rec.CleanupJobID
+	}
+	if checkJobID != "" {
+		if j, ok := s.jobs[checkJobID]; ok {
+			if j.Status == JobCompleted {
+				return "", true, nil
+			}
+			if j.Active() {
+				return checkJobID, false, nil
+			}
+		}
+	}
+	wsOp := &WorkspaceOp{
+		Op:            "cleanup",
+		TaskID:        rec.TaskID,
+		Path:          rec.WorkspacePath,
+		Branch:        rec.Branch,
+		Name:          rec.Identifier,
+		StorageKey:    rec.StorageKey,
+		Root:          rec.RepoRoot,
+		URL:           rec.RepoURL,
+		ExecutionMode: rec.ExecutionMode,
+		Resources:     rec.Resources,
+	}
+	jobID, err := s.Enqueue(ctx, JobSpec{
+		Kind: JobWorkspace, TaskID: rec.TaskID, StepID: stepID,
+		DaemonID: rec.DaemonID, UserID: rec.UserID, Workspace: wsOp,
+	})
+	rec.CleanupJobID = jobID
+	s.recordedCleanups[rec.StorageKey] = rec
+	if err != nil {
+		return "", false, err
+	}
+	return jobID, false, nil
+}
+
 func (s *fakeStore) SweepWorkspaceCleanups(context.Context) error { return nil }
 
 func (s *fakeStore) SetTaskState(_ context.Context, taskID, state string) error {

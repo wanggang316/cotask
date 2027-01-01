@@ -237,10 +237,7 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := o.redact(lastLine(job.Error))
-		if reason == "" {
-			reason = "the job was stopped"
-		}
+		reason := o.safeJobError(JobWorkspace, job.Status, job.Error)
 		return attn(AttentionFailed, "the workspace could not be prepared: %s", reason), nil
 	}
 	var ws Workspace
@@ -463,7 +460,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	o.tc.clearJobPendingSteers(w.JobID)
-	redactedErr := o.redact(lastLine(job.Error))
+	redactedErr := o.safeJobError(JobTurn, job.Status, job.Error)
 	if err := o.turnFinished(step, w, job.Status, redactedErr); err != nil {
 		return result{}, err
 	}

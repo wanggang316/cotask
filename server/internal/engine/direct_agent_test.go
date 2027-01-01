@@ -707,3 +707,87 @@ func TestR3PathsAndStrictStorageKey(t *testing.T) {
 		}
 	})
 }
+
+func TestR4RedactionAndSafeCategories(t *testing.T) {
+	cases := []struct {
+		name  string
+		in    string
+		extra []string
+		want  string
+	}{
+		{
+			name: "unquoted_spaced_unix_path",
+			in:   "unable to prepare /custom/Full Name/private/file",
+			want: "unable to prepare <local-path>",
+		},
+		{
+			name: "unquoted_spaced_windows_path",
+			in:   `failed at C:\Full Name\private`,
+			want: "failed at <local-path>",
+		},
+		{
+			name:  "known_prefix_consumes_full_continuation",
+			in:    "stat /data/team/private/file: failed",
+			extra: []string{"/data/team"},
+			want:  "stat <local-path>: failed",
+		},
+		{
+			name: "preserves_urls_and_git_refs",
+			in:   "https://host/org/repo origin/main cotask/eng-1",
+			want: "https://host/org/repo origin/main cotask/eng-1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactHostPaths(tc.in, nil, tc.extra...); got != tc.want {
+				t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	// Typed Go slices/maps must be normalized into JSON values and redacted cleanly.
+	typed := map[string]any{
+		"a": []map[string]string{{"path": "/custom/team"}},
+		"b": map[string][]string{"dirs": {"/foo/bar", "https://host/org/repo"}},
+	}
+	clean := RedactSharedValue(typed, nil).(map[string]any)
+	aSlice := clean["a"].([]any)
+	aMap := aSlice[0].(map[string]any)
+	if aMap["path"] != "<local-path>" {
+		t.Fatalf("typed []map[string]string not redacted: %+v", clean)
+	}
+	bDirs := clean["b"].(map[string]any)["dirs"].([]any)
+	if bDirs[0] != "<local-path>" || bDirs[1] != "https://host/org/repo" {
+		t.Fatalf("typed map[string][]string not redacted cleanly: %+v", clean)
+	}
+
+	// Persisted Attention.Reason, room events, and StatusDetail must publish safe
+	// categories without any fragment of spaced host paths.
+	h := newDirectHarness(t, "proj-1", "todo", "todo", "agentA")
+	h.reconcile()
+	ws := h.theJob(JobWorkspace)
+	h.failJob(ws, "unable to prepare /custom/Full Name/private/file")
+	r := h.run()
+	if r == nil || r.State.Attention == nil {
+		t.Fatalf("expected attention after workspace failure, got %+v", r)
+	}
+	for _, forbidden := range []string{"/custom", "Full", "Name", "private", "file"} {
+		if strings.Contains(r.State.Attention.Reason, forbidden) {
+			t.Fatalf("Attention.Reason leaked %q: %q", forbidden, r.State.Attention.Reason)
+		}
+		if strings.Contains(h.tc().StatusDetail, forbidden) {
+			t.Fatalf("StatusDetail leaked %q: %q", forbidden, h.tc().StatusDetail)
+		}
+	}
+	for _, ev := range h.s.events[taskID] {
+		if ev.Type == EventAttention {
+			if reason, _ := ev.Payload["reason"].(string); strings.Contains(reason, "Name") || strings.Contains(reason, "/custom") {
+				t.Fatalf("EventAttention leaked path fragment: %+v", ev.Payload)
+			}
+		}
+	}
+	// Raw daemon diagnostic stays owner-only on the job record.
+	if !strings.Contains(h.s.jobs[ws.ID].Error, "/custom/Full Name/private/file") {
+		t.Fatalf("expected raw error preserved on job record, got %q", h.s.jobs[ws.ID].Error)
+	}
+}

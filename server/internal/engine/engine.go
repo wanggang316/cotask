@@ -692,6 +692,10 @@ func (o *op) redactValue(v any) any {
 	return RedactSharedValue(v, o.tc, o.projectLocalPaths()...)
 }
 
+func (o *op) safeJobError(kind JobKind, status, rawErr string) string {
+	return SafeDaemonJobError(kind, status, rawErr, o.tc, o.projectLocalPaths()...)
+}
+
 // finish ends the active run with a terminal status.
 func (o *op) finish(status RunStatus, detail string) error {
 	now := o.e.Now()

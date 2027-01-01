@@ -853,3 +853,144 @@ func TestR3SwitchAndDurableCleanups(t *testing.T) {
 		}
 	})
 }
+
+func TestR4SweepDedupAndLightweightNoopStateEdit(t *testing.T) {
+	t.Run("R4_6_single_active_cleanup_job_per_storage_key_across_sweeps", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+
+		var lite models.Project
+		_, data := owner.do(http.MethodPost, "/projects", map[string]any{"name": "DedupLite", "key": "DDL"})
+		owner.mustJSON(data, &lite)
+
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Cleanup dedup task",
+			"projectId":       lite.ID,
+			"status":          "todo",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create task: %d %s", resp.StatusCode, data)
+		}
+		var tk models.Task
+		owner.mustJSON(data, &tk)
+
+		ws := f.mustClaim("workspace")
+		storageKey := ws.Workspace.StorageKey
+		f.complete(ws, `{"path":"/Users/alice/ws/ddl-1","branch":"cotask/ddl-1","base":"main","git":true,"executionMode":"worktree","storageKey":"`+storageKey+`"}`, "")
+
+		// Close task to Done -> queues cleanup job.
+		if resp, data := owner.do(http.MethodPatch, "/tasks/"+tk.ID, map[string]any{
+			"status":      "done",
+			"force":       true,
+			"closeReason": "cleanup dedup test",
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("close task: %d %s", resp.StatusCode, data)
+		}
+		cl := f.mustClaim("workspace")
+		if cl.Workspace == nil || cl.Workspace.Op != "cleanup" || cl.Workspace.StorageKey != storageKey {
+			t.Fatalf("expected cleanup job for %s, got %+v", storageKey, cl.Workspace)
+		}
+
+		// Simulate terminal quarantine failure on the claimed job row before sweep.
+		if _, err := st.DB().Exec(`UPDATE agent_tasks SET status = 'failed', error = 'quarantining replaced directory' WHERE id = ?`, cl.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		eng := engine.New(st)
+		for pass := 1; pass <= 3; pass++ {
+			if err := eng.Sweep(t.Context()); err != nil {
+				t.Fatalf("sweep pass %d: %v", pass, err)
+			}
+			var activeCount int
+			if err := st.DB().QueryRow(
+				`SELECT COUNT(*) FROM agent_tasks
+				  WHERE kind = 'workspace' AND status IN ('queued', 'dispatched', 'running')
+				    AND payload LIKE ?`, "%"+storageKey+"%",
+			).Scan(&activeCount); err != nil {
+				t.Fatal(err)
+			}
+			if activeCount != 1 {
+				t.Fatalf("pass %d: active cleanup jobs for %s = %d, want 1", pass, storageKey, activeCount)
+			}
+		}
+	})
+
+	t.Run("R4_7_noop_and_link_only_state_edits_preserve_arming_and_real_disarm_bumps_version", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+
+		var lite models.Project
+		_, data := owner.do(http.MethodPost, "/projects", map[string]any{"name": "NoopLite", "key": "NPL"})
+		owner.mustJSON(data, &lite)
+
+		_, stData := owner.do(http.MethodGet, "/projects/"+lite.ID+"/states", nil)
+		var states []models.ProjectState
+		owner.mustJSON(stData, &states)
+		byCat := map[models.TaskStatus]models.ProjectState{}
+		for _, s := range states {
+			byCat[s.Category] = s
+		}
+		_, skData := owner.do(http.MethodGet, "/skills", nil)
+		var skills []models.Skill
+		owner.mustJSON(skData, &skills)
+
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Armed lightweight task",
+			"projectId":       lite.ID,
+			"status":          "todo",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create task: %d %s", resp.StatusCode, data)
+		}
+		var tk models.Task
+		owner.mustJSON(data, &tk)
+		_ = f.mustClaim("workspace")
+
+		var armed, v0 int
+		if err := st.DB().QueryRow(`SELECT direct_agent_armed, version FROM tasks WHERE id = ?`, tk.ID).Scan(&armed, &v0); err != nil {
+			t.Fatal(err)
+		}
+		if armed != 1 {
+			t.Fatalf("expected initial direct_agent_armed=1, got %d", armed)
+		}
+
+		// Saving unchanged empty handler "" -> "" MUST preserve direct_agent_armed=1.
+		if resp, data := owner.do(http.MethodPatch, "/states/"+byCat[models.StatusTodo].ID, map[string]any{
+			"handler": "",
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("noop empty handler PATCH: %d %s", resp.StatusCode, data)
+		}
+		var v1 int
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed, version FROM tasks WHERE id = ?`, tk.ID).Scan(&armed, &v1)
+		if armed != 1 || v1 != v0 {
+			t.Fatalf("noop handler PATCH unexpectedly disarmed or bumped version: armed=%d v=%d (was %d)", armed, v1, v0)
+		}
+
+		// Editing next/back links only (no handler added) MUST preserve direct_agent_armed=1.
+		if resp, data := owner.do(http.MethodPatch, "/states/"+byCat[models.StatusTodo].ID, map[string]any{
+			"nextStateId": byCat[models.StatusInProgress].ID,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("nextStateId-only PATCH: %d %s", resp.StatusCode, data)
+		}
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed, version FROM tasks WHERE id = ?`, tk.ID).Scan(&armed, &v1)
+		if armed != 1 || v1 != v0 {
+			t.Fatalf("link-only PATCH unexpectedly disarmed or bumped version: armed=%d v=%d (was %d)", armed, v1, v0)
+		}
+
+		// Attaching a real agent handler suspends direct mode -> disarms AND bumps version!
+		if resp, data := owner.do(http.MethodPatch, "/states/"+byCat[models.StatusInProgress].ID, map[string]any{
+			"handler": "agent", "agentId": f.agentID, "skillId": skills[0].ID,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("add real handler PATCH: %d %s", resp.StatusCode, data)
+		}
+		var v2 int
+		_ = st.DB().QueryRow(`SELECT direct_agent_armed, version FROM tasks WHERE id = ?`, tk.ID).Scan(&armed, &v2)
+		if armed != 0 || v2 <= v0 {
+			t.Fatalf("real handler suspend must disarm and bump version: armed=%d v=%d (was %d)", armed, v2, v0)
+		}
+	})
+}
