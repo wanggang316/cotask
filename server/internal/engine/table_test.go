@@ -233,8 +233,8 @@ func TestOwnerTurnWithoutAReplyIsTriedAgainThenEscalates(t *testing.T) {
 	h.failJob(second, "Error: the CLI does not run")
 	h.noOwnerJob()
 	h.wantStatus(StatusNeedsInput)
-	if detail := h.s.status[taskID][1]; !strings.Contains(detail, "the CLI does not run") {
-		t.Fatalf("the person must see why the owner failed, got %q", detail)
+	if detail := h.s.status[taskID][1]; !strings.Contains(detail, "the agent turn failed") {
+		t.Fatalf("the person must see a safe category when the owner failed, got %q", detail)
 	}
 }
 

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -789,5 +790,84 @@ func TestR4RedactionAndSafeCategories(t *testing.T) {
 	// Raw daemon diagnostic stays owner-only on the job record.
 	if !strings.Contains(h.s.jobs[ws.ID].Error, "/custom/Full Name/private/file") {
 		t.Fatalf("expected raw error preserved on job record, got %q", h.s.jobs[ws.ID].Error)
+	}
+}
+
+func TestR5Shared(t *testing.T) {
+	// 1. Ordinary failed turns publish constant allowlisted categories only,
+	// never echoing raw host paths regardless of brackets, Unicode, or UNC format.
+	rawFailures := []string{
+		"failed [/custom/Full Name/private/file]",
+		"error: /项目/密钥/目录",
+		`failed \\server\Private Team\repo`,
+	}
+	for _, rawErr := range rawFailures {
+		h := newDirectHarness(t, "proj-1", "todo", "todo", "agentA")
+		h.s.localPaths = []string{"/data/team"}
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/tmp/ws","storageKey":"`+ws.Spec.Workspace.StorageKey+`","executionMode":"worktree","git":true}`)
+		turn := h.theJob(JobTurn)
+		h.failJob(turn, rawErr)
+
+		var foundEvent bool
+		for _, ev := range h.s.events[taskID] {
+			if ev.Type != EventTurnFinished {
+				continue
+			}
+			foundEvent = true
+			reason, _ := ev.Payload["reason"].(string)
+			if reason != "the agent turn failed" {
+				t.Fatalf("raw %q: EventTurnFinished.reason = %q, want constant category", rawErr, reason)
+			}
+			for _, bad := range []string{"/custom", "Full", "Name", "项目", "密钥", "server", "Private"} {
+				if strings.Contains(reason, bad) {
+					t.Fatalf("EventTurnFinished.reason leaked %q: %q", bad, reason)
+				}
+			}
+		}
+		if !foundEvent {
+			t.Fatalf("expected EventTurnFinished for %q", rawErr)
+		}
+	}
+
+	// 2. RedactHostPaths handles brackets, Unicode, UNC, and multi-word spaced
+	// known-prefix continuations while keeping URLs and bare git refs intact.
+	cases := []struct {
+		in    string
+		extra []string
+		want  string
+	}{
+		{in: "failed [/custom/Full Name/private/file]", want: "failed [<local-path>]"},
+		{in: "error: /项目/密钥/目录", want: "error: <local-path>"},
+		{in: `failed \\server\Private Team\repo`, want: "failed <local-path>"},
+		{in: "failed /data/team/Full Middle Name/private/file", extra: []string{"/data/team"}, want: "failed <local-path>"},
+		{in: "https://host/org/repo origin/main cotask/eng-1", want: "https://host/org/repo origin/main cotask/eng-1"},
+	}
+	for _, tc := range cases {
+		if got := RedactHostPaths(tc.in, nil, tc.extra...); got != tc.want {
+			t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// 3. RedactSharedValue sanitizes BOTH map keys and values across typed maps.
+	typed := map[string][]string{
+		"/data/team/secret": {"failed [/custom/Full Name/private/file]", "https://host/org/repo"},
+		"/other/secret/key": {"error: /项目/密钥/目录"},
+	}
+	clean := RedactSharedValue(typed, nil, "/data/team").(map[string]any)
+	for k, v := range clean {
+		if strings.Contains(k, "/data/team") || strings.Contains(k, "/other/secret") {
+			t.Fatalf("map key was not sanitized: %q", k)
+		}
+		rawVal := fmt.Sprint(v)
+		for _, bad := range []string{"/custom", "Full", "Name", "项目", "密钥"} {
+			if strings.Contains(rawVal, bad) {
+				t.Fatalf("map value leaked %q: %v", bad, v)
+			}
+		}
+	}
+	if len(clean) != 2 {
+		t.Fatalf("expected deterministic disambiguation of colliding sanitized keys, got %+v", clean)
 	}
 }
