@@ -1298,3 +1298,172 @@ steps:
 		t.Fatalf("safe refs altered: %+v", detailMap)
 	}
 }
+
+func TestR10Boundary(t *testing.T) {
+	extra := []string{"/data/team", "/secret/deeper"}
+	cases := []struct {
+		name           string
+		in             string
+		wantText       string
+		wantStructured string
+	}{
+		{
+			name:           "kelvin_sign_after_url_unconfigured",
+			in:             "https://github.com/org/repo\u212a/outside/private/file",
+			wantText:       "https://github.com/org/repo\u212a<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "long_s_after_url_unconfigured",
+			in:             "https://github.com/org/repo\u017f/outside/private/file",
+			wantText:       "https://github.com/org/repo\u017f<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "kelvin_sign_after_uppercase_https_url",
+			in:             "HTTPS://github.com/org/repo\u212a/outside/private/file",
+			wantText:       "HTTPS://github.com/org/repo\u212a<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "long_s_after_ssh_url_and_flag",
+			in:             "SSH://git@github.com/org/repo\u017f-isystem/opt/private/include",
+			wantText:       "SSH://git@github.com/org/repo\u017f-isystem<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "kelvin_sign_after_git_ssh_remote",
+			in:             "GIT@github.com:org/repo.git\u212a/data/team/secret",
+			wantText:       "GIT@github.com:org/repo.git\u212a<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "kelvin_sign_before_flag",
+			in:             "\u212a-I/outside/private/file",
+			wantText:       "\u212a-I<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_pipe",
+			in:             "/data/team/Final Report (copy) | failed",
+			wantText:       "<local-path> | failed",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_unicode_arrow",
+			in:             "/data/team/Final Report (copy) → denied",
+			wantText:       "<local-path> → denied",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_ascii_arrow",
+			in:             "/data/team/Final Report (copy) -> denied",
+			wantText:       "<local-path> -> denied",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_em_dash",
+			in:             "/data/team/Final Report (copy) — failed",
+			wantText:       "<local-path> — failed",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_ascii_dash",
+			in:             "/data/team/Final Report (copy) - failed",
+			wantText:       "<local-path> - failed",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_before_colon",
+			in:             "/data/team/Final Report (copy): failed",
+			wantText:       "<local-path>: failed",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "spaced_parenthesized_tail_at_eos",
+			in:             "/data/team/Final Report (copy)",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "safe_ascii_url_preserved",
+			in:             "https://github.com/org/repo/issues/1",
+			wantText:       "https://github.com/org/repo/issues/1",
+			wantStructured: "https://github.com/org/repo/issues/1",
+		},
+		{
+			name:           "safe_git_refs_preserved",
+			in:             "origin/main cotask/eng-1",
+			wantText:       "origin/main cotask/eng-1",
+			wantStructured: "origin/main cotask/eng-1",
+		},
+		{
+			name:           "overlapping_known_prefix_in_url",
+			in:             "https://host/data/team/secret/deeper",
+			wantText:       "https://host/<local-path>",
+			wantStructured: "<local-path>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactHostPaths(tc.in, nil, extra...); got != tc.wantText {
+				t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.wantText)
+			}
+			if got := RedactSharedValue(tc.in, nil, extra...); got != tc.wantStructured {
+				t.Fatalf("RedactSharedValue(%q) = %q, want %q", tc.in, got, tc.wantStructured)
+			}
+		})
+	}
+}
+
+func TestR10Exec(t *testing.T) {
+	def := yamlDef(t, `
+name: exec-r10
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"https://github.com/org/repo\u212a/outside/private/file","detail":{"fold":"https://github.com/org/repo\u212a/outside/private/file","longs":"https://github.com/org/repo\u017f/outside/private/file","https://github.com/org/repo\u212a/outside/private/file":"https://github.com/org/repo\u017f/data/team/secret","pipe":"/data/team/Final Report (copy) | failed","url":"https://github.com/org/repo/issues/1","refs":"origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("outcome = %v, want \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap, ok := execEv.Payload["detail"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected detail map, got %T %+v", execEv.Payload["detail"], execEv.Payload["detail"])
+	}
+	for k, v := range detailMap {
+		for _, bad := range []string{"/outside/private", "/data/team", "Final Report", "\u212a", "\u017f"} {
+			if strings.Contains(k, bad) {
+				t.Fatalf("EventExec detail key leaked %q: %q", bad, k)
+			}
+			if s, ok := v.(string); ok && strings.Contains(s, bad) {
+				t.Fatalf("EventExec detail[%q] leaked %q: %q", k, bad, s)
+			}
+		}
+	}
+	if detailMap["url"] != "https://github.com/org/repo/issues/1" {
+		t.Fatalf("safe url altered: %+v", detailMap)
+	}
+	if detailMap["refs"] != "origin/main cotask/eng-1" {
+		t.Fatalf("safe refs altered: %+v", detailMap)
+	}
+}

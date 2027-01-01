@@ -11,40 +11,68 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	// Explicit ASCII case-insensitive Unix top-level roots without Go RE2 (?i),
+	// preventing Unicode simple case folding from matching U+212A (K) or U+017F (ſ).
+	asciiKnownUnixRoots = `(?:[Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Vv][Aa][Rr]|[Tt][Mm][Pp]|[Oo][Pp][Tt]|[Vv][Oo][Ll][Uu][Mm][Ee][Ss]|[Mm][Nn][Tt]|[Ss][Rr][Vv]|[Ee][Tt][Cc]|[Rr][Oo][Oo][Tt]|[Ww][Oo][Rr][Kk][Ss][Pp][Aa][Cc][Ee][Ss]?)`
+	asciiHomeUnixRoots  = `(?:[Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee]|[Vv][Oo][Ll][Uu][Mm][Ee][Ss])`
+)
+
 var (
 	// Safe allowlist for shared EventExec outcome identifiers.
 	safeExecOutcomePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	// Strict positive RFC 3986 ASCII network URL base (excluding ?query, #fragment,
-	// Unicode spaces such as U+00A0, CJK/Unicode punctuation such as "，" / "：" / "→",
-	// and diagnostic delimiters such as ":", ",", ";", quotes, brackets) plus ASCII
-	// git SSH remotes. This guarantees adjacent diagnostics after a URL are never
-	// swallowed into the masked token.
-	safeURLBasePattern = regexp.MustCompile(`(?i)(?:\b(?:https?|ssh|git)://(?:[A-Za-z0-9._~%-]+(?::[A-Za-z0-9._~%-]*)?@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%!$&*+=@-]*)*|\bgit@[A-Za-z0-9.-]+:[A-Za-z0-9._~%!$&*+=@/-]+)`)
+	// Strict positive RFC 3986 ASCII network URL base without (?i) Unicode case
+	// folding (so [A-Za-z] never matches U+212A 'K' or U+017F 'ſ'), excluding
+	// ?query, #fragment, Unicode spaces, CJK/Unicode punctuation, and diagnostic
+	// delimiters (":", ",", ";", quotes, brackets), plus ASCII git SSH remotes.
+	safeURLBasePattern = regexp.MustCompile(`(?:\b(?:[Hh][Tt][Tt][Pp][Ss]?|[Ss][Ss][Hh]|[Gg][Ii][Tt])://(?:[A-Za-z0-9._~%-]+(?::[A-Za-z0-9._~%-]*)?@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%!$&*+=@-]*)*|\b[Gg][Ii][Tt]@[A-Za-z0-9.-]+:[A-Za-z0-9._~%!$&*+=@/-]+)`)
 	// UNC network share paths (e.g. \\server\Private Team\Quarterly Report.xlsx).
 	uncHostPathPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._\\/-])(\\\\[^\s\p{Z}"'<>|;:,]+\\[^\s\p{Z}"'<>|;:,]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:\\[^\s\p{Z}"'<>|;:,]*)+)*(?:\\[^\s\p{Z}"'<>|;:,]*)*(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Diagnostic-prefixed absolute paths (may contain spaces, brackets, and Unicode up to ": " or quote).
-	diagHostPathPattern = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9._/-])(?:stat|lstat|chdir|open|mkdir|mkdirat|rmdir|unlink|rename|remove|readlink|chmod|chown|realpath|git(?:\s+-C)?)\s+)((?:/+[^:\n\r"']+)|(?:[a-z]:[\\/][^:\n\r"']+)|(?:\\\\[^:\n\r"']+))`)
+	diagHostPathPattern = regexp.MustCompile(`((?:^|[^A-Za-z0-9._/-])(?:[Ss]tat|[Ll]stat|[Cc]hdir|[Oo]pen|[Mm]kdir(?:at)?|[Rr]mdir|[Uu]nlink|[Rr]ename|[Rr]emove|[Rr]eadlink|[Cc]hmod|[Cc]hown|[Rr]ealpath|[Gg]it(?:\s+-C)?)\s+)((?:/+[^:\n\r"']+)|(?:[A-Za-z]:[\\/][^:\n\r"']+)|(?:\\\\[^:\n\r"']+))`)
 	// Quoted absolute paths (may contain spaces, Unicode, and repeated slashes).
-	quotedHostPathPattern = regexp.MustCompile(`(?i)(["'])((?:/+[^"'\n\r/]+(?:/+[^"'\n\r]+)*)|(?:[a-z]:[\\/][^"'\n\r]+)|(?:\\\\[^"'\n\r]+))(["'])`)
+	quotedHostPathPattern = regexp.MustCompile(`(["'])((?:/+[^"'\n\r/]+(?:/+[^"'\n\r]+)*)|(?:[A-Za-z]:[\\/][^"'\n\r]+)|(?:\\\\[^"'\n\r]+))(["'])`)
 	// Joined short/long CLI flags immediately followed by an absolute path
 	// (e.g. -I/opt/private/include, -isystem/opt/private/include, --sysroot=/opt/private),
-	// preceded by start-of-string or any non-ASCII-alphanumeric rune (including ':', U+00A0, and Unicode).
-	flagHostPathPattern = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9])-{1,2}[A-Za-z][A-Za-z0-9_-]*=?)((?:/+[^\s\p{Z}"'<>|;:,/]+(?:(?:/+[^\s\p{Z}"'<>|;:,/]*)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:/+[^\s\p{Z}"'<>|;:,/]+)+))*(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10})?)|(?:[a-z]:[\\/][^\s\p{Z}"'<>|;:,]+)|(?:\\\\[^\s\p{Z}"'<>|;:,]+))`)
+	// preceded by start-of-string or any non-ASCII-alphanumeric rune (including ':', U+00A0, U+212A, U+017F, and Unicode).
+	flagHostPathPattern = regexp.MustCompile(`((?:^|[^A-Za-z0-9])-{1,2}[A-Za-z][A-Za-z0-9_-]*=?)((?:/+[^\s\p{Z}"'<>|;:,/]+(?:(?:/+[^\s\p{Z}"'<>|;:,/]*)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:/+[^\s\p{Z}"'<>|;:,/]+)+))*(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10})?)|(?:[A-Za-z]:[\\/][^\s\p{Z}"'<>|;:,]+)|(?:\\\\[^\s\p{Z}"'<>|;:,]+))`)
 	// Spaced user/volume root paths such as /Users/Full Middle Name/private.
-	spacedHomePathPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9._/-])(/+(?:Users|home|Volumes)/+[\p{L}\p{N}._-]+(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\))){1,6}(?:/+[^\s\p{Z}"'<>|;:,]+)*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
+	spacedHomePathPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._/-])(/+` + asciiHomeUnixRoots + `/+[\p{L}\p{N}._-]+(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\))){1,6}(?:/+[^\s\p{Z}"'<>|;:,]+)*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Unquoted Unix absolute paths with >= 2 segments (including repeated leading
 	// and internal slashes "/+"), preceded by start-of-string or ANY
-	// non-[A-Za-z0-9._-/] delimiter (including non-ASCII symbols such as "→" and "："),
+	// non-[A-Za-z0-9._-/] delimiter (including non-ASCII symbols such as "→", "：", "K", "ſ"),
 	// supporting Unicode, adjacent/internal [...], balanced (...), path-internal "]"
 	// before "/", multi-word spaces, and trailing spaced filenames.
 	unixHostPathPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._/-])(/+[^\s\p{Z}"'<>|;:,/]+(?:(?:/+[^\s\p{Z}"'<>|;:,/]+)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:/+[^\s\p{Z}"'<>|;:,/]+)+))+(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10}|(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10}))?)`)
 	// Known single-segment top-level Unix roots (e.g. /tmp, /private, /var, /opt, /Users).
-	unixKnownRootPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9._/-])(/+(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:(?:/+[^\s\p{Z}"'<>|;:,/]*)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:/+[^\s\p{Z}"'<>|;:,/]+)+))*(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10})?)`)
+	unixKnownRootPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._/-])(/+` + asciiKnownUnixRoots + `(?:(?:/+[^\s\p{Z}"'<>|;:,/]*)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:/+[^\s\p{Z}"'<>|;:,/]+)+))*(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10})?)`)
 	// Windows drive paths including Unicode, internal brackets, balanced parens, multi-word spaces, and trailing spaced filenames.
-	winHostPathPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9._/-])([a-z]:[\\/][^\s\p{Z}"'<>|;:,]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:[\\/][^\s\p{Z}"'<>|;:,]*)+)*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
+	winHostPathPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._/-])([A-Za-z]:[\\/][^\s\p{Z}"'<>|;:,]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:[\\/][^\s\p{Z}"'<>|;:,]*)+)*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Conservative detector used by RedactSharedValue to suppress entire path-bearing keys/values.
-	anyHostPathHintPattern = regexp.MustCompile(`(?i)(?:(?:^|[^A-Za-z0-9._/-])(?:\\\\[^\s\p{Z}\\]+\\[^\s\p{Z}\\]+|[a-z]:[\\/]|/+[^\s\p{Z}"'<>|;:,/]+/+[^\s\p{Z}"'<>|;:,/]+|/+(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:$|[/\s\p{Z}"'<>|;:,\)\]]))|(?:(?:^|[^A-Za-z0-9])-{1,2}[A-Za-z][A-Za-z0-9_-]*=?(?:/+[^\s\p{Z}"'<>|;:,/]+|[a-z]:[\\/]|\\\\)))`)
+	anyHostPathHintPattern = regexp.MustCompile(`(?:(?:^|[^A-Za-z0-9._/-])(?:\\\\[^\s\p{Z}\\]+\\[^\s\p{Z}\\]+|[A-Za-z]:[\\/]|/+[^\s\p{Z}"'<>|;:,/]+/+[^\s\p{Z}"'<>|;:,/]+|/+` + asciiKnownUnixRoots + `(?:$|[/\s\p{Z}"'<>|;:,\)\]]))|(?:(?:^|[^A-Za-z0-9])-{1,2}[A-Za-z][A-Za-z0-9_-]*=?(?:/+[^\s\p{Z}"'<>|;:,/]+|[A-Za-z]:[\\/]|\\\\)))`)
 )
+
+// trimToStrictASCIIURL truncates u before the first byte outside printable
+// non-space ASCII (0x21..0x7e) so non-ASCII bytes can never be masked as URL data.
+func trimToStrictASCIIURL(u string) (asciiURL, remainder string) {
+	for i := 0; i < len(u); i++ {
+		b := u[i]
+		if b < 0x21 || b > 0x7e {
+			return u[:i], u[i:]
+		}
+	}
+	return u, ""
+}
+
+func replaceSafeURLBases(msg string, fn func(u string) string) string {
+	return safeURLBasePattern.ReplaceAllStringFunc(msg, func(m string) string {
+		u, rem := trimToStrictASCIIURL(m)
+		if u == "" {
+			return m
+		}
+		return fn(u) + rem
+	})
+}
 
 // SafeExecOutcome validates a command step's outcome for shared EventExec
 // events against a strict identifier allowlist, returning "completed" for any
@@ -132,8 +160,9 @@ func containsHostPath(s string, tc *Context, extraPaths ...string) bool {
 			return true
 		}
 	}
-	// Mask only safe URL bases (keeping ?query and #fragment exposed for path checks).
-	masked := safeURLBasePattern.ReplaceAllString(s, " ")
+	// Mask only strict ASCII safe URL bases (keeping ?query, #fragment, and any
+	// non-ASCII boundary exposed for path checks).
+	masked := replaceSafeURLBases(s, func(string) string { return " " })
 	if anyHostPathHintPattern.MatchString(masked) {
 		return true
 	}
@@ -159,7 +188,7 @@ func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 	// everything after the ASCII URL base (?query, #fragment, Unicode spaces, CJK,
 	// arrows, diagnostic punctuation) remains exposed for path redaction below.
 	var maskedURLs []string
-	msg = safeURLBasePattern.ReplaceAllStringFunc(msg, func(u string) string {
+	msg = replaceSafeURLBases(msg, func(u string) string {
 		redacted := u
 		bestIdx := -1
 		var bestPrefix string
@@ -188,16 +217,20 @@ func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 	// "<local-path><local-path>" substitutions. Consumes full subpath
 	// continuations including adjacent [...], internal brackets, balanced
 	// parenthesized suffixes such as "(copy)" or "(1)", multi-word spaces,
-	// trailing spaced filenames, and extensionless spaced final names.
+	// trailing spaced filenames, and extensionless spaced final names before
+	// immediate or whitespace-separated diagnostic delimiters (preserving the
+	// horizontal whitespace and delimiter verbatim).
 	if len(known) > 0 {
 		quoted := make([]string, len(known))
 		for i, p := range known {
 			quoted[i] = regexp.QuoteMeta(p)
 		}
 		knownAlt := `(?:` + strings.Join(quoted, "|") + `)`
-		spacedWord := `(?:[\p{L}\p{N}._-]+|(?:\[[^:\n\r\]]+\]|\([^:\n\r()]+\))(?:\.[\p{L}\p{N}]{1,10})?)`
+		plainWord := `[._-]*[\p{L}\p{N}][\p{L}\p{N}._-]*`
+		spacedWord := `(?:` + plainWord + `|(?:\[[^:\n\r\]]+\]|\([^:\n\r()]+\))(?:\.[\p{L}\p{N}]{1,10})?)`
 		subpath := `(?:[\\/]+[^\s\p{Z}"'<>|;:,]*(?:(?: +` + spacedWord + `)+(?:[\\/]+[^\s\p{Z}"'<>|;:,]*)+)*)`
-		reWithSpacedTail := regexp.MustCompile(`(` + knownAlt + `(?:(?:\[[^\n\r\]]+\])*` + subpath + `)+)(?: +` + spacedWord + `)+($|[\n\r:;,"'\)\]])`)
+		tailDelim := `($|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|[ \t\p{Z}]+(?:$|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|->|=>|--?(?:[ \t\p{Z}]|$)))`
+		reWithSpacedTail := regexp.MustCompile(`(` + knownAlt + `(?:(?:\[[^\n\r\]]+\])*` + subpath + `)+)(?: +` + spacedWord + `)+` + tailDelim)
 		msg = reWithSpacedTail.ReplaceAllStringFunc(msg, func(m string) string {
 			sub := reWithSpacedTail.FindStringSubmatchIndex(m)
 			if len(sub) < 6 {
