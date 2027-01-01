@@ -340,98 +340,159 @@ func (o *op) stepWhile(c *Cursor, step *workflow.Step) result {
 	return result{kind: resEnter, child: step.Steps[0].ID}
 }
 
-func (o *op) enqueuePendingCleanups(stepID string) error {
+func (o *op) activeProvisionJobIDs() map[string]bool {
+	if o.run == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, c := range o.run.State.Cursors {
+		if c.Wait != nil && c.Wait.Kind == WaitWorkspace && c.Wait.JobID != "" {
+			out[c.Wait.JobID] = true
+		}
+	}
+	return out
+}
+
+func (o *op) reconcilePendingCleanups(stepID string, detachActive bool) error {
 	if o.tc == nil {
 		return nil
 	}
-	type item struct {
-		key      string
-		daemonID string
-		userID   string
-		path     string
-		branch   string
-		root     string
-		url      string
-		mode     string
-	}
-	var items []item
-	seen := map[string]bool{}
-	for _, pc := range o.tc.PendingCleanups {
-		if pc.DaemonID == "" {
-			continue
+	if detachActive && o.tc.Workspace != nil {
+		ws := o.tc.Workspace
+		if ws.StorageKey != "" && o.tc.DaemonID != "" {
+			userID := o.resolveContextUser(o.tc.DaemonID)
+			found := false
+			for i := range o.tc.PendingCleanups {
+				if o.tc.PendingCleanups[i].StorageKey == ws.StorageKey {
+					if o.tc.PendingCleanups[i].Path == "" {
+						o.tc.PendingCleanups[i].Path = ws.Path
+					}
+					if o.tc.PendingCleanups[i].Branch == "" {
+						o.tc.PendingCleanups[i].Branch = ws.Branch
+					}
+					if o.tc.PendingCleanups[i].ExecutionMode == "" {
+						o.tc.PendingCleanups[i].ExecutionMode = ws.ExecutionMode
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				o.tc.PendingCleanups = append(o.tc.PendingCleanups, PendingWorkspaceCleanup{
+					StorageKey:    ws.StorageKey,
+					DaemonID:      o.tc.DaemonID,
+					UserID:        userID,
+					Path:          ws.Path,
+					Branch:        ws.Branch,
+					ExecutionMode: ws.ExecutionMode,
+				})
+			}
 		}
-		k := pc.DaemonID + "|" + pc.StorageKey + "|" + pc.Path
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		items = append(items, item{
-			key:      pc.StorageKey,
-			daemonID: pc.DaemonID,
-			userID:   pc.UserID,
-			path:     pc.Path,
-			branch:   pc.Branch,
-			root:     pc.Root,
-			url:      pc.URL,
-			mode:     pc.ExecutionMode,
-		})
+		// Legacy workspaces without a StorageKey are detached safely without
+		// synthesizing a display-name cleanup key.
+		o.tc.Workspace = nil
 	}
-	if ws := o.tc.Workspace; ws != nil && o.tc.DaemonID != "" {
-		k := o.tc.DaemonID + "|" + ws.StorageKey + "|" + ws.Path
-		if !seen[k] {
-			items = append(items, item{
-				key:      ws.StorageKey,
-				daemonID: o.tc.DaemonID,
-				userID:   o.resolveContextUser(o.tc.DaemonID),
-				path:     ws.Path,
-				branch:   ws.Branch,
-				mode:     ws.ExecutionMode,
-			})
-		}
+
+	activeKey := ""
+	if o.tc.Workspace != nil {
+		activeKey = o.tc.Workspace.StorageKey
 	}
+	activeProvisions := o.activeProvisionJobIDs()
 	runID := ""
 	if o.run != nil {
 		runID = o.run.ID
 	}
-	for _, it := range items {
-		userID := it.userID
-		if userID == "" {
-			userID = o.resolveContextUser(it.daemonID)
+
+	remaining := make([]PendingWorkspaceCleanup, 0, len(o.tc.PendingCleanups))
+	seen := map[string]bool{}
+	for _, pc := range o.tc.PendingCleanups {
+		if pc.StorageKey == "" || pc.DaemonID == "" {
+			continue
 		}
-		op := &WorkspaceOp{
+		if seen[pc.StorageKey] {
+			continue
+		}
+		seen[pc.StorageKey] = true
+
+		// Keep the currently active workspace record untouched.
+		if activeKey != "" && pc.StorageKey == activeKey {
+			remaining = append(remaining, pc)
+			continue
+		}
+		// Keep any provision record that an active WaitWorkspace cursor still owns
+		// so pollWorkspace can promote it (or handle its failure) before cleanup runs.
+		if pc.ProvisionJobID != "" && activeProvisions[pc.ProvisionJobID] {
+			remaining = append(remaining, pc)
+			continue
+		}
+
+		// Inspect existing cleanup job status if one was already enqueued.
+		if pc.CleanupJobID != "" {
+			cj, err := o.tx.Job(o.ctx, pc.CleanupJobID)
+			if err == nil && cj != nil {
+				if cj.Status == JobCompleted {
+					// Cleanup succeeded; retire this record.
+					continue
+				}
+				if cj.Active() {
+					// Cleanup is still in flight; keep tracking it.
+					remaining = append(remaining, pc)
+					continue
+				}
+			}
+			// Failed, cancelled, or missing cleanup job: retry idempotently.
+			pc.CleanupJobID = ""
+		}
+
+		userID := pc.UserID
+		if userID == "" {
+			userID = o.resolveContextUser(pc.DaemonID)
+		}
+		wsOp := &WorkspaceOp{
 			Op:            "cleanup",
-			Path:          it.path,
-			Branch:        it.branch,
+			TaskID:        o.task.ID,
+			Path:          pc.Path,
+			Branch:        pc.Branch,
 			Name:          o.task.Identifier,
-			StorageKey:    it.key,
-			Root:          it.root,
-			URL:           it.url,
-			ExecutionMode: it.mode,
+			StorageKey:    pc.StorageKey,
+			Root:          pc.Root,
+			URL:           pc.URL,
+			ExecutionMode: pc.ExecutionMode,
 		}
 		if o.task.ProjectID != "" {
-			if op.Root == "" && op.URL == "" {
-				repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, it.daemonID)
+			if wsOp.Root == "" && wsOp.URL == "" {
+				repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, pc.DaemonID)
 				if err != nil {
 					return err
 				}
 				if repo != nil {
-					op.Root, op.URL = repo.Root, repo.URL
+					wsOp.Root, wsOp.URL = repo.Root, repo.URL
 				}
 			}
-			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, it.daemonID); rerr == nil {
-				op.Resources = resources
+			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, pc.DaemonID); rerr == nil {
+				wsOp.Resources = resources
 			}
 		}
-		// Without an agent on the machine nobody can remove the workspace;
-		// the task closes or moves all the same and the directory stays.
-		if _, err := o.tx.Enqueue(o.ctx, JobSpec{
+		jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 			Kind: JobWorkspace, TaskID: o.task.ID, RunID: runID, StepID: stepID,
-			DaemonID: it.daemonID, UserID: userID, Workspace: op,
-		}); err != nil && !errors.Is(err, ErrNoAgent) {
+			DaemonID: pc.DaemonID, UserID: userID, Workspace: wsOp,
+		})
+		if errors.Is(err, ErrNoAgent) {
+			// Without an agent on the machine nobody can run cleanup right now;
+			// drop so closing tasks do not retain un-cleanable contexts forever.
+			continue
+		}
+		if err != nil {
 			return err
 		}
+		pc.CleanupJobID = jobID
+		remaining = append(remaining, pc)
 	}
-	o.tc.PendingCleanups = nil
+	if len(remaining) == 0 {
+		o.tc.PendingCleanups = nil
+	} else {
+		o.tc.PendingCleanups = remaining
+	}
 	return nil
 }
 
@@ -443,14 +504,24 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 		return result{}, err
 	}
 	if step.Close == workflow.CloseCleanup {
-		if err := o.enqueuePendingCleanups(step.ID); err != nil {
+		if err := o.reconcilePendingCleanups(step.ID, true); err != nil {
 			return result{}, err
 		}
 	}
-	if err := o.tx.DeleteContext(o.ctx, o.task.ID); err != nil {
-		return result{}, err
+	if o.tc == nil || len(o.tc.PendingCleanups) == 0 {
+		if err := o.tx.DeleteContext(o.ctx, o.task.ID); err != nil {
+			return result{}, err
+		}
+		o.tc = nil
+		return result{kind: resEnd}, nil
 	}
-	o.tc = nil
+	// Retain the minimal task context until all enqueued cleanup jobs reach
+	// JobCompleted so failed cleanups are retried idempotently on sweep.
+	o.tc.Roles = map[string]*RoleState{}
+	o.tc.Deliveries = map[string]Delivery{}
+	o.tc.PendingSteers = nil
+	o.tc.PendingWorkerQuestion = nil
+	o.tc.PendingWorkerQuestions = nil
 	return result{kind: resEnd}, nil
 }
 
@@ -545,7 +616,7 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := lastLine(job.Error)
+		reason := RedactHostPaths(lastLine(job.Error), o.tc)
 		if reason == "" {
 			reason = "the command was stopped"
 		}
@@ -568,7 +639,11 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		c.Wait = &Wait{Kind: WaitRetry, Since: o.e.Now()}
 		return wait(), nil
 	}
-	if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": outcome, "detail": outputs["detail"]}); err != nil {
+	detail := outputs["detail"]
+	if s, ok := detail.(string); ok {
+		detail = RedactHostPaths(s, o.tc)
+	}
+	if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": outcome, "detail": detail}); err != nil {
 		return result{}, err
 	}
 	return done(outcome, outputs), nil

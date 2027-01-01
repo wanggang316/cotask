@@ -444,3 +444,170 @@ func TestReviewR1_Batch2_BindAuthzStrictDecodeLegacyReposAndFirstMergedPR(t *tes
 		}
 	})
 }
+
+func TestReviewR2_IndirectActivationProjectMoveAndDeleteCleanup(t *testing.T) {
+	t.Run("R2_1_indirect_activation_blocked_and_workflow_removal_stays_dormant", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+		member := addTeamMember(t, st, owner.base, owner.team, "r2member@example.com", "R2 Member", models.RoleMember)
+		ownerAgentID := f.agentID
+
+		// f.projectID already has state-table handlers from newTableFixtureOn;
+		// create a backlog task assigned to owner's private agent -> direct_agent_armed MUST be 0!
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Dormant workflow task",
+			"projectId":       f.projectID,
+			"status":          "backlog",
+			"assigneeAgentId": ownerAgentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("owner create task in workflow project: %d %s", resp.StatusCode, data)
+		}
+		var wfTask models.Task
+		owner.mustJSON(data, &wfTask)
+
+		// Member tries to move wfTask out of f.projectID to projectId:null, status:"todo" WITHOUT sending assigneeAgentId -> 403!
+		if resp, data := member.do(http.MethodPatch, "/tasks/"+wfTask.ID, map[string]any{
+			"projectId": nil,
+			"status":    "todo",
+		}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("member indirect activation via projectId:null+todo = %d %s, want 403", resp.StatusCode, data)
+		}
+
+		// Member can still make unrelated edits (title, closeOnMerge) without canBindAgent.
+		if resp, data := member.do(http.MethodPatch, "/tasks/"+wfTask.ID, map[string]any{
+			"title":        "Renamed safely by member",
+			"closeOnMerge": false,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("member unrelated edit = %d %s, want 200", resp.StatusCode, data)
+		}
+
+		// Admin removes all state-table handlers from f.projectID -> dormant assignment stays unarmed and does NOT auto-launch!
+		if _, err := st.DB().Exec(`UPDATE project_states SET handler = '', agent_id = NULL, skill_id = NULL WHERE project_id = ?`, f.projectID); err != nil {
+			t.Fatal(err)
+		}
+		// Member trying to move dormant task into todo -> 403!
+		if resp, data := member.do(http.MethodPatch, "/tasks/"+wfTask.ID, map[string]any{
+			"status": "todo",
+		}); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("member activating dormant task into todo = %d %s, want 403", resp.StatusCode, data)
+		}
+		// Verify zero workspace/turn jobs were queued.
+		var jobCount int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ?`, wfTask.ID).Scan(&jobCount); err != nil {
+			t.Fatal(err)
+		}
+		if jobCount != 0 {
+			t.Fatalf("dormant task queued %d jobs without re-arming", jobCount)
+		}
+
+		// Owner explicitly re-arms by moving to todo (passes canBindAgent) -> launches!
+		if resp, data := owner.do(http.MethodPatch, "/tasks/"+wfTask.ID, map[string]any{
+			"status": "todo",
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("owner re-arming into todo = %d %s, want 200", resp.StatusCode, data)
+		}
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id = ? AND kind = 'workspace'`, wfTask.ID).Scan(&jobCount); err != nil {
+			t.Fatal(err)
+		}
+		if jobCount != 1 {
+			t.Fatalf("expected 1 workspace job after owner re-arm, got %d", jobCount)
+		}
+
+		// Member can clear assigneeAgentId without canBindAgent.
+		if resp, data := member.do(http.MethodPatch, "/tasks/"+wfTask.ID, map[string]any{
+			"assigneeAgentId": nil,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("member clearing assigneeAgentId = %d %s, want 200", resp.StatusCode, data)
+		}
+	})
+
+	t.Run("R2_6_R2_7_project_move_detaches_and_delete_enqueues_detached_cleanup", func(t *testing.T) {
+		srv, st := newTestServerAndStore(t, githubConfig(t))
+		f := newTableFixtureOn(t, srv)
+		owner := f.c
+
+		// Create two lightweight projects (0 workflows, 0 state-table handlers).
+		var p1, p2 models.Project
+		_, data := owner.do(http.MethodPost, "/projects", map[string]any{"name": "LiteOne", "key": "LO"})
+		owner.mustJSON(data, &p1)
+		_, data = owner.do(http.MethodPost, "/projects", map[string]any{"name": "LiteTwo", "key": "LT"})
+		owner.mustJSON(data, &p2)
+
+		resp, data := owner.do(http.MethodPost, "/tasks", map[string]any{
+			"title":           "Move between projects",
+			"projectId":       p1.ID,
+			"status":          "todo",
+			"assigneeAgentId": f.agentID,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create task in p1: %d %s", resp.StatusCode, data)
+		}
+		var tk models.Task
+		owner.mustJSON(data, &tk)
+
+		// Claim & complete workspace provision in p1, then claim turn in p1.
+		ws1 := f.mustClaim("workspace")
+		if ws1.Workspace == nil || ws1.Workspace.Op != "provision" {
+			t.Fatalf("expected p1 provision job, got %+v", ws1)
+		}
+		f.complete(ws1, `{"path":"/tmp/ws/p1","storageKey":"`+ws1.Workspace.StorageKey+`"}`, "")
+		turn1 := f.mustClaim("turn")
+
+		// Move task from p1 -> p2: cancels p1 run/turn, queues cleanup for p1 workspace, provisions fresh p2 workspace!
+		if resp, data := owner.do(http.MethodPatch, "/tasks/"+tk.ID, map[string]any{
+			"projectId": p2.ID,
+		}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("move task p1 -> p2: %d %s", resp.StatusCode, data)
+		}
+		var turn1Status string
+		if err := st.DB().QueryRow(`SELECT status FROM agent_tasks WHERE id = ?`, turn1.ID).Scan(&turn1Status); err != nil {
+			t.Fatal(err)
+		}
+		if turn1Status != "cancelled" {
+			t.Fatalf("p1 turn status after project move = %q, want cancelled", turn1Status)
+		}
+		// Claim queued workspace jobs: should get cleanup for p1 storageKey AND fresh provision for p2 with distinct storageKey.
+		var sawCleanup1, sawProvision2 bool
+		var ws2 *claimedJob
+		for i := 0; i < 4; i++ {
+			j := f.claim()
+			if j == nil {
+				break
+			}
+			if j.Kind == "workspace" && j.Workspace != nil {
+				switch j.Workspace.Op {
+				case "cleanup":
+					if j.Workspace.StorageKey == ws1.Workspace.StorageKey {
+						sawCleanup1 = true
+					}
+					f.complete(j, `{}`, "")
+				case "provision":
+					if j.Workspace.StorageKey != ws1.Workspace.StorageKey {
+						sawProvision2 = true
+						ws2 = j
+					}
+				}
+			}
+		}
+		if !sawCleanup1 || !sawProvision2 || ws2 == nil {
+			t.Fatalf("expected cleanup for p1 (%v) and fresh provision for p2 (%v)", sawCleanup1, sawProvision2)
+		}
+		f.complete(ws2, `{"path":"/tmp/ws/p2","storageKey":"`+ws2.Workspace.StorageKey+`"}`, "")
+
+		// Hard DELETE /tasks/{id}: must enqueue a detached (room_task_id IS NULL) cleanup job that survives cascade delete!
+		if resp, data := owner.do(http.MethodDelete, "/tasks/"+tk.ID, nil); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete task: %d %s", resp.StatusCode, data)
+		}
+		var detachedCount int
+		if err := st.DB().QueryRow(
+			`SELECT COUNT(*) FROM agent_tasks WHERE room_task_id IS NULL AND kind = 'workspace' AND step_id = 'delete-cleanup' AND status = 'queued'`,
+		).Scan(&detachedCount); err != nil {
+			t.Fatal(err)
+		}
+		if detachedCount != 1 {
+			t.Fatalf("expected 1 detached delete-cleanup job surviving cascade delete, got %d", detachedCount)
+		}
+	})
+}

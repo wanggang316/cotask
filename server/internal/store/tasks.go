@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gump/cotask/server/internal/engine"
 	"github.com/gump/cotask/server/internal/models"
 )
 
@@ -26,9 +27,10 @@ type TaskInput struct {
 	Priority    models.Priority
 	ProjectID       *string
 	ParentID        *string // the task that this task is a sub-task of
-	AssigneeID      *string
-	AssigneeAgentID *string
-	CloseOnMerge    *bool
+	AssigneeID       *string
+	AssigneeAgentID  *string
+	DirectAgentArmed *bool
+	CloseOnMerge     *bool
 	Estimate        *int
 	DueDate     *string
 	LabelIDs    []string
@@ -148,11 +150,31 @@ func (s *Store) CreateTask(ctx context.Context, teamID string, in TaskInput) (*m
 	if in.WaitingNote != "" && !in.Status.Terminal() {
 		waitingSince = now
 	}
+	directArmed := 0
+	if in.AssigneeAgentID != nil && strings.TrimSpace(*in.AssigneeAgentID) != "" {
+		if in.DirectAgentArmed != nil {
+			if *in.DirectAgentArmed {
+				directArmed = 1
+			}
+		} else {
+			pid := ""
+			if in.ProjectID != nil {
+				pid = *in.ProjectID
+			}
+			usesDirect, err := projectUsesDirectExecutionTx(ctx, tx, pid)
+			if err != nil {
+				return nil, false, err
+			}
+			if usesDirect {
+				directArmed = 1
+			}
+		}
+	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO tasks (id, team_id, number, identifier, title, description, done_means, waiting_note, waiting_since, status, state_id, priority, project_id, assignee_id, assignee_agent_id, close_on_merge, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO tasks (id, team_id, number, identifier, title, description, done_means, waiting_note, waiting_since, status, state_id, priority, project_id, assignee_id, assignee_agent_id, direct_agent_armed, close_on_merge, estimate, due_date, position, created_at, updated_at, completed_at, parent_id, created_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, teamID, number, identifier, in.Title, in.Description, in.DoneMeans, in.WaitingNote, waitingSince, string(in.Status), stateID, int(in.Priority),
-		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullStr(in.AssigneeAgentID), nullBoolInt(in.CloseOnMerge), nullInt(in.Estimate), nullStr(in.DueDate),
+		nullStr(in.ProjectID), nullStr(in.AssigneeID), nullStr(in.AssigneeAgentID), directArmed, nullBoolInt(in.CloseOnMerge), nullInt(in.Estimate), nullStr(in.DueDate),
 		pos, now, now, completedAt, nullStr(in.ParentID), nullIfEmpty(in.CreatedBy))
 	if err != nil {
 		return nil, false, err
@@ -371,7 +393,13 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 	if childStart && (labelIDs != nil || len(fields) != 1 || (fields["state_id"] == nil && fields["status"] == nil)) {
 		return nil, "", ErrForbidden
 	}
-	if err := applyStateRules(ctx, tx, id, fields, owner); err != nil {
+	if rawAgent, hasAgent := fields["assignee_agent_id"]; hasAgent {
+		if rawAgent == nil || strings.TrimSpace(fmt.Sprint(rawAgent)) == "" {
+			fields["direct_agent_armed"] = 0
+		}
+	}
+	projectChanged, oldProjectID, newProjectID, taskIdentifier, err := applyStateRules(ctx, tx, id, fields, owner)
+	if err != nil {
 		return nil, "", err
 	}
 	if childStart {
@@ -439,6 +467,21 @@ func (s *Store) UpdateTaskWithOpts(ctx context.Context, id, actor string, fields
 			fields["waiting_note"] = ""
 			fields["waiting_since"] = nil
 			fields["waiting_checked_at"] = nil
+		}
+	}
+
+	if projectChanged {
+		if err := (&engineTx{tx: tx}).detachWorkspaceOnProjectMove(ctx, id, oldProjectID, taskIdentifier); err != nil {
+			return nil, "", err
+		}
+		if _, hasArmed := fields["direct_agent_armed"]; !hasArmed && newProjectID != "" {
+			usesDirect, derr := projectUsesDirectExecutionTx(ctx, tx, newProjectID)
+			if derr != nil {
+				return nil, "", derr
+			}
+			if !usesDirect {
+				fields["direct_agent_armed"] = 0
+			}
 		}
 	}
 
@@ -655,6 +698,57 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+
+	var teamID, identifier string
+	var projectID sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT team_id, identifier, project_id FROM tasks WHERE id = ?`, id).
+		Scan(&teamID, &identifier, &projectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	now := nowStr()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE agent_tasks SET status = 'cancelled', completed_at = ?
+		  WHERE room_task_id = ? AND status IN ('queued', 'dispatched', 'running')`, now, id); err != nil {
+		return err
+	}
+
+	etx := &engineTx{tx: tx}
+	if tc, cerr := etx.Context(ctx, id); cerr != nil {
+		return cerr
+	} else if tc != nil {
+		seen := map[string]bool{}
+		var targets []engine.PendingWorkspaceCleanup
+		for _, pc := range tc.PendingCleanups {
+			if pc.StorageKey == "" || pc.DaemonID == "" || seen[pc.StorageKey] {
+				continue
+			}
+			seen[pc.StorageKey] = true
+			if pc.UserID == "" {
+				pc.UserID = tc.UserID
+			}
+			targets = append(targets, pc)
+		}
+		if ws := tc.Workspace; ws != nil && ws.StorageKey != "" && tc.DaemonID != "" && !seen[ws.StorageKey] {
+			targets = append(targets, engine.PendingWorkspaceCleanup{
+				StorageKey:    ws.StorageKey,
+				DaemonID:      tc.DaemonID,
+				UserID:        tc.UserID,
+				Path:          ws.Path,
+				Branch:        ws.Branch,
+				ExecutionMode: ws.ExecutionMode,
+			})
+		}
+		for _, target := range targets {
+			if err := etx.enqueueDetachedCleanup(ctx, teamID, id, identifier, projectID.String, target); err != nil {
+				return err
+			}
+		}
+	}
+
 	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -667,7 +761,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 
 // --- helpers ---
 
-const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.assignee_agent_id, t.close_on_merge, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
+const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.description, t.status, t.priority, t.project_id, t.assignee_id, t.assignee_agent_id, t.direct_agent_armed, t.close_on_merge, t.estimate, t.due_date, t.position, t.created_at, t.updated_at, t.completed_at,
        t.state_id, COALESCE(ps.name, ''), COALESCE(tc.status, ''), COALESCE(tc.status_detail, ''), t.parent_id, t.created_by,
        t.version, t.done_means, t.waiting_note, t.waiting_since, t.close_reason
   FROM tasks t
@@ -682,18 +776,18 @@ const taskSelect = `SELECT t.id, t.team_id, t.number, t.identifier, t.title, t.d
 //     new project, else to the first state of its category.
 //   - status set, by a client that does not know states: the task moves to
 //     the first state of that category, unless its state already has it.
-func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any, owner OwnerScope) error {
+func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[string]any, owner OwnerScope) (bool, string, string, string, error) {
 	var curProject, curState sql.NullString
-	var team, curStatus, curStateName string
+	var team, curStatus, curStateName, curIdentifier string
 	err := tx.QueryRowContext(ctx,
-		`SELECT t.team_id, t.project_id, t.state_id, t.status, COALESCE(ps.name, '')
+		`SELECT t.team_id, t.project_id, t.state_id, t.status, COALESCE(ps.name, ''), t.identifier
 		   FROM tasks t LEFT JOIN project_states ps ON ps.id = t.state_id WHERE t.id = ?`, id).
-		Scan(&team, &curProject, &curState, &curStatus, &curStateName)
+		Scan(&team, &curProject, &curState, &curStatus, &curStateName, &curIdentifier)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return false, "", "", "", ErrNotFound
 	}
 	if err != nil {
-		return err
+		return false, "", "", "", err
 	}
 
 	project := curProject.String
@@ -703,10 +797,10 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 		projectChanged = next != project
 		if projectChanged {
 			if owner.TaskID != "" {
-				return ErrForbidden
+				return false, "", "", "", ErrForbidden
 			}
 			if err := (&engineTx{tx: tx}).retireOwner(ctx, id, true); err != nil {
-				return err
+				return false, "", "", "", err
 			}
 		}
 		project = next
@@ -714,9 +808,9 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 			// A task moves only to a project of its own team.
 			if pt, err := projectTeam(ctx, tx, project); err != nil || pt != team {
 				if err != nil && !errors.Is(err, ErrNotFound) {
-					return err
+					return false, "", "", "", err
 				}
-				return fmt.Errorf("%w: the project does not exist", ErrInvalid)
+				return false, "", "", "", fmt.Errorf("%w: the project does not exist", ErrInvalid)
 			}
 		}
 	}
@@ -730,7 +824,7 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 		if projectChanged {
 			fields["state_id"] = nil
 		}
-		return nil
+		return projectChanged, curProject.String, project, curIdentifier, nil
 	}
 
 	var st *stateRef
@@ -748,7 +842,7 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 		if curState.Valid {
 			cur, curErr := stateByID(ctx, tx, project, curState.String)
 			if curErr == nil && cur.category == status {
-				return nil
+				return projectChanged, curProject.String, project, curIdentifier, nil
 			}
 		}
 		st, err = firstStateOf(ctx, tx, project, status)
@@ -756,14 +850,14 @@ func applyStateRules(ctx context.Context, tx *sql.Tx, id string, fields map[stri
 		// A task that lost its state, for example after its state was removed.
 		st, err = firstStateOf(ctx, tx, project, status)
 	default:
-		return nil
+		return projectChanged, curProject.String, project, curIdentifier, nil
 	}
 	if err != nil {
-		return err
+		return false, "", "", "", err
 	}
 	fields["state_id"] = st.id
 	fields["status"] = string(st.category)
-	return nil
+	return projectChanged, curProject.String, project, curIdentifier, nil
 }
 
 func (s *Store) scanTask(row *sql.Row) (*models.Task, error) {
@@ -781,16 +875,17 @@ func (s *Store) scanTaskRows(rows *sql.Rows) (*models.Task, error) {
 func scanTaskCommon(scan func(...any) error) (*models.Task, error) {
 	var t models.Task
 	var status string
-	var priority int
+	var priority, directArmed int
 	var projectID, assigneeID, assigneeAgentID, dueDate, completedAt, stateID, parentID, createdBy, waitingSince sql.NullString
 	var closeOnMerge, estimate sql.NullInt64
 	var created, updated string
 	if err := scan(&t.ID, &t.TeamID, &t.Number, &t.Identifier, &t.Title, &t.Description, &status, &priority,
-		&projectID, &assigneeID, &assigneeAgentID, &closeOnMerge, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
+		&projectID, &assigneeID, &assigneeAgentID, &directArmed, &closeOnMerge, &estimate, &dueDate, &t.Position, &created, &updated, &completedAt,
 		&stateID, &t.State, &t.RoomStatus, &t.RoomDetail, &parentID, &createdBy,
 		&t.Version, &t.DoneMeans, &t.WaitingNote, &waitingSince, &t.CloseReason); err != nil {
 		return nil, err
 	}
+	t.DirectAgentArmed = directArmed != 0
 	t.StateID = strPtr(stateID)
 	t.ParentID = strPtr(parentID)
 	t.CreatedBy = strPtr(createdBy)

@@ -86,6 +86,10 @@ func (e *Engine) DeliverWithAsk(ctx context.Context, token, verdict, body string
 			return &IncompleteError{Problems: problems}
 		}
 
+		// Clear pending steers of this delivered job: acknowledged steers stay
+		// excluded via ConsumedSteerSeqs, while unacknowledged steers fall back
+		// to normal unread user message delivery.
+		o.tc.clearJobPendingSteers(ref.JobID)
 		o.tc.Deliveries[step.Expect.Delivery] = Delivery{
 			Body: body, Verdict: verdict, Role: ref.Role,
 			RunID: o.run.ID, StepID: step.ID, Token: token,
@@ -534,16 +538,9 @@ func (e *Engine) SteerRoom(ctx context.Context, taskID string, by Actor, text, r
 			}
 			targetCursor.Wait = nil
 			// Clear only pending steers belonging to the interrupted job so
-			// parallel roles' live steer queues remain intact.
-			if len(o.tc.PendingSteers) > 0 {
-				kept := o.tc.PendingSteers[:0]
-				for _, s := range o.tc.PendingSteers {
-					if s.JobID != targetJobID {
-						kept = append(kept, s)
-					}
-				}
-				o.tc.PendingSteers = kept
-			}
+			// parallel roles' live steer queues remain intact. Already-acked
+			// steers remain excluded in ConsumedSteerSeqs until ReadSeq passes.
+			o.tc.clearJobPendingSteers(targetJobID)
 			mode = "interrupted"
 			return o.finishOp()
 		case targetCursor != nil:
@@ -623,6 +620,7 @@ func (e *Engine) AcceptRoomSteerInputs(ctx context.Context, taskID, jobID string
 			}
 			if !tc.PendingSteers[idx].Acked {
 				tc.PendingSteers[idx].Acked = true
+				tc.markSteerConsumed(seq)
 				changed = true
 			}
 		}

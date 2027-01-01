@@ -816,11 +816,11 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 	defer tx.Rollback()
 
 	var chatSessionID, roomTaskID, botProjectID, botChatID sql.NullString
-	var createdStr, curStatus string
+	var createdStr, curStatus, agentID, runtimeID, kind, payloadRaw string
 	var startedStr sql.NullString
 	err = tx.QueryRowContext(ctx,
-		`SELECT chat_session_id, room_task_id, project_id, bot_chat_id, status, created_at, started_at FROM agent_tasks WHERE id = ? AND user_id = ?`,
-		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &botChatID, &curStatus, &createdStr, &startedStr)
+		`SELECT chat_session_id, room_task_id, project_id, bot_chat_id, status, created_at, started_at, agent_id, runtime_id, kind, payload FROM agent_tasks WHERE id = ? AND user_id = ?`,
+		taskID, userID).Scan(&chatSessionID, &roomTaskID, &botProjectID, &botChatID, &curStatus, &createdStr, &startedStr, &agentID, &runtimeID, &kind, &payloadRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -840,8 +840,47 @@ func (s *Store) finishTask(ctx context.Context, userID, taskID string, in finish
 
 	result := &TaskCompletion{ElapsedMs: elapsed, RoomTaskID: roomTaskID.String, BotProjectID: botProjectID.String, BotChatID: botChatID.String}
 	// A job that the engine already cancelled stays cancelled: the report of
-	// its process arrives late and must not look like a result.
+	// its process arrives late and must not look like a result. However, if a
+	// cancelled workspace provision job finished creating artifacts on the
+	// daemon, enqueue a detached cleanup immediately so nothing is orphaned.
 	if curStatus == "cancelled" {
+		if in.status == "completed" && kind == string(engine.JobWorkspace) {
+			if p, derr := decodeTaskPayload(payloadRaw); derr == nil && p.Workspace != nil && p.Workspace.Op == "provision" && p.Workspace.StorageKey != "" {
+				var ws engine.Workspace
+				_ = json.Unmarshal([]byte(in.output), &ws)
+				cleanupOp := &engine.WorkspaceOp{
+					Op:            "cleanup",
+					TaskID:        p.Workspace.TaskID,
+					Name:          p.Workspace.Name,
+					StorageKey:    p.Workspace.StorageKey,
+					Path:          ws.Path,
+					Branch:        ws.Branch,
+					Root:          p.Workspace.Root,
+					URL:           p.Workspace.URL,
+					ExecutionMode: p.Workspace.ExecutionMode,
+				}
+				if ws.ExecutionMode != "" {
+					cleanupOp.ExecutionMode = ws.ExecutionMode
+				}
+				if len(p.Workspace.Resources) > 0 {
+					cleanupOp.Resources = make([]engine.WorkspaceResource, len(p.Workspace.Resources))
+					for i, r := range p.Workspace.Resources {
+						cleanupOp.Resources[i] = engine.WorkspaceResource{
+							ID: r.ID, Kind: r.Kind, Name: r.Name, RepoURL: r.RepoURL,
+							BaseBranch: r.BaseBranch, SparsePaths: r.SparsePaths,
+							LocalPath: r.LocalPath, ExecutionMode: r.ExecutionMode, IsPrimary: r.IsPrimary,
+						}
+					}
+				}
+				if cleanPayload, merr := json.Marshal(jobPayload{Workspace: cleanupOp}); merr == nil {
+					_, _ = tx.ExecContext(ctx,
+						`INSERT INTO agent_tasks (id, user_id, agent_id, runtime_id, status, prompt, prior_session_id, work_dir,
+						                          kind, room_task_id, run_id, step_id, role, token, payload, created_at)
+						 VALUES (?, ?, ?, ?, 'queued', '', NULL, NULL, ?, NULL, NULL, 'late-provision-cleanup', NULL, NULL, ?, ?)`,
+						newID(), userID, agentID, runtimeID, string(engine.JobWorkspace), string(cleanPayload), now)
+				}
+			}
+		}
 		return result, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx,

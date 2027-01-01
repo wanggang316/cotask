@@ -154,9 +154,10 @@ type Task struct {
 	Priority    Priority   `json:"priority"`
 	ProjectID       *string `json:"projectId"`
 	ParentID        *string `json:"parentId"`
-	AssigneeID      *string `json:"assigneeId"`
-	AssigneeAgentID *string `json:"assigneeAgentId"`
-	CloseOnMerge    *bool   `json:"closeOnMerge"`
+	AssigneeID       *string `json:"assigneeId"`
+	AssigneeAgentID  *string `json:"assigneeAgentId"`
+	DirectAgentArmed bool    `json:"-"`
+	CloseOnMerge     *bool   `json:"closeOnMerge"`
 	CreatedBy       *string `json:"createdBy"`
 	Estimate    *int       `json:"estimate"`
 	DueDate     *string    `json:"dueDate"`

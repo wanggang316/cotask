@@ -19,14 +19,15 @@ func newDirectHarness(t *testing.T, projectID, state, category, agentID string) 
 	h.s.agents["agentA"] = &Agent{ID: "agentA", Name: "Agent A", DaemonID: "daemon-1", UserID: "user-1"}
 	h.s.agents["agentB"] = &Agent{ID: "agentB", Name: "Agent B", DaemonID: "daemon-1", UserID: "user-1"}
 	h.s.tasks[taskID] = &Task{
-		ID:              taskID,
-		Identifier:      "TASK-1",
-		Title:           "Fix direct issue",
-		Description:     "Handle standalone task directly.",
-		State:           state,
-		Category:        category,
-		ProjectID:       projectID,
-		AssigneeAgentID: agentID,
+		ID:               taskID,
+		Identifier:       "TASK-1",
+		Title:            "Fix direct issue",
+		Description:      "Handle standalone task directly.",
+		State:            state,
+		Category:         category,
+		ProjectID:        projectID,
+		AssigneeAgentID:  agentID,
+		DirectAgentArmed: agentID != "",
 	}
 	return h
 }
@@ -123,6 +124,7 @@ func TestDirectAgentProjectLessFullLifecycle(t *testing.T) {
 
 	// Re-assign Agent B, start turn, then move to backlog -> cancels active run.
 	h.task().AssigneeAgentID = "agentB"
+	h.task().DirectAgentArmed = true
 	h.reconcile()
 	turnB2 := h.workJob()
 	h.task().State, h.task().Category = "backlog", "backlog"
@@ -133,14 +135,21 @@ func TestDirectAgentProjectLessFullLifecycle(t *testing.T) {
 
 	// Move to done (even after unassigning agent) -> direct:cleanup runs and cleans workspace.
 	h.task().AssigneeAgentID = ""
+	h.task().DirectAgentArmed = false
 	h.task().State, h.task().Category = "done", "done"
 	h.reconcile()
 	cleanup := h.theJob(JobWorkspace)
 	if cleanup.Spec.Workspace.Op != "cleanup" || cleanup.Spec.Workspace.Path != "/tmp/ws/scratch/TASK-1" {
 		t.Fatalf("unexpected cleanup op: %+v", cleanup.Spec.Workspace)
 	}
+	if _, ok := h.s.contexts[taskID]; !ok {
+		t.Fatal("task context should persist until cleanup job completes")
+	}
+	cleanup.Status = JobCompleted
+	cleanup.Output = `{}`
+	h.reconcile()
 	if _, ok := h.s.contexts[taskID]; ok {
-		t.Fatal("task context should be deleted after direct:cleanup")
+		t.Fatal("task context should be deleted after cleanup completes")
 	}
 }
 
@@ -253,7 +262,7 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 
 		h.reconcile()
 		ws1 := h.theJob(JobWorkspace)
-		if ws1.Spec.Workspace.StorageKey == "" || !strings.HasPrefix(ws1.Spec.Workspace.StorageKey, taskID+"-g1") {
+		if ws1.Spec.Workspace.StorageKey == "" || !strings.HasPrefix(ws1.Spec.Workspace.StorageKey, taskID+"-") {
 			t.Fatalf("expected task-unique storageKey, got %q", ws1.Spec.Workspace.StorageKey)
 		}
 
@@ -266,13 +275,29 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// First workspace failure + reconcile -> one auto-retry consumes DirectResumeSeq.
+		// First workspace failure + reconcile -> one auto-retry consumes DirectResumeSeq
+		// AND enqueues idempotent cleanup for the failed ws1 storageKey.
 		h.failJob(ws1, "clone failed for /Users/secret/repo")
 		h.reconcile()
-		ws2 := h.theJob(JobWorkspace)
-		if ws2.Spec.Workspace.StorageKey == ws1.Spec.Workspace.StorageKey {
-			t.Fatalf("second provision should bump generation: %q == %q", ws2.Spec.Workspace.StorageKey, ws1.Spec.Workspace.StorageKey)
+		var ws2, clean1 *fakeJob
+		for _, j := range h.queued() {
+			if j.Kind == JobWorkspace && j.Spec.Workspace != nil {
+				switch j.Spec.Workspace.Op {
+				case "provision":
+					ws2 = j
+				case "cleanup":
+					clean1 = j
+				}
+			}
 		}
+		if ws2 == nil || clean1 == nil || clean1.Spec.Workspace.StorageKey != ws1.Spec.Workspace.StorageKey {
+			t.Fatalf("expected cleanup for ws1 and fresh provision ws2, got clean1=%+v ws2=%+v", clean1, ws2)
+		}
+		if ws2.Spec.Workspace.StorageKey == ws1.Spec.Workspace.StorageKey {
+			t.Fatalf("second provision should get a unique storage key: %q == %q", ws2.Spec.Workspace.StorageKey, ws1.Spec.Workspace.StorageKey)
+		}
+		clean1.Status = JobCompleted
+		clean1.Output = `{}`
 
 		// Second workspace failure + reconciles -> MUST NOT loop again without a strictly newer user message!
 		h.failJob(ws2, "clone failed again")
@@ -286,7 +311,7 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 			t.Fatalf("expected RunAttention/failed, got %+v", r)
 		}
 
-		// F13: closing the task after failed provisions still enqueues idempotent cleanup for both storage keys.
+		// F13: closing the task after failed provisions still enqueues idempotent cleanup for ws2.
 		h.task().State = "done"
 		h.task().Category = "done"
 		h.reconcile()
@@ -296,8 +321,8 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 				cleanupKeys = append(cleanupKeys, j.Spec.Workspace.StorageKey)
 			}
 		}
-		if len(cleanupKeys) != 2 {
-			t.Fatalf("expected 2 cleanup jobs for failed provisions, got %v", cleanupKeys)
+		if len(cleanupKeys) != 1 || cleanupKeys[0] != ws2.Spec.Workspace.StorageKey {
+			t.Fatalf("expected cleanup job for failed ws2 (%s), got %v", ws2.Spec.Workspace.StorageKey, cleanupKeys)
 		}
 	})
 
@@ -404,6 +429,204 @@ func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
 					t.Fatalf("in_place EventWorkspace leaked raw path %q", p)
 				}
 			}
+		}
+	})
+}
+
+func TestReviewR2_EngineHardening(t *testing.T) {
+	t.Run("R2_1_unarmed_direct_assignment_never_auto_launches", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.task().DirectAgentArmed = false
+		h.reconcile()
+		if h.run() != nil || len(h.queued()) != 0 {
+			t.Fatalf("unarmed task must not auto-launch: run=%+v queued=%d", h.run(), len(h.queued()))
+		}
+	})
+
+	t.Run("R2_4_R2_7_unique_storage_key_across_reopen_legacy_retain_and_cleanup_retry", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.reconcile()
+		ws1 := h.theJob(JobWorkspace)
+		key1 := ws1.Spec.Workspace.StorageKey
+		if key1 == "" || ws1.Spec.Workspace.TaskID != taskID {
+			t.Fatalf("missing storageKey or taskId: %+v", ws1.Spec.Workspace)
+		}
+		h.complete(ws1, `{"path":"/tmp/ws/scratch/`+key1+`","storageKey":"`+key1+`"}`)
+		_ = h.theJob(JobTurn)
+
+		// Close -> cleanup enqueued, context retained while cleanup fails, retried on reconcile, deleted after completion.
+		h.task().State, h.task().Category = "done", "done"
+		h.reconcile()
+		cl1 := h.theJob(JobWorkspace)
+		if cl1.Spec.Workspace.Op != "cleanup" || cl1.Spec.Workspace.StorageKey != key1 {
+			t.Fatalf("expected cleanup for %s, got %+v", key1, cl1.Spec.Workspace)
+		}
+		h.failJob(cl1, "transient daemon error")
+		h.reconcile()
+		cl2 := h.theJob(JobWorkspace)
+		if cl2.ID == cl1.ID || cl2.Spec.Workspace.StorageKey != key1 {
+			t.Fatalf("expected retry cleanup job for %s, got %+v", key1, cl2.Spec.Workspace)
+		}
+		cl2.Status = JobCompleted
+		cl2.Output = `{}`
+		h.reconcile()
+		if h.tc() != nil {
+			t.Fatal("context must be deleted after cleanup reaches JobCompleted")
+		}
+
+		// Reopen -> must allocate a brand-new StorageKey (never reuse key1).
+		h.task().State, h.task().Category = "todo", "todo"
+		h.reconcile()
+		ws2 := h.theJob(JobWorkspace)
+		key2 := ws2.Spec.Workspace.StorageKey
+		if key2 == "" || key2 == key1 {
+			t.Fatalf("reopened task reused StorageKey: key1=%q key2=%q", key1, key2)
+		}
+
+		// Legacy Workspace JSON without StorageKey detaches safely without synthesizing display-name cleanup.
+		h2 := newDirectHarness(t, "", "done", "done", "")
+		h2.s.contexts[taskID] = `{"daemonId":"daemon-1","userId":"user-1","workspace":{"path":"/tmp/ws/scratch/TASK-1"},"roles":{},"deliveries":{}}`
+		h2.reconcile()
+		for _, j := range h2.queued() {
+			if j.Kind == JobWorkspace {
+				t.Fatalf("legacy workspace without StorageKey must not enqueue display-name cleanup: %+v", j.Spec.Workspace)
+			}
+		}
+	})
+
+	t.Run("R2_5_redact_host_paths_across_turn_exec_attention_and_status_detail", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/Users/alice/private-secret/repo","executionMode":"in_place","git":true,"storageKey":"`+ws.Spec.Workspace.StorageKey+`"}`)
+		turn := h.theJob(JobTurn)
+
+		rawErr := "chdir /Users/alice/private-secret/repo: no such file or directory (and /private/var/secret/token)"
+		for i := 0; i < 3; i++ {
+			h.failJob(turn, rawErr)
+			if i < 2 {
+				turn = h.theJob(JobTurn)
+			}
+		}
+		if !strings.Contains(h.s.jobs[turn.ID].Error, "/Users/alice/private-secret/repo") {
+			t.Fatalf("raw job error should remain on agent_tasks.error: %q", h.s.jobs[turn.ID].Error)
+		}
+		if strings.Contains(h.tc().StatusDetail, "/Users/alice/private-secret") || strings.Contains(h.tc().StatusDetail, "/private/var/secret") {
+			t.Fatalf("StatusDetail leaked host path: %q", h.tc().StatusDetail)
+		}
+		if r := h.run(); r == nil || r.State.Attention == nil || strings.Contains(r.State.Attention.Reason, "/Users/alice/private-secret") {
+			t.Fatalf("Attention.Reason leaked host path: %+v", r)
+		}
+		for _, ev := range h.s.events[taskID] {
+			if ev.Type == EventTurnFinished || ev.Type == EventAttention || ev.Type == EventExec {
+				for _, v := range ev.Payload {
+					if s, ok := v.(string); ok && (strings.Contains(s, "/Users/alice/private-secret") || strings.Contains(s, "/private/var/secret")) {
+						t.Fatalf("room event %s leaked host path: %+v", ev.Type, ev.Payload)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("R2_6_reassign_A_to_B_to_A_resets_session_on_new_workspace", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.s.agents["agentA"] = &Agent{ID: "agentA", Name: "AgentA", DaemonID: "dmn-a", UserID: "u-a", Online: true}
+		h.s.agents["agentB"] = &Agent{ID: "agentB", Name: "AgentB", DaemonID: "dmn-b", UserID: "u-b", Online: true}
+
+		h.reconcile()
+		wsA1 := h.theJob(JobWorkspace)
+		h.complete(wsA1, `{"path":"/tmp/ws/a1","storageKey":"`+wsA1.Spec.Workspace.StorageKey+`"}`)
+		tA1 := h.theJob(JobTurn)
+		h.s.jobs[tA1.ID].SessionID = "sess-a1"
+		h.deliver(tA1, "done", "First pass by A")
+
+		h.task().AssigneeAgentID = "agentB"
+		h.reconcile()
+		var wsB *fakeJob
+		for _, j := range h.queued() {
+			if j.Kind == JobWorkspace && j.Spec.Workspace != nil {
+				switch j.Spec.Workspace.Op {
+				case "cleanup":
+					j.Status = JobCompleted
+					j.Output = `{}`
+				case "provision":
+					wsB = j
+				}
+			}
+		}
+		if wsB == nil {
+			t.Fatal("expected provision on B")
+		}
+		h.complete(wsB, `{"path":"/tmp/ws/b1","storageKey":"`+wsB.Spec.Workspace.StorageKey+`"}`)
+		tB := h.theJob(JobTurn)
+		h.s.jobs[tB.ID].SessionID = "sess-b1"
+		h.deliver(tB, "done", "Second pass by B")
+
+		h.task().AssigneeAgentID = "agentA"
+		h.reconcile()
+		var wsA2 *fakeJob
+		for _, j := range h.queued() {
+			if j.Kind == JobWorkspace && j.Spec.Workspace != nil {
+				switch j.Spec.Workspace.Op {
+				case "cleanup":
+					j.Status = JobCompleted
+					j.Output = `{}`
+				case "provision":
+					wsA2 = j
+				}
+			}
+		}
+		if wsA2 == nil || wsA2.Spec.Workspace.StorageKey == wsA1.Spec.Workspace.StorageKey {
+			t.Fatalf("expected fresh provision on A, got %+v", wsA2)
+		}
+		h.complete(wsA2, `{"path":"/tmp/ws/a2","storageKey":"`+wsA2.Spec.Workspace.StorageKey+`"}`)
+		tA2 := h.theJob(JobTurn)
+		if tA2.Spec.PriorSessionID != "" {
+			t.Fatalf("A -> B -> A must reset A session on new workspace, got PriorSessionID=%q", tA2.Spec.PriorSessionID)
+		}
+	})
+
+	t.Run("R2_8_acked_steer_survives_interrupt_and_unacked_steer_falls_back_on_done", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/tmp/ws/scratch/s1","storageKey":"`+ws.Spec.Workspace.StorageKey+`"}`)
+		turn1 := h.theJob(JobTurn)
+
+		if _, err := h.e.SteerRoom(h.ctx, taskID, Person("user-1"), "acked-steer-before-interrupt", "", false, false); err != nil {
+			t.Fatal(err)
+		}
+		inputs, err := h.e.RoomSteerInputs(h.ctx, taskID, turn1.ID)
+		if err != nil || len(inputs) != 1 {
+			t.Fatalf("RoomSteerInputs = %+v, err=%v", inputs, err)
+		}
+		if err := h.e.AcceptRoomSteerInputs(h.ctx, taskID, turn1.ID, []int64{inputs[0].Seq}); err != nil {
+			t.Fatal(err)
+		}
+		mode, err := h.e.SteerRoom(h.ctx, taskID, Person("user-1"), "interrupt-correction", "", true, false)
+		if err != nil || mode != "interrupted" {
+			t.Fatalf("SteerRoom interrupt = %q, err=%v", mode, err)
+		}
+		turn2 := h.theJob(JobTurn)
+		if strings.Contains(turn2.Spec.Prompt, "acked-steer-before-interrupt") {
+			t.Fatalf("acked steer was replayed after interrupt:\n%s", turn2.Spec.Prompt)
+		}
+		if !strings.Contains(turn2.Spec.Prompt, "interrupt-correction") {
+			t.Fatalf("interrupt message missing from restarted turn:\n%s", turn2.Spec.Prompt)
+		}
+
+		// Unacked steer left when turn delivers done falls back to unread delivery and wakes once.
+		if _, err := h.e.SteerRoom(h.ctx, taskID, Person("user-1"), "unacked-steer-on-done", "", false, false); err != nil {
+			t.Fatal(err)
+		}
+		h.deliver(turn2, "done", "Finished turn 2 before seeing steer.")
+		turn3 := h.theJob(JobTurn)
+		if !strings.Contains(turn3.Spec.Prompt, "unacked-steer-on-done") {
+			t.Fatalf("unacked steer should fall back to unread delivery:\n%s", turn3.Spec.Prompt)
+		}
+		h.deliver(turn3, "done", "Handled follow-up.")
+		if q := h.queued(); len(q) != 0 {
+			t.Fatalf("expected parked with 0 queued jobs after handling unacked steer once, got %d", len(q))
 		}
 	})
 }

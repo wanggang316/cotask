@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS project_resources (
     CHECK (
         (kind = 'git_repo' AND user_id IS NULL AND daemon_id IS NULL AND local_path = '' AND execution_mode = 'worktree')
         OR
-        (kind = 'local_directory' AND user_id IS NOT NULL AND daemon_id IS NOT NULL AND TRIM(daemon_id, ' ' || char(9) || char(10) || char(13)) <> '' AND repo_url = '')
+        (kind = 'local_directory' AND user_id IS NOT NULL AND daemon_id IS NOT NULL AND TRIM(daemon_id, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) <> '' AND repo_url = '')
     )
 );
 
@@ -51,8 +51,8 @@ SELECT
     id,
     'git_repo',
     'primary',
-    TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)),
-    TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13)),
+    TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)),
+    TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)),
     '[]',
     NULL,
     NULL,
@@ -63,7 +63,7 @@ SELECT
     created_at,
     updated_at
   FROM projects
- WHERE TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+ WHERE TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''
    AND NOT EXISTS (
        SELECT 1 FROM project_resources pr
         WHERE pr.id = 'res-git-' || projects.id
@@ -72,10 +72,10 @@ SELECT
 
 -- Normalize legacy projects.repo_url / repo_branch whitespace for backfilled rows.
 UPDATE projects
-   SET repo_url    = TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)),
-       repo_branch = TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13))
- WHERE repo_url <> TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13))
-    OR COALESCE(repo_branch, '') <> TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13));
+   SET repo_url    = TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)),
+       repo_branch = TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13))
+ WHERE repo_url <> TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13))
+    OR COALESCE(repo_branch, '') <> TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13));
 
 -- Backfill existing per-user/per-daemon project_repos rows deterministically.
 -- When whitespace-padded daemon_id values collide after normalization, the exact
@@ -86,12 +86,12 @@ WITH normalized AS (
         project_id,
         user_id,
         daemon_id AS raw_daemon_id,
-        TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(13)) AS norm_daemon_id,
-        TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(13)) AS norm_root,
-        TRIM(COALESCE(base_branch, ''), ' ' || char(9) || char(10) || char(13)) AS norm_branch
+        TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) AS norm_daemon_id,
+        TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) AS norm_root,
+        TRIM(COALESCE(base_branch, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) AS norm_branch
       FROM project_repos
-     WHERE TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(13)) <> ''
-       AND TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+     WHERE TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''
+       AND TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''
 ),
 ranked AS (
     SELECT

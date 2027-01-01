@@ -213,8 +213,14 @@ func TestMoveToAnEndStateCancelsTheRunAndCleansTheWorkspace(t *testing.T) {
 	if cleanup.Spec.Workspace.Op != "cleanup" || cleanup.Spec.Workspace.Path != "/ws/ENG-42" || cleanup.Spec.Workspace.Root != "/repo" {
 		t.Fatalf("cleanup job: %+v", cleanup.Spec.Workspace)
 	}
+	if h.tc() == nil || len(h.tc().PendingCleanups) != 1 {
+		t.Fatalf("task context should track pending cleanup until completion, got %+v", h.tc())
+	}
+	cleanup.Status = JobCompleted
+	cleanup.Output = `{}`
+	h.reconcile()
 	if h.tc() != nil {
-		t.Fatal("the task context must be deleted")
+		t.Fatal("the task context must be deleted after cleanup completes")
 	}
 	if h.run() != nil {
 		t.Fatal("no run may stay active")

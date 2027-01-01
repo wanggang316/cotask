@@ -841,11 +841,12 @@ func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
 
 	var assigneeAgent sql.NullString
 	var closeOnMerge sql.NullInt64
-	if err := d.QueryRow(`SELECT assignee_agent_id, close_on_merge FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent, &closeOnMerge); err != nil {
+	var directArmed int
+	if err := d.QueryRow(`SELECT assignee_agent_id, close_on_merge, direct_agent_armed FROM tasks WHERE id = 'tk1'`).Scan(&assigneeAgent, &closeOnMerge, &directArmed); err != nil {
 		t.Fatalf("scan task direct columns: %v", err)
 	}
-	if assigneeAgent.Valid || closeOnMerge.Valid {
-		t.Fatalf("expected NULL defaults on existing task, got %v %v", assigneeAgent, closeOnMerge)
+	if assigneeAgent.Valid || closeOnMerge.Valid || directArmed != 0 {
+		t.Fatalf("expected NULL/0 defaults on existing task, got %v %v %d", assigneeAgent, closeOnMerge, directArmed)
 	}
 
 	// CHECK constraints reject invalid values.
@@ -854,6 +855,9 @@ func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
 	}
 	if _, err := d.Exec(`UPDATE tasks SET close_on_merge = 2 WHERE id = 'tk1'`); err == nil {
 		t.Fatal("close_on_merge=2 should violate CHECK")
+	}
+	if _, err := d.Exec(`UPDATE tasks SET direct_agent_armed = 2 WHERE id = 'tk1'`); err == nil {
+		t.Fatal("direct_agent_armed=2 should violate CHECK")
 	}
 
 	// Deleting an assigned agent sets assignee_agent_id to NULL.
@@ -871,13 +875,13 @@ func TestProjectResourcesMigrationWhitespaceAndCollisions(t *testing.T) {
 	d := openAt(t, "0047_review_r4_hardening.sql")
 	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
 	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
-	// Tab-only URL must NOT backfill; padded URL must normalize cleanly.
-	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-tab', 't1', 'TAB', 'TabOnly', char(9) || char(10), '', ?, ?)`, now, now)
-	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-pad', 't1', 'PAD', 'Padded', ' ' || char(9) || 'https://github.com/acme/pad' || char(13), ' ' || 'main' || char(9), ?, ?)`, now, now)
-	// Colliding unpadded and space-padded daemon IDs must both survive deterministically.
+	// Tab/VT/FF-only URL must NOT backfill; padded URL across all 6 ASCII whitespace chars must normalize cleanly.
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-tab', 't1', 'TAB', 'TabOnly', char(9) || char(10) || char(11) || char(12) || char(13) || ' ', '', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-pad', 't1', 'PAD', 'Padded', char(11) || char(9) || 'https://github.com/acme/pad' || char(12) || char(13), char(12) || 'main' || char(11), ?, ?)`, now, now)
+	// Colliding unpadded and whitespace-padded daemon IDs (including VT/FF) must survive deterministically.
 	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', 'd', '/src/primary', 'main')`)
-	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', ' d ', '/src/secondary', 'dev')`)
-	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(9), '/src/blank-daemon', '')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(11) || 'd' || char(12), '/src/secondary', 'dev')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(9) || char(11) || char(12), '/src/blank-daemon', '')`)
 
 	if err := migrate(d, ""); err != nil {
 		t.Fatalf("migrate 0048 whitespace/collision case: %v", err)

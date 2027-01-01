@@ -10,3 +10,6 @@ ALTER TABLE tasks ADD COLUMN close_on_merge INTEGER CHECK (close_on_merge IN (0,
 
 ALTER TABLE projects ADD COLUMN pr_merge_policy TEXT NOT NULL DEFAULT 'done'
     CHECK (pr_merge_policy IN ('done', 'wake_owner', 'none'));
+
+ALTER TABLE tasks ADD COLUMN direct_agent_armed INTEGER NOT NULL DEFAULT 0
+    CHECK (direct_agent_armed IN (0, 1));

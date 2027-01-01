@@ -210,6 +210,10 @@ type Context struct {
 	Owner *OwnerState `json:"owner,omitempty"`
 	// PendingSteers holds live mid-turn steer messages for active handler jobs.
 	PendingSteers []PendingSteer `json:"pendingSteers,omitempty"`
+	// ConsumedSteerSeqs retains room message seqs that were acknowledged as live
+	// steers or delivered via interrupt so they are never replayed until ReadSeq
+	// advances past them.
+	ConsumedSteerSeqs []int64 `json:"consumedSteerSeqs,omitempty"`
 	// PendingWorkerQuestion is preserved for backward compatibility when reading
 	// legacy single-question contexts; new turns write PendingWorkerQuestions.
 	PendingWorkerQuestion *WorkerQuestion `json:"pendingWorkerQuestion,omitempty"`
@@ -240,14 +244,16 @@ type Context struct {
 // one whose provision job failed, was canceled, or completed late) so cleanup
 // remains idempotent and never leaks orphaned scratch/meta/secondary trees.
 type PendingWorkspaceCleanup struct {
-	StorageKey    string `json:"storageKey"`
-	DaemonID      string `json:"daemonId"`
-	UserID        string `json:"userId,omitempty"`
-	Path          string `json:"path,omitempty"`
-	Branch        string `json:"branch,omitempty"`
-	Root          string `json:"root,omitempty"`
-	URL           string `json:"url,omitempty"`
-	ExecutionMode string `json:"executionMode,omitempty"`
+	StorageKey     string `json:"storageKey"`
+	DaemonID       string `json:"daemonId"`
+	UserID         string `json:"userId,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Root           string `json:"root,omitempty"`
+	URL            string `json:"url,omitempty"`
+	ExecutionMode  string `json:"executionMode,omitempty"`
+	ProvisionJobID string `json:"provisionJobId,omitempty"`
+	CleanupJobID   string `json:"cleanupJobId,omitempty"`
 }
 
 // OwnerState is the owner's part of a task context. The owner is not a step
@@ -330,6 +336,7 @@ type Workspace struct {
 	Branch        string                `json:"branch,omitempty"`
 	Base          string                `json:"base,omitempty"`
 	Git           bool                  `json:"git,omitempty"`
+	ProjectID     string                `json:"projectId,omitempty"`
 	ExecutionMode string                `json:"executionMode,omitempty"`
 	StorageKey    string                `json:"storageKey,omitempty"`
 	ManifestPath  string                `json:"manifestPath,omitempty"`
@@ -378,9 +385,11 @@ type ProvisionedResource struct {
 
 // RoleState is the agent session of one role in a task context.
 type RoleState struct {
-	AgentID   string `json:"agentId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	JobID     string `json:"jobId,omitempty"` // the role's last turn job
+	AgentID    string `json:"agentId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	ProjectID  string `json:"projectId,omitempty"`
+	StorageKey string `json:"storageKey,omitempty"`
+	JobID      string `json:"jobId,omitempty"` // the role's last turn job
 }
 
 // Delivery is the latest result a role submitted under one name.
@@ -418,6 +427,7 @@ type Task struct {
 	ProjectResources     []ProjectResourceSummary
 	ProjectPRMergePolicy string
 	AssigneeAgentID      string
+	DirectAgentArmed     bool
 	CloseOnMerge         *bool
 	ParentID             string
 }
@@ -557,7 +567,8 @@ type WorkspaceOp struct {
 	Branch        string              `json:"branch,omitempty"`
 	Path          string              `json:"path,omitempty"`
 	Name          string              `json:"name,omitempty"`       // display/branch identifier
-	StorageKey    string              `json:"storageKey,omitempty"` // immutable task-unique key (<safeTaskID>-g<gen>)
+	TaskID        string              `json:"taskId,omitempty"`     // immutable task ID for branch ownership
+	StorageKey    string              `json:"storageKey,omitempty"` // globally unique immutable allocation key
 	SparsePaths   []string            `json:"sparsePaths,omitempty"`
 	ExecutionMode string              `json:"executionMode,omitempty"`
 	Resources     []WorkspaceResource `json:"resources,omitempty"`

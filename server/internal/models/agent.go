@@ -270,6 +270,7 @@ type WorkspaceOp struct {
 	Branch        string              `json:"branch,omitempty"`
 	Path          string              `json:"path,omitempty"`
 	Name          string              `json:"name,omitempty"`
+	TaskID        string              `json:"taskId,omitempty"`
 	StorageKey    string              `json:"storageKey,omitempty"`
 	SparsePaths   []string            `json:"sparsePaths,omitempty"`
 	ExecutionMode string              `json:"executionMode,omitempty"` // worktree | in_place

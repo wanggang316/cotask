@@ -104,9 +104,9 @@ type claimedJob struct {
 	Env                                                                           map[string]string
 	ProjectResources                                                              []models.WorkspaceResource
 	Workspace                                                                     *struct {
-		Op, Name, Root, URL, Base, Path, Branch, ExecutionMode string
-		SparsePaths                                            []string
-		Resources                                              []models.WorkspaceResource
+		Op, Name, TaskID, StorageKey, Root, URL, Base, Path, Branch, ExecutionMode string
+		SparsePaths                                                                []string
+		Resources                                                                  []models.WorkspaceResource
 	}
 }
 

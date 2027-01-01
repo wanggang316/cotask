@@ -358,18 +358,82 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	if rawAgent, has := fields["assignee_agent_id"]; has {
-		if aid, ok := rawAgent.(string); ok && aid != "" {
-			if before.AssigneeAgentID == nil || *before.AssigneeAgentID != aid {
-				ag, msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &aid)
-				if !valid {
-					writeErr(w, http.StatusBadRequest, msg)
-					return
-				}
-				if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
-					writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
-					return
-				}
+	rawAgent, hasAgentField := fields["assignee_agent_id"]
+	effectiveAgentID := ""
+	if hasAgentField {
+		effectiveAgentID, _ = rawAgent.(string)
+	} else if before.AssigneeAgentID != nil {
+		effectiveAgentID = *before.AssigneeAgentID
+	}
+
+	beforeProjectID := ""
+	if before.ProjectID != nil {
+		beforeProjectID = *before.ProjectID
+	}
+	targetProjectID := beforeProjectID
+	projectChanged := false
+	if rawProj, hasProj := fields["project_id"]; hasProj {
+		nextProj, _ := rawProj.(string)
+		projectChanged = nextProj != beforeProjectID
+		targetProjectID = nextProj
+	}
+
+	targetStatus := before.Status
+	hasStateOrStatusChange := false
+	if sid, ok := fields["state_id"].(string); ok && sid != "" {
+		if st, serr := a.store.GetState(r.Context(), sid); serr == nil {
+			targetStatus = st.Category
+		}
+		hasStateOrStatusChange = true
+	} else if stStr, ok := fields["status"].(string); ok && stStr != "" {
+		targetStatus = models.TaskStatus(stStr)
+		hasStateOrStatusChange = true
+	}
+
+	isDirectTrigger := func(st models.TaskStatus) bool {
+		return st == models.StatusTodo || st == models.StatusInProgress
+	}
+
+	if effectiveAgentID != "" {
+		usesDirect, derr := a.store.ProjectUsesDirectExecution(r.Context(), targetProjectID)
+		if derr != nil {
+			writeStoreErr(w, derr)
+			return
+		}
+		agentChanged := hasAgentField && (before.AssigneeAgentID == nil || *before.AssigneeAgentID != effectiveAgentID)
+		explicitReArm := hasAgentField && !before.DirectAgentArmed && usesDirect
+		enteringDirectTrigger := usesDirect && !isDirectTrigger(before.Status) && isDirectTrigger(targetStatus)
+		activatingDormant := usesDirect && !before.DirectAgentArmed && isDirectTrigger(targetStatus) && (projectChanged || hasStateOrStatusChange)
+
+		if agentChanged {
+			ag, msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &effectiveAgentID)
+			if !valid {
+				writeErr(w, http.StatusBadRequest, msg)
+				return
+			}
+			if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
+				writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
+				return
+			}
+			if usesDirect {
+				fields["direct_agent_armed"] = 1
+			} else {
+				fields["direct_agent_armed"] = 0
+			}
+		} else if projectChanged || enteringDirectTrigger || activatingDormant || explicitReArm {
+			ag, gerr := a.store.GetAgent(r.Context(), teamIDFrom(r.Context()), effectiveAgentID)
+			if isBotTurn(r) || ownerScope(r).TaskID != "" || gerr != nil || !canBindAgent(r.Context(), ag) {
+				writeErr(w, http.StatusForbidden, "you cannot bind or activate this agent on a task")
+				return
+			}
+			if ag.ArchivedAt != nil {
+				writeErr(w, http.StatusBadRequest, "the assigned agent is archived")
+				return
+			}
+			if usesDirect {
+				fields["direct_agent_armed"] = 1
+			} else {
+				fields["direct_agent_armed"] = 0
 			}
 		}
 	}

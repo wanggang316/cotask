@@ -96,8 +96,18 @@ func TestTableDoneTaskIsCleaned(t *testing.T) {
 	h.reconcile()
 	h.workspace()
 	h.move("Done")
+	cleanup := h.theJob(JobWorkspace)
+	if cleanup.Spec.Workspace == nil || cleanup.Spec.Workspace.Op != "cleanup" {
+		t.Fatalf("expected cleanup job on done, got %+v", cleanup.Spec.Workspace)
+	}
+	if _, ok := h.s.contexts[taskID]; !ok {
+		t.Fatal("the context of a done task must remain tracked while cleanup is in flight")
+	}
+	cleanup.Status = JobCompleted
+	cleanup.Output = `{}`
+	h.reconcile()
 	if _, ok := h.s.contexts[taskID]; ok {
-		t.Fatal("the context of a done task must be deleted")
+		t.Fatal("the context of a done task must be deleted after cleanup completes")
 	}
 }
 

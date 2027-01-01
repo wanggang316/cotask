@@ -4,9 +4,53 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
+
+var (
+	unixHostPathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,])(/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:/[^\s"'<>|;:,\)\]]*)*)`)
+	winHostPathPattern  = regexp.MustCompile(`(?i)(^|[\s"'=:(,])([a-z]:[\\/][^\s"'<>|;:,\)\]]*)`)
+)
+
+// RedactHostPaths replaces known local workspace/resource paths and absolute
+// host filesystem paths in daemon/runtime failure messages with "<local-path>"
+// before writing them to shared room events, attention reasons, or room status.
+func RedactHostPaths(msg string, tc *Context) string {
+	if msg == "" {
+		return msg
+	}
+	var known []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" && p != "/" {
+			known = append(known, p)
+		}
+	}
+	if tc != nil {
+		if tc.Workspace != nil {
+			add(tc.Workspace.Path)
+			add(tc.Workspace.ManifestPath)
+			for _, r := range tc.Workspace.Resources {
+				add(r.Path)
+			}
+		}
+		for _, pc := range tc.PendingCleanups {
+			add(pc.Path)
+			add(pc.Root)
+		}
+	}
+	// Replace longest known paths first so nested subpaths are redacted cleanly.
+	sort.Slice(known, func(i, j int) bool { return len(known[i]) > len(known[j]) })
+	for _, p := range known {
+		msg = strings.ReplaceAll(msg, p, "<local-path>")
+	}
+	msg = unixHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
+	msg = winHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
+	return msg
+}
 
 const (
 	maxProjectOverviewRunes       = 8000

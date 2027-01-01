@@ -152,7 +152,7 @@ func (o *op) directBindings() ([]Binding, error) {
 		return nil, err
 	}
 	var out []Binding
-	if o.task.AssigneeAgentID != "" {
+	if o.task.AssigneeAgentID != "" && o.task.DirectAgentArmed {
 		u := workflow.CompileDirectWork(o.task.AssigneeAgentID, todo, inProgress)
 		out = append(out, Binding{
 			WorkflowID: u.ID, VersionID: u.ID, Slug: u.Def.Name, Def: u.Def,
@@ -302,11 +302,62 @@ func (o *op) markActiveWorkerQuestionsNotified(notified bool) {
 	o.tc.setWorkerQuestionsNotified(runID, notified)
 }
 
-func (tc *Context) recordedSteerSeqs() map[int64]bool {
-	if tc == nil || len(tc.PendingSteers) == 0 {
+func (tc *Context) markSteerConsumed(seq int64) {
+	if tc == nil || seq <= 0 {
+		return
+	}
+	for _, existing := range tc.ConsumedSteerSeqs {
+		if existing == seq {
+			return
+		}
+	}
+	tc.ConsumedSteerSeqs = append(tc.ConsumedSteerSeqs, seq)
+}
+
+func (tc *Context) pruneConsumedSteers(readSeq int64) {
+	if tc == nil || len(tc.ConsumedSteerSeqs) == 0 {
+		return
+	}
+	kept := tc.ConsumedSteerSeqs[:0]
+	for _, seq := range tc.ConsumedSteerSeqs {
+		if seq > readSeq {
+			kept = append(kept, seq)
+		}
+	}
+	if len(kept) == 0 {
+		tc.ConsumedSteerSeqs = nil
+		return
+	}
+	tc.ConsumedSteerSeqs = kept
+}
+
+func (tc *Context) clearJobPendingSteers(jobID string) {
+	if tc == nil || jobID == "" || len(tc.PendingSteers) == 0 {
+		return
+	}
+	kept := tc.PendingSteers[:0]
+	for _, s := range tc.PendingSteers {
+		if s.JobID != jobID {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		tc.PendingSteers = nil
+		return
+	}
+	tc.PendingSteers = kept
+}
+
+func (tc *Context) excludedSteerSeqs() map[int64]bool {
+	if tc == nil || (len(tc.PendingSteers) == 0 && len(tc.ConsumedSteerSeqs) == 0) {
 		return nil
 	}
-	out := make(map[int64]bool, len(tc.PendingSteers))
+	out := make(map[int64]bool, len(tc.PendingSteers)+len(tc.ConsumedSteerSeqs))
+	for _, seq := range tc.ConsumedSteerSeqs {
+		if seq > 0 {
+			out[seq] = true
+		}
+	}
 	for _, s := range tc.PendingSteers {
 		if s.Seq > 0 {
 			out[s.Seq] = true
@@ -350,7 +401,7 @@ func (o *op) maybeResumeDirectOnUserMessage() error {
 	if err != nil {
 		return err
 	}
-	steerSeqs := o.tc.recordedSteerSeqs()
+	steerSeqs := o.tc.excludedSteerSeqs()
 	var maxQualifying int64
 	for _, m := range msgs {
 		// Require explicit authenticated user authorship; exclude all recorded
@@ -378,6 +429,22 @@ func (o *op) maybeResumeDirectOnUserMessage() error {
 
 // settle is the body of Reconcile on a loaded operation.
 func (o *op) settle() error {
+	// Reconcile any detached/failed/in-flight workspace cleanups first so
+	// completed cleanups drop out of PendingCleanups and failed cleanups retry.
+	if o.tc != nil && len(o.tc.PendingCleanups) > 0 {
+		if err := o.reconcilePendingCleanups("cleanup", false); err != nil {
+			return err
+		}
+		if (o.task.Category == "done" || o.task.Category == "canceled") &&
+			o.run == nil && o.tc.Workspace == nil && len(o.tc.PendingCleanups) == 0 &&
+			(o.tc.Owner == nil || o.tc.Owner.JobID == "") {
+			if err := o.tx.DeleteContext(o.ctx, o.task.ID); err != nil {
+				return err
+			}
+			o.tc = nil
+			return nil
+		}
+	}
 	// A task that left the state it was parked in can start runs again.
 	if o.tc != nil && o.tc.ParkedState != "" && !strings.EqualFold(o.tc.ParkedState, o.task.State) {
 		o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
@@ -443,6 +510,12 @@ func (o *op) settle() error {
 			// workflow would start again at once. Park it for a person.
 			if o.tc != nil && want != nil && want.WorkflowID == ended.WorkflowID && ended.Status != RunCancelled {
 				o.park(ended)
+				// If a genuinely unread user message (such as an unacknowledged
+				// live steer from the just-ended turn) is waiting, resume once
+				// immediately instead of leaving the direct task parked.
+				if err := o.maybeResumeDirectOnUserMessage(); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -536,7 +609,10 @@ func (o *op) cancelRun(reason string) error {
 	if err := o.stopJobs(); err != nil {
 		return err
 	}
-	return o.finish(RunCancelled, reason)
+	if err := o.finish(RunCancelled, reason); err != nil {
+		return err
+	}
+	return o.reconcilePendingCleanups("cancel-cleanup", false)
 }
 
 // stopJobs cancels every job the active run and the task's roles wait on.
@@ -555,6 +631,9 @@ func (o *op) stopJobs() error {
 				if err := cancel(w.JobID); err != nil {
 					return err
 				}
+				if w.Kind == WaitTurn && o.tc != nil {
+					o.tc.clearJobPendingSteers(w.JobID)
+				}
 			}
 		}
 	}
@@ -563,6 +642,7 @@ func (o *op) stopJobs() error {
 			if err := cancel(rs.JobID); err != nil {
 				return err
 			}
+			o.tc.clearJobPendingSteers(rs.JobID)
 		}
 	}
 	return nil
@@ -601,13 +681,14 @@ func (o *op) finish(status RunStatus, detail string) error {
 	}
 	payload := map[string]any{"workflow": o.run.Workflow, "status": string(status)}
 	if detail != "" {
-		payload["detail"] = detail
+		payload["detail"] = RedactHostPaths(detail, o.tc)
 	}
 	return o.event(EventRunFinished, payload)
 }
 
 // attention stops the active run until a person acts.
 func (o *op) attention(kind, stepID, reason string) error {
+	reason = RedactHostPaths(reason, o.tc)
 	o.run.Status = RunAttention
 	o.run.State.Attention = &Attention{Kind: kind, Reason: reason, StepID: stepID, State: o.task.State}
 	return o.event(EventAttention, map[string]any{"kind": kind, "reason": reason, "stepId": stepID})

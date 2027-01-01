@@ -45,6 +45,14 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	if agent.Archived {
 		return attn(AttentionConfig, "the agent %s of the role %q is archived", agent.Name, step.Role), nil
 	}
+	if o.tc.Workspace != nil && o.tc.Workspace.StorageKey != "" && o.tc.Workspace.ProjectID != o.task.ProjectID {
+		// Workspace belongs to a different project scope: detach, enqueue
+		// cleanup, and clear role session bindings so the new project starts fresh.
+		if err := o.reconcilePendingCleanups(step.ID, true); err != nil {
+			return result{}, err
+		}
+		o.clearRoleSessions()
+	}
 	switch {
 	case o.tc.Workspace == nil:
 		// Only a workspace ties the task to a machine. Without one, the task
@@ -54,11 +62,12 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 		if strings.HasPrefix(o.run.WorkflowID, workflow.DirectWorkPrefix) {
 			// Direct agent reassignment across machines/users: enqueue safe
 			// best-effort cleanup of the old workspace on its previous machine,
-			// detach it, and reprovision on the newly assigned agent's machine.
-			if err := o.enqueuePendingCleanups(step.ID); err != nil {
+			// detach it, invalidate old role sessions, and reprovision on the
+			// newly assigned agent's machine.
+			if err := o.reconcilePendingCleanups(step.ID, true); err != nil {
 				return result{}, err
 			}
-			o.tc.Workspace = nil
+			o.clearRoleSessions()
 			o.tc.DaemonID, o.tc.UserID = agent.DaemonID, agent.UserID
 		} else {
 			return attn(AttentionConfig, "the agent of the role %q is on a different machine than the workspace of this task", step.Role), nil
@@ -66,9 +75,15 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	}
 
 	rs := o.role(step.Role)
-	if rs.AgentID != agentID {
-		// A session belongs to the agent that opened it.
-		rs.AgentID, rs.SessionID = agentID, ""
+	sameBinding := rs.AgentID == agentID &&
+		(o.tc.Workspace == nil || o.tc.Workspace.StorageKey == "" ||
+			(rs.StorageKey == o.tc.Workspace.StorageKey && rs.ProjectID == o.task.ProjectID))
+	if rs.AgentID != agentID || o.tc.Workspace == nil || !sameBinding {
+		// A session belongs to the agent, project, and workspace allocation that opened it.
+		rs.AgentID = agentID
+		rs.SessionID = ""
+		rs.StorageKey = ""
+		rs.ProjectID = ""
 	}
 	if rs.JobID != "" {
 		job, err := o.tx.Job(o.ctx, rs.JobID)
@@ -79,7 +94,9 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 			c.Wait = &Wait{Kind: WaitBusy, Role: step.Role, Since: o.e.Now()}
 			return wait(), nil
 		}
-		absorb(rs, job)
+		if sameBinding && o.tc.Workspace != nil {
+			absorb(rs, job)
+		}
 	}
 
 	if o.tc.Workspace == nil {
@@ -88,26 +105,44 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	return o.startTurn(c, step, 1)
 }
 
-// WorkspaceStorageKey derives a task-unique, filesystem-safe storage key from
-// the immutable task ID and provision generation.
-func WorkspaceStorageKey(taskID string, gen int) string {
-	var b strings.Builder
-	for i := 0; i < len(taskID); i++ {
-		c := taskID[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('_')
+func (o *op) clearRoleSessions() {
+	if o.tc == nil {
+		return
+	}
+	for _, rs := range o.tc.Roles {
+		if rs != nil {
+			rs.SessionID = ""
+			rs.StorageKey = ""
+			rs.ProjectID = ""
 		}
 	}
-	base := b.String()
+}
+
+// WorkspaceStorageKey derives a globally unique, filesystem-safe storage key
+// from the immutable task ID and a unique allocation ID so closing and
+// reopening a task never reuses a previous key.
+func WorkspaceStorageKey(taskID, allocID string) string {
+	sanitize := func(s string) string {
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+				b.WriteByte(c)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	base := sanitize(taskID)
 	if base == "" {
 		base = "task"
 	}
-	if gen <= 0 {
-		gen = 1
+	suffix := strings.ToLower(sanitize(allocID))
+	if suffix == "" {
+		suffix = "alloc"
 	}
-	return fmt.Sprintf("%s-g%d", base, gen)
+	return fmt.Sprintf("%s-%s", base, suffix)
 }
 
 func (o *op) resolveContextUser(daemonID string) string {
@@ -129,8 +164,8 @@ func (o *op) resolveContextUser(daemonID string) string {
 
 func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	o.tc.ProvisionGen++
-	storageKey := WorkspaceStorageKey(o.task.ID, o.tc.ProvisionGen)
-	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier, StorageKey: storageKey}
+	storageKey := WorkspaceStorageKey(o.task.ID, o.e.NewID())
+	op := &WorkspaceOp{Op: "provision", TaskID: o.task.ID, Name: o.task.Identifier, StorageKey: storageKey}
 	userID := o.resolveContextUser(o.tc.DaemonID)
 	if o.task.ProjectID != "" {
 		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, o.tc.DaemonID)
@@ -181,42 +216,16 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		DaemonID: o.tc.DaemonID, UserID: userID, Workspace: op,
 	})
 	if errors.Is(err, ErrNoAgent) {
+		o.tc.PendingCleanups = o.tc.PendingCleanups[:len(o.tc.PendingCleanups)-1]
 		return attn(AttentionConfig, "%v", err), nil
 	}
 	if err != nil {
+		o.tc.PendingCleanups = o.tc.PendingCleanups[:len(o.tc.PendingCleanups)-1]
 		return result{}, err
 	}
+	o.tc.PendingCleanups[len(o.tc.PendingCleanups)-1].ProvisionJobID = jobID
 	c.Wait = &Wait{Kind: WaitWorkspace, JobID: jobID, Role: step.Role, Since: o.e.Now()}
 	return wait(), nil
-}
-
-func redactSensitivePaths(msg string, tc *Context) string {
-	if msg == "" || tc == nil {
-		return msg
-	}
-	redact := func(p string) {
-		p = strings.TrimSpace(p)
-		if p != "" && p != "/" {
-			msg = strings.ReplaceAll(msg, p, "[redacted-path]")
-		}
-	}
-	if tc.Workspace != nil {
-		if tc.Workspace.ExecutionMode == "in_place" {
-			redact(tc.Workspace.Path)
-		}
-		for _, r := range tc.Workspace.Resources {
-			if r.Kind == "local_directory" {
-				redact(r.Path)
-			}
-		}
-	}
-	for _, pc := range tc.PendingCleanups {
-		redact(pc.Root)
-		if pc.ExecutionMode == "in_place" {
-			redact(pc.Path)
-		}
-	}
-	return msg
 }
 
 func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
@@ -228,7 +237,7 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := redactSensitivePaths(lastLine(job.Error), o.tc)
+		reason := RedactHostPaths(lastLine(job.Error), o.tc)
 		if reason == "" {
 			reason = "the job was stopped"
 		}
@@ -238,12 +247,18 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	if err := json.Unmarshal([]byte(job.Output), &ws); err != nil || ws.Path == "" {
 		return attn(AttentionFailed, "the daemon did not report the workspace path"), nil
 	}
-	if ws.StorageKey == "" && o.tc.ProvisionGen > 0 {
-		ws.StorageKey = WorkspaceStorageKey(o.task.ID, o.tc.ProvisionGen)
+	if ws.StorageKey == "" {
+		for i := len(o.tc.PendingCleanups) - 1; i >= 0; i-- {
+			if o.tc.PendingCleanups[i].ProvisionJobID == c.Wait.JobID && o.tc.PendingCleanups[i].StorageKey != "" {
+				ws.StorageKey = o.tc.PendingCleanups[i].StorageKey
+				break
+			}
+		}
 	}
+	ws.ProjectID = o.task.ProjectID
 	o.tc.Workspace = &ws
 	for i := len(o.tc.PendingCleanups) - 1; i >= 0; i-- {
-		if o.tc.PendingCleanups[i].StorageKey == ws.StorageKey {
+		if o.tc.PendingCleanups[i].StorageKey == ws.StorageKey || o.tc.PendingCleanups[i].ProvisionJobID == c.Wait.JobID {
 			o.tc.PendingCleanups[i].Path = ws.Path
 			o.tc.PendingCleanups[i].Branch = ws.Branch
 			if ws.ExecutionMode != "" {
@@ -268,6 +283,14 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, error) {
 	def := o.binding.Def
 	rs := o.role(step.Role)
+
+	if o.tc.Workspace != nil && o.tc.Workspace.StorageKey != "" {
+		if rs.StorageKey != o.tc.Workspace.StorageKey || rs.ProjectID != o.task.ProjectID {
+			rs.SessionID = ""
+		}
+		rs.StorageKey = o.tc.Workspace.StorageKey
+		rs.ProjectID = o.task.ProjectID
+	}
 
 	priorSession := rs.SessionID
 	if step.FreshSession {
@@ -327,7 +350,7 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	if err != nil {
 		return result{}, err
 	}
-	steerSeqs := o.tc.recordedSteerSeqs()
+	steerSeqs := o.tc.excludedSteerSeqs()
 	var fresh []Message
 	for _, m := range msgs {
 		o.tc.ReadSeq = m.Seq
@@ -336,6 +359,7 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 		}
 		fresh = append(fresh, m)
 	}
+	o.tc.pruneConsumedSteers(o.tc.ReadSeq)
 	if len(fresh) > 0 {
 		b.WriteString("\n\n## New messages in the room\n")
 		for _, m := range fresh {
@@ -393,6 +417,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 
 	if exp := step.Expect; exp != nil {
 		if d, ok := o.tc.Deliveries[exp.Delivery]; ok && d.Token == w.Token {
+			o.tc.clearJobPendingSteers(w.JobID)
 			if d.Incomplete {
 				return attn(AttentionIncomplete, "the delivery %q is incomplete: %s", exp.Delivery, strings.Join(d.Problems, "; ")), nil
 			}
@@ -410,6 +435,7 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 				return result{}, err
 			}
 		}
+		o.tc.clearJobPendingSteers(w.JobID)
 		if err := o.turnFinished(step, w, "timeout", ""); err != nil {
 			return result{}, err
 		}
@@ -431,12 +457,15 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 	}
 
 	if job == nil {
+		o.tc.clearJobPendingSteers(w.JobID)
 		return attn(AttentionFailed, "the job of the turn of %s is missing", step.Role), nil
 	}
 	if job.Active() {
 		return wait(), nil
 	}
-	if err := o.turnFinished(step, w, job.Status, lastLine(job.Error)); err != nil {
+	o.tc.clearJobPendingSteers(w.JobID)
+	redactedErr := RedactHostPaths(lastLine(job.Error), o.tc)
+	if err := o.turnFinished(step, w, job.Status, redactedErr); err != nil {
 		return result{}, err
 	}
 
@@ -451,14 +480,14 @@ func (o *op) pollTurn(c *Cursor, step *workflow.Step) (result, error) {
 	case step.Expect != nil && job.Status != JobFailed:
 		return attn(AttentionTurns, "%s ended %d turn(s) without the delivery %q", step.Role, w.Attempts, step.Expect.Delivery), nil
 	default:
-		return attn(AttentionTurns, "the last of %d turn(s) of %s failed: %s", w.Attempts, step.Role, lastLine(job.Error)), nil
+		return attn(AttentionTurns, "the last of %d turn(s) of %s failed: %s", w.Attempts, step.Role, redactedErr), nil
 	}
 }
 
 func (o *op) turnFinished(step *workflow.Step, w *Wait, status, reason string) error {
 	payload := map[string]any{"role": step.Role, "jobId": w.JobID, "stepId": step.ID, "status": status}
 	if status == JobFailed && reason != "" {
-		payload["reason"] = reason
+		payload["reason"] = RedactHostPaths(reason, o.tc)
 	}
 	return o.event(EventTurnFinished, payload)
 }
