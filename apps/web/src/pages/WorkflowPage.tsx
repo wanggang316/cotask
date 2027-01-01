@@ -9,6 +9,7 @@ import { agentLabel, bindableAgents, defaultAgent } from "@/lib/agents";
 import {
   useInstallTable,
   useProjectRepos,
+  useProjectResources,
   useProjectStates,
   useProjectWorkflows,
   useRemoveProjectWorkflow,
@@ -24,6 +25,7 @@ import { StepList } from "@/components/workflow/StepList";
 import { ImportWorkflowModal } from "@/components/workflow/ImportWorkflowModal";
 import { DefinitionModal } from "@/components/workflow/DefinitionModal";
 import { SetupChecklist } from "@/components/workflow/SetupChecklist";
+import { ProjectResourcesSection } from "@/components/workflow/ProjectResourcesSection";
 import { StateLane } from "@/components/workflow/StateLane";
 import { StateTable } from "@/components/workflow/StateTable";
 import { roleColor } from "@/components/room/roles";
@@ -64,6 +66,7 @@ export function WorkflowPage() {
   const [editing, setEditing] = useState<Workflow | null>(null);
   const runtimes = useRuntimes();
   const repos = useProjectRepos(projectId);
+  const resources = useProjectResources(projectId);
   // The settings of a project belong to the owners and the admins of the team.
   const { canManageTeam } = usePermissions();
   const readOnly = !canManageTeam;
@@ -132,7 +135,7 @@ export function WorkflowPage() {
                   {
                     label: "Set the repository",
                     hint: "A GitHub repository or a local folder. Without one, agents work in an empty directory and not in a git worktree of your code.",
-                    done: !!project?.repoUrl || (repos.data ?? []).length > 0,
+                    done: !!project?.repoUrl || (repos.data ?? []).length > 0 || (resources.data ?? []).length > 0,
                     optional: true,
                   },
                 ]}
@@ -180,6 +183,8 @@ export function WorkflowPage() {
 
                 {project && <Repos project={project} />}
               </fieldset>
+
+              {project && <ProjectResourcesSection project={project} canManageTeam={canManageTeam} />}
 
               {usesLibrary && (
                 <section className="flex flex-col gap-4">

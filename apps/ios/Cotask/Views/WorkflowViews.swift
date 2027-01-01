@@ -22,6 +22,69 @@ struct ProjectRepo: Decodable, Hashable {
     }
 }
 
+enum ProjectResourceKind: String, Codable, CaseIterable, Hashable {
+    case gitRepo = "git_repo"
+    case localDirectory = "local_directory"
+
+    var label: String {
+        switch self {
+        case .gitRepo: return "Git repository"
+        case .localDirectory: return "Local directory"
+        }
+    }
+}
+
+enum ResourceExecutionMode: String, Codable, CaseIterable, Hashable {
+    case worktree = "worktree"
+    case inPlace = "in_place"
+
+    var label: String {
+        switch self {
+        case .worktree: return "Worktree"
+        case .inPlace: return "In place"
+        }
+    }
+}
+
+struct ProjectResource: Decodable, Identifiable, Hashable {
+    let id: String
+    let projectId: String
+    let kind: ProjectResourceKind
+    let name: String
+    let repoUrl: String
+    let baseBranch: String
+    let sparsePaths: [String]
+    let userId: String?
+    let daemonId: String?
+    let localPath: String
+    let executionMode: ResourceExecutionMode
+    let isPrimary: Bool
+    let position: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, kind, name, repoUrl, baseBranch, sparsePaths
+        case userId, daemonId, localPath, executionMode, isPrimary, position
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String { ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil) ?? "" }
+        id = try c.decode(String.self, forKey: .id)
+        projectId = text(.projectId)
+        kind = try c.decode(ProjectResourceKind.self, forKey: .kind)
+        name = text(.name)
+        repoUrl = text(.repoUrl)
+        baseBranch = text(.baseBranch)
+        sparsePaths = (try? c.decodeIfPresent([String].self, forKey: .sparsePaths)) ?? []
+        userId = try? c.decodeIfPresent(String.self, forKey: .userId)
+        daemonId = try? c.decodeIfPresent(String.self, forKey: .daemonId)
+        localPath = text(.localPath)
+        executionMode = (try? c.decodeIfPresent(ResourceExecutionMode.self, forKey: .executionMode)) ?? .worktree
+        isPrimary = (try? c.decodeIfPresent(Bool.self, forKey: .isPrimary)) ?? false
+        position = (try? c.decodeIfPresent(Int.self, forKey: .position)) ?? 0
+    }
+}
+
 extension APIClient {
     /// Changes the line of a state. An empty string clears an id.
     func updateState(id: String, fields: [String: String]) async throws -> ProjectState {
@@ -55,6 +118,22 @@ extension APIClient {
             body: ["daemonId": daemonId, "root": root, "baseBranch": baseBranch], as: [ProjectRepo].self
         )
     }
+
+    func projectResources(projectId: String) async throws -> [ProjectResource] {
+        try await send(.GET, "/projects/\(projectId)/resources", as: [ProjectResource].self)
+    }
+
+    func createProjectResource(projectId: String, body: [String: AnyEncodable]) async throws -> ProjectResource {
+        try await send(.POST, "/projects/\(projectId)/resources", body: body, as: ProjectResource.self)
+    }
+
+    func updateProjectResource(projectId: String, resourceId: String, body: [String: AnyEncodable]) async throws -> ProjectResource {
+        try await send(.PATCH, "/projects/\(projectId)/resources/\(resourceId)", body: body, as: ProjectResource.self)
+    }
+
+    func deleteProjectResource(projectId: String, resourceId: String) async throws {
+        try await sendNoContent(.DELETE, "/projects/\(projectId)/resources/\(resourceId)")
+    }
 }
 
 extension AppStore {
@@ -77,6 +156,7 @@ struct WorkflowView: View {
     @State private var skills: [Skill] = []
     @State private var runtimes: [Runtime] = []
     @State private var repos: [ProjectRepo] = []
+    @State private var resources: [ProjectResource] = []
     @State private var loaded = false
     @State private var busy = false
     @State private var errorMessage: String?
@@ -84,6 +164,8 @@ struct WorkflowView: View {
     @State private var editingLine: ProjectState?
     @State private var addingState = false
     @State private var newStateName = ""
+    @State private var addingResource = false
+    @State private var editingResource: ProjectResource?
 
     private let api = APIClient.shared
     private var readOnly: Bool { !app.canManageTeam }
@@ -132,6 +214,34 @@ struct WorkflowView: View {
             }
             Button("Cancel", role: .cancel) { newStateName = "" }
         }
+        .sheet(isPresented: $addingResource) {
+            ProjectResourceEditorSheet(
+                existing: nil,
+                canManageTeam: app.canManageTeam,
+                machines: machines,
+                onSave: { body in
+                    try await saveThrowing {
+                        _ = try await api.createProjectResource(projectId: projectId, body: body)
+                    }
+                },
+                onDelete: nil
+            )
+        }
+        .sheet(item: $editingResource) { res in
+            ProjectResourceEditorSheet(
+                existing: res,
+                canManageTeam: app.canManageTeam,
+                machines: machines
+            ) { body in
+                try await saveThrowing {
+                    _ = try await api.updateProjectResource(projectId: projectId, resourceId: res.id, body: body)
+                }
+            } onDelete: {
+                try await saveThrowing {
+                    try await api.deleteProjectResource(projectId: projectId, resourceId: res.id)
+                }
+            }
+        }
     }
 
     private var form: some View {
@@ -153,6 +263,7 @@ struct WorkflowView: View {
             ownerSection
             stateTable
             repoSection
+            resourcesSection
             WorkflowLibrarySection(projectId: projectId, agents: agents, readOnly: readOnly)
         }
         .groupedListStyle()
@@ -166,7 +277,7 @@ struct WorkflowView: View {
             step("Connect a machine", done: runtimes.contains { $0.isOnline })
             step("Give a state a handler", done: usesTable)
             step("Choose an owner", done: project?.ownerAgentId != nil)
-            step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty)
+            step("Set the repository (optional)", done: !(project?.repoUrl ?? "").isEmpty || !repos.isEmpty || !resources.isEmpty)
         }
     }
 
@@ -310,20 +421,47 @@ struct WorkflowView: View {
         }
     }
 
-    /// The machines of the user, one per daemon.
-    private var machines: [Machine] {
-        var seen = Set<String>()
-        var out: [Machine] = []
-        for r in runtimes where !seen.contains(r.daemonId) {
-            seen.insert(r.daemonId)
-            out.append(Machine(daemonId: r.daemonId, name: r.name.isEmpty ? r.daemonId : r.name))
+    private var resourcesSection: some View {
+        GroupSection {
+            if resources.isEmpty {
+                Text("No project resources configured yet.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                ForEach(resources) { res in
+                    let editable = res.kind == .localDirectory || app.canManageTeam
+                    Button {
+                        if editable { editingResource = res }
+                    } label: {
+                        ProjectResourceRow(resource: res, machines: machines)
+                    }
+                    .disabled(!editable)
+                }
+            }
+            if app.canManageTeam || !machines.isEmpty {
+                Button {
+                    addingResource = true
+                } label: {
+                    SwiftUI.Label("Add resource", systemImage: "plus")
+                        .font(.footnote)
+                }
+            }
+        } header: {
+            Text("Project resources")
+        } footer: {
+            Text("Git repositories are shared with the team and support sparse paths. Local directories belong to your machine and support worktree or in-place execution.")
         }
-        return out
     }
 
-    private struct Machine {
-        let daemonId: String
-        let name: String
+    /// The machines of the user, one per daemon.
+    private var machines: [WorkflowMachine] {
+        var seen = Set<String>()
+        var out: [WorkflowMachine] = []
+        for r in runtimes where !seen.contains(r.daemonId) {
+            seen.insert(r.daemonId)
+            out.append(WorkflowMachine(daemonId: r.daemonId, name: r.name.isEmpty ? r.daemonId : r.name))
+        }
+        return out
     }
 
     // MARK: - Data
@@ -336,12 +474,14 @@ struct WorkflowView: View {
             async let skills = api.skills()
             async let runtimes = api.runtimes()
             async let repos = api.projectRepos(projectId: projectId)
+            async let resources = api.projectResources(projectId: projectId)
             project = try await projects.first { $0.id == projectId }
             self.states = try await states.sorted { $0.position < $1.position }
             self.agents = (try? await agents) ?? []
             self.skills = (try? await skills) ?? []
             self.runtimes = (try? await runtimes) ?? []
             self.repos = (try? await repos) ?? []
+            self.resources = try await resources
             if standardAgentId.isEmpty {
                 standardAgentId = (bindable(nil).first { $0.isOnline } ?? bindable(nil).first)?.id ?? ""
             }
@@ -363,6 +503,20 @@ struct WorkflowView: View {
             await app.data.reloadProjects()
         } catch {
             errorMessage = message(error)
+        }
+    }
+
+    private func saveThrowing(_ block: () async throws -> Void) async throws {
+        busy = true
+        defer { busy = false }
+        do {
+            try await block()
+            await load()
+            await app.data.loadStates(projectId: projectId)
+            await app.data.reloadProjects()
+        } catch {
+            errorMessage = message(error)
+            throw error
         }
     }
 }
@@ -611,5 +765,235 @@ private struct RepoRow: View {
             root = repo?.root ?? ""
             base = repo?.baseBranch ?? ""
         }
+    }
+}
+
+private struct WorkflowMachine: Hashable {
+    let daemonId: String
+    let name: String
+}
+
+private struct ProjectResourceRow: View {
+    let resource: ProjectResource
+    let machines: [WorkflowMachine]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: resource.kind == .gitRepo ? "arrow.triangle.branch" : "folder")
+                    .font(.caption)
+                    .foregroundStyle(resource.kind == .gitRepo ? Theme.accent : Theme.textSecondary)
+                Text(resource.name)
+                    .font(.body)
+                    .foregroundStyle(Theme.textPrimary)
+                if resource.isPrimary {
+                    Text("primary")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                }
+                Spacer(minLength: 4)
+                Text(resource.executionMode.label)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Text(targetSummary)
+                .font(.caption.monospaced())
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if !metaSummary.isEmpty {
+                Text(metaSummary)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+    }
+
+    private var targetSummary: String {
+        if resource.kind == .gitRepo {
+            return resource.repoUrl
+        }
+        let daemonLabel = machines.first(where: { $0.daemonId == resource.daemonId })?.name ?? resource.daemonId ?? ""
+        return daemonLabel.isEmpty ? resource.localPath : "\(daemonLabel): \(resource.localPath)"
+    }
+
+    private var metaSummary: String {
+        var parts: [String] = []
+        if !resource.baseBranch.isEmpty { parts.append("branch: \(resource.baseBranch)") }
+        if !resource.sparsePaths.isEmpty { parts.append("sparse: \(resource.sparsePaths.joined(separator: ", "))") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+private struct ProjectResourceEditorSheet: View {
+    let existing: ProjectResource?
+    let canManageTeam: Bool
+    let machines: [WorkflowMachine]
+    let onSave: ([String: AnyEncodable]) async throws -> Void
+    let onDelete: (() async throws -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind: ProjectResourceKind = .gitRepo
+    @State private var name = ""
+    @State private var repoUrl = ""
+    @State private var localPath = ""
+    @State private var daemonId = ""
+    @State private var baseBranch = ""
+    @State private var sparseText = ""
+    @State private var executionMode: ResourceExecutionMode = .worktree
+    @State private var isPrimary = false
+    @State private var submitting = false
+    @State private var errorMessage: String?
+    @State private var confirmingDelete = false
+
+    private var canSubmit: Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !submitting else { return false }
+        if kind == .gitRepo {
+            return !repoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return !daemonId.isEmpty && !localPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        FormSheet(
+            title: existing == nil ? "New resource" : existing!.name,
+            canSubmit: canSubmit,
+            onClose: { dismiss() },
+            onSubmit: {
+                let payload = buildPayload()
+                submitting = true
+                errorMessage = nil
+                _Concurrency.Task {
+                    defer { submitting = false }
+                    do {
+                        try await onSave(payload)
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        ) {
+            if let errorMessage {
+                ErrorBanner(message: errorMessage) { self.errorMessage = nil }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            if existing == nil {
+                GroupSection("Kind") {
+                    Picker("Kind", selection: $kind) {
+                        if canManageTeam {
+                            Text(ProjectResourceKind.gitRepo.label).tag(ProjectResourceKind.gitRepo)
+                        }
+                        Text(ProjectResourceKind.localDirectory.label).tag(ProjectResourceKind.localDirectory)
+                    }
+                    .onChange(of: kind) { _, next in
+                        if next == .gitRepo { executionMode = .worktree }
+                    }
+                }
+            }
+            GroupSection("Details") {
+                TextField("Name", text: $name)
+                if kind == .gitRepo {
+                    TextField("owner/name or git URL", text: $repoUrl)
+                        .font(.footnote.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    Picker("Machine", selection: $daemonId) {
+                        if machines.isEmpty {
+                            Text("No connected machine").tag("")
+                        }
+                        ForEach(machines, id: \.daemonId) { m in
+                            Text(m.name).tag(m.daemonId)
+                        }
+                    }
+                    TextField("/absolute/path/to/directory", text: $localPath)
+                        .font(.footnote.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Picker("Execution mode", selection: $executionMode) {
+                        ForEach(ResourceExecutionMode.allCases, id: \.self) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                }
+                TextField("Base branch (optional)", text: $baseBranch)
+                    .font(.footnote.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Sparse paths (comma-separated)", text: $sparseText)
+                    .font(.footnote.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Toggle("Primary resource", isOn: $isPrimary)
+                    .tint(Theme.accent)
+            }
+            if onDelete != nil {
+                GroupSection {
+                    Button("Delete resource", role: .destructive) { confirmingDelete = true }
+                        .disabled(submitting)
+                }
+            }
+        }
+        .confirmationDialog("Delete \(existing?.name ?? "resource")?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                guard let onDelete else { return }
+                submitting = true
+                errorMessage = nil
+                _Concurrency.Task {
+                    defer { submitting = false }
+                    do {
+                        try await onDelete()
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if let existing {
+                kind = existing.kind
+                name = existing.name
+                repoUrl = existing.repoUrl
+                localPath = existing.localPath
+                daemonId = existing.daemonId ?? machines.first?.daemonId ?? ""
+                baseBranch = existing.baseBranch
+                sparseText = existing.sparsePaths.joined(separator: ", ")
+                executionMode = existing.executionMode
+                isPrimary = existing.isPrimary
+            } else {
+                kind = canManageTeam ? .gitRepo : .localDirectory
+                daemonId = machines.first?.daemonId ?? ""
+                executionMode = .worktree
+            }
+        }
+    }
+
+    private func buildPayload() -> [String: AnyEncodable] {
+        let sparse = sparseText
+            .split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var body: [String: AnyEncodable] = [
+            "name": AnyEncodable(name.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "baseBranch": AnyEncodable(baseBranch.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "sparsePaths": AnyEncodable(sparse),
+            "isPrimary": AnyEncodable(isPrimary),
+        ]
+        if existing == nil {
+            body["kind"] = AnyEncodable(kind.rawValue)
+        }
+        if kind == .gitRepo {
+            body["repoUrl"] = AnyEncodable(repoUrl.trimmingCharacters(in: .whitespacesAndNewlines))
+            body["executionMode"] = AnyEncodable(ResourceExecutionMode.worktree.rawValue)
+        } else {
+            body["daemonId"] = AnyEncodable(daemonId)
+            body["localPath"] = AnyEncodable(localPath.trimmingCharacters(in: .whitespacesAndNewlines))
+            body["executionMode"] = AnyEncodable(executionMode.rawValue)
+        }
+        return body
     }
 }

@@ -981,6 +981,64 @@ export const projectRepoSchema = z.object({
 });
 export type ProjectRepo = z.infer<typeof projectRepoSchema>;
 
+export const PROJECT_RESOURCE_KINDS = ["git_repo", "local_directory"] as const;
+export const projectResourceKindSchema = z.enum(PROJECT_RESOURCE_KINDS);
+export type ProjectResourceKind = z.infer<typeof projectResourceKindSchema>;
+
+export const RESOURCE_EXECUTION_MODES = ["worktree", "in_place"] as const;
+export const resourceExecutionModeSchema = z.enum(RESOURCE_EXECUTION_MODES);
+export type ResourceExecutionMode = z.infer<typeof resourceExecutionModeSchema>;
+
+export const projectResourceSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  kind: projectResourceKindSchema,
+  name: z.string(),
+  repoUrl: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  baseBranch: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  sparsePaths: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  userId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  daemonId: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? null),
+  localPath: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  executionMode: resourceExecutionModeSchema.catch("worktree"),
+  isPrimary: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  position: z
+    .number()
+    .int()
+    .optional()
+    .transform((v) => v ?? 0),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectResource = z.infer<typeof projectResourceSchema>;
+
 // ── Rooms ───────────────────────────────────────────────────────────────────
 export const ROOM_EVENT_TYPES = [
   "message",

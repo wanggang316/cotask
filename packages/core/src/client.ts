@@ -19,6 +19,7 @@ import {
   pendingTaskSchema,
   pullRequestSchema,
   projectRepoSchema,
+  projectResourceSchema,
   projectSchema,
   projectStateSchema,
   projectWorkflowSchema,
@@ -74,6 +75,9 @@ import {
   type Priority,
   type Project,
   type ProjectRepo,
+  type ProjectResource,
+  type ProjectResourceKind,
+  type ResourceExecutionMode,
   type ProjectState,
   type ProjectWorkflow,
   type PullRequest,
@@ -234,6 +238,31 @@ export interface UpdateProjectInput {
   /** An empty string removes the repository. */
   repoUrl?: string;
   repoBranch?: string;
+}
+
+export interface CreateProjectResourceInput {
+  kind: ProjectResourceKind;
+  name: string;
+  repoUrl?: string;
+  baseBranch?: string;
+  sparsePaths?: string[];
+  daemonId?: string;
+  localPath?: string;
+  executionMode?: ResourceExecutionMode;
+  isPrimary?: boolean;
+  position?: number;
+}
+
+export interface UpdateProjectResourceInput {
+  name?: string;
+  repoUrl?: string;
+  baseBranch?: string;
+  sparsePaths?: string[];
+  daemonId?: string;
+  localPath?: string;
+  executionMode?: ResourceExecutionMode;
+  isPrimary?: boolean;
+  position?: number;
 }
 
 export interface CreateTaskInput {
@@ -701,6 +730,31 @@ export class ApiClient {
       input: { daemonId: string; root: string; baseBranch?: string },
     ): Promise<ProjectRepo[]> =>
       this.request("POST", `/projects/${encodeURIComponent(id)}/repos`, z.array(projectRepoSchema), input),
+
+    resources: (id: string): Promise<ProjectResource[]> =>
+      this.request("GET", `/projects/${encodeURIComponent(id)}/resources`, z.array(projectResourceSchema)),
+    createResource: (
+      id: string,
+      input: CreateProjectResourceInput,
+    ): Promise<ProjectResource> =>
+      this.request("POST", `/projects/${encodeURIComponent(id)}/resources`, projectResourceSchema, input),
+    updateResource: (
+      id: string,
+      resourceId: string,
+      input: UpdateProjectResourceInput,
+    ): Promise<ProjectResource> =>
+      this.request(
+        "PATCH",
+        `/projects/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`,
+        projectResourceSchema,
+        input,
+      ),
+    deleteResource: (id: string, resourceId: string): Promise<void> =>
+      this.request(
+        "DELETE",
+        `/projects/${encodeURIComponent(id)}/resources/${encodeURIComponent(resourceId)}`,
+        null,
+      ),
   };
 
   // ---- states ----

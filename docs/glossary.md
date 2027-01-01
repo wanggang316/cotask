@@ -39,8 +39,14 @@ One item of work in a project, identified by a key such as `ENG-12`. The web UI 
 _Avoid_: ticket, work item
 
 **Project**:
-A group of tasks that share a key prefix, a set of states and a set of enabled workflows.
+A group of tasks that share a key prefix, a set of states, a set of enabled workflows and zero or more project resources.
 _Avoid_: repo, workspace
+
+**Project Resource**:
+A code source attached to a project. A project can have many resources, each of one kind:
+- `git_repo`: a shared Git repository URL and optional base branch. Every member of the team sees it, and daemons clone it on demand. It supports cone-mode `sparse_paths` (relative directory prefixes) and always runs in `worktree` mode.
+- `local_directory`: a local filesystem path bound to one user and one daemon. Only that user and daemon see the path; shared prompts never expose any user's local path. It runs in `worktree` mode (creating an isolated git worktree per task) or `in_place` mode (running directly in the local directory, which task cleanup never modifies or deletes).
+_Avoid_: mount, volume, checkout
 
 **State**:
 A named position of a task in its project, such as `In Review`. Each project defines its own states.
