@@ -302,8 +302,23 @@ func (o *op) markActiveWorkerQuestionsNotified(notified bool) {
 	o.tc.setWorkerQuestionsNotified(runID, notified)
 }
 
+func (tc *Context) recordedSteerSeqs() map[int64]bool {
+	if tc == nil || len(tc.PendingSteers) == 0 {
+		return nil
+	}
+	out := make(map[int64]bool, len(tc.PendingSteers))
+	for _, s := range tc.PendingSteers {
+		if s.Seq > 0 {
+			out[s.Seq] = true
+		}
+	}
+	return out
+}
+
 // maybeResumeDirectOnUserMessage resumes a parked or attention-blocked direct
-// task when no project owner exists and a person posted an unread room message.
+// task when no project owner exists and a person posted a strictly newer
+// qualifying room message that has not already triggered a resume or been
+// delivered as a live steer.
 func (o *op) maybeResumeDirectOnUserMessage() error {
 	want := o.desired()
 	if want == nil || !strings.HasPrefix(want.WorkflowID, workflow.DirectWorkPrefix) {
@@ -324,31 +339,40 @@ func (o *op) maybeResumeDirectOnUserMessage() error {
 	if !parked && !attention {
 		return nil
 	}
-	var readSeq int64
+	var floorSeq int64
 	if o.tc != nil {
-		readSeq = o.tc.ReadSeq
+		floorSeq = o.tc.ReadSeq
+		if o.tc.DirectResumeSeq > floorSeq {
+			floorSeq = o.tc.DirectResumeSeq
+		}
 	}
-	msgs, err := o.tx.MessagesAfter(o.ctx, o.task.ID, readSeq)
+	msgs, err := o.tx.MessagesAfter(o.ctx, o.task.ID, floorSeq)
 	if err != nil {
 		return err
 	}
-	hasUser := false
+	steerSeqs := o.tc.recordedSteerSeqs()
+	var maxQualifying int64
 	for _, m := range msgs {
-		if m.By == "user" || m.By == "" {
-			hasUser = true
-			break
+		// Require explicit authenticated user authorship; exclude all recorded
+		// live steers so acknowledged steers are never replayed after done.
+		if m.By == "user" && strings.TrimSpace(m.UserID) != "" && !steerSeqs[m.Seq] {
+			if m.Seq > maxQualifying {
+				maxQualifying = m.Seq
+			}
 		}
 	}
-	if !hasUser {
+	if maxQualifying == 0 {
 		return nil
 	}
+	if o.tc == nil {
+		o.tc = &Context{TaskID: o.task.ID, Roles: map[string]*RoleState{}, Deliveries: map[string]Delivery{}}
+	}
+	o.tc.DirectResumeSeq = maxQualifying
 	if parked {
-		o.tc.ParkedState, o.tc.ParkedReason = "", ""
+		o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
 		return nil
 	}
-	if o.tc != nil {
-		o.tc.ParkedState, o.tc.ParkedReason = "", ""
-	}
+	o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
 	return o.cancelRun("resumed by a message from a person")
 }
 
@@ -356,7 +380,14 @@ func (o *op) maybeResumeDirectOnUserMessage() error {
 func (o *op) settle() error {
 	// A task that left the state it was parked in can start runs again.
 	if o.tc != nil && o.tc.ParkedState != "" && !strings.EqualFold(o.tc.ParkedState, o.task.State) {
-		o.tc.ParkedState, o.tc.ParkedReason = "", ""
+		o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
+	}
+	// Reassigning a direct task to a different agent while parked clears parking
+	// so the newly assigned agent starts immediately.
+	if o.tc != nil && o.tc.ParkedState != "" && o.run == nil {
+		if want := o.desired(); want != nil && strings.HasPrefix(want.WorkflowID, workflow.DirectWorkPrefix) && o.tc.ParkedWorkflowID != want.WorkflowID {
+			o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
+		}
 	}
 	if err := o.maybeResumeDirectOnUserMessage(); err != nil {
 		return err
@@ -435,6 +466,7 @@ func (o *op) settle() error {
 // without moving the task out of its own workflow.
 func (o *op) park(ended *Run) {
 	o.tc.ParkedState = o.task.State
+	o.tc.ParkedWorkflowID = ended.WorkflowID
 	o.tc.ParkedReason = ParkedFinished
 	if ended.Status == RunFailed {
 		o.tc.ParkedReason = ParkedFailed

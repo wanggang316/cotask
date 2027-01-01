@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gump/cotask/server/internal/engine"
@@ -240,5 +241,122 @@ func TestEngineTxProjectLessStateAndSweep(t *testing.T) {
 	}
 	if doneTask.Status != models.StatusDone || doneTask.CompletedAt == nil {
 		t.Fatalf("expected done task with completedAt, got %+v", doneTask)
+	}
+}
+
+func TestProjectsForRepoTrailingSlashAndUpperGitSuffix(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	user, team, err := s.RegisterUser(ctx, "norm@example.com", "Norm", "hash", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := s.CreateProject(ctx, team.ID, ProjectInput{Key: "P1", Name: "Slash", CreatedBy: user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.CreateProject(ctx, team.ID, ProjectInput{Key: "P2", Name: "Upper", CreatedBy: user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed persisted legacy variants directly to exercise normalization on read.
+	if _, err := s.db.ExecContext(ctx, `UPDATE projects SET repo_url = 'https://github.com/O/R.git/' WHERE id = ?`, p1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO project_resources (id, project_id, kind, name, repo_url, execution_mode, is_primary, position) VALUES ('res-upper', ?, 'git_repo', 'upper', 'git@github.com:O/R.GIT', 'worktree', 1, 0)`, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Also add duplicate match on p1 via project_resources to verify dedup.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO project_resources (id, project_id, kind, name, repo_url, execution_mode, is_primary, position) VALUES ('res-dup', ?, 'git_repo', 'dup', 'https://github.com/o/r/', 'worktree', 1, 0)`, p1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ProjectsForRepo(ctx, team.ID, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ProjectsForRepo(o/r) = %v, want 2 deduplicated projects (%s, %s)", got, p1.ID, p2.ID)
+	}
+	// Also verify query with trailing slash / .GIT suffix matches.
+	got2, err := s.ProjectsForRepo(ctx, team.ID, "https://github.com/O/R.GIT/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 2 {
+		t.Fatalf("ProjectsForRepo(URL variant) = %v, want 2", got2)
+	}
+}
+
+func TestInPlaceSparsePathsRejectedAndEngineTxRepoFailClosed(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	user, team, err := s.RegisterUser(ctx, "sec@example.com", "Sec", "hash", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := s.CreateProject(ctx, team.ID, ProjectInput{Key: "SEC", Name: "Sec", CreatedBy: user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// F12: creating in_place with sparsePaths fails.
+	if _, err := s.CreateProjectResource(ctx, proj.ID, ProjectResourceInput{
+		Kind:          models.ResourceKindLocalDirectory,
+		Name:          "bad-inplace",
+		UserID:        user.ID,
+		DaemonID:      "d1",
+		LocalPath:     "/tmp/sec-repo",
+		SparsePaths:   []string{"src"},
+		ExecutionMode: models.ExecutionModeInPlace,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for in_place + sparsePaths on create, got %v", err)
+	}
+	// Create worktree with sparsePaths, then PATCH executionMode -> in_place must fail on merged state.
+	res, err := s.CreateProjectResource(ctx, proj.ID, ProjectResourceInput{
+		Kind:          models.ResourceKindLocalDirectory,
+		Name:          "wt",
+		UserID:        user.ID,
+		DaemonID:      "d1",
+		LocalPath:     "/tmp/sec-repo",
+		SparsePaths:   []string{"src"},
+		ExecutionMode: models.ExecutionModeWorktree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inPlace := models.ExecutionModeInPlace
+	if _, err := s.UpdateProjectResource(ctx, proj.ID, res.ID, ProjectResourcePatch{
+		ExecutionMode: &inPlace,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid when switching worktree+sparsePaths to in_place, got %v", err)
+	}
+	// Switching to in_place while simultaneously clearing sparsePaths succeeds.
+	empty := []string{}
+	if _, err := s.UpdateProjectResource(ctx, proj.ID, res.ID, ProjectResourcePatch{
+		ExecutionMode: &inPlace,
+		SparsePaths:   &empty,
+	}); err != nil {
+		t.Fatalf("clearing sparsePaths while switching to in_place failed: %v", err)
+	}
+
+	// Coverage note: engineTx.Repo with empty userID fails closed (nil, nil).
+	if err := s.EngineTx(ctx, func(tx engine.Tx) error {
+		got, err := tx.Repo(ctx, proj.ID, "", "d1")
+		if err != nil {
+			return err
+		}
+		if got != nil {
+			t.Fatalf("engineTx.Repo with empty userID returned %+v, want nil (fail closed)", got)
+		}
+		gotOwned, err := tx.Repo(ctx, proj.ID, user.ID, "d1")
+		if err != nil {
+			return err
+		}
+		if gotOwned == nil || gotOwned.Root != "/tmp/sec-repo" {
+			t.Fatalf("engineTx.Repo with owner userID returned %+v", gotOwned)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

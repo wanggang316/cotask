@@ -50,7 +50,7 @@ type projectResourceUpdateRequest struct {
 // any user's local_path.
 func (a *API) handleListProjectResources(w http.ResponseWriter, r *http.Request) {
 	projectID := chi.URLParam(r, "id")
-	includeLocal := !isBotTurn(r)
+	includeLocal := !isBotTurn(r) && ownerScope(r).TaskID == ""
 	list, err := a.store.ListProjectResources(r.Context(), projectID, userIDFrom(r.Context()), includeLocal)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -159,21 +159,24 @@ func (a *API) handleUpdateProjectResource(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusForbidden, "cannot reassign local directory to another user")
 			return
 		}
+		effectiveDaemonID := ""
 		if req.DaemonID != nil {
-			did := strings.TrimSpace(*req.DaemonID)
-			if did == "" {
-				writeErr(w, http.StatusBadRequest, "daemonId is required for local_directory resources")
-				return
-			}
-			owned, err := a.store.UserOwnsDaemon(r.Context(), callerUserID, did)
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if !owned {
-				writeErr(w, http.StatusForbidden, "the daemon does not belong to the caller")
-				return
-			}
+			effectiveDaemonID = strings.TrimSpace(*req.DaemonID)
+		} else if cur.DaemonID != nil {
+			effectiveDaemonID = strings.TrimSpace(*cur.DaemonID)
+		}
+		if effectiveDaemonID == "" {
+			writeErr(w, http.StatusBadRequest, "daemonId is required for local_directory resources")
+			return
+		}
+		owned, err := a.store.UserOwnsDaemon(r.Context(), callerUserID, effectiveDaemonID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !owned {
+			writeErr(w, http.StatusForbidden, "the daemon does not belong to the caller")
+			return
 		}
 	}
 

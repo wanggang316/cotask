@@ -76,11 +76,15 @@ func (s *Store) GetRoom(ctx context.Context, taskID string) (*models.Room, error
 			ownerState = tc.Owner
 			room.Parked = tc.ParkedReason
 			if ws := tc.Workspace; ws != nil {
+				wsPath := ws.Path
+				if ws.ExecutionMode == models.ExecutionModeInPlace {
+					wsPath = ""
+				}
 				room.Workspace = &struct {
 					Path   string `json:"path"`
 					Branch string `json:"branch"`
 					Base   string `json:"base"`
-				}{ws.Path, ws.Branch, ws.Base}
+				}{wsPath, ws.Branch, ws.Base}
 			}
 		}
 

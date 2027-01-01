@@ -987,6 +987,7 @@ type workspaceResult struct {
 	Base          string                `json:"base,omitempty"`
 	Git           bool                  `json:"git,omitempty"`
 	ExecutionMode string                `json:"executionMode,omitempty"`
+	StorageKey    string                `json:"storageKey,omitempty"`
 	ManifestPath  string                `json:"manifestPath,omitempty"`
 	Resources     []provisionedResource `json:"resources,omitempty"`
 }
@@ -1017,26 +1018,164 @@ func safeSubDir(parent, name string) (string, error) {
 	return target, nil
 }
 
-func validateInPlaceDir(raw string) (string, error) {
-	expanded := strings.TrimSpace(expandHome(raw))
-	if expanded == "" {
+// canonicalWorkspaceBase ensures the daemon workspace root exists, is a real
+// directory (never a symlink), and returns its symlink-resolved canonical path.
+func canonicalWorkspaceBase() (string, error) {
+	base, err := workspaceBase()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return "", fmt.Errorf("prepare workspace base: %w", err)
+	}
+	fi, err := os.Lstat(base)
+	if err != nil {
+		return "", fmt.Errorf("stat workspace base: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return "", fmt.Errorf("workspace base must be a real directory")
+	}
+	canon, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace base: %w", err)
+	}
+	return filepath.Clean(canon), nil
+}
+
+// pathsOverlap reports whether two canonical absolute paths are identical or
+// one is an ancestor of the other in either direction.
+func pathsOverlap(a, b string) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if rel, err := filepath.Rel(a, b); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	if rel, err := filepath.Rel(b, a); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	return false
+}
+
+func isFilesystemRoot(p string) bool {
+	p = filepath.Clean(p)
+	if filepath.Dir(p) == p {
+		return true
+	}
+	if vol := filepath.VolumeName(p); vol != "" && (p == vol || p == vol+string(filepath.Separator)) {
+		return true
+	}
+	return false
+}
+
+// validateInPlaceDir strictly validates a local directory for in_place use:
+// native absolute path, symlink-resolved real directory, non-root canonical
+// path, and (when rejectOverlap is true) zero canonical overlap in either
+// direction with daemon workspace storage. Error messages omit raw local paths.
+func validateInPlaceDir(raw, canonBase string, rejectOverlap bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return "", fmt.Errorf("in_place mode requires a local directory path")
 	}
-	absPath, err := filepath.Abs(expanded)
-	if err != nil {
-		return "", fmt.Errorf("resolve local directory %q: %w", raw, err)
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("in_place mode requires a native absolute local directory path")
 	}
-	if filepath.Dir(absPath) == absPath {
-		return "", fmt.Errorf("in_place mode refuses filesystem root %q", absPath)
-	}
-	fi, err := os.Stat(absPath)
+	resolved, err := filepath.EvalSymlinks(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("local directory %q: %w", absPath, err)
+		return "", fmt.Errorf("in_place local directory does not exist or cannot be resolved")
+	}
+	resolved = filepath.Clean(resolved)
+	if isFilesystemRoot(resolved) {
+		return "", fmt.Errorf("in_place mode refuses filesystem root")
+	}
+	fi, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("in_place local directory cannot be accessed")
 	}
 	if !fi.IsDir() {
-		return "", fmt.Errorf("%q is not a directory", absPath)
+		return "", fmt.Errorf("in_place local path is not a directory")
 	}
-	return absPath, nil
+	if rejectOverlap && canonBase != "" && pathsOverlap(resolved, canonBase) {
+		return "", fmt.Errorf("in_place local directory must not overlap daemon workspace storage")
+	}
+	return resolved, nil
+}
+
+func validDirSegment(part string) error {
+	if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "/\\\x00") {
+		return fmt.Errorf("invalid directory segment %q", part)
+	}
+	return nil
+}
+
+// ensureNoFollowSubDir verifies every component along parts inside root is a
+// real non-symlink directory, creating missing components and reporting whether
+// the leaf was newly created.
+func ensureNoFollowSubDir(root *os.Root, perm os.FileMode, parts ...string) (createdLeaf bool, err error) {
+	cur := ""
+	for i, part := range parts {
+		if err := validDirSegment(part); err != nil {
+			return false, err
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		fi, lerr := root.Lstat(cur)
+		if os.IsNotExist(lerr) {
+			if merr := root.Mkdir(cur, perm); merr != nil {
+				return false, merr
+			}
+			fi, lerr = root.Lstat(cur)
+			if lerr != nil {
+				return false, lerr
+			}
+			if i == len(parts)-1 {
+				createdLeaf = true
+			}
+		} else if lerr != nil {
+			return false, lerr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false, fmt.Errorf("refusing symlinked or non-directory daemon path segment %q", part)
+		}
+	}
+	return createdLeaf, nil
+}
+
+// verifyNoFollowExistingDir checks every path segment under root via Lstat.
+// Returns (false, nil) if any segment does not exist, (false, err) if any
+// segment is a symlink or non-directory, and (true, nil) if all segments are
+// real directories.
+func verifyNoFollowExistingDir(root *os.Root, parts ...string) (bool, error) {
+	cur := ""
+	for _, part := range parts {
+		if err := validDirSegment(part); err != nil {
+			return false, err
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		fi, err := root.Lstat(cur)
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false, fmt.Errorf("refusing symlinked or non-directory daemon path segment %q", part)
+		}
+	}
+	return true, nil
 }
 
 func applySparseCheckout(ctx context.Context, dir string, rawPaths []string) error {
@@ -1060,165 +1199,369 @@ func applySparseCheckout(ctx context.Context, dir string, rawPaths []string) err
 	return nil
 }
 
-func provisionWorktree(ctx context.Context, repoRoot, dir, branch, baseBranch string, sparsePaths []string) (string, error) {
+// branchCheckedOutElsewhere reports whether branch is currently checked out by
+// a different worktree of repoRoot.
+func branchCheckedOutElsewhere(ctx context.Context, repoRoot, branch, targetDir string) bool {
+	if branch == "" {
+		return false
+	}
+	out, err := git(ctx, repoRoot, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	wantRef := "refs/heads/" + branch
+	targetClean := filepath.Clean(targetDir)
+	if canon, err := filepath.EvalSymlinks(targetDir); err == nil {
+		targetClean = filepath.Clean(canon)
+	}
+	var curPath string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			curPath = filepath.Clean(p)
+			if canon, err := filepath.EvalSymlinks(curPath); err == nil {
+				curPath = filepath.Clean(canon)
+			}
+			continue
+		}
+		if ref, ok := strings.CutPrefix(line, "branch "); ok && ref == wantRef {
+			if curPath != "" && curPath != targetClean {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func shortKeySuffix(key string) string {
+	s := strings.ToLower(safeName(key))
+	if len(s) > 10 {
+		s = s[len(s)-10:]
+	}
+	s = strings.Trim(s, "-.")
+	if s == "" {
+		return "ws"
+	}
+	return s
+}
+
+func provisionWorktree(ctx context.Context, repoRoot, dir, branch, baseBranch, storageKey string, sparsePaths []string) (usedBranch, usedBase string, newlyCreated bool, err error) {
 	if _, err := git(ctx, repoRoot, "rev-parse", "--git-dir"); err != nil {
-		return "", fmt.Errorf("%s is not a git repository", repoRoot)
+		return "", "", false, fmt.Errorf("repository root is not a git repository")
 	}
 	if baseBranch == "" {
 		baseBranch = defaultBranch(ctx, repoRoot)
 	}
+	usedBranch = branch
+	if usedBranch == "" {
+		usedBranch = "cotask/" + shortKeySuffix(storageKey)
+	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		if branchCheckedOutElsewhere(ctx, repoRoot, usedBranch, dir) {
+			usedBranch = usedBranch + "-" + shortKeySuffix(storageKey)
+		}
 		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-			return "", err
+			return "", "", false, err
 		}
 		// The branch can exist from an earlier workspace of the same task.
-		if _, err := git(ctx, repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-			if _, err := git(ctx, repoRoot, "worktree", "add", dir, branch); err != nil {
-				return "", err
+		if _, err := git(ctx, repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+usedBranch); err == nil {
+			if _, err := git(ctx, repoRoot, "worktree", "add", dir, usedBranch); err != nil {
+				return "", "", false, err
 			}
 		} else {
-			if _, err := git(ctx, repoRoot, "worktree", "add", "--no-track", "-b", branch, dir, startPoint(ctx, repoRoot, baseBranch)); err != nil {
-				return "", err
+			if _, err := git(ctx, repoRoot, "worktree", "add", "--no-track", "-b", usedBranch, dir, startPoint(ctx, repoRoot, baseBranch)); err != nil {
+				return "", "", false, err
+			}
+		}
+		newlyCreated = true
+	} else if cur, berr := git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && cur != "" && cur != "HEAD" {
+		usedBranch = cur
+	}
+	if err := applySparseCheckout(ctx, dir, sparsePaths); err != nil {
+		return usedBranch, baseBranch, newlyCreated, err
+	}
+	return usedBranch, baseBranch, newlyCreated, nil
+}
+
+func writeWorkspaceManifest(canonBase, storageKey string, m workspaceManifest) (string, bool, error) {
+	key := safeName(storageKey)
+	if key == "" {
+		return "", false, fmt.Errorf("invalid manifest storage key")
+	}
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		return "", false, fmt.Errorf("open workspace base: %w", err)
+	}
+	defer root.Close()
+	createdDir, err := ensureNoFollowSubDir(root, 0o700, ".meta", key)
+	if err != nil {
+		return "", false, fmt.Errorf("create workspace meta dir: %w", err)
+	}
+	relManifest := ".meta/" + key + "/resources.json"
+	if fi, lerr := root.Lstat(relManifest); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", createdDir, fmt.Errorf("refusing symlinked manifest file")
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return "", createdDir, err
+	}
+	data = append(data, '\n')
+	f, err := root.OpenFile(relManifest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", createdDir, fmt.Errorf("write resources manifest: %w", err)
+	}
+	if _, werr := f.Write(data); werr != nil {
+		_ = f.Close()
+		return "", createdDir, fmt.Errorf("write resources manifest: %w", werr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		return "", createdDir, fmt.Errorf("close resources manifest: %w", cerr)
+	}
+	return filepath.Join(canonBase, ".meta", key, "resources.json"), createdDir, nil
+}
+
+type createdArtifact struct {
+	kind     string // "worktree" | "dir"
+	repoRoot string
+	path     string
+	rel      string // path relative to canonBase for os.Root no-follow removal
+}
+
+func unwindCreated(ctx context.Context, canonBase string, created []createdArtifact) {
+	if len(created) == 0 {
+		return
+	}
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	for i := len(created) - 1; i >= 0; i-- {
+		a := created[i]
+		if a.rel != "" {
+			parts := strings.Split(a.rel, "/")
+			ok, verr := verifyNoFollowExistingDir(root, parts...)
+			if verr != nil || !ok {
+				continue
+			}
+		}
+		if a.kind == "worktree" && a.repoRoot != "" && a.path != "" {
+			_, _ = git(ctx, a.repoRoot, "worktree", "remove", "--force", a.path)
+		}
+		if a.path != "" {
+			if rel, rerr := filepath.Rel(canonBase, a.path); rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				_ = os.RemoveAll(a.path)
 			}
 		}
 	}
-	if err := applySparseCheckout(ctx, dir, sparsePaths); err != nil {
-		return "", err
-	}
-	return baseBranch, nil
 }
 
-func writeWorkspaceManifest(base, taskName string, m workspaceManifest) (string, error) {
-	metaDir, err := safeSubDir(filepath.Join(base, ".meta"), taskName)
-	if err != nil {
-		return "", err
+func resolveStorageKey(op *models.WorkspaceOp) string {
+	if op == nil {
+		return ""
 	}
-	if err := os.MkdirAll(metaDir, 0o700); err != nil {
-		return "", fmt.Errorf("create workspace meta dir: %w", err)
+	if k := safeName(op.StorageKey); k != "" {
+		return k
 	}
-	manifestPath := filepath.Join(metaDir, "resources.json")
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	data = append(data, '\n')
-	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
-		return "", fmt.Errorf("write resources manifest: %w", err)
-	}
-	return manifestPath, nil
+	return safeName(op.Name)
 }
 
 // provisionWorkspace creates the working directory of a task. With a
 // repository it is a git worktree on a branch of its own (with optional cone
 // sparse-checkout), or the local directory directly in in_place mode; without
-// one it is an empty directory. A directory that exists is used again, so that
-// a task keeps its work across runs.
+// one it is an empty directory. All paths, modes, and overlaps are validated
+// before mutating the filesystem, and any partial failure unwinds only
+// newly created daemon-owned artifacts.
 func provisionWorkspace(ctx context.Context, op *models.WorkspaceOp) (*workspaceResult, error) {
-	base, err := workspaceBase()
+	canonBase, err := canonicalWorkspaceBase()
 	if err != nil {
 		return nil, err
 	}
-	name := safeName(op.Name)
-	if name == "" {
+	storageKey := resolveStorageKey(op)
+	if storageKey == "" {
 		return nil, fmt.Errorf("the workspace has no name")
+	}
+	displayName := safeName(op.Name)
+	if displayName == "" {
+		displayName = storageKey
 	}
 	mode := op.ExecutionMode
 	if mode == "" {
 		mode = models.ExecutionModeWorktree
 	}
-	origRoot := strings.TrimSpace(expandHome(op.Root))
+	if !models.ValidExecutionMode(mode) {
+		return nil, fmt.Errorf("unsupported execution mode %q", mode)
+	}
+	if _, err := models.NormalizeSparsePaths(op.SparsePaths); err != nil {
+		return nil, fmt.Errorf("sparse paths: %w", err)
+	}
+	if err := models.ValidateResourceExecutionModeSparsePaths(mode, op.SparsePaths); err != nil {
+		return nil, err
+	}
+
+	origRoot := strings.TrimSpace(op.Root)
+	if mode == models.ExecutionModeWorktree {
+		origRoot = strings.TrimSpace(expandHome(origRoot))
+	}
 	origURL := strings.TrimSpace(op.URL)
+
+	// Pre-flight validate all primary and secondary in_place paths and sparse rules
+	// BEFORE creating any daemon directories or worktrees.
+	var validatedPrimaryInPlace string
+	if mode == models.ExecutionModeInPlace {
+		if origRoot == "" {
+			return nil, fmt.Errorf("in_place execution mode is only supported for local_directory resources")
+		}
+		validatedPrimaryInPlace, err = validateInPlaceDir(origRoot, canonBase, true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range op.Resources {
+		rMode := r.ExecutionMode
+		if rMode == "" {
+			rMode = models.ExecutionModeWorktree
+		}
+		if !models.ValidExecutionMode(rMode) {
+			return nil, fmt.Errorf("resource %q has unsupported execution mode %q", r.Name, rMode)
+		}
+		if _, err := models.NormalizeSparsePaths(r.SparsePaths); err != nil {
+			return nil, fmt.Errorf("resource %q sparse paths: %w", r.Name, err)
+		}
+		if err := models.ValidateResourceExecutionModeSparsePaths(rMode, r.SparsePaths); err != nil {
+			return nil, fmt.Errorf("resource %q: %w", r.Name, err)
+		}
+		if r.Kind == models.ResourceKindLocalDirectory && strings.TrimSpace(r.LocalPath) != "" {
+			if _, err := validateInPlaceDir(r.LocalPath, canonBase, rMode == models.ExecutionModeInPlace); err != nil {
+				return nil, fmt.Errorf("resource %q: %w", r.Name, err)
+			}
+		}
+	}
+
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace base: %w", err)
+	}
+	defer root.Close()
+
+	var created []createdArtifact
+	committed := false
+	defer func() {
+		if !committed {
+			unwindCreated(context.Background(), canonBase, created)
+		}
+	}()
 
 	var res *workspaceResult
 	switch mode {
 	case models.ExecutionModeInPlace:
-		if origRoot == "" {
-			return nil, fmt.Errorf("in_place execution mode is only supported for local_directory resources")
-		}
-		absPath, err := validateInPlaceDir(origRoot)
-		if err != nil {
-			return nil, err
-		}
 		isGit := false
 		curBranch := ""
 		baseBranch := op.Base
-		if _, gerr := git(ctx, absPath, "rev-parse", "--git-dir"); gerr == nil {
+		if _, gerr := git(ctx, validatedPrimaryInPlace, "rev-parse", "--git-dir"); gerr == nil {
 			isGit = true
-			if b, berr := git(ctx, absPath, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && b != "HEAD" {
+			if b, berr := git(ctx, validatedPrimaryInPlace, "rev-parse", "--abbrev-ref", "HEAD"); berr == nil && b != "HEAD" {
 				curBranch = b
 			}
 			if baseBranch == "" {
-				baseBranch = defaultBranch(ctx, absPath)
+				baseBranch = defaultBranch(ctx, validatedPrimaryInPlace)
 			}
 		}
 		res = &workspaceResult{
-			Path:          absPath,
+			Path:          validatedPrimaryInPlace,
 			Branch:        curBranch,
 			Base:          baseBranch,
 			Git:           isGit,
 			ExecutionMode: models.ExecutionModeInPlace,
+			StorageKey:    storageKey,
 		}
 	case models.ExecutionModeWorktree:
-		root := origRoot
-		if root == "" && origURL != "" {
-			cloned, err := ensureClone(ctx, base, origURL)
+		repoRoot := origRoot
+		if repoRoot == "" && origURL != "" {
+			cloned, err := ensureClone(ctx, canonBase, origURL)
 			if err != nil {
 				return nil, err
 			}
-			root = cloned
+			repoRoot = cloned
 		}
-		if root == "" {
-			dir := filepath.Join(base, "scratch", name)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+		if repoRoot == "" {
+			newlyCreated, err := ensureNoFollowSubDir(root, 0o755, "scratch", storageKey)
+			if err != nil {
 				return nil, err
 			}
-			res = &workspaceResult{Path: dir, ExecutionMode: models.ExecutionModeWorktree}
+			dir := filepath.Join(canonBase, "scratch", storageKey)
+			if newlyCreated {
+				created = append(created, createdArtifact{kind: "dir", path: dir, rel: "scratch/" + storageKey})
+			}
+			res = &workspaceResult{
+				Path:          dir,
+				ExecutionMode: models.ExecutionModeWorktree,
+				StorageKey:    storageKey,
+			}
 		} else {
-			dir := filepath.Join(base, safeName(filepath.Base(root)), name)
-			baseBranch, err := provisionWorktree(ctx, root, dir, op.Branch, op.Base, op.SparsePaths)
+			repoSlug := safeName(filepath.Base(repoRoot))
+			if repoSlug == "" {
+				repoSlug = "repo"
+			}
+			if _, err := ensureNoFollowSubDir(root, 0o755, repoSlug); err != nil {
+				return nil, err
+			}
+			dir := filepath.Join(canonBase, repoSlug, storageKey)
+			usedBranch, baseBranch, newlyCreated, err := provisionWorktree(ctx, repoRoot, dir, op.Branch, op.Base, storageKey, op.SparsePaths)
+			if newlyCreated {
+				created = append(created, createdArtifact{kind: "worktree", repoRoot: repoRoot, path: dir, rel: repoSlug + "/" + storageKey})
+			}
 			if err != nil {
 				return nil, err
 			}
 			res = &workspaceResult{
 				Path:          dir,
-				Branch:        op.Branch,
+				Branch:        usedBranch,
 				Base:          baseBranch,
 				Git:           true,
 				ExecutionMode: models.ExecutionModeWorktree,
+				StorageKey:    storageKey,
 			}
 		}
-	default:
-		return nil, fmt.Errorf("unsupported execution mode %q", mode)
 	}
 
 	// Build resolved resources list and provision any secondary resources outside
 	// the primary working tree.
-	manifestResources, err := provisionSecondaryResources(ctx, base, name, op, origRoot, origURL, res)
+	manifestResources, err := provisionSecondaryResources(ctx, root, canonBase, storageKey, displayName, op, origRoot, origURL, res, &created)
 	if err != nil {
 		return nil, err
 	}
 	res.Resources = manifestResources
 	if len(manifestResources) > 0 {
-		manifestPath, err := writeWorkspaceManifest(base, name, workspaceManifest{
-			TaskName:      name,
+		manifestPath, createdMeta, err := writeWorkspaceManifest(canonBase, storageKey, workspaceManifest{
+			TaskName:      displayName,
 			WorkspacePath: res.Path,
 			ExecutionMode: res.ExecutionMode,
 			Resources:     manifestResources,
 		})
+		if createdMeta {
+			created = append(created, createdArtifact{kind: "dir", path: filepath.Join(canonBase, ".meta", storageKey), rel: ".meta/" + storageKey})
+		}
 		if err != nil {
 			return nil, err
 		}
 		res.ManifestPath = manifestPath
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	committed = true
 	return res, nil
 }
 
 func provisionSecondaryResources(
 	ctx context.Context,
-	base, taskName string,
+	root *os.Root,
+	canonBase, storageKey, displayName string,
 	op *models.WorkspaceOp,
 	origRoot, origURL string,
 	primaryRes *workspaceResult,
+	created *[]createdArtifact,
 ) ([]provisionedResource, error) {
 	if len(op.Resources) == 0 {
 		if origRoot == "" && origURL == "" {
@@ -1243,15 +1586,18 @@ func provisionSecondaryResources(
 	}
 
 	primaryIdx := -1
-	absOrigRoot := ""
+	canonOrigRoot := ""
 	if origRoot != "" {
-		if a, err := filepath.Abs(origRoot); err == nil {
-			absOrigRoot = a
+		if resolved, err := filepath.EvalSymlinks(origRoot); err == nil {
+			canonOrigRoot = filepath.Clean(resolved)
+		} else if a, err := filepath.Abs(origRoot); err == nil {
+			canonOrigRoot = filepath.Clean(a)
 		}
 	}
 	for i, r := range op.Resources {
-		if r.Kind == models.ResourceKindLocalDirectory && absOrigRoot != "" {
-			if a, err := filepath.Abs(expandHome(r.LocalPath)); err == nil && a == absOrigRoot {
+		if r.Kind == models.ResourceKindLocalDirectory && canonOrigRoot != "" {
+			cand := strings.TrimSpace(r.LocalPath)
+			if resolved, err := filepath.EvalSymlinks(cand); err == nil && filepath.Clean(resolved) == canonOrigRoot {
 				if r.IsPrimary || primaryIdx == -1 {
 					primaryIdx = i
 				}
@@ -1280,10 +1626,26 @@ func provisionSecondaryResources(
 		})
 	}
 
-	secTaskDir, err := safeSubDir(filepath.Join(base, ".secondary"), taskName)
+	secTaskDir, err := safeSubDir(filepath.Join(canonBase, ".secondary"), storageKey)
 	if err != nil {
 		return nil, err
 	}
+	secParentCreated := false
+	ensureSecParent := func() error {
+		if secParentCreated {
+			return nil
+		}
+		newly, err := ensureNoFollowSubDir(root, 0o755, ".secondary", storageKey)
+		if err != nil {
+			return err
+		}
+		if newly {
+			*created = append(*created, createdArtifact{kind: "dir", path: secTaskDir, rel: ".secondary/" + storageKey})
+		}
+		secParentCreated = true
+		return nil
+	}
+
 	usedSlugs := map[string]bool{}
 	nextSlug := func(r models.WorkspaceResource, idx int) string {
 		slug := safeName(r.Name)
@@ -1306,7 +1668,7 @@ func provisionSecondaryResources(
 
 	secBranch := op.Branch
 	if secBranch == "" {
-		secBranch = "cotask/" + strings.ToLower(taskName)
+		secBranch = "cotask/" + strings.ToLower(displayName)
 	}
 
 	for i, r := range op.Resources {
@@ -1318,15 +1680,22 @@ func provisionSecondaryResources(
 			if strings.TrimSpace(r.RepoURL) == "" {
 				continue
 			}
-			secRoot, err := ensureClone(ctx, base, r.RepoURL)
+			if err := ensureSecParent(); err != nil {
+				return nil, err
+			}
+			secRoot, err := ensureClone(ctx, canonBase, r.RepoURL)
 			if err != nil {
 				return nil, fmt.Errorf("secondary resource %q: %w", r.Name, err)
 			}
-			secDir, err := safeSubDir(secTaskDir, nextSlug(r, i))
+			slug := nextSlug(r, i)
+			secDir, err := safeSubDir(secTaskDir, slug)
 			if err != nil {
 				return nil, err
 			}
-			secBase, err := provisionWorktree(ctx, secRoot, secDir, secBranch, r.BaseBranch, r.SparsePaths)
+			usedBranch, secBase, newly, err := provisionWorktree(ctx, secRoot, secDir, secBranch, r.BaseBranch, storageKey+"-"+slug, r.SparsePaths)
+			if newly {
+				*created = append(*created, createdArtifact{kind: "worktree", repoRoot: secRoot, path: secDir, rel: ".secondary/" + storageKey + "/" + slug})
+			}
 			if err != nil {
 				return nil, fmt.Errorf("secondary resource %q: %w", r.Name, err)
 			}
@@ -1337,7 +1706,7 @@ func provisionSecondaryResources(
 				Path:          secDir,
 				RepoURL:       r.RepoURL,
 				BaseBranch:    secBase,
-				Branch:        secBranch,
+				Branch:        usedBranch,
 				SparsePaths:   r.SparsePaths,
 				ExecutionMode: models.ExecutionModeWorktree,
 				IsPrimary:     false,
@@ -1346,13 +1715,13 @@ func provisionSecondaryResources(
 			if strings.TrimSpace(r.LocalPath) == "" {
 				continue
 			}
-			absSec, err := validateInPlaceDir(r.LocalPath)
-			if err != nil {
-				return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
-			}
 			secMode := r.ExecutionMode
 			if secMode == "" {
 				secMode = models.ExecutionModeWorktree
+			}
+			absSec, err := validateInPlaceDir(r.LocalPath, canonBase, secMode == models.ExecutionModeInPlace)
+			if err != nil {
+				return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
 			}
 			if secMode == models.ExecutionModeInPlace {
 				out = append(out, provisionedResource{
@@ -1361,16 +1730,23 @@ func provisionSecondaryResources(
 					Name:          r.Name,
 					Path:          absSec,
 					BaseBranch:    r.BaseBranch,
-					SparsePaths:   r.SparsePaths,
+					SparsePaths:   nil,
 					ExecutionMode: models.ExecutionModeInPlace,
 					IsPrimary:     false,
 				})
 			} else {
-				secDir, err := safeSubDir(secTaskDir, nextSlug(r, i))
+				if err := ensureSecParent(); err != nil {
+					return nil, err
+				}
+				slug := nextSlug(r, i)
+				secDir, err := safeSubDir(secTaskDir, slug)
 				if err != nil {
 					return nil, err
 				}
-				secBase, err := provisionWorktree(ctx, absSec, secDir, secBranch, r.BaseBranch, r.SparsePaths)
+				usedBranch, secBase, newly, err := provisionWorktree(ctx, absSec, secDir, secBranch, r.BaseBranch, storageKey+"-"+slug, r.SparsePaths)
+				if newly {
+					*created = append(*created, createdArtifact{kind: "worktree", repoRoot: absSec, path: secDir, rel: ".secondary/" + storageKey + "/" + slug})
+				}
 				if err != nil {
 					return nil, fmt.Errorf("secondary local resource %q: %w", r.Name, err)
 				}
@@ -1380,7 +1756,7 @@ func provisionSecondaryResources(
 					Name:          r.Name,
 					Path:          secDir,
 					BaseBranch:    secBase,
-					Branch:        secBranch,
+					Branch:        usedBranch,
 					SparsePaths:   r.SparsePaths,
 					ExecutionMode: models.ExecutionModeWorktree,
 					IsPrimary:     false,
@@ -1406,55 +1782,170 @@ func startPoint(ctx context.Context, root, base string) string {
 	return "origin/" + base
 }
 
-func cleanupTaskMetaAndSecondary(ctx context.Context, base, taskName string) {
-	if strings.TrimSpace(taskName) == "" {
-		return
+func collectProtectedInPlacePaths(op *models.WorkspaceOp) []string {
+	var out []string
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(raw); err == nil {
+			out = append(out, filepath.Clean(resolved))
+		} else if abs, err := filepath.Abs(raw); err == nil {
+			out = append(out, filepath.Clean(abs))
+		}
 	}
-	if secDir, err := safeSubDir(filepath.Join(base, ".secondary"), taskName); err == nil {
+	if op.ExecutionMode == models.ExecutionModeInPlace {
+		add(op.Path)
+		add(op.Root)
+	}
+	for _, r := range op.Resources {
+		if r.Kind == models.ResourceKindLocalDirectory && r.ExecutionMode == models.ExecutionModeInPlace {
+			add(r.LocalPath)
+		}
+	}
+	return out
+}
+
+func overlapsProtected(target string, protected []string) bool {
+	if len(protected) == 0 {
+		return false
+	}
+	cand := filepath.Clean(target)
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		cand = filepath.Clean(resolved)
+	}
+	for _, p := range protected {
+		if pathsOverlap(cand, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanupTaskMetaAndSecondary(ctx context.Context, root *os.Root, canonBase, storageKey string, protected []string) error {
+	if strings.TrimSpace(storageKey) == "" {
+		return nil
+	}
+	// Secondary worktrees: verify no-follow directories and zero overlap with any in_place path.
+	if exists, err := verifyNoFollowExistingDir(root, ".secondary", storageKey); err != nil {
+		return err
+	} else if exists {
+		secDir := filepath.Join(canonBase, ".secondary", storageKey)
+		if overlapsProtected(secDir, protected) {
+			return fmt.Errorf("refusing cleanup: secondary directory overlaps protected in_place path")
+		}
 		if entries, rerr := os.ReadDir(secDir); rerr == nil {
 			for _, e := range entries {
+				fi, lerr := root.Lstat(".secondary/" + storageKey + "/" + e.Name())
+				if lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
+					continue
+				}
 				sub := filepath.Join(secDir, e.Name())
+				if overlapsProtected(sub, protected) {
+					return fmt.Errorf("refusing cleanup: secondary entry overlaps protected in_place path")
+				}
 				if common, gerr := git(ctx, sub, "rev-parse", "--path-format=absolute", "--git-common-dir"); gerr == nil && common != "" {
 					_, _ = git(ctx, common, "worktree", "remove", "--force", sub)
 				}
 			}
 		}
-		_ = os.RemoveAll(secDir)
-	}
-	if metaDir, err := safeSubDir(filepath.Join(base, ".meta"), taskName); err == nil {
-		_ = os.RemoveAll(metaDir)
-	}
-}
-
-// cleanupWorkspace removes the working directory of a task. For in_place mode
-// it is a strict no-op on op.Path (never deleting files or running git worktree
-// remove against it), cleaning only daemon-owned .meta and .secondary dirs.
-func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
-	base, err := workspaceBase()
-	if err != nil {
-		return err
-	}
-	cleanupTaskMetaAndSecondary(ctx, base, op.Name)
-	if op.ExecutionMode == models.ExecutionModeInPlace {
-		return nil
-	}
-	rel, err := filepath.Rel(base, op.Path)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return fmt.Errorf("%s is not a workspace of this daemon", op.Path)
-	}
-	if _, err := os.Stat(op.Path); os.IsNotExist(err) {
-		return nil
-	}
-	if op.Root = expandHome(op.Root); op.Root == "" && op.URL != "" {
-		op.Root = clonePath(base, op.URL)
-	}
-	if op.Root != "" {
-		if _, err := os.Stat(filepath.Join(op.Path, ".git")); err == nil {
-			_, err := git(ctx, op.Root, "worktree", "remove", op.Path)
+		if err := os.RemoveAll(secDir); err != nil {
 			return err
 		}
 	}
-	return os.RemoveAll(op.Path)
+	// Meta directory: verify no-follow directories and zero overlap with any in_place path.
+	if exists, err := verifyNoFollowExistingDir(root, ".meta", storageKey); err != nil {
+		return err
+	} else if exists {
+		metaDir := filepath.Join(canonBase, ".meta", storageKey)
+		if overlapsProtected(metaDir, protected) {
+			return fmt.Errorf("refusing cleanup: metadata directory overlaps protected in_place path")
+		}
+		if err := os.RemoveAll(metaDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cleanupWorkspace removes daemon-owned artifacts of a task. It validates
+// canonical overlap against every in_place directory and verifies no-follow
+// daemon directory ancestry BEFORE any deletion or git command. For in_place
+// mode it is a strict no-op on op.Path.
+func cleanupWorkspace(ctx context.Context, op *models.WorkspaceOp) error {
+	canonBase, err := canonicalWorkspaceBase()
+	if err != nil {
+		return err
+	}
+	protected := collectProtectedInPlacePaths(op)
+	for _, p := range protected {
+		if pathsOverlap(p, canonBase) {
+			return fmt.Errorf("refusing cleanup: in_place directory overlaps daemon workspace storage")
+		}
+	}
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		return fmt.Errorf("open workspace base: %w", err)
+	}
+	defer root.Close()
+
+	storageKey := resolveStorageKey(op)
+	if err := cleanupTaskMetaAndSecondary(ctx, root, canonBase, storageKey, protected); err != nil {
+		return err
+	}
+	if op.ExecutionMode == models.ExecutionModeInPlace {
+		return nil
+	}
+	// When provision failed before reporting op.Path, still clean up any
+	// daemon-owned scratch directory created for this storageKey.
+	if strings.TrimSpace(op.Path) == "" {
+		if storageKey != "" {
+			if exists, verr := verifyNoFollowExistingDir(root, "scratch", storageKey); verr != nil {
+				return verr
+			} else if exists {
+				scratchDir := filepath.Join(canonBase, "scratch", storageKey)
+				if overlapsProtected(scratchDir, protected) {
+					return fmt.Errorf("refusing cleanup: scratch directory overlaps protected in_place path")
+				}
+				return os.RemoveAll(scratchDir)
+			}
+		}
+		return nil
+	}
+
+	fi, err := os.Lstat(op.Path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing cleanup of symlinked workspace path")
+	}
+	canonTarget, err := filepath.EvalSymlinks(op.Path)
+	if err != nil {
+		return err
+	}
+	canonTarget = filepath.Clean(canonTarget)
+	rel, err := filepath.Rel(canonBase, canonTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("workspace path is outside daemon storage")
+	}
+	if overlapsProtected(canonTarget, protected) {
+		return fmt.Errorf("refusing cleanup: workspace path overlaps protected in_place path")
+	}
+	if op.Root = expandHome(op.Root); op.Root == "" && op.URL != "" {
+		op.Root = clonePath(canonBase, op.URL)
+	}
+	if op.Root != "" {
+		if _, err := os.Stat(filepath.Join(canonTarget, ".git")); err == nil {
+			_, err := git(ctx, op.Root, "worktree", "remove", "--force", canonTarget)
+			return err
+		}
+	}
+	return os.RemoveAll(canonTarget)
 }
 
 // defaultBranch returns the default branch of the remote, else the branch

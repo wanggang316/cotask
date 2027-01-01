@@ -866,3 +866,54 @@ func TestDirectAgentAndPRPolicyMigration(t *testing.T) {
 		t.Fatalf("expected assignee_agent_id to become NULL on agent delete, got %q", assigneeAgent.String)
 	}
 }
+
+func TestProjectResourcesMigrationWhitespaceAndCollisions(t *testing.T) {
+	d := openAt(t, "0047_review_r4_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	// Tab-only URL must NOT backfill; padded URL must normalize cleanly.
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-tab', 't1', 'TAB', 'TabOnly', char(9) || char(10), '', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p-pad', 't1', 'PAD', 'Padded', ' ' || char(9) || 'https://github.com/acme/pad' || char(13), ' ' || 'main' || char(9), ?, ?)`, now, now)
+	// Colliding unpadded and space-padded daemon IDs must both survive deterministically.
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', 'd', '/src/primary', 'main')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', ' d ', '/src/secondary', 'dev')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p-pad', 'u1', char(9), '/src/blank-daemon', '')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate 0048 whitespace/collision case: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p-tab'`); n != 0 {
+		t.Fatalf("tab-only repo_url should not backfill, got %d rows", n)
+	}
+	var gotURL, gotBranch string
+	if err := d.QueryRow(`SELECT repo_url, base_branch FROM project_resources WHERE project_id = 'p-pad' AND kind = 'git_repo'`).Scan(&gotURL, &gotBranch); err != nil {
+		t.Fatal(err)
+	}
+	if gotURL != "https://github.com/acme/pad" || gotBranch != "main" {
+		t.Fatalf("normalized git_repo = %q %q", gotURL, gotBranch)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory'`); n != 2 {
+		t.Fatalf("expected both colliding local rows preserved (1 primary + 1 secondary), got %d", n)
+	}
+	var primPath, secPath string
+	if err := d.QueryRow(`SELECT local_path FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory' AND is_primary = 1`).Scan(&primPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT local_path FROM project_resources WHERE project_id = 'p-pad' AND kind = 'local_directory' AND is_primary = 0`).Scan(&secPath); err != nil {
+		t.Fatal(err)
+	}
+	if primPath != "/src/primary" || secPath != "/src/secondary" {
+		t.Fatalf("unexpected local ordering: primary=%q secondary=%q", primPath, secPath)
+	}
+	// Legacy project_repos reconciled to the normalized primary row only.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_repos WHERE project_id = 'p-pad'`); n != 1 {
+		t.Fatalf("expected reconciled legacy project_repos count 1, got %d", n)
+	}
+	var legDaemon, legRoot string
+	if err := d.QueryRow(`SELECT daemon_id, root FROM project_repos WHERE project_id = 'p-pad'`).Scan(&legDaemon, &legRoot); err != nil {
+		t.Fatal(err)
+	}
+	if legDaemon != "d" || legRoot != "/src/primary" {
+		t.Fatalf("reconciled legacy project_repos = %q %q", legDaemon, legRoot)
+	}
+}

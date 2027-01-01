@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -95,6 +96,9 @@ func NormalizeSparsePaths(raw []string) ([]string, error) {
 			if seg == "" || seg == "." || seg == ".." {
 				return nil, fmt.Errorf("sparse path %q contains invalid segment %q", entry, seg)
 			}
+			if strings.HasPrefix(seg, "-") {
+				return nil, fmt.Errorf("sparse path %q must not have segment starting with '-'", entry)
+			}
 			if i == 0 && strings.EqualFold(seg, ".git") {
 				return nil, fmt.Errorf("sparse path %q must not reference .git", entry)
 			}
@@ -152,9 +156,18 @@ func hasWindowsDrivePrefix(s string) bool {
 	return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) && s[1] == ':'
 }
 
+// ValidateResourceExecutionModeSparsePaths rejects combining in_place mode
+// with non-empty sparse checkout paths.
+func ValidateResourceExecutionModeSparsePaths(mode string, sparse []string) error {
+	if mode == ExecutionModeInPlace && len(sparse) > 0 {
+		return errors.New("sparsePaths cannot be used with in_place executionMode")
+	}
+	return nil
+}
+
 func hasControlChar(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return true
 		}
 	}

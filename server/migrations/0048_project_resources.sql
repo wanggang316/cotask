@@ -1,7 +1,7 @@
 -- cotask: 1:N project resources (git repositories with optional cone sparse
 -- checkout paths and per-user/per-daemon local directories with worktree or
 -- in-place execution mode). Backfills existing projects.repo_url and
--- project_repos rows.
+-- project_repos rows cleanly with explicit ASCII whitespace normalization.
 
 CREATE TABLE IF NOT EXISTS project_resources (
     id             TEXT PRIMARY KEY,
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS project_resources (
     CHECK (
         (kind = 'git_repo' AND user_id IS NULL AND daemon_id IS NULL AND local_path = '' AND execution_mode = 'worktree')
         OR
-        (kind = 'local_directory' AND user_id IS NOT NULL AND daemon_id IS NOT NULL AND TRIM(daemon_id) <> '' AND repo_url = '')
+        (kind = 'local_directory' AND user_id IS NOT NULL AND daemon_id IS NOT NULL AND TRIM(daemon_id, ' ' || char(9) || char(10) || char(13)) <> '' AND repo_url = '')
     )
 );
 
@@ -42,7 +42,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_project_resources_primary_local
     WHERE kind = 'local_directory' AND is_primary = 1;
 
 -- Backfill existing project repo_url entries as primary git_repo resources.
-INSERT OR IGNORE INTO project_resources (
+INSERT INTO project_resources (
     id, project_id, kind, name, repo_url, base_branch, sparse_paths,
     user_id, daemon_id, local_path, execution_mode, is_primary, position, created_at, updated_at
 )
@@ -51,8 +51,8 @@ SELECT
     id,
     'git_repo',
     'primary',
-    TRIM(repo_url),
-    TRIM(repo_branch),
+    TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)),
+    TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13)),
     '[]',
     NULL,
     NULL,
@@ -63,28 +63,84 @@ SELECT
     created_at,
     updated_at
   FROM projects
- WHERE TRIM(repo_url) <> '';
+ WHERE TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+   AND NOT EXISTS (
+       SELECT 1 FROM project_resources pr
+        WHERE pr.id = 'res-git-' || projects.id
+           OR (pr.project_id = projects.id AND pr.kind = 'git_repo' AND pr.is_primary = 1)
+   );
 
--- Backfill existing per-user/per-daemon project_repos rows as primary local_directory resources.
-INSERT OR IGNORE INTO project_resources (
+-- Normalize legacy projects.repo_url / repo_branch whitespace for backfilled rows.
+UPDATE projects
+   SET repo_url    = TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13)),
+       repo_branch = TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13))
+ WHERE repo_url <> TRIM(COALESCE(repo_url, ''), ' ' || char(9) || char(10) || char(13))
+    OR COALESCE(repo_branch, '') <> TRIM(COALESCE(repo_branch, ''), ' ' || char(9) || char(10) || char(13));
+
+-- Backfill existing per-user/per-daemon project_repos rows deterministically.
+-- When whitespace-padded daemon_id values collide after normalization, the exact
+-- unpadded row wins is_primary = 1 and any extra rows are preserved as
+-- non-primary entries in deterministic order instead of being dropped silently.
+WITH normalized AS (
+    SELECT
+        project_id,
+        user_id,
+        daemon_id AS raw_daemon_id,
+        TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(13)) AS norm_daemon_id,
+        TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(13)) AS norm_root,
+        TRIM(COALESCE(base_branch, ''), ' ' || char(9) || char(10) || char(13)) AS norm_branch
+      FROM project_repos
+     WHERE TRIM(COALESCE(root, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+       AND TRIM(COALESCE(daemon_id, ''), ' ' || char(9) || char(10) || char(13)) <> ''
+),
+ranked AS (
+    SELECT
+        project_id,
+        user_id,
+        raw_daemon_id,
+        norm_daemon_id,
+        norm_root,
+        norm_branch,
+        ROW_NUMBER() OVER (
+            PARTITION BY project_id, user_id, norm_daemon_id
+            ORDER BY CASE WHEN raw_daemon_id = norm_daemon_id THEN 0 ELSE 1 END,
+                     raw_daemon_id ASC,
+                     norm_root ASC
+        ) AS rn
+      FROM normalized
+)
+INSERT INTO project_resources (
     id, project_id, kind, name, repo_url, base_branch, sparse_paths,
     user_id, daemon_id, local_path, execution_mode, is_primary, position, created_at, updated_at
 )
 SELECT
-    'res-local-' || hex(project_id) || '-' || hex(user_id) || '-' || hex(daemon_id),
+    'res-local-' || hex(project_id) || '-' || hex(user_id) || '-' || hex(norm_daemon_id) ||
+        CASE WHEN rn = 1 THEN '' ELSE '-' || rn END,
     project_id,
     'local_directory',
-    'local',
+    CASE WHEN rn = 1 THEN 'local' ELSE 'local-' || rn END,
     '',
-    TRIM(base_branch),
+    norm_branch,
     '[]',
     user_id,
-    TRIM(daemon_id),
-    TRIM(root),
+    norm_daemon_id,
+    norm_root,
     'worktree',
-    1,
-    0,
+    CASE WHEN rn = 1 THEN 1 ELSE 0 END,
+    rn - 1,
     strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
     strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-  FROM project_repos
- WHERE TRIM(root) <> '' AND TRIM(daemon_id) <> '';
+  FROM ranked
+ WHERE NOT EXISTS (
+     SELECT 1 FROM project_resources pr
+      WHERE pr.id = 'res-local-' || hex(ranked.project_id) || '-' || hex(ranked.user_id) || '-' || hex(ranked.norm_daemon_id) ||
+            CASE WHEN ranked.rn = 1 THEN '' ELSE '-' || ranked.rn END
+ );
+
+-- Reconcile legacy project_repos keys with the normalized primary local_directory rows.
+DELETE FROM project_repos;
+
+INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch)
+SELECT project_id, user_id, daemon_id, local_path, base_branch
+  FROM project_resources
+ WHERE kind = 'local_directory' AND is_primary = 1;

@@ -69,7 +69,9 @@ func TestDirectAgentProjectLessFullLifecycle(t *testing.T) {
 	}
 
 	// User posts a follow-up message -> resumes Agent A with its SessionID.
-	h.say("Please also handle empty input.")
+	if err := h.e.PostMessageBy(h.ctx, taskID, Person("user-1"), "Please also handle empty input."); err != nil {
+		t.Fatal(err)
+	}
 	turn2 := h.workJob()
 	if turn2.Spec.AgentID != "agentA" || turn2.Spec.PriorSessionID != "session-agent_agentA" {
 		t.Fatalf("follow-up turn did not resume session: %+v", turn2.Spec)
@@ -87,7 +89,9 @@ func TestDirectAgentProjectLessFullLifecycle(t *testing.T) {
 	h.wantAttention(AttentionStep)
 
 	// User replies -> clears attention and resumes Agent A's session.
-	h.say("Use bearer token format.")
+	if err := h.e.PostMessageBy(h.ctx, taskID, Person("user-1"), "Use bearer token format."); err != nil {
+		t.Fatal(err)
+	}
 	turn3 := h.workJob()
 	if turn3.Spec.AgentID != "agentA" || turn3.Spec.PriorSessionID != "session-agent_agentA" {
 		t.Fatalf("attention resume turn = %+v", turn3.Spec)
@@ -241,4 +245,165 @@ func TestOwnerWakeOnMergedPRPolicyMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewR1_Batch3_EngineFixes(t *testing.T) {
+	t.Run("F8_F13_single_message_no_retry_loop_and_failed_provision_cleanup", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+
+		h.reconcile()
+		ws1 := h.theJob(JobWorkspace)
+		if ws1.Spec.Workspace.StorageKey == "" || !strings.HasPrefix(ws1.Spec.Workspace.StorageKey, taskID+"-g1") {
+			t.Fatalf("expected task-unique storageKey, got %q", ws1.Spec.Workspace.StorageKey)
+		}
+
+		// User posts ONE message while workspace is provisioning.
+		if err := h.e.PostMessageBy(h.ctx, taskID, Person("user-1"), "please continue"); err != nil {
+			t.Fatal(err)
+		}
+		// Empty-by message must never trigger auto-resume either.
+		if err := h.e.PostMessageBy(h.ctx, taskID, Actor{By: ""}, "anonymous"); err != nil {
+			t.Fatal(err)
+		}
+
+		// First workspace failure + reconcile -> one auto-retry consumes DirectResumeSeq.
+		h.failJob(ws1, "clone failed for /Users/secret/repo")
+		h.reconcile()
+		ws2 := h.theJob(JobWorkspace)
+		if ws2.Spec.Workspace.StorageKey == ws1.Spec.Workspace.StorageKey {
+			t.Fatalf("second provision should bump generation: %q == %q", ws2.Spec.Workspace.StorageKey, ws1.Spec.Workspace.StorageKey)
+		}
+
+		// Second workspace failure + reconciles -> MUST NOT loop again without a strictly newer user message!
+		h.failJob(ws2, "clone failed again")
+		for i := 0; i < 3; i++ {
+			h.reconcile()
+			if q := h.queued(); len(q) != 0 {
+				t.Fatalf("reconcile %d triggered retry loop: %d queued", i, len(q))
+			}
+		}
+		if r := h.run(); r == nil || r.Status != RunAttention || r.State.Attention.Kind != AttentionFailed {
+			t.Fatalf("expected RunAttention/failed, got %+v", r)
+		}
+
+		// F13: closing the task after failed provisions still enqueues idempotent cleanup for both storage keys.
+		h.task().State = "done"
+		h.task().Category = "done"
+		h.reconcile()
+		var cleanupKeys []string
+		for _, j := range h.queued() {
+			if j.Kind == JobWorkspace && j.Spec.Workspace != nil && j.Spec.Workspace.Op == "cleanup" {
+				cleanupKeys = append(cleanupKeys, j.Spec.Workspace.StorageKey)
+			}
+		}
+		if len(cleanupKeys) != 2 {
+			t.Fatalf("expected 2 cleanup jobs for failed provisions, got %v", cleanupKeys)
+		}
+	})
+
+	t.Run("F9_reassign_while_parked_and_across_daemons", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+		h.s.agents["agentA"] = &Agent{ID: "agentA", Name: "AgentA", DaemonID: "dmn-a", UserID: "u-a", Online: true}
+		h.s.agents["agentB"] = &Agent{ID: "agentB", Name: "AgentB", DaemonID: "dmn-b", UserID: "u-b", Online: true}
+
+		h.reconcile()
+		wsA := h.theJob(JobWorkspace)
+		h.complete(wsA, `{"path":"/tmp/ws-a","storageKey":"`+wsA.Spec.Workspace.StorageKey+`","git":false}`)
+		turnA := h.workJob()
+		h.deliver(turnA, workflow.VerdictDone, "A finished")
+
+		tc, _ := h.s.Context(h.ctx, taskID)
+		if tc == nil || tc.ParkedState != "in_progress" || tc.ParkedWorkflowID != workflow.DirectWorkPrefix+"agentA" {
+			t.Fatalf("expected parked on agentA, got %+v", tc)
+		}
+
+		// Reassign A -> B while parked AND on a different daemon/user:
+		// must unpark, enqueue cleanup on dmn-a, and provision on dmn-b!
+		h.task().AssigneeAgentID = "agentB"
+		h.reconcile()
+
+		var sawCleanupA, sawProvisionB bool
+		for _, j := range h.queued() {
+			if j.Kind == JobWorkspace && j.Spec.Workspace != nil {
+				if j.Spec.Workspace.Op == "cleanup" && j.Spec.DaemonID == "dmn-a" {
+					sawCleanupA = true
+				}
+				if j.Spec.Workspace.Op == "provision" && j.Spec.DaemonID == "dmn-b" {
+					sawProvisionB = true
+				}
+			}
+		}
+		if !sawCleanupA || !sawProvisionB {
+			t.Fatalf("expected cleanup on dmn-a (%v) and provision on dmn-b (%v); run=%+v", sawCleanupA, sawProvisionB, h.run())
+		}
+		if r := h.run(); r == nil || r.Status != RunRunning {
+			t.Fatalf("expected agentB run running, got %+v", r)
+		}
+	})
+
+	t.Run("F11_acked_live_steer_not_replayed_while_normal_message_preserved", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/tmp/ws","git":false}`)
+		turn1 := h.workJob()
+
+		// Live steer while turn1 is running, then acknowledge it.
+		if _, err := h.e.SteerRoom(h.ctx, taskID, Person("user-1"), "live steer note", "", false, false); err != nil {
+			t.Fatal(err)
+		}
+		inputs, err := h.e.RoomSteerInputs(h.ctx, taskID, turn1.ID)
+		if err != nil || len(inputs) != 1 {
+			t.Fatalf("RoomSteerInputs = %+v %v", inputs, err)
+		}
+		if err := h.e.AcceptRoomSteerInputs(h.ctx, taskID, turn1.ID, []int64{inputs[0].Seq}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Turn 1 delivers done -> must stay parked with ZERO extra turns queued!
+		h.deliver(turn1, workflow.VerdictDone, "incorporated steer")
+		h.reconcile()
+		if q := h.queued(); len(q) != 0 {
+			t.Fatalf("acked steer replayed as extra turn: %d queued", len(q))
+		}
+
+		// Now user posts an ordinary follow-up message -> resumes turn2,
+		// prompt includes the new normal message and does NOT repeat the acked steer!
+		if err := h.e.PostMessageBy(h.ctx, taskID, Person("user-1"), "normal follow-up message"); err != nil {
+			t.Fatal(err)
+		}
+		turn2 := h.workJob()
+		if !strings.Contains(turn2.Spec.Prompt, "normal follow-up message") {
+			t.Fatalf("turn2 missing normal follow-up:\n%s", turn2.Spec.Prompt)
+		}
+		if strings.Contains(turn2.Spec.Prompt, "live steer note") {
+			t.Fatalf("turn2 replayed acked steer:\n%s", turn2.Spec.Prompt)
+		}
+	})
+
+	t.Run("F5_no_raw_local_path_in_handler_prompt_or_workspace_event", func(t *testing.T) {
+		h := newDirectHarness(t, "", "todo", "todo", "agentA")
+
+		h.reconcile()
+		ws := h.theJob(JobWorkspace)
+		h.complete(ws, `{"path":"/Users/alice/private-primary","branch":"main","base":"main","git":true,"executionMode":"in_place","manifestPath":"/tmp/ws/.meta/t1-g1/resources.json","resources":[{"id":"r1","kind":"local_directory","name":"primary","path":"/Users/alice/private-primary","executionMode":"in_place","isPrimary":true},{"id":"r2","kind":"local_directory","name":"secret-lib","path":"/Users/alice/private-secondary","executionMode":"in_place","isPrimary":false}]}`)
+
+		turn := h.workJob()
+		if strings.Contains(turn.Spec.Prompt, "/Users/alice/private-primary") ||
+			strings.Contains(turn.Spec.Prompt, "/Users/alice/private-secondary") ||
+			strings.Contains(turn.Spec.Prompt, "/tmp/ws/.meta/t1-g1/resources.json") {
+			t.Fatalf("handler prompt leaked raw path:\n%s", turn.Spec.Prompt)
+		}
+		if !strings.Contains(turn.Spec.Prompt, "$COTASK_PROJECT_RESOURCES") {
+			t.Fatalf("handler prompt missing $COTASK_PROJECT_RESOURCES pointer:\n%s", turn.Spec.Prompt)
+		}
+		for _, ev := range h.s.events[taskID] {
+			if ev.Type == EventWorkspace {
+				if p, _ := ev.Payload["path"].(string); p != "" {
+					t.Fatalf("in_place EventWorkspace leaked raw path %q", p)
+				}
+			}
+		}
+	})
 }

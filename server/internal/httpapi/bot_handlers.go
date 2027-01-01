@@ -1051,14 +1051,14 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 	}
 	switch {
 	case r.Method == http.MethodPatch && sub == "":
-		// Only the owner and PR merge policy settings: the name, status and bot
-		// of the project stay with the people.
+		// Only the owner, PR merge policy, and shared Git repo settings: the name,
+		// status and bot of the project stay with the people.
 		for k := range fields {
-			if k != "ownerAgentId" && k != "ownerMayMerge" && k != "prMergePolicy" {
+			if k != "ownerAgentId" && k != "ownerMayMerge" && k != "prMergePolicy" && k != "repoUrl" && k != "repoBranch" {
 				return "", false
 			}
 		}
-	case r.Method == http.MethodPost && (sub == "/states" || sub == "/repos" || sub == "/table/install"):
+	case r.Method == http.MethodPost && (sub == "/states" || sub == "/table/install"):
 	default:
 		return "", false
 	}
@@ -1084,11 +1084,19 @@ func (a *API) botProposal(r *http.Request, bt *store.BotTurn, path string, field
 		if _, has := fields["prMergePolicy"]; has {
 			parts = append(parts, "PR merge policy "+str("prMergePolicy"))
 		}
+		if _, has := fields["repoUrl"]; has {
+			v := str("repoUrl")
+			if v == "" {
+				v = "(none)"
+			}
+			parts = append(parts, "repository "+v)
+		}
+		if _, has := fields["repoBranch"]; has {
+			parts = append(parts, "base branch "+str("repoBranch"))
+		}
 		return "change the project settings: " + strings.Join(parts, ", "), true
 	case "/states":
 		return "add the state " + str("name"), true
-	case "/repos":
-		return "set the repository path " + str("root"), true
 	default:
 		return "install the standard state table", true
 	}

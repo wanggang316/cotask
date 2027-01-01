@@ -564,12 +564,12 @@ func (a *API) onPullRequest(r *http.Request, team, deliveryID, claimToken string
 
 		var prAction string
 		switch {
+		case pr.State == "merged" && (created || before != "merged"):
+			prAction = "merged"
+		case pr.State == "closed" && (created || before != "closed"):
+			prAction = "closed"
 		case created:
 			prAction = "opened"
-		case before != pr.State && pr.State == "merged":
-			prAction = "merged"
-		case before != pr.State && pr.State == "closed":
-			prAction = "closed"
 		case before != pr.State && pr.State == "open":
 			prAction = "reopened"
 		}

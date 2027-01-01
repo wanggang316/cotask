@@ -66,6 +66,12 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "unknown project icon")
 		return
 	}
+	if strings.TrimSpace(req.RepoURL) != "" || strings.TrimSpace(req.RepoBranch) != "" {
+		if !canManageTeam(r.Context()) {
+			writeForbidden(w)
+			return
+		}
+	}
 	repoURL, err := models.NormalizeRepoURL(req.RepoURL)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -74,6 +80,10 @@ func (a *API) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	policy := strings.TrimSpace(req.PRMergePolicy)
 	if policy != "" && !models.ValidPRMergePolicy(policy) {
 		writeErr(w, http.StatusBadRequest, "prMergePolicy must be done, wake_owner, or none")
+		return
+	}
+	if policy != "" && policy != models.PRMergePolicyDone && !canManageTeam(r.Context()) {
+		writeForbidden(w)
 		return
 	}
 	p, err := a.store.CreateProject(r.Context(), teamIDFrom(r.Context()), store.ProjectInput{
@@ -132,16 +142,15 @@ func (a *API) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	// The owner agent is a setting of the project; the other fields belong to
-	// whoever may delete the project.
-	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil || req.BotAgentID != nil || req.PRMergePolicy != nil {
+	// Shared repository, owner, bot, and PR policy settings require team management rights.
+	if req.OwnerAgentID != nil || req.OwnerMayMerge != nil || req.BotAgentID != nil || req.PRMergePolicy != nil ||
+		req.RepoURL != nil || req.RepoBranch != nil {
 		if !canManageTeam(r.Context()) {
 			writeForbidden(w)
 			return
 		}
 	}
-	if req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Status != nil ||
-		req.RepoURL != nil || req.RepoBranch != nil {
+	if req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Status != nil {
 		if !a.mayManageProject(w, r) {
 			return
 		}

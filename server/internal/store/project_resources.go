@@ -169,6 +169,9 @@ func (s *Store) CreateProjectResource(ctx context.Context, projectID string, in 
 	if !models.ValidExecutionMode(mode) {
 		return nil, fmt.Errorf("%w: executionMode must be worktree or in_place", ErrInvalid)
 	}
+	if err := models.ValidateResourceExecutionModeSparsePaths(mode, sparse); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	baseBranch := strings.TrimSpace(in.BaseBranch)
 
 	var repoURL, localPath string
@@ -376,6 +379,10 @@ func (s *Store) UpdateProjectResource(ctx context.Context, projectID, resourceID
 			}
 			localPath = lp
 		}
+	}
+
+	if err := models.ValidateResourceExecutionModeSparsePaths(mode, sparse); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 
 	now := nowStr()
@@ -655,18 +662,29 @@ func projectResourceSummariesTx(ctx context.Context, q dbtx, projectID string) (
 	return out, rows.Err()
 }
 
-// projectResourcesForDaemonTx returns all git_repo resources plus local_directory
+// projectResourcesForDaemonTx returns all git_repo resources plus, when
+// includeLocal is true and userID/daemonID are non-empty, local_directory
 // resources strictly matching (projectID, userID, daemonID).
-func projectResourcesForDaemonTx(ctx context.Context, q dbtx, projectID, userID, daemonID string) ([]engine.WorkspaceResource, error) {
+func projectResourcesForDaemonTx(ctx context.Context, q dbtx, projectID, userID, daemonID string, includeLocal bool) ([]engine.WorkspaceResource, error) {
 	if projectID == "" {
 		return nil, nil
 	}
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, kind, name, repo_url, base_branch, sparse_paths, local_path, execution_mode, is_primary
-		  FROM project_resources
-		 WHERE project_id = ?
-		   AND (kind = 'git_repo' OR (kind = 'local_directory' AND user_id = ? AND daemon_id = ?))
-		 ORDER BY position ASC, id ASC`, projectID, userID, daemonID)
+	var rows *sql.Rows
+	var err error
+	if includeLocal && strings.TrimSpace(userID) != "" && strings.TrimSpace(daemonID) != "" {
+		rows, err = q.QueryContext(ctx, `
+			SELECT id, kind, name, repo_url, base_branch, sparse_paths, local_path, execution_mode, is_primary
+			  FROM project_resources
+			 WHERE project_id = ?
+			   AND (kind = 'git_repo' OR (kind = 'local_directory' AND user_id = ? AND daemon_id = ?))
+			 ORDER BY position ASC, id ASC`, projectID, userID, daemonID)
+	} else {
+		rows, err = q.QueryContext(ctx, `
+			SELECT id, kind, name, repo_url, base_branch, sparse_paths, local_path, execution_mode, is_primary
+			  FROM project_resources
+			 WHERE project_id = ? AND kind = 'git_repo'
+			 ORDER BY position ASC, id ASC`, projectID)
+	}
 	if err != nil {
 		return nil, err
 	}

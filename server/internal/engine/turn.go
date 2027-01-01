@@ -51,7 +51,18 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 		// follows the agent, for example after the role got another agent.
 		o.tc.DaemonID, o.tc.UserID = agent.DaemonID, agent.UserID
 	case o.tc.DaemonID != agent.DaemonID, o.tc.UserID != "" && o.tc.UserID != agent.UserID:
-		return attn(AttentionConfig, "the agent of the role %q is on a different machine than the workspace of this task", step.Role), nil
+		if strings.HasPrefix(o.run.WorkflowID, workflow.DirectWorkPrefix) {
+			// Direct agent reassignment across machines/users: enqueue safe
+			// best-effort cleanup of the old workspace on its previous machine,
+			// detach it, and reprovision on the newly assigned agent's machine.
+			if err := o.enqueuePendingCleanups(step.ID); err != nil {
+				return result{}, err
+			}
+			o.tc.Workspace = nil
+			o.tc.DaemonID, o.tc.UserID = agent.DaemonID, agent.UserID
+		} else {
+			return attn(AttentionConfig, "the agent of the role %q is on a different machine than the workspace of this task", step.Role), nil
+		}
 	}
 
 	rs := o.role(step.Role)
@@ -77,10 +88,52 @@ func (o *op) startAgent(c *Cursor, step *workflow.Step) (result, error) {
 	return o.startTurn(c, step, 1)
 }
 
+// WorkspaceStorageKey derives a task-unique, filesystem-safe storage key from
+// the immutable task ID and provision generation.
+func WorkspaceStorageKey(taskID string, gen int) string {
+	var b strings.Builder
+	for i := 0; i < len(taskID); i++ {
+		c := taskID[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	base := b.String()
+	if base == "" {
+		base = "task"
+	}
+	if gen <= 0 {
+		gen = 1
+	}
+	return fmt.Sprintf("%s-g%d", base, gen)
+}
+
+func (o *op) resolveContextUser(daemonID string) string {
+	if o.tc == nil {
+		return ""
+	}
+	if strings.TrimSpace(o.tc.UserID) != "" {
+		return o.tc.UserID
+	}
+	if strings.TrimSpace(daemonID) == "" {
+		return ""
+	}
+	if uid, err := o.tx.MachineUser(o.ctx, o.task.ID, daemonID); err == nil && uid != "" {
+		o.tc.UserID = uid
+		return uid
+	}
+	return ""
+}
+
 func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
-	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier}
+	o.tc.ProvisionGen++
+	storageKey := WorkspaceStorageKey(o.task.ID, o.tc.ProvisionGen)
+	op := &WorkspaceOp{Op: "provision", Name: o.task.Identifier, StorageKey: storageKey}
+	userID := o.resolveContextUser(o.tc.DaemonID)
 	if o.task.ProjectID != "" {
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
 		}
@@ -106,15 +159,26 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 				return attn(AttentionConfig, "the project has no repository path for the machine of the agent of the role %q; set it on the Workflow page", step.Role), nil
 			}
 		}
-		resources, err := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
+		resources, err := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, o.tc.DaemonID)
 		if err != nil {
 			return result{}, err
 		}
 		op.Resources = resources
 	}
+	// Persist the allocation record before enqueueing so even a failed,
+	// canceled, or late-completing provision gets idempotent cleanup on close.
+	o.tc.PendingCleanups = append(o.tc.PendingCleanups, PendingWorkspaceCleanup{
+		StorageKey:    storageKey,
+		DaemonID:      o.tc.DaemonID,
+		UserID:        userID,
+		Branch:        op.Branch,
+		Root:          op.Root,
+		URL:           op.URL,
+		ExecutionMode: op.ExecutionMode,
+	})
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
-		DaemonID: o.tc.DaemonID, UserID: o.tc.UserID, Workspace: op,
+		DaemonID: o.tc.DaemonID, UserID: userID, Workspace: op,
 	})
 	if errors.Is(err, ErrNoAgent) {
 		return attn(AttentionConfig, "%v", err), nil
@@ -126,6 +190,35 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	return wait(), nil
 }
 
+func redactSensitivePaths(msg string, tc *Context) string {
+	if msg == "" || tc == nil {
+		return msg
+	}
+	redact := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" && p != "/" {
+			msg = strings.ReplaceAll(msg, p, "[redacted-path]")
+		}
+	}
+	if tc.Workspace != nil {
+		if tc.Workspace.ExecutionMode == "in_place" {
+			redact(tc.Workspace.Path)
+		}
+		for _, r := range tc.Workspace.Resources {
+			if r.Kind == "local_directory" {
+				redact(r.Path)
+			}
+		}
+	}
+	for _, pc := range tc.PendingCleanups {
+		redact(pc.Root)
+		if pc.ExecutionMode == "in_place" {
+			redact(pc.Path)
+		}
+	}
+	return msg
+}
+
 func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	job, err := o.tx.Job(o.ctx, c.Wait.JobID)
 	if err != nil {
@@ -135,7 +228,7 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		return wait(), nil
 	}
 	if job.Status != JobCompleted {
-		reason := lastLine(job.Error)
+		reason := redactSensitivePaths(lastLine(job.Error), o.tc)
 		if reason == "" {
 			reason = "the job was stopped"
 		}
@@ -145,8 +238,25 @@ func (o *op) pollWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	if err := json.Unmarshal([]byte(job.Output), &ws); err != nil || ws.Path == "" {
 		return attn(AttentionFailed, "the daemon did not report the workspace path"), nil
 	}
+	if ws.StorageKey == "" && o.tc.ProvisionGen > 0 {
+		ws.StorageKey = WorkspaceStorageKey(o.task.ID, o.tc.ProvisionGen)
+	}
 	o.tc.Workspace = &ws
-	if err := o.event(EventWorkspace, map[string]any{"path": ws.Path, "branch": ws.Branch, "base": ws.Base}); err != nil {
+	for i := len(o.tc.PendingCleanups) - 1; i >= 0; i-- {
+		if o.tc.PendingCleanups[i].StorageKey == ws.StorageKey {
+			o.tc.PendingCleanups[i].Path = ws.Path
+			o.tc.PendingCleanups[i].Branch = ws.Branch
+			if ws.ExecutionMode != "" {
+				o.tc.PendingCleanups[i].ExecutionMode = ws.ExecutionMode
+			}
+			break
+		}
+	}
+	eventPath := ws.Path
+	if ws.ExecutionMode == "in_place" {
+		eventPath = ""
+	}
+	if err := o.event(EventWorkspace, map[string]any{"path": eventPath, "branch": ws.Branch, "base": ws.Base}); err != nil {
 		return result{}, err
 	}
 	c.Wait = nil
@@ -217,9 +327,18 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	if err != nil {
 		return result{}, err
 	}
-	if len(msgs) > 0 {
+	steerSeqs := o.tc.recordedSteerSeqs()
+	var fresh []Message
+	for _, m := range msgs {
+		o.tc.ReadSeq = m.Seq
+		if steerSeqs[m.Seq] {
+			continue
+		}
+		fresh = append(fresh, m)
+	}
+	if len(fresh) > 0 {
 		b.WriteString("\n\n## New messages in the room\n")
-		for _, m := range msgs {
+		for _, m := range fresh {
 			who := personName(m.Author)
 			switch m.By {
 			case OwnerRole:
@@ -228,7 +347,6 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 				who = "An agent"
 			}
 			b.WriteString("\n" + who + ":\n" + strings.TrimSpace(m.Text) + "\n")
-			o.tc.ReadSeq = m.Seq
 		}
 	}
 	if step.Expect != nil {

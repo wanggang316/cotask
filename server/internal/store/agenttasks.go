@@ -497,7 +497,10 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 		ct.Env["COTASK_TEAM"] = team.String
 	}
 	if jobProjectID.Valid && jobProjectID.String != "" {
-		res, rerr := projectResourcesForDaemonTx(ctx, s.db, jobProjectID.String, jobUserID.String, jobDaemonID.String)
+		// Bot, scan, owner, and read-only jobs never receive private local_directory
+		// paths in generic task claims.
+		includeLocal := !ct.ReadOnly && ct.Role != engine.BotRole && ct.Role != engine.BotScanRole && ct.Role != engine.OwnerRole
+		res, rerr := projectResourcesForDaemonTx(ctx, s.db, jobProjectID.String, jobUserID.String, jobDaemonID.String, includeLocal)
 		if rerr != nil {
 			return nil, quarantined, rerr
 		}

@@ -251,6 +251,10 @@ func (s *fakeStore) Agent(_ context.Context, id string) (*Agent, error) {
 	return a, nil
 }
 
+func (s *fakeStore) MachineUser(_ context.Context, _ string, _ string) (string, error) {
+	return "", nil
+}
+
 func (s *fakeStore) Repo(_ context.Context, _, userID, daemonID string) (*Repo, error) {
 	return s.repos[userID+"/"+daemonID], nil
 }
@@ -306,7 +310,8 @@ func (s *fakeStore) MessagesAfter(_ context.Context, taskID string, seq int64) (
 		if ev.Type == EventMessage && int64(i+1) > seq {
 			text, _ := ev.Payload["text"].(string)
 			by, _ := ev.Payload["by"].(string)
-			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by, Author: s.author(ev.Payload)})
+			uid, _ := ev.Payload["userId"].(string)
+			out = append(out, Message{Seq: int64(i + 1), Text: text, By: by, UserID: uid, Author: s.author(ev.Payload)})
 		}
 	}
 	return out, nil

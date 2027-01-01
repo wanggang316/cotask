@@ -490,25 +490,38 @@ func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, er
 	return &a, err
 }
 
+func (e *engineTx) MachineUser(ctx context.Context, taskID, daemonID string) (string, error) {
+	return e.machineUser(ctx, taskID, daemonID)
+}
+
 func (e *engineTx) Repo(ctx context.Context, projectID, userID, daemonID string) (*engine.Repo, error) {
+	userID = strings.TrimSpace(userID)
+	daemonID = strings.TrimSpace(daemonID)
+	// Fail closed when caller user identity is missing so private local_directory
+	// rows can never leak across users.
+	if userID == "" {
+		return nil, nil
+	}
 	var r engine.Repo
 	var sparseJSON string
-	// 1. Primary (or first ordered) local_directory matching (projectID, userID, daemonID).
-	err := e.tx.QueryRowContext(ctx,
-		`SELECT local_path, base_branch, sparse_paths, execution_mode FROM project_resources
-		  WHERE project_id = ? AND kind = 'local_directory' AND daemon_id = ? AND (user_id = ? OR ? = '')
-		  ORDER BY is_primary DESC, position ASC, id ASC LIMIT 1`,
-		projectID, daemonID, userID, userID).
-		Scan(&r.Root, &r.Base, &sparseJSON, &r.ExecutionMode)
-	if err == nil {
-		r.SparsePaths = decodeSparsePaths(sparseJSON)
-		return &r, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	// 1. Primary (or first ordered) local_directory strictly matching (projectID, userID, daemonID).
+	if daemonID != "" {
+		err := e.tx.QueryRowContext(ctx,
+			`SELECT local_path, base_branch, sparse_paths, execution_mode FROM project_resources
+			  WHERE project_id = ? AND kind = 'local_directory' AND daemon_id = ? AND user_id = ?
+			  ORDER BY is_primary DESC, position ASC, id ASC LIMIT 1`,
+			projectID, daemonID, userID).
+			Scan(&r.Root, &r.Base, &sparseJSON, &r.ExecutionMode)
+		if err == nil {
+			r.SparsePaths = decodeSparsePaths(sparseJSON)
+			return &r, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	// 2. Primary (or first ordered) git_repo for the project.
-	err = e.tx.QueryRowContext(ctx,
+	err := e.tx.QueryRowContext(ctx,
 		`SELECT repo_url, base_branch, sparse_paths, execution_mode FROM project_resources
 		  WHERE project_id = ? AND kind = 'git_repo'
 		  ORDER BY is_primary DESC, position ASC, id ASC LIMIT 1`,
@@ -521,18 +534,20 @@ func (e *engineTx) Repo(ctx context.Context, projectID, userID, daemonID string)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// 3. Legacy fallback: project_repos then projects.repo_url.
-	err = e.tx.QueryRowContext(ctx,
-		`SELECT root, base_branch FROM project_repos
-		  WHERE project_id = ? AND daemon_id = ? AND (user_id = ? OR ? = '')
-		  ORDER BY user_id LIMIT 1`, projectID, daemonID, userID, userID).
-		Scan(&r.Root, &r.Base)
-	if err == nil {
-		r.ExecutionMode = "worktree"
-		return &r, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	// 3. Legacy fallback: project_repos (strictly user-scoped) then projects.repo_url.
+	if daemonID != "" {
+		err = e.tx.QueryRowContext(ctx,
+			`SELECT root, base_branch FROM project_repos
+			  WHERE project_id = ? AND daemon_id = ? AND user_id = ?
+			  LIMIT 1`, projectID, daemonID, userID).
+			Scan(&r.Root, &r.Base)
+		if err == nil {
+			r.ExecutionMode = "worktree"
+			return &r, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	err = e.tx.QueryRowContext(ctx, `SELECT repo_url, repo_branch FROM projects WHERE id = ?`, projectID).
 		Scan(&r.URL, &r.Base)
@@ -553,7 +568,7 @@ func (e *engineTx) HasRepo(ctx context.Context, projectID string) (bool, error) 
 }
 
 func (e *engineTx) ProjectResourcesForDaemon(ctx context.Context, projectID, userID, daemonID string) ([]engine.WorkspaceResource, error) {
-	return projectResourcesForDaemonTx(ctx, e.tx, projectID, userID, daemonID)
+	return projectResourcesForDaemonTx(ctx, e.tx, projectID, userID, daemonID, strings.TrimSpace(userID) != "" && strings.TrimSpace(daemonID) != "")
 }
 
 func (e *engineTx) Skill(ctx context.Context, taskID, idOrSlug string) (*engine.Skill, error) {
@@ -795,11 +810,12 @@ func (e *engineTx) messages(ctx context.Context, taskID string, seq int64, limit
 			return nil, err
 		}
 		var p struct {
-			Text string `json:"text"`
-			By   string `json:"by"`
+			Text   string `json:"text"`
+			By     string `json:"by"`
+			UserID string `json:"userId"`
 		}
 		_ = json.Unmarshal([]byte(payload), &p)
-		m.Text, m.By = p.Text, p.By
+		m.Text, m.By, m.UserID = p.Text, p.By, p.UserID
 		out = append(out, m)
 	}
 	return out, rows.Err()

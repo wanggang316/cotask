@@ -120,8 +120,11 @@ func (a *API) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assigneeAgentID := emptyToNil(req.AssigneeAgentID)
-	if msg, ok := a.assignableAgent(r, team, assigneeAgentID); !ok {
+	if ag, msg, ok := a.assignableAgent(r, team, assigneeAgentID); !ok {
 		writeErr(w, http.StatusBadRequest, msg)
+		return
+	} else if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
+		writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
 		return
 	}
 	parentID := emptyToNil(req.ParentID)
@@ -315,7 +318,12 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			}
 			fields["assignee_id"] = v
 		case "assigneeAgentId":
-			fields["assignee_agent_id"] = nullableString(msg)
+			v, ok := strictNullableString(msg)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "assigneeAgentId must be a string or null")
+				return
+			}
+			fields["assignee_agent_id"] = v
 		case "closeOnMerge":
 			v, ok := nullableBoolInt(msg)
 			if !ok {
@@ -353,8 +361,13 @@ func (a *API) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if rawAgent, has := fields["assignee_agent_id"]; has {
 		if aid, ok := rawAgent.(string); ok && aid != "" {
 			if before.AssigneeAgentID == nil || *before.AssigneeAgentID != aid {
-				if msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &aid); !valid {
+				ag, msg, valid := a.assignableAgent(r, teamIDFrom(r.Context()), &aid)
+				if !valid {
 					writeErr(w, http.StatusBadRequest, msg)
+					return
+				}
+				if ag != nil && (isBotTurn(r) || ownerScope(r).TaskID != "" || !canBindAgent(r.Context(), ag)) {
+					writeErr(w, http.StatusForbidden, "you cannot bind this agent to a task")
 					return
 				}
 			}
@@ -499,18 +512,35 @@ func (a *API) assignable(r *http.Request, team string, userID *string) bool {
 	return err == nil
 }
 
-func (a *API) assignableAgent(r *http.Request, team string, agentID *string) (string, bool) {
+func (a *API) assignableAgent(r *http.Request, team string, agentID *string) (*models.Agent, string, bool) {
 	if agentID == nil {
-		return "", true
+		return nil, "", true
 	}
 	ag, err := a.store.GetAgent(r.Context(), team, *agentID)
 	if err != nil {
-		return "the assigned agent does not exist in this team", false
+		return nil, "the assigned agent does not exist in this team", false
 	}
 	if ag.ArchivedAt != nil {
-		return "the assigned agent is archived", false
+		return nil, "the assigned agent is archived", false
 	}
-	return "", true
+	return ag, "", true
+}
+
+// strictNullableString accepts only JSON null or string (empty/whitespace clears
+// to nil) and rejects all other JSON types.
+func strictNullableString(msg json.RawMessage) (any, bool) {
+	if strings.TrimSpace(string(msg)) == "null" {
+		return nil, true
+	}
+	var v string
+	if err := json.Unmarshal(msg, &v); err != nil {
+		return nil, false
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, true
+	}
+	return v, true
 }
 
 func nullableBoolInt(msg json.RawMessage) (any, bool) {

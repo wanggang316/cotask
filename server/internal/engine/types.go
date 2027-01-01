@@ -217,12 +217,37 @@ type Context struct {
 	// workflow cursors awaiting owner mediation.
 	PendingWorkerQuestions []WorkerQuestion `json:"pendingWorkerQuestions,omitempty"`
 	// Backs counts how many times the task went back from each state.
-	Backs        map[string]int             `json:"backs,omitempty"`
-	ParkedState  string                     `json:"parkedState,omitempty"`
-	ParkedReason string                     `json:"parkedReason,omitempty"`
-	Status       string                     `json:"-"` // room status, stored in its own column
-	StatusDetail string                     `json:"-"`
-	extra        map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+	Backs            map[string]int            `json:"backs,omitempty"`
+	ParkedState      string                    `json:"parkedState,omitempty"`
+	ParkedReason     string                    `json:"parkedReason,omitempty"`
+	ParkedWorkflowID string                    `json:"parkedWorkflowId,omitempty"`
+	// DirectResumeSeq records the highest user room message seq already
+	// consumed to trigger a direct-agent resume/retry so a single message
+	// can never drive an infinite retry loop.
+	DirectResumeSeq int64 `json:"directResumeSeq,omitempty"`
+	// ProvisionGen increments on every workspace provision so each attempt
+	// gets a unique StorageKey (<safeTaskID>-g<gen>).
+	ProvisionGen int `json:"provisionGen,omitempty"`
+	// PendingCleanups tracks provisioned or in-flight workspace allocations
+	// that must be cleaned up idempotently on close or cross-machine move.
+	PendingCleanups []PendingWorkspaceCleanup `json:"pendingCleanups,omitempty"`
+	Status          string                    `json:"-"` // room status, stored in its own column
+	StatusDetail    string                    `json:"-"`
+	extra           map[string]json.RawMessage // unknown JSON fields preserved across round-trips
+}
+
+// PendingWorkspaceCleanup records a daemon-side workspace allocation (including
+// one whose provision job failed, was canceled, or completed late) so cleanup
+// remains idempotent and never leaks orphaned scratch/meta/secondary trees.
+type PendingWorkspaceCleanup struct {
+	StorageKey    string `json:"storageKey"`
+	DaemonID      string `json:"daemonId"`
+	UserID        string `json:"userId,omitempty"`
+	Path          string `json:"path,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	Root          string `json:"root,omitempty"`
+	URL           string `json:"url,omitempty"`
+	ExecutionMode string `json:"executionMode,omitempty"`
 }
 
 // OwnerState is the owner's part of a task context. The owner is not a step
@@ -306,6 +331,7 @@ type Workspace struct {
 	Base          string                `json:"base,omitempty"`
 	Git           bool                  `json:"git,omitempty"`
 	ExecutionMode string                `json:"executionMode,omitempty"`
+	StorageKey    string                `json:"storageKey,omitempty"`
 	ManifestPath  string                `json:"manifestPath,omitempty"`
 	Resources     []ProvisionedResource `json:"resources,omitempty"`
 }
@@ -530,7 +556,8 @@ type WorkspaceOp struct {
 	Base          string              `json:"base,omitempty"`
 	Branch        string              `json:"branch,omitempty"`
 	Path          string              `json:"path,omitempty"`
-	Name          string              `json:"name,omitempty"` // directory name for a new workspace
+	Name          string              `json:"name,omitempty"`       // display/branch identifier
+	StorageKey    string              `json:"storageKey,omitempty"` // immutable task-unique key (<safeTaskID>-g<gen>)
 	SparsePaths   []string            `json:"sparsePaths,omitempty"`
 	ExecutionMode string              `json:"executionMode,omitempty"`
 	Resources     []WorkspaceResource `json:"resources,omitempty"`
@@ -584,9 +611,10 @@ const (
 
 // Message is a text that a person wrote in the room.
 type Message struct {
-	Seq  int64
-	Text string
-	By   string // user | owner
+	Seq    int64
+	Text   string
+	By     string // user | owner
+	UserID string // non-empty when written by an authenticated user
 	// Author is the name of the person who wrote a message of a user.
 	Author string
 }
@@ -639,6 +667,9 @@ type Tx interface {
 	ExpireTurn(ctx context.Context, jobID string, now time.Time) (bool, error)
 
 	Agent(ctx context.Context, agentID string) (*Agent, error)
+	// MachineUser resolves the user who previously ran a job for taskID on
+	// daemonID, for legacy contexts that predate Context.UserID.
+	MachineUser(ctx context.Context, taskID, daemonID string) (string, error)
 	// Repo returns the repository path of a project on the machine of a
 	// user; else the repository URL of the project, which the daemon clones;
 	// else nil.

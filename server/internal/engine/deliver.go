@@ -197,7 +197,7 @@ func (o *op) resolve(by Actor, action, verdict string) error {
 	if o.run == nil {
 		// A parked task: retry starts the workflow again.
 		if action == ResolveRetry && o.tc != nil && o.tc.ParkedState != "" {
-			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+			o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
 			return resolved()
 		}
 		return ErrNoActiveRun
@@ -208,7 +208,7 @@ func (o *op) resolve(by Actor, action, verdict string) error {
 			return err
 		}
 		if o.tc != nil {
-			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+			o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
 		}
 		// settle starts a new run, because the task is still in a state of
 		// the workflow and a cancelled run does not park it.
@@ -216,6 +216,7 @@ func (o *op) resolve(by Actor, action, verdict string) error {
 	}
 
 	if action == ResolveCancel {
+		wfID := o.run.WorkflowID
 		if err := resolved(); err != nil {
 			return err
 		}
@@ -223,7 +224,7 @@ func (o *op) resolve(by Actor, action, verdict string) error {
 			return err
 		}
 		if o.tc != nil {
-			o.tc.ParkedState, o.tc.ParkedReason = o.task.State, ParkedCancelled
+			o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = o.task.State, ParkedCancelled, wfID
 		}
 		return nil
 	}
@@ -555,7 +556,7 @@ func (e *Engine) SteerRoom(ctx context.Context, taskID string, by Actor, text, r
 			mode = "steered"
 			return tx.SaveContext(ctx, o.tc)
 		case reopen || o.tc.ParkedState != "":
-			o.tc.ParkedState, o.tc.ParkedReason = "", ""
+			o.tc.ParkedState, o.tc.ParkedReason, o.tc.ParkedWorkflowID = "", "", ""
 			mode = "reopened"
 			return o.finishOp()
 		default:

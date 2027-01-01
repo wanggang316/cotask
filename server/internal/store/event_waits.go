@@ -396,6 +396,30 @@ func eventWaitMatches(pattern string, filter map[string]string, eventType string
 	return true
 }
 
+// normalizeRepoSlug extracts a normalized lowercase "owner/repo" slug from a
+// repository URL or short reference, trimming trailing slashes and ".git".
+func normalizeRepoSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		rest := s[idx+3:]
+		slash := strings.IndexByte(rest, '/')
+		if slash < 0 {
+			return ""
+		}
+		s = rest[slash+1:]
+	} else if colon := strings.IndexByte(s, ':'); colon >= 0 {
+		s = s[colon+1:]
+	}
+	s = strings.TrimLeft(s, "/")
+	s = strings.TrimRight(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.TrimRight(s, "/")
+	return s
+}
+
 // ProjectsForRepo returns project IDs in teamID whose repo_url or git_repo
 // project_resources match owner/name.
 func (s *Store) ProjectsForRepo(ctx context.Context, teamID, repo string) ([]string, error) {
@@ -413,7 +437,10 @@ func (s *Store) ProjectsForRepo(ctx context.Context, teamID, repo string) ([]str
 		return nil, err
 	}
 	defer rows.Close()
-	want := strings.ToLower(strings.TrimSpace(repo))
+	want := normalizeRepoSlug(repo)
+	if want == "" {
+		return nil, nil
+	}
 	seen := map[string]bool{}
 	var out []string
 	for rows.Next() {
@@ -421,8 +448,7 @@ func (s *Store) ProjectsForRepo(ctx context.Context, teamID, repo string) ([]str
 		if err := rows.Scan(&id, &repoURL); err != nil {
 			return nil, err
 		}
-		norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(repoURL), ".git"))
-		if norm == want || strings.HasSuffix(norm, "/"+want) || strings.HasSuffix(norm, ":"+want) {
+		if normalizeRepoSlug(repoURL) == want {
 			if !seen[id] {
 				seen[id] = true
 				out = append(out, id)

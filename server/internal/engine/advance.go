@@ -340,6 +340,101 @@ func (o *op) stepWhile(c *Cursor, step *workflow.Step) result {
 	return result{kind: resEnter, child: step.Steps[0].ID}
 }
 
+func (o *op) enqueuePendingCleanups(stepID string) error {
+	if o.tc == nil {
+		return nil
+	}
+	type item struct {
+		key      string
+		daemonID string
+		userID   string
+		path     string
+		branch   string
+		root     string
+		url      string
+		mode     string
+	}
+	var items []item
+	seen := map[string]bool{}
+	for _, pc := range o.tc.PendingCleanups {
+		if pc.DaemonID == "" {
+			continue
+		}
+		k := pc.DaemonID + "|" + pc.StorageKey + "|" + pc.Path
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		items = append(items, item{
+			key:      pc.StorageKey,
+			daemonID: pc.DaemonID,
+			userID:   pc.UserID,
+			path:     pc.Path,
+			branch:   pc.Branch,
+			root:     pc.Root,
+			url:      pc.URL,
+			mode:     pc.ExecutionMode,
+		})
+	}
+	if ws := o.tc.Workspace; ws != nil && o.tc.DaemonID != "" {
+		k := o.tc.DaemonID + "|" + ws.StorageKey + "|" + ws.Path
+		if !seen[k] {
+			items = append(items, item{
+				key:      ws.StorageKey,
+				daemonID: o.tc.DaemonID,
+				userID:   o.resolveContextUser(o.tc.DaemonID),
+				path:     ws.Path,
+				branch:   ws.Branch,
+				mode:     ws.ExecutionMode,
+			})
+		}
+	}
+	runID := ""
+	if o.run != nil {
+		runID = o.run.ID
+	}
+	for _, it := range items {
+		userID := it.userID
+		if userID == "" {
+			userID = o.resolveContextUser(it.daemonID)
+		}
+		op := &WorkspaceOp{
+			Op:            "cleanup",
+			Path:          it.path,
+			Branch:        it.branch,
+			Name:          o.task.Identifier,
+			StorageKey:    it.key,
+			Root:          it.root,
+			URL:           it.url,
+			ExecutionMode: it.mode,
+		}
+		if o.task.ProjectID != "" {
+			if op.Root == "" && op.URL == "" {
+				repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, userID, it.daemonID)
+				if err != nil {
+					return err
+				}
+				if repo != nil {
+					op.Root, op.URL = repo.Root, repo.URL
+				}
+			}
+			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, userID, it.daemonID); rerr == nil {
+				op.Resources = resources
+			}
+		}
+		// Without an agent on the machine nobody can remove the workspace;
+		// the task closes or moves all the same and the directory stays.
+		if _, err := o.tx.Enqueue(o.ctx, JobSpec{
+			Kind: JobWorkspace, TaskID: o.task.ID, RunID: runID, StepID: stepID,
+			DaemonID: it.daemonID, UserID: userID, Workspace: op,
+		}); err != nil && !errors.Is(err, ErrNoAgent) {
+			return err
+		}
+	}
+	o.tc.PendingCleanups = nil
+	return nil
+}
+
 func (o *op) stepClose(step *workflow.Step) (result, error) {
 	if err := o.stopJobs(); err != nil {
 		return result{}, err
@@ -347,33 +442,8 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 	if err := o.tc.StopOwner(o.ctx, o.tx); err != nil {
 		return result{}, err
 	}
-	if step.Close == workflow.CloseCleanup && o.tc.Workspace != nil && o.tc.DaemonID != "" {
-		ws := o.tc.Workspace
-		op := &WorkspaceOp{
-			Op:            "cleanup",
-			Path:          ws.Path,
-			Branch:        ws.Branch,
-			Name:          o.task.Identifier,
-			ExecutionMode: ws.ExecutionMode,
-		}
-		if o.task.ProjectID != "" {
-			repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
-			if err != nil {
-				return result{}, err
-			}
-			if repo != nil {
-				op.Root, op.URL = repo.Root, repo.URL
-			}
-			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID); rerr == nil {
-				op.Resources = resources
-			}
-		}
-		// Without an agent on the machine nobody can remove the workspace;
-		// the task closes all the same and the directory stays.
-		if _, err := o.tx.Enqueue(o.ctx, JobSpec{
-			Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
-			DaemonID: o.tc.DaemonID, UserID: o.tc.UserID, Workspace: op,
-		}); err != nil && !errors.Is(err, ErrNoAgent) {
+	if step.Close == workflow.CloseCleanup {
+		if err := o.enqueuePendingCleanups(step.ID); err != nil {
 			return result{}, err
 		}
 	}
@@ -429,8 +499,8 @@ func (o *op) startExec(c *Cursor, step *workflow.Step) (result, error) {
 	if dir == "" && o.tc.Workspace != nil {
 		dir = o.tc.Workspace.Path
 	}
-	if dir == "" {
-		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.tc.UserID, daemonID)
+	if dir == "" && o.task.ProjectID != "" {
+		repo, err := o.tx.Repo(o.ctx, o.task.ProjectID, o.resolveContextUser(daemonID), daemonID)
 		if err != nil {
 			return result{}, err
 		}

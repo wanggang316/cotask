@@ -93,30 +93,41 @@ func formatWorkspaceSection(ws *Workspace) string {
 	switch {
 	case ws.ExecutionMode == "in_place":
 		if ws.Git {
-			fmt.Fprintf(&b, "The working directory is the local repository in place (no separate worktree). Branch: `%s`. Base branch: `%s`.\n", ws.Branch, ws.Base)
+			fmt.Fprintf(&b, "The working directory is the local repository in place (no separate worktree). Branch: %s. Base branch: %s.\n", fence(ws.Branch), fence(ws.Base))
 		} else {
 			b.WriteString("The working directory is the local directory in place (no separate worktree).\n")
 		}
 	case ws.Git:
-		fmt.Fprintf(&b, "The working directory is a git worktree of the repository. Branch: `%s`. Base branch: `%s`.\n", ws.Branch, ws.Base)
+		fmt.Fprintf(&b, "The working directory is a git worktree of the repository. Branch: %s. Base branch: %s.\n", fence(ws.Branch), fence(ws.Base))
 	default:
 		b.WriteString("The working directory is an empty directory, not a git repository.\n")
 	}
 	if ws.ManifestPath != "" {
-		fmt.Fprintf(&b, "Resolved project resources manifest: `$COTASK_PROJECT_RESOURCES` (`%s`).\n", ws.ManifestPath)
+		b.WriteString("Resolved project resources manifest: read the JSON file at `$COTASK_PROJECT_RESOURCES` for resolved filesystem paths.\n")
 	}
 	var secondary []ProvisionedResource
 	for _, r := range ws.Resources {
-		if r.Path != "" && r.Path != ws.Path {
+		if !r.IsPrimary && (r.Path != "" || r.ID != "") && r.Path != ws.Path {
 			secondary = append(secondary, r)
 		}
 	}
 	if len(secondary) > 0 {
-		b.WriteString("\nAdditional project resources:\n")
+		b.WriteString("\nAdditional project resources (see `$COTASK_PROJECT_RESOURCES` for paths):\n")
 		for _, r := range secondary {
-			fmt.Fprintf(&b, "- %s (%s): `%s`", fence(r.Name), r.Kind, r.Path)
+			mode := r.ExecutionMode
+			if mode == "" {
+				mode = "worktree"
+			}
+			idLabel := r.ID
+			if idLabel == "" {
+				idLabel = "resource"
+			}
+			fmt.Fprintf(&b, "- `%s` %s (%s, mode: `%s`)", idLabel, fence(r.Name), r.Kind, mode)
+			if r.Branch != "" {
+				fmt.Fprintf(&b, " branch: %s", fence(r.Branch))
+			}
 			if len(r.SparsePaths) > 0 {
-				fmt.Fprintf(&b, " (sparse: %s)", strings.Join(r.SparsePaths, ", "))
+				fmt.Fprintf(&b, " sparse: %s", fence(strings.Join(r.SparsePaths, ", ")))
 			}
 			b.WriteByte('\n')
 		}

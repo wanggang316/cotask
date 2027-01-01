@@ -121,8 +121,11 @@ func TestProjectOverviewInjectedIntoHandlerAndOwnerPrompts(t *testing.T) {
 	if !strings.Contains(build.Spec.Prompt, "Payments backend with strict audit logging.") {
 		t.Fatalf("handler prompt missing project description:\n%s", build.Spec.Prompt)
 	}
-	if !strings.Contains(build.Spec.Prompt, "COTASK_PROJECT_RESOURCES") || !strings.Contains(build.Spec.Prompt, "/tmp/ws/.secondary/ENG-1/docs") {
+	if !strings.Contains(build.Spec.Prompt, "COTASK_PROJECT_RESOURCES") || !strings.Contains(build.Spec.Prompt, "docs") {
 		t.Fatalf("handler prompt missing workspace resources note:\n%s", build.Spec.Prompt)
+	}
+	if strings.Contains(build.Spec.Prompt, "/tmp/ws/.secondary/ENG-1/docs") || strings.Contains(build.Spec.Prompt, "/tmp/ws/.meta/ENG-1/resources.json") {
+		t.Fatalf("handler prompt must not embed raw filesystem paths:\n%s", build.Spec.Prompt)
 	}
 	if got := build.Spec.Env["COTASK_PROJECT_RESOURCES"]; got != "/tmp/ws/.meta/ENG-1/resources.json" {
 		t.Fatalf("handler env COTASK_PROJECT_RESOURCES = %q", got)

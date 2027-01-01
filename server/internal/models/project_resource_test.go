@@ -41,11 +41,26 @@ func TestNormalizeSparsePaths(t *testing.T) {
 		"a\rb",
 		"a\tb",
 		"a//b",
+		"-x",
+		"--upload-pack",
+		"services/-bad",
+		"services/\u0085ctrl",
+		"services/\u009fctrl",
 	}
 	for _, p := range bad {
 		if _, err := NormalizeSparsePaths([]string{p}); err == nil {
 			t.Errorf("NormalizeSparsePaths(%q) should fail", p)
 		}
+	}
+
+	if err := ValidateResourceExecutionModeSparsePaths(ExecutionModeInPlace, []string{"src"}); err == nil {
+		t.Fatal("in_place with non-empty sparsePaths should fail")
+	}
+	if err := ValidateResourceExecutionModeSparsePaths(ExecutionModeInPlace, nil); err != nil {
+		t.Fatalf("in_place with empty sparsePaths should pass: %v", err)
+	}
+	if err := ValidateResourceExecutionModeSparsePaths(ExecutionModeWorktree, []string{"src"}); err != nil {
+		t.Fatalf("worktree with sparsePaths should pass: %v", err)
 	}
 
 	tooMany := make([]string, MaxSparsePaths+1)

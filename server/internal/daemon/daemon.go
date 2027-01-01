@@ -506,22 +506,43 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	var tempMetaDir string
 	defer func() {
 		if tempMetaDir != "" {
-			_ = os.RemoveAll(tempMetaDir)
+			if fi, err := os.Lstat(tempMetaDir); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir() {
+				_ = os.RemoveAll(tempMetaDir)
+			}
 		}
 	}()
-	if !t.ReadOnly && len(t.ProjectResources) > 0 && strings.TrimSpace(t.Env["COTASK_PROJECT_RESOURCES"]) == "" {
-		if base, berr := workspaceBase(); berr == nil {
+	// Fallback manifest applies only to writable handler turns (never bot,
+	// bot_scan, or owner turns) and never exposes raw local_directory paths for
+	// worktree-mode resources.
+	isHandlerRole := t.Role != "bot" && t.Role != "bot_scan" && t.Role != "owner"
+	if !t.ReadOnly && isHandlerRole && len(t.ProjectResources) > 0 && strings.TrimSpace(t.Env["COTASK_PROJECT_RESOURCES"]) == "" {
+		if canonBase, berr := canonicalWorkspaceBase(); berr == nil {
+			canonWorkDir := filepath.Clean(workDir)
+			if resolved, rerr := filepath.EvalSymlinks(workDir); rerr == nil {
+				canonWorkDir = filepath.Clean(resolved)
+			}
 			items := make([]provisionedResource, 0, len(t.ProjectResources))
 			for _, r := range t.ProjectResources {
-				p := r.LocalPath
-				if p == "" && r.IsPrimary {
-					p = workDir
+				var resolvedPath string
+				switch r.Kind {
+				case models.ResourceKindGitRepo:
+					if r.IsPrimary {
+						resolvedPath = canonWorkDir
+					}
+				case models.ResourceKindLocalDirectory:
+					if r.ExecutionMode == models.ExecutionModeInPlace {
+						if lp, lerr := validateInPlaceDir(r.LocalPath, canonBase, true); lerr == nil && lp == canonWorkDir {
+							resolvedPath = lp
+						}
+					} else if r.IsPrimary {
+						resolvedPath = canonWorkDir
+					}
 				}
 				items = append(items, provisionedResource{
 					ID:            r.ID,
 					Kind:          r.Kind,
 					Name:          r.Name,
-					Path:          p,
+					Path:          resolvedPath,
 					RepoURL:       r.RepoURL,
 					BaseBranch:    r.BaseBranch,
 					SparsePaths:   r.SparsePaths,
@@ -529,9 +550,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 					IsPrimary:     r.IsPrimary,
 				})
 			}
-			if mpath, merr := writeWorkspaceManifest(base, t.ID, workspaceManifest{
+			if mpath, _, merr := writeWorkspaceManifest(canonBase, t.ID, workspaceManifest{
 				TaskName:      safeName(t.ID),
-				WorkspacePath: workDir,
+				WorkspacePath: canonWorkDir,
 				ExecutionMode: models.ExecutionModeWorktree,
 				Resources:     items,
 			}); merr == nil {

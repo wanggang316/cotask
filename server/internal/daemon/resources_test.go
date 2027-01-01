@@ -44,8 +44,17 @@ func initMultiDirRepo(t *testing.T, dir string) {
 	run(t, dir, "git", "commit", "-q", "-m", "initial")
 }
 
+func canonTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+		return resolved
+	}
+	return d
+}
+
 func TestWorkspaceSparseCheckoutCone(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonTempDir(t)
 	wsBase := filepath.Join(tmp, "ws")
 	t.Setenv("COTASK_WORKSPACES", wsBase)
 
@@ -112,7 +121,7 @@ func TestWorkspaceSparseCheckoutCone(t *testing.T) {
 }
 
 func TestWorkspaceInPlacePreservesDirectoryAndCleanGitStatus(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonTempDir(t)
 	wsBase := filepath.Join(tmp, "ws")
 	t.Setenv("COTASK_WORKSPACES", wsBase)
 
@@ -198,7 +207,7 @@ func TestWorkspaceInPlacePreservesDirectoryAndCleanGitStatus(t *testing.T) {
 }
 
 func TestWorkspaceSecondaryGitRepoWithSparsePaths(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonTempDir(t)
 	wsBase := filepath.Join(tmp, "ws")
 	t.Setenv("COTASK_WORKSPACES", wsBase)
 
@@ -280,7 +289,7 @@ func TestWorkspaceSecondaryGitRepoWithSparsePaths(t *testing.T) {
 }
 
 func TestRunExecPassesProjectResourcesEnv(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonTempDir(t)
 	wsBase := filepath.Join(tmp, "ws")
 	t.Setenv("COTASK_WORKSPACES", wsBase)
 
@@ -340,4 +349,198 @@ func TestRunExecPassesProjectResourcesEnv(t *testing.T) {
 	if st := run(t, repo, "git", "status", "--porcelain"); st != "" {
 		t.Fatalf("git status after exec dirty: %q", st)
 	}
+}
+
+func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
+	t.Run("F2_F7_symlink_root_and_overlap_and_meta_escape_rejected", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "ws")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+
+		// F7: primary symlink pointing to / is rejected.
+		rootLink := filepath.Join(tmp, "rootlink")
+		if err := os.Symlink("/", rootLink); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-1", StorageKey: "task-root-g1", Root: rootLink, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("primary symlink to / must be rejected")
+		}
+
+		// F7: secondary symlink pointing to / is rejected before creating scratch dir.
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-2", StorageKey: "task-secroot-g1",
+			Resources: []models.WorkspaceResource{
+				{ID: "r-sec", Kind: models.ResourceKindLocalDirectory, Name: "sec-root", LocalPath: rootLink, ExecutionMode: models.ExecutionModeInPlace},
+			},
+		}); err == nil {
+			t.Fatal("secondary symlink to / must be rejected")
+		}
+		if _, err := os.Stat(filepath.Join(wsBase, "scratch", "task-secroot-g1")); !os.IsNotExist(err) {
+			t.Fatalf("scratch dir should not be created when secondary preflight fails: %v", err)
+		}
+
+		// F2: in_place directory overlapping workspaceBase in either direction is rejected,
+		// AND cleanup refuses to delete an in_place directory parked inside .secondary/<key>/owned.
+		nestedInPlace := filepath.Join(wsBase, ".secondary", "task-nested-g1", "owned")
+		if err := os.MkdirAll(nestedInPlace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(nestedInPlace, "keep")
+		if err := os.WriteFile(sentinel, []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-2", StorageKey: "task-nested-g1", Root: nestedInPlace, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("in_place inside workspaceBase must be rejected on provision")
+		}
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", Name: "TASK-2", StorageKey: "task-nested-g1", Path: nestedInPlace, Root: nestedInPlace, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("cleanup must refuse when in_place overlaps daemon workspaceBase")
+		}
+		if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep\n" {
+			t.Fatalf("nested in_place sentinel was damaged by cleanup: %q %v", got, err)
+		}
+
+		// F2: in_place ancestor of workspaceBase is also rejected.
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-3", StorageKey: "task-anc-g1", Root: tmp, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("in_place ancestor of workspaceBase must be rejected")
+		}
+
+		// F2: symlinked .meta pointing outside workspaceBase is refused on write AND on cleanup!
+		wsBase2 := filepath.Join(tmp, "ws2")
+		t.Setenv("COTASK_WORKSPACES", wsBase2)
+		outside := filepath.Join(tmp, "outside-meta")
+		outsideSub := filepath.Join(outside, "task-esc-g1")
+		if err := os.MkdirAll(outsideSub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideSentinel := filepath.Join(outsideSub, "precious.txt")
+		if err := os.WriteFile(outsideSentinel, []byte("untouched\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wsBase2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(wsBase2, ".meta")); err != nil {
+			t.Fatal(err)
+		}
+		repo := filepath.Join(tmp, "clean-repo")
+		initMultiDirRepo(t, repo)
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", StorageKey: "task-esc-g1", Root: repo, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("provision must refuse symlinked .meta directory")
+		}
+		if _, err := os.Stat(filepath.Join(outsideSub, "resources.json")); !os.IsNotExist(err) {
+			t.Fatalf("manifest escaped through .meta symlink: %v", err)
+		}
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", Name: "TASK-1", StorageKey: "task-esc-g1", Path: repo, Root: repo, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("cleanup must refuse symlinked .meta directory")
+		}
+		if got, err := os.ReadFile(outsideSentinel); err != nil || string(got) != "untouched\n" {
+			t.Fatalf("external directory damaged through .meta symlink: %q %v", got, err)
+		}
+	})
+
+	t.Run("F3_storage_key_isolation_and_branch_collision_safety", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "ws")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+
+		// Two teams with identical identifier TASK-1 get separate scratch directories via StorageKey.
+		ws1, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", StorageKey: "teamA-task1-g1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", StorageKey: "teamB-task1-g1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws1.Path == ws2.Path {
+			t.Fatalf("distinct tasks collided on scratch path: %q", ws1.Path)
+		}
+		sentinel2 := filepath.Join(ws2.Path, "b.txt")
+		if err := os.WriteFile(sentinel2, []byte("teamB\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Closing team A's task must NOT remove team B's scratch workspace.
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", Name: "TASK-1", StorageKey: "teamA-task1-g1", Path: ws1.Path,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(sentinel2); err != nil || string(got) != "teamB\n" {
+			t.Fatalf("team B workspace damaged by team A cleanup: %q %v", got, err)
+		}
+
+		// Two projects sharing the same repo and identical key ENG-1 get separate worktrees and branches.
+		repo := filepath.Join(tmp, "shared-repo")
+		initMultiDirRepo(t, repo)
+		wt1, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-1", StorageKey: "proj1-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wt2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-1", StorageKey: "proj2-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wt1.Path == wt2.Path || wt1.Branch == wt2.Branch || wt1.ManifestPath == wt2.ManifestPath {
+			t.Fatalf("shared-repo equal-key tasks collided: wt1=%+v wt2=%+v", wt1, wt2)
+		}
+	})
+
+	t.Run("F12_F13_sparse_in_place_rejected_and_partial_provision_unwinds", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "ws")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+
+		repo := filepath.Join(tmp, "repo")
+		initMultiDirRepo(t, repo)
+
+		// F12: daemon rejects in_place + non-empty sparsePaths.
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-1", StorageKey: "sp-inplace-g1", Root: repo, SparsePaths: []string{"src"}, ExecutionMode: models.ExecutionModeInPlace,
+		}); err == nil {
+			t.Fatal("daemon must reject in_place with non-empty sparsePaths")
+		}
+		// F12: daemon rejects flag-like sparse paths.
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-2", StorageKey: "sp-flags-g1", Root: repo, Branch: "cotask/eng-2", SparsePaths: []string{"-x", "--upload-pack"}, ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("daemon must reject leading-hyphen sparsePaths")
+		}
+
+		// F13: partial failure after primary scratch creation unwinds newly created scratch dir.
+		_, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-3", StorageKey: "unwind-g1",
+			Resources: []models.WorkspaceResource{
+				{ID: "r-bad-git", Kind: models.ResourceKindGitRepo, Name: "bad-sec", RepoURL: filepath.Join(tmp, "nonexistent.git"), ExecutionMode: models.ExecutionModeWorktree},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected provision failure on nonexistent secondary git repo")
+		}
+		if _, statErr := os.Stat(filepath.Join(wsBase, "scratch", "unwind-g1")); !os.IsNotExist(statErr) {
+			t.Fatalf("failed provision left orphaned scratch dir: %v", statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(wsBase, ".secondary", "unwind-g1")); !os.IsNotExist(statErr) {
+			t.Fatalf("failed provision left orphaned .secondary dir: %v", statErr)
+		}
+	})
 }
