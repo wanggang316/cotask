@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -188,7 +189,7 @@ func TestWorkspaceInPlacePreservesDirectoryAndCleanGitStatus(t *testing.T) {
 	}
 
 	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
-		Op: "cleanup", Name: "ENG-20", Root: repo, Path: repo, ExecutionMode: models.ExecutionModeInPlace,
+		Op: "cleanup", Name: "ENG-20", StorageKey: ws.StorageKey, Root: repo, Path: repo, ExecutionMode: models.ExecutionModeInPlace,
 	}); err != nil {
 		t.Fatalf("cleanupWorkspace in_place: %v", err)
 	}
@@ -273,7 +274,7 @@ func TestWorkspaceSecondaryGitRepoWithSparsePaths(t *testing.T) {
 
 	// Cleanup removes secondary worktree and .meta, leaving primaryDir intact.
 	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
-		Op: "cleanup", Name: "ENG-30", Root: primaryDir, Path: primaryDir, ExecutionMode: models.ExecutionModeInPlace, Resources: op.Resources,
+		Op: "cleanup", Name: "ENG-30", StorageKey: ws.StorageKey, Root: primaryDir, Path: primaryDir, ExecutionMode: models.ExecutionModeInPlace, Resources: op.Resources,
 	}); err != nil {
 		t.Fatalf("cleanupWorkspace: %v", err)
 	}
@@ -541,6 +542,226 @@ func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
 		}
 		if _, statErr := os.Stat(filepath.Join(wsBase, ".secondary", "unwind-g1")); !os.IsNotExist(statErr) {
 			t.Fatalf("failed provision left orphaned .secondary dir: %v", statErr)
+		}
+	})
+}
+
+func TestReviewR2_DaemonStorageBranchAndLedgerHardening(t *testing.T) {
+	t.Run("R2_2_leaf_symlink_repos_hijack_preexisting_dir_and_case_overlap", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "Storage")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+		if err := os.MkdirAll(wsBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1) Pre-existing scratch dir with sentinel must fail closed and remain intact.
+		preScratch := filepath.Join(wsBase, "scratch", "pre-existing-key")
+		if err := os.MkdirAll(preScratch, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(preScratch, "sentinel.txt")
+		if err := os.WriteFile(sentinel, []byte("do-not-delete\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", StorageKey: "pre-existing-key",
+		}); err == nil {
+			t.Fatal("provision must refuse pre-existing unmanaged scratch directory")
+		}
+		if got, err := os.ReadFile(sentinel); err != nil || string(got) != "do-not-delete\n" {
+			t.Fatalf("pre-existing scratch sentinel damaged: %q %v", got, err)
+		}
+
+		// 2) Leaf symlink at worktree target must be rejected.
+		repo := filepath.Join(tmp, "repo-leaf")
+		initMultiDirRepo(t, repo)
+		outsideTarget := filepath.Join(tmp, "outside-leaf")
+		if err := os.MkdirAll(outsideTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(wsBase, "repo-leaf"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideTarget, filepath.Join(wsBase, "repo-leaf", "leaf-sym-key")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", TaskID: "t-leaf", StorageKey: "leaf-sym-key", Root: repo, Branch: "cotask/task-1",
+		}); err == nil {
+			t.Fatal("provision must reject leaf symlink at worktree path")
+		}
+
+		// 3) Pre-existing unmanaged directory in .repos without .cotask-managed-clone must be refused without deletion or set-url.
+		origin := filepath.Join(tmp, "origin.git")
+		run(t, tmp, "git", "init", "-q", "--bare", "-b", "main", origin)
+		unmanagedClone := clonePath(wsBase, origin)
+		if err := os.MkdirAll(unmanagedClone, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unmanagedFile := filepath.Join(unmanagedClone, "keep.txt")
+		if err := os.WriteFile(unmanagedFile, []byte("unmanaged\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ensureClone(context.Background(), wsBase, origin); err == nil {
+			t.Fatal("ensureClone must refuse pre-existing directory without managed marker")
+		}
+		if got, err := os.ReadFile(unmanagedFile); err != nil || string(got) != "unmanaged\n" {
+			t.Fatalf("unmanaged .repos directory was modified or deleted: %q %v", got, err)
+		}
+
+		// 4) Symlinked .repos directory must be rejected.
+		wsSymRepos := filepath.Join(tmp, "ws-sym-repos")
+		if err := os.MkdirAll(wsSymRepos, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideTarget, filepath.Join(wsSymRepos, ".repos")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ensureClone(context.Background(), wsSymRepos, origin); err == nil {
+			t.Fatal("ensureClone must reject symlinked .repos directory")
+		}
+
+		// 5) Case-insensitive overlap (Storage vs storage/child) on case-insensitive FS must be caught via os.SameFile.
+		lowerBase := filepath.Join(tmp, "storage")
+		fiUpper, uerr := os.Stat(wsBase)
+		fiLower, lerr := os.Stat(lowerBase)
+		if uerr == nil && lerr == nil && os.SameFile(fiUpper, fiLower) {
+			child := filepath.Join(lowerBase, "child")
+			if err := os.MkdirAll(child, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+				Op: "provision", Name: "CASE-1", StorageKey: "case-overlap-key", Root: child, ExecutionMode: models.ExecutionModeInPlace,
+			}); err == nil {
+				t.Fatal("in_place child via case-insensitive alias of workspaceBase must be rejected")
+			}
+		}
+	})
+
+	t.Run("R2_3_sequential_task_branch_isolation_and_concurrent_provisions", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "ws")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+
+		repo := filepath.Join(tmp, "shared-repo")
+		initMultiDirRepo(t, repo)
+		baseHead := run(t, repo, "git", "rev-parse", "HEAD")
+
+		// Task 1 provisions, commits on cotask/task-1, and cleans up.
+		ws1, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", TaskID: "task-alpha", StorageKey: "task-alpha-u1", Root: repo, Branch: "cotask/task-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws1.Path, "alpha.txt"), []byte("alpha-only\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, ws1.Path, "git", "add", "alpha.txt")
+		run(t, ws1.Path, "git", "commit", "-q", "-m", "alpha work")
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", StorageKey: ws1.StorageKey,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Task 2 with the SAME display identifier TASK-1 must NOT inherit Task 1's branch or commits!
+		ws2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-1", TaskID: "task-beta", StorageKey: "task-beta-u1", Root: repo, Branch: "cotask/task-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws2.Branch == ws1.Branch {
+			t.Fatalf("Task 2 reused Task 1's branch %q", ws2.Branch)
+		}
+		if gotHead := run(t, ws2.Path, "git", "rev-parse", "HEAD"); gotHead != baseHead {
+			t.Fatalf("Task 2 inherited Task 1's commits: head=%s want base=%s", gotHead, baseHead)
+		}
+		if _, err := os.Stat(filepath.Join(ws2.Path, "alpha.txt")); !os.IsNotExist(err) {
+			t.Fatal("Task 2 worktree contains Task 1's file")
+		}
+
+		// Concurrent provisions on the same shared repo must succeed without ref lock errors.
+		const workers = 4
+		errs := make(chan error, workers)
+		branches := make(chan string, workers)
+		for i := 0; i < workers; i++ {
+			idx := i
+			go func() {
+				res, perr := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+					Op:         "provision",
+					Name:       "TASK-1",
+					TaskID:     fmt.Sprintf("conc-task-%d", idx),
+					StorageKey: fmt.Sprintf("conc-key-%d", idx),
+					Root:       repo,
+					Branch:     "cotask/task-1",
+				})
+				if perr != nil {
+					errs <- perr
+					return
+				}
+				branches <- res.Branch
+				errs <- nil
+			}()
+		}
+		seen := map[string]bool{}
+		for i := 0; i < workers; i++ {
+			if perr := <-errs; perr != nil {
+				t.Fatalf("concurrent provision failed: %v", perr)
+			}
+		}
+		close(branches)
+		for b := range branches {
+			if seen[b] {
+				t.Fatalf("concurrent provisions collided on branch %q", b)
+			}
+			seen[b] = true
+		}
+	})
+
+	t.Run("R2_4_R2_7_pathless_cleanup_via_ledger_and_tombstone_aborts_late_provision", func(t *testing.T) {
+		tmp := canonTempDir(t)
+		wsBase := filepath.Join(tmp, "ws")
+		t.Setenv("COTASK_WORKSPACES", wsBase)
+
+		repo := filepath.Join(tmp, "ledger-repo")
+		initMultiDirRepo(t, repo)
+
+		// 1) Pathless cleanup removes recorded git worktree and ledger cleanly.
+		ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-99", TaskID: "t-ledger", StorageKey: "t-ledger-ulid1", Root: repo, Branch: "cotask/eng-99",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", StorageKey: "t-ledger-ulid1", Path: "",
+		}); err != nil {
+			t.Fatalf("pathless cleanup failed: %v", err)
+		}
+		if _, err := os.Stat(ws.Path); !os.IsNotExist(err) {
+			t.Fatalf("pathless cleanup left worktree behind: %s", ws.Path)
+		}
+		if wt := run(t, repo, "git", "worktree", "list", "--porcelain"); strings.Contains(wt, "t-ledger-ulid1") {
+			t.Fatalf("git worktree list still references cleaned worktree:\n%s", wt)
+		}
+
+		// 2) Cleanup before provision writes tombstone; late provision aborts without creating orphans.
+		tombKey := "t-raced-ulid2"
+		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "cleanup", StorageKey: tombKey,
+		}); err != nil {
+			t.Fatalf("pre-provision cleanup tombstone failed: %v", err)
+		}
+		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+			Op: "provision", Name: "ENG-100", TaskID: "t-raced", StorageKey: tombKey, Root: repo, Branch: "cotask/eng-100",
+		}); err == nil {
+			t.Fatal("late provision after tombstone must abort")
+		}
+		if _, err := os.Stat(filepath.Join(wsBase, "ledger-repo", tombKey)); !os.IsNotExist(err) {
+			t.Fatal("late provision created orphaned worktree despite tombstone")
 		}
 	})
 }

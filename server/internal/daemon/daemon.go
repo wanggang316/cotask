@@ -550,14 +550,17 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 					IsPrimary:     r.IsPrimary,
 				})
 			}
-			if mpath, _, merr := writeWorkspaceManifest(canonBase, t.ID, workspaceManifest{
-				TaskName:      safeName(t.ID),
-				WorkspacePath: canonWorkDir,
-				ExecutionMode: models.ExecutionModeWorktree,
-				Resources:     items,
-			}); merr == nil {
-				tempMetaDir = filepath.Dir(mpath)
-				extraEnv = append(extraEnv, "COTASK_PROJECT_RESOURCES="+mpath)
+			if root, rerr := os.OpenRoot(canonBase); rerr == nil {
+				if mpath, _, merr := writeWorkspaceManifest(root, canonBase, t.ID, false, workspaceManifest{
+					TaskName:      safeName(t.ID),
+					WorkspacePath: canonWorkDir,
+					ExecutionMode: models.ExecutionModeWorktree,
+					Resources:     items,
+				}); merr == nil {
+					tempMetaDir = filepath.Dir(mpath)
+					extraEnv = append(extraEnv, "COTASK_PROJECT_RESOURCES="+mpath)
+				}
+				_ = root.Close()
 			}
 		}
 	}
