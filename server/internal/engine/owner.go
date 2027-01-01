@@ -464,6 +464,10 @@ func (o *op) ownerPrompt(os *OwnerState, set *Settings, rows []workflow.Row, eve
 		b.WriteString("\nYou work in your own directory. Do not change files of the repository.\n\n")
 	}
 
+	if ov := FormatProjectOverview(o.task.ProjectDescription, o.task.ProjectResources); ov != "" {
+		b.WriteString(ov + "\n\n")
+	}
+
 	fmt.Fprintf(&b, "## Task %s now\n\nState: %s. Version: %d.\n", id, fence(o.task.State), max(o.task.Version, 1))
 	if dm := strings.TrimSpace(o.task.DoneMeans); dm != "" {
 		fmt.Fprintf(&b, "Done means:\n%s\n", fence(dm))

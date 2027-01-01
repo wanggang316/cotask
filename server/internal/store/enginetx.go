@@ -41,25 +41,33 @@ type engineTx struct {
 
 func (e *engineTx) Task(ctx context.Context, taskID string) (*engine.Task, error) {
 	var t engine.Task
-	var projectID, key, name, parent sql.NullString
+	var projectID, key, name, projectDesc, parent sql.NullString
 	err := e.tx.QueryRowContext(ctx,
 		`SELECT t.id, t.identifier, t.title, t.description, t.done_means, t.waiting_note, t.version,
 		        COALESCE(ps.name, ''), t.status, t.priority,
-		        t.project_id, p.key, p.name, t.parent_id, t.transfer_generation
+		        t.project_id, p.key, p.name, p.description, t.parent_id, t.transfer_generation
 		   FROM tasks t
 		   LEFT JOIN project_states ps ON ps.id = t.state_id
 		   LEFT JOIN projects p ON p.id = t.project_id
 		  WHERE t.id = ?`, taskID).
 		Scan(&t.ID, &t.Identifier, &t.Title, &t.Description, &t.DoneMeans, &t.WaitingNote, &t.Version,
-			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &parent, &t.TransferGeneration)
+			&t.State, &t.Category, &t.Priority, &projectID, &key, &name, &projectDesc, &parent, &t.TransferGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, engine.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	t.ProjectID, t.ProjectKey, t.ProjectName = projectID.String, key.String, name.String
+	t.ProjectID, t.ProjectKey, t.ProjectName, t.ProjectDescription = projectID.String, key.String, name.String, projectDesc.String
 	t.ParentID = parent.String
+
+	if t.ProjectID != "" {
+		res, err := projectResourceSummariesTx(ctx, e.tx, t.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		t.ProjectResources = res
+	}
 
 	rows, err := e.tx.QueryContext(ctx,
 		`SELECT l.name FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = ? ORDER BY l.name`, taskID)
@@ -452,30 +460,68 @@ func (e *engineTx) Agent(ctx context.Context, agentID string) (*engine.Agent, er
 
 func (e *engineTx) Repo(ctx context.Context, projectID, userID, daemonID string) (*engine.Repo, error) {
 	var r engine.Repo
-	// A task context from before the user was kept has no user: it takes a
-	// path of the daemon id, as before the key had the user.
+	var sparseJSON string
+	// 1. Primary (or first ordered) local_directory matching (projectID, userID, daemonID).
 	err := e.tx.QueryRowContext(ctx,
+		`SELECT local_path, base_branch, sparse_paths, execution_mode FROM project_resources
+		  WHERE project_id = ? AND kind = 'local_directory' AND daemon_id = ? AND (user_id = ? OR ? = '')
+		  ORDER BY is_primary DESC, position ASC, id ASC LIMIT 1`,
+		projectID, daemonID, userID, userID).
+		Scan(&r.Root, &r.Base, &sparseJSON, &r.ExecutionMode)
+	if err == nil {
+		r.SparsePaths = decodeSparsePaths(sparseJSON)
+		return &r, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	// 2. Primary (or first ordered) git_repo for the project.
+	err = e.tx.QueryRowContext(ctx,
+		`SELECT repo_url, base_branch, sparse_paths, execution_mode FROM project_resources
+		  WHERE project_id = ? AND kind = 'git_repo'
+		  ORDER BY is_primary DESC, position ASC, id ASC LIMIT 1`,
+		projectID).
+		Scan(&r.URL, &r.Base, &sparseJSON, &r.ExecutionMode)
+	if err == nil {
+		r.SparsePaths = decodeSparsePaths(sparseJSON)
+		return &r, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	// 3. Legacy fallback: project_repos then projects.repo_url.
+	err = e.tx.QueryRowContext(ctx,
 		`SELECT root, base_branch FROM project_repos
 		  WHERE project_id = ? AND daemon_id = ? AND (user_id = ? OR ? = '')
 		  ORDER BY user_id LIMIT 1`, projectID, daemonID, userID, userID).
 		Scan(&r.Root, &r.Base)
-	if err == nil || !errors.Is(err, sql.ErrNoRows) {
-		return &r, err
+	if err == nil {
+		r.ExecutionMode = "worktree"
+		return &r, nil
 	}
-	// Without a path on this machine, the repository of the project by URL:
-	// the daemon clones it.
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	err = e.tx.QueryRowContext(ctx, `SELECT repo_url, repo_branch FROM projects WHERE id = ?`, projectID).
 		Scan(&r.URL, &r.Base)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && r.URL == "") {
 		return nil, nil
 	}
+	r.ExecutionMode = "worktree"
 	return &r, err
 }
 
 func (e *engineTx) HasRepo(ctx context.Context, projectID string) (bool, error) {
-	var n int
-	err := e.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_repos WHERE project_id = ?`, projectID).Scan(&n)
-	return n > 0, err
+	var exists bool
+	err := e.tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ?)
+		    OR EXISTS (SELECT 1 FROM project_resources WHERE project_id = ? AND kind = 'local_directory')`,
+		projectID, projectID).Scan(&exists)
+	return exists, err
+}
+
+func (e *engineTx) ProjectResourcesForDaemon(ctx context.Context, projectID, userID, daemonID string) ([]engine.WorkspaceResource, error) {
+	return projectResourcesForDaemonTx(ctx, e.tx, projectID, userID, daemonID)
 }
 
 func (e *engineTx) Skill(ctx context.Context, taskID, idOrSlug string) (*engine.Skill, error) {

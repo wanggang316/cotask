@@ -478,13 +478,15 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 	// A job of a task runs in the team of the task, and a turn of the bot in
 	// the team of its project: a cotask command of the agent acts in that
 	// team. It wins over a variable of the agent.
-	var team sql.NullString
+	var team, jobProjectID, jobDaemonID, jobUserID sql.NullString
 	err = s.db.QueryRowContext(ctx,
-		`SELECT tm.slug FROM agent_tasks j
+		`SELECT tm.slug, COALESCE(t.project_id, j.project_id), r.daemon_id, r.user_id
+		   FROM agent_tasks j
 		   LEFT JOIN tasks t ON t.id = j.room_task_id
-		   LEFT JOIN projects p ON p.id = j.project_id
-		   JOIN teams tm ON tm.id = COALESCE(t.team_id, p.team_id)
-		  WHERE j.id = ?`, taskID).Scan(&team)
+		   LEFT JOIN projects p ON p.id = COALESCE(t.project_id, j.project_id)
+		   LEFT JOIN teams tm ON tm.id = COALESCE(t.team_id, p.team_id)
+		   LEFT JOIN runtimes r ON r.id = j.runtime_id
+		  WHERE j.id = ?`, taskID).Scan(&team, &jobProjectID, &jobDaemonID, &jobUserID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, quarantined, err
 	}
@@ -493,6 +495,13 @@ func (s *Store) ClaimTaskWithQuarantine(ctx context.Context, userID, runtimeID s
 			ct.Env = map[string]string{}
 		}
 		ct.Env["COTASK_TEAM"] = team.String
+	}
+	if jobProjectID.Valid && jobProjectID.String != "" {
+		res, rerr := projectResourcesForDaemonTx(ctx, s.db, jobProjectID.String, jobUserID.String, jobDaemonID.String)
+		if rerr != nil {
+			return nil, quarantined, rerr
+		}
+		ct.ProjectResources = modelWorkspaceResources(res)
 	}
 	ct.CustomArgs = []string{}
 	if !ct.ReadOnly && ct.Role != engine.BotScanRole && customArgs != "" {

@@ -1,0 +1,89 @@
+package models
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestNormalizeSparsePaths(t *testing.T) {
+	got, err := NormalizeSparsePaths([]string{"services/api", "services/api/", "libs/core", "services/api"})
+	if err != nil {
+		t.Fatalf("NormalizeSparsePaths valid: %v", err)
+	}
+	want := []string{"services/api", "libs/core"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	gotEmpty, err := NormalizeSparsePaths(nil)
+	if err != nil || len(gotEmpty) != 0 {
+		t.Fatalf("nil sparse paths = %v, %v; want empty", gotEmpty, err)
+	}
+
+	bad := []string{
+		"",
+		"   ",
+		"/etc/passwd",
+		"C:/Windows",
+		"c:foo",
+		"../secret",
+		"a/../b",
+		".",
+		"./a",
+		"a/./b",
+		".git",
+		".git/config",
+		".GIT/hooks",
+		"a\\b",
+		"a\x00b",
+		"a\nb",
+		"a\rb",
+		"a\tb",
+		"a//b",
+	}
+	for _, p := range bad {
+		if _, err := NormalizeSparsePaths([]string{p}); err == nil {
+			t.Errorf("NormalizeSparsePaths(%q) should fail", p)
+		}
+	}
+
+	tooMany := make([]string, MaxSparsePaths+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("dir-%d", i)
+	}
+	if _, err := NormalizeSparsePaths(tooMany); err == nil {
+		t.Fatal("expected error for more than MaxSparsePaths entries")
+	}
+}
+
+func TestValidateLocalPath(t *testing.T) {
+	for _, ok := range []string{"/src/app", "/Users/alice/dev/repo", "/tmp/work"} {
+		if _, err := ValidateLocalPath(ok); err != nil {
+			t.Errorf("ValidateLocalPath(%q) unexpected error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "   ", "relative/path", "./local", "../up", "~", "~/repo", "/", "///", "/..", "C:\\", "C:/", "C:", "/tmp/a\x00b", "/tmp/a\nb"} {
+		if _, err := ValidateLocalPath(bad); err == nil {
+			t.Errorf("ValidateLocalPath(%q) should fail", bad)
+		}
+	}
+}
+
+func TestValidateResourceName(t *testing.T) {
+	if got, err := ValidateResourceName("  Primary Repo  "); err != nil || got != "Primary Repo" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := ValidateResourceName("   "); err == nil {
+		t.Fatal("blank name should fail")
+	}
+	// Exactly 120 multi-byte runes is valid.
+	ok120 := strings.Repeat("界", MaxResourceNameRunes)
+	if _, err := ValidateResourceName(ok120); err != nil {
+		t.Fatalf("120 CJK runes should pass: %v", err)
+	}
+	// 121 runes should fail.
+	if _, err := ValidateResourceName(strings.Repeat("界", MaxResourceNameRunes+1)); err == nil {
+		t.Fatal("121 runes should fail")
+	}
+}

@@ -301,10 +301,53 @@ const OwnerRole = "owner"
 
 // Workspace is the working directory of a task context on one daemon.
 type Workspace struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Git    bool   `json:"git,omitempty"`
+	Path          string                `json:"path"`
+	Branch        string                `json:"branch,omitempty"`
+	Base          string                `json:"base,omitempty"`
+	Git           bool                  `json:"git,omitempty"`
+	ExecutionMode string                `json:"executionMode,omitempty"`
+	ManifestPath  string                `json:"manifestPath,omitempty"`
+	Resources     []ProvisionedResource `json:"resources,omitempty"`
+}
+
+// ProjectResourceSummary is prompt-safe metadata for a project resource.
+// It intentionally omits any user-specific local directory path.
+type ProjectResourceSummary struct {
+	ID            string
+	Kind          string // git_repo | local_directory
+	Name          string
+	RepoURL       string
+	BaseBranch    string
+	SparsePaths   []string
+	ExecutionMode string // worktree | in_place
+	IsPrimary     bool
+}
+
+// WorkspaceResource is a resolved project resource handed to a daemon.
+type WorkspaceResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Name          string   `json:"name"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	LocalPath     string   `json:"localPath,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"`
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
+}
+
+// ProvisionedResource records the daemon-resolved directory for one resource.
+type ProvisionedResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"`
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
 }
 
 // RoleState is the agent session of one role in a task context.
@@ -341,11 +384,13 @@ type Task struct {
 	State       string // state name; empty for a task without a project
 	Category    string
 	Labels      []string
-	Priority    int
-	ProjectID   string
-	ProjectKey  string
-	ProjectName string
-	ParentID    string
+	Priority           int
+	ProjectID          string
+	ProjectKey         string
+	ProjectName        string
+	ProjectDescription string
+	ProjectResources   []ProjectResourceSummary
+	ParentID           string
 }
 
 // Binding is one workflow that a project enables, at its current version.
@@ -411,8 +456,10 @@ type RoomEvent struct {
 type Repo struct {
 	Root string
 	// URL is the repository that the daemon clones when Root is empty.
-	URL  string
-	Base string
+	URL           string
+	Base          string
+	SparsePaths   []string
+	ExecutionMode string // worktree | in_place
 }
 
 // JobKind is the kind of work a daemon executes.
@@ -474,13 +521,16 @@ type JobSpec struct {
 
 // WorkspaceOp is the payload of a workspace job.
 type WorkspaceOp struct {
-	Op     string `json:"op"` // provision | cleanup
-	Root   string `json:"root,omitempty"`
-	URL    string `json:"url,omitempty"` // repository to clone without a Root
-	Base   string `json:"base,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Name   string `json:"name,omitempty"` // directory name for a new workspace
+	Op            string              `json:"op"` // provision | cleanup
+	Root          string              `json:"root,omitempty"`
+	URL           string              `json:"url,omitempty"` // repository to clone without a Root
+	Base          string              `json:"base,omitempty"`
+	Branch        string              `json:"branch,omitempty"`
+	Path          string              `json:"path,omitempty"`
+	Name          string              `json:"name,omitempty"` // directory name for a new workspace
+	SparsePaths   []string            `json:"sparsePaths,omitempty"`
+	ExecutionMode string              `json:"executionMode,omitempty"`
+	Resources     []WorkspaceResource `json:"resources,omitempty"`
 }
 
 // JobRef locates the step that a turn token belongs to.
@@ -592,6 +642,9 @@ type Tx interface {
 	Repo(ctx context.Context, projectID, userID, daemonID string) (*Repo, error)
 	// HasRepo tells if the project has a repository path on any machine.
 	HasRepo(ctx context.Context, projectID string) (bool, error)
+	// ProjectResourcesForDaemon returns all git_repo resources plus local_directory
+	// resources strictly matching (projectID, userID, daemonID).
+	ProjectResourcesForDaemon(ctx context.Context, projectID, userID, daemonID string) ([]WorkspaceResource, error)
 
 	// Skill finds a skill of the team of a task by id or slug.
 	Skill(ctx context.Context, taskID, idOrSlug string) (*Skill, error)

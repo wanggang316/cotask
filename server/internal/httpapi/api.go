@@ -186,6 +186,10 @@ func (a *API) buildRouter() http.Handler {
 							r.Get("/states", a.handleListProjectStates)
 							r.Get("/workflows", a.handleListProjectWorkflows)
 							r.Get("/repos", a.handleListProjectRepos)
+							r.Get("/resources", a.handleListProjectResources)
+							r.Post("/resources", a.handleCreateProjectResource)
+							r.Patch("/resources/{resourceId}", a.handleUpdateProjectResource)
+							r.Delete("/resources/{resourceId}", a.handleDeleteProjectResource)
 							// The channel of the project and its bot.
 							r.Get("/bot", a.handleGetProjectBot)
 							r.Get("/bot/output", a.handleGetBotOutput)

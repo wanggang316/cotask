@@ -71,6 +71,7 @@ type BotProject struct {
 	Key         string
 	Name        string
 	Description string
+	Resources   []ProjectResourceSummary
 	BotAgentID  string
 	// BotSince is when the project got its bot. The bot does not read older
 	// events of the channel.

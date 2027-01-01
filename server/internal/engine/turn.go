@@ -85,7 +85,14 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 	}
 	if repo != nil {
 		op.Root, op.URL, op.Base = repo.Root, repo.URL, repo.Base
-		op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
+		op.SparsePaths = append([]string(nil), repo.SparsePaths...)
+		op.ExecutionMode = repo.ExecutionMode
+		if op.ExecutionMode == "" {
+			op.ExecutionMode = "worktree"
+		}
+		if op.ExecutionMode != "in_place" {
+			op.Branch = "cotask/" + strings.ToLower(o.task.Identifier)
+		}
 	} else {
 		// An empty directory is correct only for a project without a
 		// repository. A path that is set for a different machine means that
@@ -97,6 +104,13 @@ func (o *op) startWorkspace(c *Cursor, step *workflow.Step) (result, error) {
 		if elsewhere {
 			return attn(AttentionConfig, "the project has no repository path for the machine of the agent of the role %q; set it on the Workflow page", step.Role), nil
 		}
+	}
+	if o.task.ProjectID != "" {
+		resources, err := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID)
+		if err != nil {
+			return result{}, err
+		}
+		op.Resources = resources
 	}
 	jobID, err := o.tx.Enqueue(o.ctx, JobSpec{
 		Kind: JobWorkspace, TaskID: o.task.ID, RunID: o.run.ID, StepID: step.ID,
@@ -177,6 +191,15 @@ func (o *op) startTurn(c *Cursor, step *workflow.Step, attempt int) (result, err
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(prompt))
+
+	if step.Skill == "" {
+		if ov := FormatProjectOverview(o.task.ProjectDescription, o.task.ProjectResources); ov != "" {
+			b.WriteString("\n\n" + ov)
+		}
+		if ws := o.tc.Workspace; ws != nil && (ws.ManifestPath != "" || len(ws.Resources) > 1 || ws.ExecutionMode == "in_place") {
+			b.WriteString("\n" + formatWorkspaceSection(ws))
+		}
+	}
 
 	if attempt > 1 && step.Expect != nil {
 		fmt.Fprintf(&b, "\n\nYour last turn ended without the delivery %q. The run cannot continue without it.", step.Expect.Delivery)
@@ -392,6 +415,9 @@ func (o *op) skillPrompt(step *workflow.Step, resume bool) (prompt, problem stri
 		fmt.Fprintf(&b, "You work on task **%s**: %s. The task is in the state %q of the project %s.\n",
 			o.task.Identifier, o.task.Title, o.task.State, o.task.ProjectName)
 	}
+	if ov := FormatProjectOverview(o.task.ProjectDescription, o.task.ProjectResources); ov != "" {
+		b.WriteString("\n" + ov + "\n")
+	}
 	b.WriteString("\n## Task\n\n")
 	if desc := strings.TrimSpace(o.task.Description); desc != "" {
 		b.WriteString(desc + "\n")
@@ -408,12 +434,7 @@ func (o *op) skillPrompt(step *workflow.Step, resume bool) (prompt, problem stri
 		fmt.Fprintf(&b, "\n## Last result\n\nFrom %s, with the verdict `%s`:\n\n%s\n", o.roleName(d.Role), d.Verdict, strings.TrimSpace(d.Body))
 	}
 	if ws := o.tc.Workspace; ws != nil {
-		b.WriteString("\n## Workspace\n\n")
-		if ws.Git {
-			fmt.Fprintf(&b, "The working directory is a git worktree of the repository. Branch: `%s`. Base branch: `%s`.\n", ws.Branch, ws.Base)
-		} else {
-			b.WriteString("The working directory is an empty directory, not a git repository.\n")
-		}
+		b.WriteString(formatWorkspaceSection(ws))
 	}
 	return b.String(), "", nil
 }

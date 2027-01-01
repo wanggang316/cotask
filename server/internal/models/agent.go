@@ -216,14 +216,29 @@ type ClaimedTask struct {
 	DeadlineAt string            `json:"deadlineAt,omitempty"`
 	IsPrecheck bool              `json:"isPrecheck,omitempty"`
 	Scratch    bool              `json:"scratch,omitempty"`
-	ReadOnly   bool              `json:"readOnly,omitempty"`
-	ScanMode   string            `json:"scanMode,omitempty"`
-	Workspace  *WorkspaceOp      `json:"workspace,omitempty"`
+	ReadOnly         bool                `json:"readOnly,omitempty"`
+	ScanMode         string              `json:"scanMode,omitempty"`
+	Workspace        *WorkspaceOp        `json:"workspace,omitempty"`
+	ProjectResources []WorkspaceResource `json:"projectResources,omitempty"`
 
 	// AcceptsInput is set for a turn that takes new messages of people
 	// while it runs. The daemon reads them from the input endpoint of the
 	// task.
 	AcceptsInput bool `json:"acceptsInput,omitempty"`
+}
+
+// WorkspaceResource is a resolved project resource delivered to the daemon
+// for workspace provisioning or task execution.
+type WorkspaceResource struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"` // git_repo | local_directory
+	Name          string   `json:"name"`
+	RepoURL       string   `json:"repoUrl,omitempty"`
+	BaseBranch    string   `json:"baseBranch,omitempty"`
+	SparsePaths   []string `json:"sparsePaths,omitempty"`
+	LocalPath     string   `json:"localPath,omitempty"`
+	ExecutionMode string   `json:"executionMode,omitempty"` // worktree | in_place
+	IsPrimary     bool     `json:"isPrimary,omitempty"`
 }
 
 // TurnInput is a message of a person for a turn that runs. Text is the
@@ -250,11 +265,14 @@ type WorkspaceOp struct {
 	Op   string `json:"op"` // provision | cleanup
 	Root string `json:"root,omitempty"`
 	// URL is the repository to clone when the machine has no Root of it.
-	URL    string `json:"url,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Name   string `json:"name,omitempty"`
+	URL           string              `json:"url,omitempty"`
+	Base          string              `json:"base,omitempty"`
+	Branch        string              `json:"branch,omitempty"`
+	Path          string              `json:"path,omitempty"`
+	Name          string              `json:"name,omitempty"`
+	SparsePaths   []string            `json:"sparsePaths,omitempty"`
+	ExecutionMode string              `json:"executionMode,omitempty"` // worktree | in_place
+	Resources     []WorkspaceResource `json:"resources,omitempty"`
 }
 
 // TaskMessageBatch is a flush of streamed timeline entries.

@@ -259,6 +259,10 @@ func (s *fakeStore) HasRepo(context.Context, string) (bool, error) {
 	return len(s.repos) > 0, nil
 }
 
+func (s *fakeStore) ProjectResourcesForDaemon(context.Context, string, string, string) ([]WorkspaceResource, error) {
+	return nil, nil
+}
+
 func (s *fakeStore) SetTaskState(_ context.Context, taskID, state string) error {
 	cat, ok := s.states[strings.ToLower(state)]
 	if !ok {

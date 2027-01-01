@@ -51,6 +51,11 @@ func (s *Store) CreateProject(ctx context.Context, teamID string, in ProjectInpu
 	if err := ensureStates(ctx, tx, id, defaultStates); err != nil {
 		return nil, err
 	}
+	if in.RepoURL != "" {
+		if err := syncPrimaryGitFromLegacyTx(ctx, tx, id, in.RepoURL, in.RepoBranch, now); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -130,6 +135,18 @@ func (s *Store) UpdateProject(ctx context.Context, teamID, id string, fields map
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	_, touchedURL := fields["repo_url"]
+	_, touchedBranch := fields["repo_branch"]
+	if touchedURL || touchedBranch {
+		var curURL, curBranch string
+		if err := tx.QueryRowContext(ctx, `SELECT repo_url, repo_branch FROM projects WHERE id = ? AND team_id = ?`, id, teamID).
+			Scan(&curURL, &curBranch); err != nil {
+			return nil, err
+		}
+		if err := syncPrimaryGitFromLegacyTx(ctx, tx, id, curURL, curBranch, nowStr()); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

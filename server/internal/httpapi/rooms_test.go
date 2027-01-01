@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gump/cotask/server/internal/models"
 )
 
 // roomFixture is a server with one user, one daemon with a claude runtime,
@@ -97,10 +99,15 @@ func (f *roomFixture) task(id string) taskView {
 
 type claimedJob struct {
 	ID, Kind, Role, Prompt, WorkDir, PriorSessionID, Script, DeadlineAt, ScanMode string
-	AcceptsInput, ReadOnly, Scratch, IsPrecheck                             bool
-	TimeoutSec                                                              int
-	Env                                                                     map[string]string
-	Workspace                                                               *struct{ Op, Name, Root, URL, Base, Path, Branch string }
+	AcceptsInput, ReadOnly, Scratch, IsPrecheck                                   bool
+	TimeoutSec                                                                    int
+	Env                                                                           map[string]string
+	ProjectResources                                                              []models.WorkspaceResource
+	Workspace                                                                     *struct {
+		Op, Name, Root, URL, Base, Path, Branch, ExecutionMode string
+		SparsePaths                                            []string
+		Resources                                              []models.WorkspaceResource
+	}
 }
 
 // claim takes the next job as the daemon does. It returns nil when the queue

@@ -353,9 +353,20 @@ func (o *op) stepClose(step *workflow.Step) (result, error) {
 		if err != nil {
 			return result{}, err
 		}
-		op := &WorkspaceOp{Op: "cleanup", Path: ws.Path, Branch: ws.Branch}
+		op := &WorkspaceOp{
+			Op:            "cleanup",
+			Path:          ws.Path,
+			Branch:        ws.Branch,
+			Name:          o.task.Identifier,
+			ExecutionMode: ws.ExecutionMode,
+		}
 		if repo != nil {
 			op.Root, op.URL = repo.Root, repo.URL
+		}
+		if o.task.ProjectID != "" {
+			if resources, rerr := o.tx.ProjectResourcesForDaemon(o.ctx, o.task.ProjectID, o.tc.UserID, o.tc.DaemonID); rerr == nil {
+				op.Resources = resources
+			}
 		}
 		// Without an agent on the machine nobody can remove the workspace;
 		// the task closes all the same and the directory stays.
@@ -617,6 +628,9 @@ func (o *op) jobEnv(role string) map[string]string {
 		env["WORKSPACE"] = ws.Path
 		env["WORKSPACE_BRANCH"] = ws.Branch
 		env["WORKSPACE_BASE"] = ws.Base
+		if ws.ManifestPath != "" {
+			env["COTASK_PROJECT_RESOURCES"] = ws.ManifestPath
+		}
 	}
 	return env
 }

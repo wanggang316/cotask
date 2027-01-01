@@ -396,14 +396,25 @@ func eventWaitMatches(pattern string, filter map[string]string, eventType string
 	return true
 }
 
-// ProjectsForRepo returns project IDs in teamID whose repo_url matches owner/name.
+// ProjectsForRepo returns project IDs in teamID whose repo_url or git_repo
+// project_resources match owner/name.
 func (s *Store) ProjectsForRepo(ctx context.Context, teamID, repo string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, repo_url FROM projects WHERE team_id = ? AND status = 'active' AND repo_url != ''`, teamID)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.id, p.repo_url
+		  FROM projects p
+		 WHERE p.team_id = ? AND p.status = 'active' AND p.repo_url != ''
+		UNION
+		SELECT p.id, pr.repo_url
+		  FROM projects p
+		  JOIN project_resources pr ON pr.project_id = p.id
+		 WHERE p.team_id = ? AND p.status = 'active' AND pr.kind = 'git_repo' AND pr.repo_url != ''`,
+		teamID, teamID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	want := strings.ToLower(strings.TrimSpace(repo))
+	seen := map[string]bool{}
 	var out []string
 	for rows.Next() {
 		var id, repoURL string
@@ -412,7 +423,10 @@ func (s *Store) ProjectsForRepo(ctx context.Context, teamID, repo string) ([]str
 		}
 		norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(repoURL), ".git"))
 		if norm == want || strings.HasSuffix(norm, "/"+want) || strings.HasSuffix(norm, ":"+want) {
-			out = append(out, id)
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
 		}
 	}
 	return out, rows.Err()

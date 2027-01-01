@@ -737,3 +737,80 @@ func TestReviewR4HardeningMigration(t *testing.T) {
 		t.Fatalf("schedule_runs new column count = %d, want 2", colCount)
 	}
 }
+
+func TestProjectResourcesMigration(t *testing.T) {
+	d := openAt(t, "0047_review_r4_hardening.sql")
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u1', 'a@example.com', 'Alice', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ('u2', 'b@example.com', 'Bob', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO teams (id, name, slug, created_at, updated_at) VALUES ('t1', 'Team', 'team', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p1', 't1', 'ENG', 'Engineering', 'https://github.com/acme/shop', 'develop', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO projects (id, team_id, key, name, repo_url, repo_branch, created_at, updated_at) VALUES ('p2', 't1', 'OPS', 'Operations', '', '', ?, ?)`, now, now)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p1', 'u1', 'dmn-1', '/src/shop', 'main')`)
+	exec(t, d, `INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES ('p1', 'u2', 'dmn-1', '/home/bob/shop', '')`)
+
+	if err := migrate(d, ""); err != nil {
+		t.Fatalf("migrate from 0047 to 0048: %v", err)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key errors = %d", n)
+	}
+
+	// Backfilled git_repo for p1 only (p2 had empty repo_url).
+	var kind, name, repoURL, baseBranch, sparsePaths, execMode string
+	var isPrimary, position int
+	if err := d.QueryRow(`SELECT kind, name, repo_url, base_branch, sparse_paths, execution_mode, is_primary, position FROM project_resources WHERE project_id = 'p1' AND kind = 'git_repo'`).
+		Scan(&kind, &name, &repoURL, &baseBranch, &sparsePaths, &execMode, &isPrimary, &position); err != nil {
+		t.Fatalf("scan backfilled git_repo: %v", err)
+	}
+	if kind != "git_repo" || name == "" || repoURL != "https://github.com/acme/shop" || baseBranch != "develop" || sparsePaths != "[]" || execMode != "worktree" || isPrimary != 1 || position != 0 {
+		t.Fatalf("unexpected backfilled git_repo: %q %q %q %q %q %q %d %d", kind, name, repoURL, baseBranch, sparsePaths, execMode, isPrimary, position)
+	}
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p2'`); n != 0 {
+		t.Fatalf("project without repo_url should not backfill resources, got %d", n)
+	}
+
+	// Backfilled local_directory rows for both users.
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources WHERE project_id = 'p1' AND kind = 'local_directory'`); n != 2 {
+		t.Fatalf("local_directory backfill count = %d, want 2", n)
+	}
+	var localPath, localBase string
+	if err := d.QueryRow(`SELECT local_path, base_branch, execution_mode, is_primary FROM project_resources WHERE project_id = 'p1' AND kind = 'local_directory' AND user_id = 'u1' AND daemon_id = 'dmn-1'`).
+		Scan(&localPath, &localBase, &execMode, &isPrimary); err != nil {
+		t.Fatalf("scan backfilled local_directory: %v", err)
+	}
+	if localPath != "/src/shop" || localBase != "main" || execMode != "worktree" || isPrimary != 1 {
+		t.Fatalf("unexpected local_directory: %q %q %q %d", localPath, localBase, execMode, isPrimary)
+	}
+
+	// CHECK constraints: git_repo cannot use in_place or have user_id/local_path.
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, execution_mode) VALUES ('bad1', 'p1', 'git_repo', 'bad', 'https://github.com/a/b', 'in_place')`); err == nil {
+		t.Fatal("git_repo with execution_mode=in_place should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, user_id) VALUES ('bad2', 'p1', 'git_repo', 'bad', 'https://github.com/a/b', 'u1')`); err == nil {
+		t.Fatal("git_repo with user_id should violate CHECK")
+	}
+	// CHECK constraints: local_directory requires user_id and daemon_id and empty repo_url.
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, local_path) VALUES ('bad3', 'p1', 'local_directory', 'bad', '/tmp/x')`); err == nil {
+		t.Fatal("local_directory without user_id/daemon_id should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, user_id, daemon_id, local_path) VALUES ('bad4', 'p1', 'local_directory', 'bad', 'https://github.com/a/b', 'u1', 'dmn-1', '/tmp/x')`); err == nil {
+		t.Fatal("local_directory with repo_url should violate CHECK")
+	}
+
+	// Partial unique indexes: at most one primary git_repo per project and one primary local_directory per (project, user, daemon).
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, repo_url, is_primary) VALUES ('dup-git', 'p1', 'git_repo', 'second', 'https://github.com/acme/other', 1)`); err == nil {
+		t.Fatal("duplicate primary git_repo should violate partial unique index")
+	}
+	if _, err := d.Exec(`INSERT INTO project_resources (id, project_id, kind, name, user_id, daemon_id, local_path, is_primary) VALUES ('dup-local', 'p1', 'local_directory', 'second', 'u1', 'dmn-1', '/src/other', 1)`); err == nil {
+		t.Fatal("duplicate primary local_directory for same (project, user, daemon) should violate partial unique index")
+	}
+	// Non-primary secondary resources are allowed.
+	exec(t, d, `INSERT INTO project_resources (id, project_id, kind, name, repo_url, is_primary, position) VALUES ('sec-git', 'p1', 'git_repo', 'docs', 'https://github.com/acme/docs', 0, 1)`)
+	exec(t, d, `INSERT INTO project_resources (id, project_id, kind, name, user_id, daemon_id, local_path, execution_mode, is_primary, position) VALUES ('sec-local', 'p1', 'local_directory', 'scratch', 'u1', 'dmn-1', '/src/scratch', 'in_place', 0, 1)`)
+
+	// Cascade delete on project removes resources.
+	exec(t, d, `DELETE FROM projects WHERE id = 'p1'`)
+	if n := count(t, d, `SELECT COUNT(*) FROM project_resources`); n != 0 {
+		t.Fatalf("project_resources should cascade delete, got %d", n)
+	}
+}

@@ -356,16 +356,32 @@ func (s *Store) ListProjectRepos(ctx context.Context, projectID string) ([]model
 }
 
 // SetProjectRepo records where the repository of a project is on the machine
-// of a user. An empty root removes the record.
+// of a user. An empty root removes the record. Keeps project_resources synced
+// in the same transaction.
 func (s *Store) SetProjectRepo(ctx context.Context, r models.ProjectRepo) error {
-	if strings.TrimSpace(r.Root) == "" {
-		_, err := s.db.ExecContext(ctx,
-			`DELETE FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, r.ProjectID, r.UserID, r.DaemonID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(project_id, user_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
-		r.ProjectID, r.UserID, r.DaemonID, strings.TrimSpace(r.Root), strings.TrimSpace(r.BaseBranch))
-	return err
+	defer tx.Rollback()
+	root := strings.TrimSpace(r.Root)
+	base := strings.TrimSpace(r.BaseBranch)
+	now := nowStr()
+	if root == "" {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM project_repos WHERE project_id = ? AND user_id = ? AND daemon_id = ?`, r.ProjectID, r.UserID, r.DaemonID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO project_repos (project_id, user_id, daemon_id, root, base_branch) VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(project_id, user_id, daemon_id) DO UPDATE SET root = excluded.root, base_branch = excluded.base_branch`,
+			r.ProjectID, r.UserID, r.DaemonID, root, base); err != nil {
+			return err
+		}
+	}
+	if err := syncPrimaryLocalFromLegacyTx(ctx, tx, r.ProjectID, r.UserID, r.DaemonID, root, base, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
