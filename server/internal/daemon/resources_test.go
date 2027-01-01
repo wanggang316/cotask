@@ -1916,6 +1916,10 @@ func TestR6Pending(t *testing.T) {
 		}
 		wtRel := containerID.Rel + "/wt"
 		wtAbs := filepath.Join(canonBase, filepath.FromSlash(wtRel))
+		wtID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", "r6-pend-k1", "wt")
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		if err := writeAllocationLedger(root, "r6-pend-k1", &allocationLedger{
 			StorageKey:    "r6-pend-k1",
@@ -1930,6 +1934,7 @@ func TestR6Pending(t *testing.T) {
 				AbsPath:   wtAbs,
 				Branch:    "cotask/intended",
 				Primary:   true,
+				Worktree:  wtID,
 			}},
 		}); err != nil {
 			t.Fatal(err)
@@ -2144,4 +2149,259 @@ func TestR6Tomb(t *testing.T) {
 			t.Fatalf("tombstone with trailing %q must still block reprovision", suffix)
 		}
 	}
+}
+
+func TestR7Pending(t *testing.T) {
+	setupPending := func(t *testing.T, key, taskID, branch string) (canonBase string, root *os.Root, repo string, pw pendingWorktreeRecord) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		var err error
+		canonBase, err = canonicalWorkspaceBase()
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err = os.OpenRoot(canonBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		repo = t.TempDir()
+		initMultiDirRepo(t, repo)
+
+		containerID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce := "fedcba9876543210fedcba9876543210"
+		markerRel := containerID.Rel + "/" + worktreeOwnerMarkerFile
+		markerJSON, _ := json.Marshal(worktreeOwnerMarker{StorageKey: key, TaskID: taskID, Nonce: nonce})
+		if err := writeAtomicRootFile(root, markerRel, append(markerJSON, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markerID, err := captureFileIdentity(root, markerRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key, "wt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtRel := containerID.Rel + "/wt"
+		wtAbs := filepath.Join(canonBase, filepath.FromSlash(wtRel))
+		pw = pendingWorktreeRecord{
+			RepoRoot:  canonicalRepoPath(repo),
+			Container: containerID,
+			Marker:    markerID,
+			Nonce:     nonce,
+			Rel:       wtRel,
+			AbsPath:   wtAbs,
+			Branch:    branch,
+			Primary:   true,
+			Worktree:  wtID,
+		}
+		if err := writeAllocationLedger(root, key, &allocationLedger{
+			StorageKey:       key,
+			TaskID:           taskID,
+			ExecutionMode:    models.ExecutionModeWorktree,
+			PendingWorktrees: []pendingWorktreeRecord{pw},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return canonBase, root, repo, pw
+	}
+
+	t.Run("replaced", func(t *testing.T) {
+		canonBase, _, repo, pw := setupPending(t, "r7-rep-k1", "owner-r7", "cotask/intended")
+		// Populate pre-reserved wt via Git, move it aside, then add a DIFFERENT
+		// worktree on the SAME branch with untracked keep at pw.AbsPath!
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatalf("git worktree add: %v", err)
+		}
+		aside := filepath.Join(canonBase, "aside")
+		if _, err := git(t.Context(), repo, "worktree", "move", pw.AbsPath, aside); err != nil {
+			t.Fatalf("git worktree move: %v", err)
+		}
+		if _, err := git(t.Context(), repo, "worktree", "add", "--force", pw.AbsPath, pw.Branch); err != nil {
+			t.Fatalf("git worktree add replacement: %v", err)
+		}
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("keep-replaced"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-rep-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+			t.Fatalf("expected identity mismatch error for same-branch replaced worktree, got %v", err)
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-replaced" {
+			t.Fatalf("replaced same-branch checkout keep file was deleted: %q err=%v", data, rerr)
+		}
+		if _, lerr := os.Stat(filepath.Join(canonBase, ".allocations", "r7-rep-k1.json")); lerr != nil {
+			t.Fatalf("ledger must remain after mismatch: %v", lerr)
+		}
+	})
+
+	t.Run("same", func(t *testing.T) {
+		canonBase, _, repo, pw := setupPending(t, "r7-same-k1", "owner-r7", "cotask/same")
+		// Remove empty pre-reserved wt and replace with an independent same-branch
+		// checkout (different inode) containing keep before child completion!
+		if err := os.Remove(pw.AbsPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatalf("add independent same-branch checkout: %v", err)
+		}
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("keep-same"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-same-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+			t.Fatalf("expected identity mismatch error for independent same-branch checkout, got %v", err)
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-same" {
+			t.Fatalf("independent same-branch checkout keep file was deleted: %q err=%v", data, rerr)
+		}
+		if _, lerr := os.Stat(filepath.Join(canonBase, ".allocations", "r7-same-k1.json")); lerr != nil {
+			t.Fatalf("ledger must remain after mismatch: %v", lerr)
+		}
+	})
+
+	t.Run("interrupted", func(t *testing.T) {
+		canonBase, root, repo, pw := setupPending(t, "r7-int-k1", "owner-r7", "cotask/int")
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatal(err)
+		}
+		// Clean child checkout via Phase 1 manually (simulating transition to Phase 2),
+		// then stage pw.Marker with real ledger persistence callback and stop!
+		rec, found, err := readAllocationLedger(root, "r7-int-k1")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		persist := func() error { return writeAllocationLedger(root, "r7-int-k1", rec) }
+		if err := removeVerifiedWorktreeWithID(t.Context(), root, canonBase, rec.PendingWorktrees[0].RepoRoot, rec.PendingWorktrees[0].Worktree, nil, persist); err != nil {
+			t.Fatalf("clean child: %v", err)
+		}
+		rec.PendingWorktrees[0].CheckoutCleaned = true
+		rec.PendingWorktrees[0].Worktree = nil
+		if err := persist(); err != nil {
+			t.Fatal(err)
+		}
+		opRel, _, staged, err := stageForVerifiedDeletion(root, rec.PendingWorktrees[0].Marker, false, persist)
+		if err != nil || !staged {
+			t.Fatalf("stage marker: staged=%v err=%v", staged, err)
+		}
+
+		// Retry cleanupWorkspace -> must resume marker removal, remove .trash/op-*,
+		// remove empty container, and retire the ledger!
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-int-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("retry cleanup after interrupted marker stage: %v", err)
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(opRel))); !os.IsNotExist(serr) {
+			t.Fatalf("staging op dir %s remained after retry: %v", opRel, serr)
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, ".allocations", "r7-int-k1.json")); !os.IsNotExist(serr) {
+			t.Fatalf("ledger was not retired after Phase 2 completion: %v", serr)
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(pw.Container.Rel))); !os.IsNotExist(serr) {
+			t.Fatalf("container remained after retry: %v", serr)
+		}
+	})
+
+	t.Run("nonempty", func(t *testing.T) {
+		canonBase, _, repo, pw := setupPending(t, "r7-ne-k1", "owner-r7", "cotask/ne")
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatal(err)
+		}
+		extra := filepath.Join(canonBase, filepath.FromSlash(pw.Container.Rel), "extra")
+		if err := os.WriteFile(extra, []byte("blocker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// First cleanup cleans child & marker, then fails ENOTEMPTY on container.
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-ne-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected ENOTEMPTY error on first cleanup")
+		}
+		// Remove extra file; retry MUST succeed without demanding the deleted marker!
+		if err := os.Remove(extra); err != nil {
+			t.Fatal(err)
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-ne-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err != nil {
+			t.Fatalf("retry cleanup after removing extra file failed: %v", err)
+		}
+		if _, serr := os.Stat(filepath.Join(canonBase, ".allocations", "r7-ne-k1.json")); !os.IsNotExist(serr) {
+			t.Fatalf("ledger was not retired on retry: %v", serr)
+		}
+	})
+
+	t.Run("padded", func(t *testing.T) {
+		canonBase, root, _, pw := setupPending(t, "r7-pad-k1", "owner-r7", "cotask/pad")
+		markerAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Marker.Rel))
+		validJSON, err := os.ReadFile(markerAbs)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Exact maxMarkerFileBytes (8192) padded single JSON succeeds.
+		exactPad := append(append([]byte(nil), validJSON...), []byte(strings.Repeat(" ", maxMarkerFileBytes-len(validJSON)))...)
+		if err := os.WriteFile(markerAbs, exactPad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyContainerAndMarker(root, pw.Container, pw.Marker, "r7-pad-k1", "owner-r7", pw.Nonce); err != nil {
+			t.Fatalf("exact limit (%d bytes) marker should succeed: %v", len(exactPad), err)
+		}
+
+		// 2. Limit+1 (8193) bytes fails overflow check.
+		overPad := append(append([]byte(nil), exactPad...), ' ')
+		if err := os.WriteFile(markerAbs, overPad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyContainerAndMarker(root, pw.Container, pw.Marker, "r7-pad-k1", "owner-r7", pw.Nonce); err == nil {
+			t.Fatal("limit+1 marker must fail overflow check")
+		}
+
+		// 3. 8192 spaces + hidden second JSON object fails both verify and cleanup!
+		hidden := append(append([]byte(nil), validJSON...), []byte(strings.Repeat(" ", maxMarkerFileBytes)+`{"storageKey":"r7-pad-k1","taskId":"other","nonce":"x"}`)...)
+		if err := os.WriteFile(markerAbs, hidden, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyContainerAndMarker(root, pw.Container, pw.Marker, "r7-pad-k1", "owner-r7", pw.Nonce); err == nil {
+			t.Fatal("padded marker with hidden second JSON object must fail verifyContainerAndMarker")
+		}
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r7",
+			StorageKey:    "r7-pad-k1",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("padded marker with hidden second JSON object must fail cleanupWorkspace")
+		}
+	})
 }

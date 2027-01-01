@@ -1426,15 +1426,16 @@ type worktreeOwnerMarker struct {
 }
 
 type pendingWorktreeRecord struct {
-	RepoRoot  string       `json:"repoRoot"`
-	Container *dirIdentity `json:"container,omitempty"`
-	Marker    *dirIdentity `json:"marker,omitempty"`
-	Nonce     string       `json:"nonce,omitempty"`
-	Rel       string       `json:"rel"`
-	AbsPath   string       `json:"absPath"`
-	Branch    string       `json:"branch"`
-	Primary   bool         `json:"primary,omitempty"`
-	Worktree  *dirIdentity `json:"worktree,omitempty"`
+	RepoRoot        string       `json:"repoRoot"`
+	Container       *dirIdentity `json:"container,omitempty"`
+	Marker          *dirIdentity `json:"marker,omitempty"`
+	Nonce           string       `json:"nonce,omitempty"`
+	Rel             string       `json:"rel"`
+	AbsPath         string       `json:"absPath"`
+	Branch          string       `json:"branch"`
+	Primary         bool         `json:"primary,omitempty"`
+	Worktree        *dirIdentity `json:"worktree,omitempty"`
+	CheckoutCleaned bool         `json:"checkoutCleaned,omitempty"`
 }
 
 type allocationLedger struct {
@@ -1716,7 +1717,24 @@ func worktreeRegistered(ctx context.Context, repoRoot, targetPath string) (bool,
 	return false, nil
 }
 
-const worktreeOwnerMarkerFile = ".cotask-owner"
+const (
+	worktreeOwnerMarkerFile = ".cotask-owner"
+	maxMarkerFileBytes      = 8192
+)
+
+// readBoundedFile reads at most limit+1 bytes from r and rejects any input
+// larger than limit bytes so truncation can never synthesize a premature EOF
+// hiding trailing JSON records or junk.
+func readBoundedFile(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds maximum size of %d bytes", limit)
+	}
+	return data, nil
+}
 
 // verifyContainerAndMarker checks that container matches its recorded (Dev, Ino)
 // and that <container>/.cotask-owner is a regular non-symlink file matching its
@@ -1765,9 +1783,9 @@ func verifyContainerAndMarker(root *os.Root, container, marker *dirIdentity, exp
 		return err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 8192))
+	data, err := readBoundedFile(f, maxMarkerFileBytes)
 	if err != nil {
-		return err
+		return fmt.Errorf("read owner marker %q: %w", marker.Rel, err)
 	}
 	var got worktreeOwnerMarker
 	if err := decodeStrictSingleJSON(data, &got); err != nil {
@@ -1801,9 +1819,9 @@ func verifyWorktreeBacklinkAndBranch(root *os.Root, relDir, absWtPath, repoRoot,
 		return err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 8192))
+	raw, err := readBoundedFile(f, maxMarkerFileBytes)
 	if err != nil {
-		return err
+		return fmt.Errorf("read worktree %q .git pointer: %w", relDir, err)
 	}
 	line := strings.TrimSpace(string(raw))
 	gitDir, ok := strings.CutPrefix(line, "gitdir:")
@@ -1942,8 +1960,11 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 		}
 	}
 
-	// Create exclusive per-worktree parent container and authenticated owner
-	// marker outside <containerRel>/wt BEFORE invoking git worktree add.
+	// Create exclusive per-worktree parent container, authenticated owner
+	// marker outside <containerRel>/wt, AND exclusive empty <containerRel>/wt
+	// directory BEFORE persisting PendingWorktrees and invoking git worktree add.
+	// git worktree add populates an existing empty directory in place while
+	// preserving its OS (Dev, Ino) identity.
 	containerID, cerr := mkdirExclusiveNoFollow(root, 0o755, containerParts...)
 	if cerr != nil {
 		return "", "", "", nil, cerr
@@ -1974,6 +1995,13 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 		_ = removeEmptyVerifiedDirWithID(context.Background(), root, canonBase, containerID, nil, nil)
 		return "", "", "", nil, mferr
 	}
+	wtParts := append(append([]string(nil), containerParts...), "wt")
+	reservedWtID, wterr := mkdirExclusiveNoFollow(root, 0o755, wtParts...)
+	if wterr != nil {
+		_ = removeVerifiedFileWithID(context.Background(), root, markerID, nil)
+		_ = removeEmptyVerifiedDirWithID(context.Background(), root, canonBase, containerID, nil, nil)
+		return "", "", "", nil, wterr
+	}
 
 	pw := pendingWorktreeRecord{
 		RepoRoot:  repoRoot,
@@ -1984,15 +2012,38 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 		AbsPath:   wtAbs,
 		Branch:    usedBranch,
 		Primary:   isPrimary,
+		Worktree:  reservedWtID,
 	}
 	if ledger != nil && ledgerKey != "" {
 		ledger.PendingWorktrees = append(ledger.PendingWorktrees, pw)
 		if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
 			removePendingWorktree(ledger, repoRoot, wtRel)
+			_ = removeEmptyVerifiedDirWithID(context.Background(), root, canonBase, reservedWtID, nil, nil)
 			_ = removeVerifiedFileWithID(context.Background(), root, markerID, nil)
 			_ = removeEmptyVerifiedDirWithID(context.Background(), root, canonBase, containerID, nil, nil)
 			return "", "", "", nil, fmt.Errorf("persist pending worktree intent: %w", werr)
 		}
+	}
+
+	verifyReservedWorktree := func() error {
+		wfi, err := root.Lstat(wtRel)
+		if err != nil {
+			return err
+		}
+		if wfi.Mode()&os.ModeSymlink != 0 || !wfi.IsDir() {
+			return fmt.Errorf("worktree leaf %q is symlinked or not a directory", wtRel)
+		}
+		dev, ino, ok := fileIdentityFunc(wfi)
+		if !ok {
+			return fmt.Errorf("OS file identity unavailable for %q", wtRel)
+		}
+		if reservedWtID.Dev == 0 && reservedWtID.Ino == 0 {
+			return fmt.Errorf("missing pre-reserved identity for %q", wtRel)
+		}
+		if dev != reservedWtID.Dev || ino != reservedWtID.Ino {
+			return fmt.Errorf("worktree leaf %q identity mismatch", wtRel)
+		}
+		return nil
 	}
 
 	var gitErr error
@@ -2008,41 +2059,41 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 
 	if gitErr != nil {
 		// Reconcile partial checkout ONLY when container + marker + nonce +
-		// exact two-way backlink + intended branch all verify cleanly.
+		// exact pre-reserved child identity + two-way backlink + intended branch
+		// all verify cleanly.
 		if verifyContainerAndMarker(root, containerID, markerID, ledgerKey, ownerID, nonce) == nil &&
+			verifyReservedWorktree() == nil &&
 			verifyWorktreeBacklinkAndBranch(root, wtRel, wtAbs, repoRoot, usedBranch) == nil {
-			if captured, capErr := captureDirIdentity(root, wtRel); capErr == nil && captured != nil {
-				if ledger != nil && ledgerKey != "" {
-					removePendingWorktree(ledger, repoRoot, wtRel)
-					if isPrimary {
-						ledger.PrimaryRepoRoot = repoRoot
-						ledger.PrimaryWorktree = captured
-						ledger.PrimaryContainer = containerID
-						ledger.PrimaryMarker = markerID
-					} else {
-						ledger.SecondaryWorktrees = append(ledger.SecondaryWorktrees, secondaryWorktreeRecord{
-							RepoRoot:  repoRoot,
-							Dir:       *captured,
-							Container: containerID,
-							Marker:    markerID,
-						})
-					}
-					if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
-						return usedBranch, baseBranch, wtAbs, captured, errors.Join(gitErr, werr)
-					}
+			if ledger != nil && ledgerKey != "" {
+				removePendingWorktree(ledger, repoRoot, wtRel)
+				if isPrimary {
+					ledger.PrimaryRepoRoot = repoRoot
+					ledger.PrimaryWorktree = reservedWtID
+					ledger.PrimaryContainer = containerID
+					ledger.PrimaryMarker = markerID
+				} else {
+					ledger.SecondaryWorktrees = append(ledger.SecondaryWorktrees, secondaryWorktreeRecord{
+						RepoRoot:  repoRoot,
+						Dir:       *reservedWtID,
+						Container: containerID,
+						Marker:    markerID,
+					})
 				}
-				return usedBranch, baseBranch, wtAbs, captured, gitErr
+				if werr := writeAllocationLedger(root, ledgerKey, ledger); werr != nil {
+					return usedBranch, baseBranch, wtAbs, reservedWtID, errors.Join(gitErr, werr)
+				}
 			}
+			return usedBranch, baseBranch, wtAbs, reservedWtID, gitErr
 		}
-		// Keep pending intent (with container/marker/nonce) in ledger so
-		// rollback/cleanup reconciles and removes or quarantines safely.
+		// Keep pending intent (with pre-reserved child identity, container,
+		// marker, and nonce) in ledger so rollback/cleanup reconciles safely.
 		return "", "", "", nil, gitErr
 	}
 
-	dirID, aerr := captureDirIdentity(root, wtRel)
-	if aerr != nil {
-		return usedBranch, baseBranch, wtAbs, nil, fmt.Errorf("worktree leaf %q is not a real directory after creation: %w", wtRel, aerr)
+	if verr := verifyReservedWorktree(); verr != nil {
+		return usedBranch, baseBranch, wtAbs, nil, fmt.Errorf("worktree leaf %q failed identity verification after creation: %w", wtRel, verr)
 	}
+	dirID = reservedWtID
 	if ledger != nil && ledgerKey != "" {
 		removePendingWorktree(ledger, repoRoot, wtRel)
 		if isPrimary {
@@ -2515,11 +2566,19 @@ func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase,
 	return nil
 }
 
-// reconcilePendingWorktreeLocked cleans up a pending worktree intent recorded
-// prior to git worktree add (e.g., after a crash, cancel, or hook failure).
-// It requires verified exclusive container identity, marker identity + nonce,
-// exact two-way .git backlink, and intended branch before removing anything;
-// ambiguous/legacy intents or unrelated checkouts are quarantined untouched.
+// reconcilePendingWorktreeLocked cleans up a pending worktree intent in two
+// durably persisted phases:
+//   - Phase 1 (!pw.CheckoutCleaned): requires verified exclusive container
+//     identity, authenticated marker identity + nonce, AND pre-reserved child
+//     worktree identity (Dev, Ino) — never overwriting a recorded child identity
+//     or adopting an unverified checkout. Removes the child checkout (resuming
+//     from pw.Worktree.StagedRel if interrupted) and verifies Git registration
+//     is absent, then sets pw.CheckoutCleaned = true, clears pw.Worktree, and
+//     persists the ledger BEFORE touching pw.Marker.
+//   - Phase 2 (pw.CheckoutCleaned): never re-enters Phase 1. Resumes or removes
+//     pw.Marker (persisting pw.Marker = nil), then removes empty pw.Container
+//     non-recursively (resuming from StagedRel or retaining Phase 2 state on
+//     ENOTEMPTY so a retry after removing foreign files retires cleanly).
 func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBase string, pw *pendingWorktreeRecord, expectedStorageKey, expectedTaskID string, protected []string, persist func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2527,92 +2586,122 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 	if pw == nil || pw.Rel == "" || pw.RepoRoot == "" {
 		return fmt.Errorf("quarantining malformed pending worktree record")
 	}
-	if pw.Container == nil || pw.Marker == nil || strings.TrimSpace(pw.Nonce) == "" || strings.TrimSpace(pw.Branch) == "" {
-		return fmt.Errorf("quarantining ambiguous legacy pending worktree %q without container identity and ownership nonce", pw.Rel)
-	}
-	if pw.Rel != pw.Container.Rel+"/wt" {
-		return fmt.Errorf("quarantining pending worktree %q: path does not match container %q", pw.Rel, pw.Container.Rel)
-	}
 
-	// If a previous retry already staged the worktree, resume removing it first.
-	if pw.Worktree != nil && pw.Worktree.StagedRel != "" {
-		if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
-			return err
+	if !pw.CheckoutCleaned {
+		if pw.Container == nil || pw.Marker == nil || strings.TrimSpace(pw.Nonce) == "" || strings.TrimSpace(pw.Branch) == "" {
+			return fmt.Errorf("quarantining ambiguous legacy pending worktree %q without container identity and ownership nonce", pw.Rel)
 		}
-		pw.Worktree = nil
-	}
+		if pw.Rel != pw.Container.Rel+"/wt" {
+			return fmt.Errorf("quarantining pending worktree %q: path does not match container %q", pw.Rel, pw.Container.Rel)
+		}
+		if pw.Worktree == nil || pw.Worktree.Rel != pw.Rel || (pw.Worktree.Dev == 0 && pw.Worktree.Ino == 0) {
+			return fmt.Errorf("quarantining pending worktree %q without pre-reserved child directory identity", pw.Rel)
+		}
 
-	// Verify container + marker identity & nonce if container still exists.
-	_, cLstatErr := root.Lstat(pw.Container.Rel)
-	containerExists := cLstatErr == nil
-	if cLstatErr != nil && !os.IsNotExist(cLstatErr) {
-		return cLstatErr
-	}
-	if containerExists {
+		// Phase 1 always requires a verified container + marker + nonce; never
+		// accept a missing marker as authorization to adopt or delete a child.
 		if err := verifyContainerAndMarker(root, pw.Container, pw.Marker, expectedStorageKey, expectedTaskID, pw.Nonce); err != nil {
 			return fmt.Errorf("quarantining pending worktree %q: %w", pw.Rel, err)
 		}
-	}
 
-	// Check whether pw.Rel exists on disk.
-	fi, lerr := root.Lstat(pw.Rel)
-	if os.IsNotExist(lerr) {
-		unlock := lockRepo(pw.RepoRoot)
-		reg, rerr := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
-		if rerr == nil && reg {
-			_, perr := git(ctx, pw.RepoRoot, "worktree", "prune")
-			if perr != nil {
-				unlock()
-				return fmt.Errorf("git worktree prune: %w", perr)
+		// Resume already-staged worktree removal, or verify + stage using the
+		// pre-reserved (Dev, Ino) without ever overwriting pw.Worktree.
+		if pw.Worktree.StagedRel != "" {
+			if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+				return err
 			}
-			reg, rerr = worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+		} else {
+			fi, lerr := root.Lstat(pw.Rel)
+			if os.IsNotExist(lerr) {
+				unlock := lockRepo(pw.RepoRoot)
+				reg, rerr := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+				if rerr == nil && reg {
+					_, perr := git(ctx, pw.RepoRoot, "worktree", "prune")
+					if perr != nil {
+						unlock()
+						return fmt.Errorf("git worktree prune: %w", perr)
+					}
+					reg, rerr = worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+				}
+				unlock()
+				if rerr != nil {
+					return rerr
+				}
+				if reg {
+					return fmt.Errorf("pending worktree %q is still registered in git after prune", pw.Rel)
+				}
+			} else if lerr != nil {
+				return lerr
+			} else {
+				if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+					return fmt.Errorf("quarantining non-directory or symlinked pending worktree %q", pw.Rel)
+				}
+				// Verify whether Git populated the pre-reserved directory (has .git
+				// or is registered) vs left it empty after failing before checkout.
+				_, gitFileErr := root.Lstat(pw.Rel + "/.git")
+				hasGitFile := gitFileErr == nil
+				if gitFileErr != nil && !os.IsNotExist(gitFileErr) {
+					return gitFileErr
+				}
+				unlock := lockRepo(pw.RepoRoot)
+				reg, rerr := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+				unlock()
+				if rerr != nil {
+					return rerr
+				}
+				if hasGitFile || reg {
+					if err := verifyWorktreeBacklinkAndBranch(root, pw.Rel, pw.AbsPath, pw.RepoRoot, pw.Branch); err != nil {
+						return fmt.Errorf("quarantining unverified pending worktree %q: %w", pw.Rel, err)
+					}
+					if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+						return err
+					}
+				} else {
+					// Pre-reserved empty directory was never populated by Git:
+					// remove strictly as empty directory with verified (Dev, Ino).
+					if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist); err != nil {
+						return err
+					}
+				}
+			}
 		}
-		unlock()
-		if rerr != nil {
-			return rerr
-		}
-		if reg {
-			return fmt.Errorf("pending worktree %q is still registered in git after prune", pw.Rel)
-		}
-	} else if lerr != nil {
-		return lerr
-	} else {
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return fmt.Errorf("quarantining non-directory or symlinked pending worktree %q", pw.Rel)
-		}
-		if err := verifyWorktreeBacklinkAndBranch(root, pw.Rel, pw.AbsPath, pw.RepoRoot, pw.Branch); err != nil {
-			return fmt.Errorf("quarantining unverified pending worktree %q: %w", pw.Rel, err)
-		}
-		dirID, cerr := captureDirIdentity(root, pw.Rel)
-		if cerr != nil {
-			return cerr
-		}
-		pw.Worktree = dirID
+
+		// Persist durable transition to Phase 2 before touching pw.Marker!
+		pw.CheckoutCleaned = true
+		pw.Worktree = nil
 		if persist != nil {
 			if perr := persist(); perr != nil {
 				return perr
 			}
 		}
-		if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
-			return err
-		}
-		pw.Worktree = nil
 	}
 
-	// Remove verified marker file, then empty verified container non-recursively.
-	if err := removeVerifiedFileWithID(ctx, root, pw.Marker, persist); err != nil {
-		return err
+	// Phase 2: remove verified marker file (resuming if staged), persist clear,
+	// then remove empty verified container non-recursively.
+	if pw.Marker != nil && (pw.Marker.Rel != "" || pw.Marker.StagedRel != "") {
+		if err := removeVerifiedFileWithID(ctx, root, pw.Marker, persist); err != nil {
+			return err
+		}
+		pw.Marker = nil
+		if persist != nil {
+			if perr := persist(); perr != nil {
+				return perr
+			}
+		}
 	}
-	if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Container, protected, persist); err != nil {
-		return err
+	if pw.Container != nil && (pw.Container.Rel != "" || pw.Container.StagedRel != "") {
+		if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Container, protected, persist); err != nil {
+			return err
+		}
+		pw.Container = nil
 	}
 	return nil
 }
 
 // cleanupLedgerLocked removes verified artifacts recorded in rec in reverse
-// dependency order, persisting staging paths before renames, removing container
-// directories strictly non-recursively (rmdir), and updating rec as each entry
-// succeeds so any interrupted or failed cleanup retains remaining entries.
+// dependency order, persisting staging paths and phase transitions before
+// advancing, removing container directories strictly non-recursively (rmdir),
+// and retaining any remaining entries on interruption or error.
 func cleanupLedgerLocked(ctx context.Context, root *os.Root, canonBase string, rec *allocationLedger, op *models.WorkspaceOp, protected []string) error {
 	if rec == nil {
 		return nil
@@ -2629,44 +2718,68 @@ func cleanupLedgerLocked(ctx context.Context, root *os.Root, canonBase string, r
 			return err
 		}
 		rec.PendingWorktrees = rec.PendingWorktrees[:last]
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	for len(rec.SecondaryWorktrees) > 0 {
 		last := len(rec.SecondaryWorktrees) - 1
 		sw := &rec.SecondaryWorktrees[last]
-		if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, sw.RepoRoot, &sw.Dir, protected, persist); err != nil {
-			return err
+		if sw.Dir.Rel != "" || sw.Dir.StagedRel != "" {
+			if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, sw.RepoRoot, &sw.Dir, protected, persist); err != nil {
+				return err
+			}
+			sw.Dir = dirIdentity{}
+			if err := persist(); err != nil {
+				return err
+			}
 		}
-		if sw.Marker != nil {
+		if sw.Marker != nil && (sw.Marker.Rel != "" || sw.Marker.StagedRel != "") {
 			if err := removeVerifiedFileWithID(ctx, root, sw.Marker, persist); err != nil {
 				return err
 			}
 			sw.Marker = nil
+			if err := persist(); err != nil {
+				return err
+			}
 		}
-		if sw.Container != nil {
+		if sw.Container != nil && (sw.Container.Rel != "" || sw.Container.StagedRel != "") {
 			if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, sw.Container, protected, persist); err != nil {
 				return err
 			}
 			sw.Container = nil
 		}
 		rec.SecondaryWorktrees = rec.SecondaryWorktrees[:last]
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	if rec.Secondary != nil {
 		if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, rec.Secondary, protected, persist); err != nil {
 			return err
 		}
 		rec.Secondary = nil
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	if rec.MetaFile != nil {
 		if err := removeVerifiedFileWithID(ctx, root, rec.MetaFile, persist); err != nil {
 			return err
 		}
 		rec.MetaFile = nil
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	if rec.Meta != nil {
 		if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, rec.Meta, protected, persist); err != nil {
 			return err
 		}
 		rec.Meta = nil
+		if err := persist(); err != nil {
+			return err
+		}
 	}
 	recMode := rec.ExecutionMode
 	if recMode == "" {
@@ -2686,24 +2799,36 @@ func cleanupLedgerLocked(ctx context.Context, root *os.Root, canonBase string, r
 				return err
 			}
 			rec.PrimaryWorktree = nil
+			if err := persist(); err != nil {
+				return err
+			}
 		}
 		if rec.PrimaryMarker != nil {
 			if err := removeVerifiedFileWithID(ctx, root, rec.PrimaryMarker, persist); err != nil {
 				return err
 			}
 			rec.PrimaryMarker = nil
+			if err := persist(); err != nil {
+				return err
+			}
 		}
 		if rec.PrimaryContainer != nil {
 			if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, rec.PrimaryContainer, protected, persist); err != nil {
 				return err
 			}
 			rec.PrimaryContainer = nil
+			if err := persist(); err != nil {
+				return err
+			}
 		}
 		if rec.Scratch != nil {
 			if err := removeVerifiedRelWithIDPersist(ctx, root, canonBase, rec.Scratch, protected, persist); err != nil {
 				return err
 			}
 			rec.Scratch = nil
+			if err := persist(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
