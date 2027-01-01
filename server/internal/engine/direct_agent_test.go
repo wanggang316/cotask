@@ -943,3 +943,68 @@ steps:
 		t.Fatalf("safe ref in EventExec detail was altered: %+v", detailMap)
 	}
 }
+
+func TestR7ExecAndText(t *testing.T) {
+	// 1. Direct RedactHostPaths on URL query paths, joined flags, non-ASCII delimiters,
+	// adjacent brackets, and path-internal ']' before '/'.
+	textCases := []struct {
+		in   string
+		want string
+	}{
+		{in: "https://example.org/open?path=/data/team/secret", want: "https://example.org/open?path=<local-path>"},
+		{in: "https://github.com/org/repo origin/main cotask/eng-1", want: "https://github.com/org/repo origin/main cotask/eng-1"},
+		{in: "open /dir]/private/file: denied", want: "open <local-path>: denied"},
+		{in: "open /outside/Client [Secret]/private/file: denied", want: "open <local-path>: denied"},
+		{in: "/data/team[Secret]/private/file", want: "<local-path>"},
+		{in: "/data/team/Client[Secret]/private/file", want: "<local-path>"},
+		{in: "-I/opt/private/include", want: "-I<local-path>"},
+		{in: "error→/outside/private/file", want: "error→<local-path>"},
+	}
+	for _, tc := range textCases {
+		if got := RedactHostPaths(tc.in, nil, "/data/team"); got != tc.want {
+			t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// 2. Completed EventExec with joined flags, URL query path, and non-ASCII arrow
+	// delimiter must emit zero raw paths in keys or values.
+	def := yamlDef(t, `
+name: exec-r7
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"/data/team/secret","detail":{"cli":"-I/opt/private/include https://example.org/open?path=/data/team/secret","other":"error→/outside/private/file","https://example.org/open?path=/data/team/key":"-L/opt/lib/secret","safe":"https://github.com/org/repo origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("outcome = %v, want \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap := execEv.Payload["detail"].(map[string]any)
+	rawDetail := fmt.Sprint(detailMap)
+	for _, bad := range []string{"/opt/private", "/data/team", "/outside/private", "/opt/lib"} {
+		if strings.Contains(rawDetail, bad) {
+			t.Fatalf("EventExec detail leaked %q: %+v", bad, detailMap)
+		}
+	}
+	if detailMap["safe"] != "https://github.com/org/repo origin/main cotask/eng-1" {
+		t.Fatalf("safe repo URL and git refs altered: %+v", detailMap)
+	}
+}
