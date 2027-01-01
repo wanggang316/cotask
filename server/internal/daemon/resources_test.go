@@ -65,6 +65,8 @@ func TestWorkspaceSparseCheckoutCone(t *testing.T) {
 	op := &models.WorkspaceOp{
 		Op:            "provision",
 		Name:          "ENG-10",
+		TaskID:        "task-eng-10",
+		StorageKey:    "ENG-10",
 		Root:          repo,
 		Base:          "main",
 		Branch:        "cotask/eng-10",
@@ -109,7 +111,7 @@ func TestWorkspaceSparseCheckoutCone(t *testing.T) {
 
 	// Cleanup removes worktree and .meta/ENG-10.
 	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
-		Op: "cleanup", Name: "ENG-10", Root: repo, Path: ws.Path, ExecutionMode: models.ExecutionModeWorktree,
+		Op: "cleanup", Name: "ENG-10", TaskID: "task-eng-10", StorageKey: ws.StorageKey, Root: repo, Path: ws.Path, ExecutionMode: models.ExecutionModeWorktree,
 	}); err != nil {
 		t.Fatalf("cleanupWorkspace: %v", err)
 	}
@@ -139,6 +141,8 @@ func TestWorkspaceInPlacePreservesDirectoryAndCleanGitStatus(t *testing.T) {
 	op := &models.WorkspaceOp{
 		Op:            "provision",
 		Name:          "ENG-20",
+		TaskID:        "task-eng-20",
+		StorageKey:    "ENG-20",
 		Root:          repo,
 		Base:          "main",
 		ExecutionMode: models.ExecutionModeInPlace,
@@ -223,6 +227,8 @@ func TestWorkspaceSecondaryGitRepoWithSparsePaths(t *testing.T) {
 	op := &models.WorkspaceOp{
 		Op:            "provision",
 		Name:          "ENG-30",
+		TaskID:        "task-eng-30",
+		StorageKey:    "ENG-30",
 		Root:          primaryDir,
 		Base:          "main",
 		ExecutionMode: models.ExecutionModeInPlace,
@@ -300,6 +306,8 @@ func TestRunExecPassesProjectResourcesEnv(t *testing.T) {
 	ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
 		Op:            "provision",
 		Name:          "ENG-40",
+		TaskID:        "task-eng-40",
+		StorageKey:    "ENG-40",
 		Root:          repo,
 		Base:          "main",
 		ExecutionMode: models.ExecutionModeInPlace,
@@ -458,13 +466,13 @@ func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
 
 		// Two teams with identical identifier TASK-1 get separate scratch directories via StorageKey.
 		ws1, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "TASK-1", StorageKey: "teamA-task1-g1",
+			Op: "provision", Name: "TASK-1", TaskID: "teamA-task1", StorageKey: "teamA-task1-g1",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ws2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "TASK-1", StorageKey: "teamB-task1-g1",
+			Op: "provision", Name: "TASK-1", TaskID: "teamB-task1", StorageKey: "teamB-task1-g1",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -478,7 +486,7 @@ func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
 		}
 		// Closing team A's task must NOT remove team B's scratch workspace.
 		if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "cleanup", Name: "TASK-1", StorageKey: "teamA-task1-g1", Path: ws1.Path,
+			Op: "cleanup", Name: "TASK-1", TaskID: "teamA-task1", StorageKey: "teamA-task1-g1", Path: ws1.Path,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -490,13 +498,13 @@ func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
 		repo := filepath.Join(tmp, "shared-repo")
 		initMultiDirRepo(t, repo)
 		wt1, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "ENG-1", StorageKey: "proj1-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
+			Op: "provision", Name: "ENG-1", TaskID: "proj1-eng1", StorageKey: "proj1-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		wt2, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "ENG-1", StorageKey: "proj2-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
+			Op: "provision", Name: "ENG-1", TaskID: "proj2-eng1", StorageKey: "proj2-eng1-g1", Root: repo, Base: "main", Branch: "cotask/eng-1",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -516,20 +524,20 @@ func TestReviewR1_Batch4_DaemonSafetyIsolationAndUnwind(t *testing.T) {
 
 		// F12: daemon rejects in_place + non-empty sparsePaths.
 		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "ENG-1", StorageKey: "sp-inplace-g1", Root: repo, SparsePaths: []string{"src"}, ExecutionMode: models.ExecutionModeInPlace,
+			Op: "provision", Name: "ENG-1", TaskID: "t-sp-1", StorageKey: "sp-inplace-g1", Root: repo, SparsePaths: []string{"src"}, ExecutionMode: models.ExecutionModeInPlace,
 		}); err == nil {
 			t.Fatal("daemon must reject in_place with non-empty sparsePaths")
 		}
 		// F12: daemon rejects flag-like sparse paths.
 		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "ENG-2", StorageKey: "sp-flags-g1", Root: repo, Branch: "cotask/eng-2", SparsePaths: []string{"-x", "--upload-pack"}, ExecutionMode: models.ExecutionModeWorktree,
+			Op: "provision", Name: "ENG-2", TaskID: "t-sp-2", StorageKey: "sp-flags-g1", Root: repo, Branch: "cotask/eng-2", SparsePaths: []string{"-x", "--upload-pack"}, ExecutionMode: models.ExecutionModeWorktree,
 		}); err == nil {
 			t.Fatal("daemon must reject leading-hyphen sparsePaths")
 		}
 
 		// F13: partial failure after primary scratch creation unwinds newly created scratch dir.
 		_, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "ENG-3", StorageKey: "unwind-g1",
+			Op: "provision", Name: "ENG-3", TaskID: "t-unwind", StorageKey: "unwind-g1",
 			Resources: []models.WorkspaceResource{
 				{ID: "r-bad-git", Kind: models.ResourceKindGitRepo, Name: "bad-sec", RepoURL: filepath.Join(tmp, "nonexistent.git"), ExecutionMode: models.ExecutionModeWorktree},
 			},
@@ -565,7 +573,7 @@ func TestReviewR2_DaemonStorageBranchAndLedgerHardening(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
-			Op: "provision", Name: "TASK-1", StorageKey: "pre-existing-key",
+			Op: "provision", Name: "TASK-1", TaskID: "t-pre", StorageKey: "pre-existing-key",
 		}); err == nil {
 			t.Fatal("provision must refuse pre-existing unmanaged scratch directory")
 		}
@@ -764,4 +772,222 @@ func TestReviewR2_DaemonStorageBranchAndLedgerHardening(t *testing.T) {
 			t.Fatal("late provision created orphaned worktree despite tombstone")
 		}
 	})
+}
+
+func TestR3Ledger(t *testing.T) {
+	tmp := canonTempDir(t)
+	wsBase := filepath.Join(tmp, "ws")
+	t.Setenv("COTASK_WORKSPACES", wsBase)
+
+	// 1) Replacement directory swapped at a recorded scratch path must fail closed and preserve contents.
+	ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "TASK-1", TaskID: "task-orig", StorageKey: "alloc-swap-1",
+	})
+	if err != nil {
+		t.Fatalf("provision scratch: %v", err)
+	}
+	aside := filepath.Join(tmp, "orig-aside")
+	if err := os.Rename(ws.Path, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keepFile := filepath.Join(ws.Path, "keep")
+	if err := os.WriteFile(keepFile, []byte("precious\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "cleanup", TaskID: "task-orig", StorageKey: "alloc-swap-1",
+	}); err == nil {
+		t.Fatal("cleanup must quarantine and fail when directory (Dev, Ino) was replaced")
+	}
+	if got, err := os.ReadFile(keepFile); err != nil || string(got) != "precious\n" {
+		t.Fatalf("replacement directory sentinel damaged: %q %v", got, err)
+	}
+
+	// 2) Keyless / empty TaskID provision and keyless cleanup are refused without touching files.
+	if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "TASK-1", TaskID: "task-no-key", StorageKey: "",
+	}); err == nil {
+		t.Fatal("provision without StorageKey must fail")
+	}
+	if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "TASK-1", TaskID: "", StorageKey: "key-no-task",
+	}); err == nil {
+		t.Fatal("provision without TaskID must fail")
+	}
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "cleanup", Name: "TASK-1", Path: ws.Path,
+	}); err == nil {
+		t.Fatal("cleanup without StorageKey must refuse to delete unverified path")
+	}
+
+	// 3) Cleanup with mismatched TaskID for an existing StorageKey must fail without touching files.
+	wsOwned, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "TASK-2", TaskID: "task-owner-A", StorageKey: "alloc-owned-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedSentinel := filepath.Join(wsOwned.Path, "owned.txt")
+	if err := os.WriteFile(ownedSentinel, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "cleanup", TaskID: "task-owner-B", StorageKey: "alloc-owned-1",
+	}); err == nil {
+		t.Fatal("cleanup with mismatched TaskID must fail")
+	}
+	if got, err := os.ReadFile(ownedSentinel); err != nil || string(got) != "mine\n" {
+		t.Fatalf("mismatched cleanup damaged owner files: %q %v", got, err)
+	}
+}
+
+func TestR3Retry(t *testing.T) {
+	tmp := canonTempDir(t)
+	wsBase := filepath.Join(tmp, "ws")
+	t.Setenv("COTASK_WORKSPACES", wsBase)
+
+	// 1) Rejected StartTask (409 Conflict) aborts before provisionWorkspace or cleanupWorkspace executes.
+	var completedOrFailed int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"job cancelled"}`))
+		case strings.HasSuffix(r.URL.Path, "/complete"), strings.HasSuffix(r.URL.Path, "/fail"):
+			completedOrFailed++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+	d.runWorkspace(context.Background(), &models.ClaimedTask{
+		ID:   "ws-job-409",
+		Kind: "workspace",
+		Workspace: &models.WorkspaceOp{
+			Op: "provision", Name: "TASK-409", TaskID: "t-409", StorageKey: "t-409-a1",
+		},
+	})
+	if completedOrFailed != 0 {
+		t.Fatalf("expected 0 complete/fail calls after rejected StartTask, got %d", completedOrFailed)
+	}
+	if _, err := os.Stat(filepath.Join(wsBase, "scratch", "t-409-a1")); !os.IsNotExist(err) {
+		t.Fatal("provisionWorkspace ran despite rejected StartTask")
+	}
+
+	// 2) Canceled cleanup leaves ledger intact and returns error while worktree stays registered;
+	// retry succeeds (including pruning stale git registration), writes terminal tombstone before
+	// removing ledger, and permanently blocks re-allocating the same storageKey.
+	repo := filepath.Join(tmp, "retry-repo")
+	initMultiDirRepo(t, repo)
+	ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "ENG-77", TaskID: "t-77", StorageKey: "t-77-a1", Root: repo, Branch: "cotask/eng-77",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify no .tmp-* leftovers exist in .allocations after atomic ledger write.
+	allocEntries, err := os.ReadDir(filepath.Join(wsBase, ".allocations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range allocEntries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Fatalf("unexpected temp ledger leftover: %s", e.Name())
+		}
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := cleanupWorkspace(canceledCtx, &models.WorkspaceOp{
+		Op: "cleanup", TaskID: "t-77", StorageKey: "t-77-a1",
+	}); err == nil {
+		t.Fatal("canceled cleanup must return an error")
+	}
+	// Ledger must remain intact for retry and worktree still registered.
+	if _, err := os.Stat(filepath.Join(wsBase, ".allocations", "t-77-a1.json")); err != nil {
+		t.Fatalf("canceled cleanup removed ledger prematurely: %v", err)
+	}
+	if wt := run(t, repo, "git", "worktree", "list", "--porcelain"); !strings.Contains(wt, "t-77-a1") {
+		t.Fatalf("expected worktree still registered after canceled cleanup:\n%s", wt)
+	}
+
+	// Simulate directory removed externally while git registration remains stale -> retry prunes cleanly!
+	if err := os.RemoveAll(ws.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "cleanup", TaskID: "t-77", StorageKey: "t-77-a1",
+	}); err != nil {
+		t.Fatalf("retry cleanup after stale git registration failed: %v", err)
+	}
+	if wt := run(t, repo, "git", "worktree", "list", "--porcelain"); strings.Contains(wt, "t-77-a1") {
+		t.Fatalf("stale git worktree registration survived retry cleanup:\n%s", wt)
+	}
+	// Ledger unlinked and terminal tombstone present.
+	if _, err := os.Stat(filepath.Join(wsBase, ".allocations", "t-77-a1.json")); !os.IsNotExist(err) {
+		t.Fatal("ledger should be unlinked after successful cleanup")
+	}
+	if _, err := os.Stat(filepath.Join(wsBase, ".allocations", "t-77-a1.tombstone")); err != nil {
+		t.Fatalf("terminal tombstone missing after successful cleanup: %v", err)
+	}
+	// Replaying provision of the cleaned storageKey must fail closed permanently.
+	if _, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+		Op: "provision", Name: "ENG-77", TaskID: "t-77", StorageKey: "t-77-a1", Root: repo, Branch: "cotask/eng-77",
+	}); err == nil {
+		t.Fatal("reprovisioning a cleaned storageKey must fail closed due to terminal tombstone")
+	}
+}
+
+func TestR2Concurrent(t *testing.T) {
+	// Cold-start concurrency on a brand-new base directory with zero warm-up.
+	tmp := canonTempDir(t)
+	wsBase := filepath.Join(tmp, "cold-ws")
+	t.Setenv("COTASK_WORKSPACES", wsBase)
+
+	repo := filepath.Join(tmp, "cold-repo")
+	initMultiDirRepo(t, repo)
+
+	const workers = 6
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	branches := make(chan string, workers)
+	for i := 0; i < workers; i++ {
+		idx := i
+		go func() {
+			<-start
+			res, perr := provisionWorkspace(context.Background(), &models.WorkspaceOp{
+				Op:         "provision",
+				Name:       "TASK-1",
+				TaskID:     fmt.Sprintf("cold-task-%d", idx),
+				StorageKey: fmt.Sprintf("cold-key-%d", idx),
+				Root:       repo,
+				Branch:     "cotask/task-1",
+			})
+			if perr != nil {
+				errs <- perr
+				return
+			}
+			branches <- res.Branch
+			errs <- nil
+		}()
+	}
+	close(start)
+	for i := 0; i < workers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("cold-start concurrent provision failed: %v", err)
+		}
+	}
+	close(branches)
+	seen := map[string]bool{}
+	for b := range branches {
+		if seen[b] {
+			t.Fatalf("concurrent cold provisions collided on branch %q", b)
+		}
+		seen[b] = true
+	}
 }

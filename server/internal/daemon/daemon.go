@@ -6,8 +6,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -484,8 +486,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	defer releaseDir()
 
 	if err := d.client.Start(ctx, t.ID); err != nil {
-		d.logger.Printf("task %s: start: %v", t.ID, err)
-		if t.ReadOnly || t.Role == "bot_scan" {
+		d.logger.Printf("task %s: start rejected: %v", t.ID, err)
+		var apiErr *apiError
+		if t.ReadOnly || t.Role == "bot_scan" || ctx.Err() != nil || (errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusForbidden)) {
 			return
 		}
 	}
@@ -551,7 +554,7 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 				})
 			}
 			if root, rerr := os.OpenRoot(canonBase); rerr == nil {
-				if mpath, _, merr := writeWorkspaceManifest(root, canonBase, t.ID, false, workspaceManifest{
+				if mpath, _, merr := writeWorkspaceManifest(root, canonBase, t.ID, workspaceManifest{
 					TaskName:      safeName(t.ID),
 					WorkspacePath: canonWorkDir,
 					ExecutionMode: models.ExecutionModeWorktree,

@@ -55,7 +55,7 @@ func TestWorkspaceStartsFromTheRemoteBaseAndIsReused(t *testing.T) {
 		t.Fatal("setup: the local main must be behind")
 	}
 
-	op := &models.WorkspaceOp{Op: "provision", Name: "ENG-1", Root: root, Base: "main", Branch: "cotask/eng-1"}
+	op := &models.WorkspaceOp{Op: "provision", Name: "ENG-1", TaskID: "task-eng-1", StorageKey: "task-eng-1-a1", Root: root, Base: "main", Branch: "cotask/eng-1"}
 	ws, err := provisionWorkspace(context.Background(), op)
 	if err != nil {
 		t.Fatal(err)
@@ -71,16 +71,15 @@ func TestWorkspaceStartsFromTheRemoteBaseAndIsReused(t *testing.T) {
 		t.Fatalf("common dirs: %v", dirs)
 	}
 
-	// A second provision keeps the work that is there.
+	// Re-provisioning the same storageKey must fail closed (single-use allocation).
 	run(t, ws.Path, "git", "commit", "-q", "--allow-empty", "-m", "work")
 	work := run(t, ws.Path, "git", "rev-parse", "HEAD")
-	again, err := provisionWorkspace(context.Background(), op)
-	if err != nil || again.Path != ws.Path || run(t, again.Path, "git", "rev-parse", "HEAD") != work {
-		t.Fatalf("reuse: %+v %v", again, err)
+	if _, err := provisionWorkspace(context.Background(), op); err == nil {
+		t.Fatal("re-provisioning an already-allocated storageKey must fail")
 	}
 
 	// Cleanup removes the worktree and keeps the branch.
-	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{Op: "cleanup", Root: root, Path: ws.Path}); err != nil {
+	if err := cleanupWorkspace(context.Background(), &models.WorkspaceOp{Op: "cleanup", TaskID: "task-eng-1", StorageKey: ws.StorageKey, Root: root, Path: ws.Path}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(ws.Path); !os.IsNotExist(err) {
@@ -89,8 +88,9 @@ func TestWorkspaceStartsFromTheRemoteBaseAndIsReused(t *testing.T) {
 	if run(t, root, "git", "rev-parse", "cotask/eng-1") != work {
 		t.Fatal("the branch must stay")
 	}
-	// After a cleanup the same task gets its branch back.
-	back, err := provisionWorkspace(context.Background(), op)
+	// After a cleanup the same task gets its branch back under a fresh storageKey.
+	op2 := &models.WorkspaceOp{Op: "provision", Name: "ENG-1", TaskID: "task-eng-1", StorageKey: "task-eng-1-a2", Root: root, Base: "main", Branch: "cotask/eng-1"}
+	back, err := provisionWorkspace(context.Background(), op2)
 	if err != nil || run(t, back.Path, "git", "rev-parse", "HEAD") != work {
 		t.Fatalf("after cleanup: %+v %v", back, err)
 	}
@@ -102,8 +102,8 @@ func TestWorkspaceStartsFromTheRemoteBaseAndIsReused(t *testing.T) {
 
 func TestWorkspaceWithoutARepositoryIsAnEmptyDirectory(t *testing.T) {
 	t.Setenv("COTASK_WORKSPACES", t.TempDir())
-	ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{Op: "provision", Name: "TASK-1"})
-	if err != nil || ws.Git || !strings.HasSuffix(ws.Path, "scratch/TASK-1") {
+	ws, err := provisionWorkspace(context.Background(), &models.WorkspaceOp{Op: "provision", Name: "TASK-1", TaskID: "task-1", StorageKey: "task-1-a1"})
+	if err != nil || ws.Git || !strings.HasSuffix(ws.Path, "scratch/task-1-a1") {
 		t.Fatalf("workspace: %+v %v", ws, err)
 	}
 }
