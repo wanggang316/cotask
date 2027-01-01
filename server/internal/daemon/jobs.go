@@ -1364,6 +1364,18 @@ type dirIdentity struct {
 	StagedRel   string `json:"stagedRel,omitempty"`
 }
 
+func extractFileIdentity(fi os.FileInfo) (uint64, uint64, error) {
+	dev, ino, ok := fileIdentityFunc(fi)
+	if !ok || dev == 0 || ino == 0 {
+		return 0, 0, fmt.Errorf("OS file identity unavailable or incomplete")
+	}
+	return dev, ino, nil
+}
+
+func validIdentityPair(dev, ino uint64) bool {
+	return dev != 0 && ino != 0
+}
+
 func captureDirIdentity(root *os.Root, rel string) (*dirIdentity, error) {
 	fi, err := root.Lstat(rel)
 	if err != nil {
@@ -1372,7 +1384,10 @@ func captureDirIdentity(root *os.Root, rel string) (*dirIdentity, error) {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return nil, fmt.Errorf("refusing symlinked or non-directory path %q", rel)
 	}
-	dev, ino, _ := fileIdentityFunc(fi)
+	dev, ino, err := extractFileIdentity(fi)
+	if err != nil {
+		return nil, fmt.Errorf("capture directory identity %q: %w", rel, err)
+	}
 	return &dirIdentity{Rel: rel, Dev: dev, Ino: ino}, nil
 }
 
@@ -1384,7 +1399,10 @@ func captureFileIdentity(root *os.Root, rel string) (*dirIdentity, error) {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("refusing symlinked or non-regular file %q", rel)
 	}
-	dev, ino, _ := fileIdentityFunc(fi)
+	dev, ino, err := extractFileIdentity(fi)
+	if err != nil {
+		return nil, fmt.Errorf("capture file identity %q: %w", rel, err)
+	}
 	return &dirIdentity{Rel: rel, Dev: dev, Ino: ino}, nil
 }
 
@@ -1426,16 +1444,17 @@ type worktreeOwnerMarker struct {
 }
 
 type pendingWorktreeRecord struct {
-	RepoRoot        string       `json:"repoRoot"`
-	Container       *dirIdentity `json:"container,omitempty"`
-	Marker          *dirIdentity `json:"marker,omitempty"`
-	Nonce           string       `json:"nonce,omitempty"`
-	Rel             string       `json:"rel"`
-	AbsPath         string       `json:"absPath"`
-	Branch          string       `json:"branch"`
-	Primary         bool         `json:"primary,omitempty"`
-	Worktree        *dirIdentity `json:"worktree,omitempty"`
-	CheckoutCleaned bool         `json:"checkoutCleaned,omitempty"`
+	RepoRoot         string       `json:"repoRoot"`
+	Container        *dirIdentity `json:"container,omitempty"`
+	Marker           *dirIdentity `json:"marker,omitempty"`
+	Nonce            string       `json:"nonce,omitempty"`
+	Rel              string       `json:"rel"`
+	AbsPath          string       `json:"absPath"`
+	Branch           string       `json:"branch"`
+	Primary          bool         `json:"primary,omitempty"`
+	Worktree         *dirIdentity `json:"worktree,omitempty"`
+	StagedAsEmptyDir bool         `json:"stagedAsEmptyDir,omitempty"`
+	CheckoutCleaned  bool         `json:"checkoutCleaned,omitempty"`
 }
 
 type allocationLedger struct {
@@ -1538,9 +1557,9 @@ func readAllocationLedger(root *os.Root, storageKey string) (*allocationLedger, 
 		return nil, false, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := readBoundedFile(f, maxLedgerFileBytes)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("read allocation ledger: %w", err)
 	}
 	var rec allocationLedger
 	if err := decodeStrictSingleJSON(data, &rec); err != nil {
@@ -1565,6 +1584,9 @@ func writeAllocationLedger(root *os.Root, storageKey string, rec *allocationLedg
 		return err
 	}
 	data = append(data, '\n')
+	if len(data) > maxLedgerFileBytes {
+		return fmt.Errorf("allocation ledger exceeds maximum size of %d bytes", maxLedgerFileBytes)
+	}
 	if err := writeAtomicRootFile(root, rel, data, 0o600); err != nil {
 		return fmt.Errorf("write allocation ledger: %w", err)
 	}
@@ -1639,9 +1661,9 @@ func readAllocationTombstone(root *os.Root, storageKey string) (*allocationTombs
 		return nil, true, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := readBoundedFile(f, maxTombstoneFileBytes)
 	if err != nil {
-		return nil, true, err
+		return nil, true, fmt.Errorf("read allocation tombstone %q: %w", storageKey, err)
 	}
 	var tomb allocationTombstone
 	if err := decodeStrictSingleJSON(data, &tomb); err != nil {
@@ -1670,6 +1692,9 @@ func writeAllocationTombstone(root *os.Root, storageKey, taskID string) error {
 		return err
 	}
 	data = append(data, '\n')
+	if len(data) > maxTombstoneFileBytes {
+		return fmt.Errorf("allocation tombstone exceeds maximum size of %d bytes", maxTombstoneFileBytes)
+	}
 	if err := writeAtomicRootFile(root, rel, data, 0o600); err != nil {
 		return fmt.Errorf("write allocation tombstone: %w", err)
 	}
@@ -1719,7 +1744,12 @@ func worktreeRegistered(ctx context.Context, repoRoot, targetPath string) (bool,
 
 const (
 	worktreeOwnerMarkerFile = ".cotask-owner"
-	maxMarkerFileBytes      = 8192
+	// maxMarkerFileBytes bounds .cotask-owner marker and .git pointer reads.
+	maxMarkerFileBytes = 8 * 1024
+	// maxTombstoneFileBytes bounds .allocations/<storageKey>.tombstone reads and writes.
+	maxTombstoneFileBytes = 8 * 1024
+	// maxLedgerFileBytes bounds variable-size .allocations/<storageKey>.json reads and writes.
+	maxLedgerFileBytes = 256 * 1024
 )
 
 // readBoundedFile reads at most limit+1 bytes from r and rejects any input
@@ -1763,8 +1793,8 @@ func verifyContainerAndMarker(root *os.Root, container, marker *dirIdentity, exp
 	if cfi.Mode()&os.ModeSymlink != 0 || !cfi.IsDir() {
 		return fmt.Errorf("container %q is symlinked or not a directory", container.Rel)
 	}
-	cDev, cIno, cOk := fileIdentityFunc(cfi)
-	if !cOk || (container.Dev == 0 && container.Ino == 0) || cDev != container.Dev || cIno != container.Ino {
+	cDev, cIno, cErr := extractFileIdentity(cfi)
+	if cErr != nil || !validIdentityPair(container.Dev, container.Ino) || cDev != container.Dev || cIno != container.Ino {
 		return fmt.Errorf("container %q identity mismatch", container.Rel)
 	}
 	mfi, err := root.Lstat(marker.Rel)
@@ -1774,8 +1804,8 @@ func verifyContainerAndMarker(root *os.Root, container, marker *dirIdentity, exp
 	if mfi.Mode()&os.ModeSymlink != 0 || !mfi.Mode().IsRegular() {
 		return fmt.Errorf("owner marker %q is symlinked or not a regular file", marker.Rel)
 	}
-	mDev, mIno, mOk := fileIdentityFunc(mfi)
-	if !mOk || (marker.Dev == 0 && marker.Ino == 0) || mDev != marker.Dev || mIno != marker.Ino {
+	mDev, mIno, mErr := extractFileIdentity(mfi)
+	if mErr != nil || !validIdentityPair(marker.Dev, marker.Ino) || mDev != marker.Dev || mIno != marker.Ino {
 		return fmt.Errorf("owner marker %q identity mismatch", marker.Rel)
 	}
 	f, err := root.Open(marker.Rel)
@@ -2033,12 +2063,12 @@ func provisionWorktree(ctx context.Context, root *os.Root, canonBase, repoRoot, 
 		if wfi.Mode()&os.ModeSymlink != 0 || !wfi.IsDir() {
 			return fmt.Errorf("worktree leaf %q is symlinked or not a directory", wtRel)
 		}
-		dev, ino, ok := fileIdentityFunc(wfi)
-		if !ok {
-			return fmt.Errorf("OS file identity unavailable for %q", wtRel)
+		dev, ino, idErr := extractFileIdentity(wfi)
+		if idErr != nil {
+			return fmt.Errorf("OS file identity unavailable for %q: %w", wtRel, idErr)
 		}
-		if reservedWtID.Dev == 0 && reservedWtID.Ino == 0 {
-			return fmt.Errorf("missing pre-reserved identity for %q", wtRel)
+		if !validIdentityPair(reservedWtID.Dev, reservedWtID.Ino) {
+			return fmt.Errorf("missing or incomplete pre-reserved identity for %q", wtRel)
 		}
 		if dev != reservedWtID.Dev || ino != reservedWtID.Ino {
 			return fmt.Errorf("worktree leaf %q identity mismatch", wtRel)
@@ -2178,8 +2208,14 @@ func restoreStagedNoReplace(root *os.Root, stagedRel, origRel, opRel string) err
 //  4. On mismatch or unavailable OS identity, restores via atomic no-replace
 //     rename (or leaves quarantined in .trash/ if occupied) and returns error.
 func stageForVerifiedDeletion(root *os.Root, id *dirIdentity, expectDir bool, persist func() error) (opRel, stagedRel string, staged bool, err error) {
-	if root == nil || id == nil || id.Rel == "" {
+	if root == nil || id == nil || (id.Rel == "" && id.StagedRel == "") {
 		return "", "", false, nil
+	}
+	if id.Rel == "" {
+		return "", "", false, fmt.Errorf("quarantining staged path %q: missing original relative path", id.StagedRel)
+	}
+	if !validIdentityPair(id.Dev, id.Ino) {
+		return "", "", false, fmt.Errorf("quarantining path %q: missing or incomplete recorded allocation identity", id.Rel)
 	}
 	verifyStaged := func(curOpRel, curStagedRel string) error {
 		sfi, serr := root.Lstat(curStagedRel)
@@ -2189,12 +2225,12 @@ func stageForVerifiedDeletion(root *os.Root, id *dirIdentity, expectDir bool, pe
 		if sfi.Mode()&os.ModeSymlink != 0 || (expectDir && !sfi.IsDir()) || (!expectDir && !sfi.Mode().IsRegular()) {
 			return fmt.Errorf("refusing unexpected staged entry type for %q", id.Rel)
 		}
-		dev, ino, ok := fileIdentityFunc(sfi)
-		if !ok {
-			return fmt.Errorf("quarantining path %q: OS file identity unavailable", id.Rel)
+		dev, ino, idErr := extractFileIdentity(sfi)
+		if idErr != nil {
+			return fmt.Errorf("quarantining path %q: %w", id.Rel, idErr)
 		}
-		if id.Dev == 0 && id.Ino == 0 {
-			return fmt.Errorf("quarantining path %q: missing recorded allocation identity", id.Rel)
+		if !validIdentityPair(id.Dev, id.Ino) {
+			return fmt.Errorf("quarantining path %q: missing or incomplete recorded allocation identity", id.Rel)
 		}
 		if dev != id.Dev || ino != id.Ino {
 			if expectDir {
@@ -2463,8 +2499,14 @@ func removeVerifiedRelWithIDPersist(ctx context.Context, root *os.Root, canonBas
 //  3. Requires both !worktreeRegistered(origAbsPath) and
 //     !worktreeRegistered(stagedAbsPath) with ctx.Err() == nil.
 func removeVerifiedWorktreeWithID(ctx context.Context, root *os.Root, canonBase, repoRoot string, id *dirIdentity, protected []string, persist func() error) error {
-	if id == nil || id.Rel == "" {
+	if id == nil || (id.Rel == "" && id.StagedRel == "") {
 		return nil
+	}
+	if id.Rel == "" {
+		return fmt.Errorf("quarantining staged worktree %q: missing original relative path", id.StagedRel)
+	}
+	if !validIdentityPair(id.Dev, id.Ino) {
+		return fmt.Errorf("quarantining worktree %q: missing or incomplete recorded allocation identity", id.Rel)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2594,8 +2636,8 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 		if pw.Rel != pw.Container.Rel+"/wt" {
 			return fmt.Errorf("quarantining pending worktree %q: path does not match container %q", pw.Rel, pw.Container.Rel)
 		}
-		if pw.Worktree == nil || pw.Worktree.Rel != pw.Rel || (pw.Worktree.Dev == 0 && pw.Worktree.Ino == 0) {
-			return fmt.Errorf("quarantining pending worktree %q without pre-reserved child directory identity", pw.Rel)
+		if pw.Worktree == nil || pw.Worktree.Rel != pw.Rel || !validIdentityPair(pw.Worktree.Dev, pw.Worktree.Ino) {
+			return fmt.Errorf("quarantining pending worktree %q without complete pre-reserved child directory identity", pw.Rel)
 		}
 
 		// Phase 1 always requires a verified container + marker + nonce; never
@@ -2604,11 +2646,62 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 			return fmt.Errorf("quarantining pending worktree %q: %w", pw.Rel, err)
 		}
 
-		// Resume already-staged worktree removal, or verify + stage using the
-		// pre-reserved (Dev, Ino) without ever overwriting pw.Worktree.
+		// Resume already-staged worktree or empty-reservation removal, or verify
+		// and stage using the pre-reserved (Dev, Ino) without ever overwriting pw.Worktree.
 		if pw.Worktree.StagedRel != "" {
-			if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
-				return err
+			stagedAbs := filepath.Join(canonBase, filepath.FromSlash(pw.Worktree.StagedRel))
+			resumeEmpty := pw.StagedAsEmptyDir
+			if !resumeEmpty {
+				// Also detect an interrupted staged empty directory that has no
+				// .git pointer and no Git worktree registration at either path.
+				if _, gerr := root.Lstat(pw.Worktree.StagedRel + "/.git"); os.IsNotExist(gerr) {
+					unlock := lockRepo(pw.RepoRoot)
+					regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+					regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
+					unlock()
+					if errOrig != nil {
+						return errOrig
+					}
+					if errStaged != nil {
+						return errStaged
+					}
+					if !regOrig && !regStaged {
+						resumeEmpty = true
+					}
+				}
+			}
+			if resumeEmpty {
+				unlock := lockRepo(pw.RepoRoot)
+				regOrig, errOrig := worktreeRegistered(ctx, pw.RepoRoot, pw.AbsPath)
+				regStaged, errStaged := worktreeRegistered(ctx, pw.RepoRoot, stagedAbs)
+				if errOrig != nil {
+					unlock()
+					return errOrig
+				}
+				if errStaged != nil {
+					unlock()
+					return errStaged
+				}
+				if regOrig || regStaged {
+					unlock()
+					return fmt.Errorf("quarantining pending worktree %q: staged empty reservation is registered in git", pw.Rel)
+				}
+				err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist)
+				unlock()
+				if err != nil {
+					if pw.Worktree.StagedRel == "" && pw.StagedAsEmptyDir {
+						pw.StagedAsEmptyDir = false
+						if persist != nil {
+							_ = persist()
+						}
+					}
+					return err
+				}
+				pw.StagedAsEmptyDir = false
+			} else {
+				if err := removeVerifiedWorktreeWithID(ctx, root, canonBase, pw.RepoRoot, pw.Worktree, protected, persist); err != nil {
+					return err
+				}
 			}
 		} else {
 			fi, lerr := root.Lstat(pw.Rel)
@@ -2658,10 +2751,26 @@ func reconcilePendingWorktreeLocked(ctx context.Context, root *os.Root, canonBas
 					}
 				} else {
 					// Pre-reserved empty directory was never populated by Git:
-					// remove strictly as empty directory with verified (Dev, Ino).
+					// persist StagedAsEmptyDir before staging so an interrupted
+					// retry resumes via verified non-recursive empty removal
+					// without invoking git worktree repair/remove.
+					pw.StagedAsEmptyDir = true
+					if persist != nil {
+						if perr := persist(); perr != nil {
+							pw.StagedAsEmptyDir = false
+							return perr
+						}
+					}
 					if err := removeEmptyVerifiedDirWithID(ctx, root, canonBase, pw.Worktree, protected, persist); err != nil {
+						if pw.Worktree.StagedRel == "" {
+							pw.StagedAsEmptyDir = false
+							if persist != nil {
+								_ = persist()
+							}
+						}
 						return err
 					}
+					pw.StagedAsEmptyDir = false
 				}
 			}
 		}

@@ -2405,3 +2405,374 @@ func TestR7Pending(t *testing.T) {
 		}
 	})
 }
+
+func TestR8Pending(t *testing.T) {
+	setupPending := func(t *testing.T, key, taskID, branch string) (string, *os.Root, string, pendingWorktreeRecord) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		base := filepath.Join(home, "cotask_workspaces")
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		canonBase, err := filepath.EvalSymlinks(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonBase = filepath.Clean(canonBase)
+		repo := t.TempDir()
+		initMultiDirRepo(t, repo)
+		root, err := os.OpenRoot(canonBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+
+		containerRel := "repo/" + key
+		containerID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce := "r8-nonce-" + key
+		markerRel := containerRel + "/" + worktreeOwnerMarkerFile
+		markerBytes, _ := json.Marshal(worktreeOwnerMarker{
+			StorageKey: key,
+			TaskID:     taskID,
+			Nonce:      nonce,
+		})
+		if err := writeAtomicRootFile(root, markerRel, append(markerBytes, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markerID, err := captureFileIdentity(root, markerRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtID, err := mkdirExclusiveNoFollow(root, 0o755, "repo", key, "wt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw := pendingWorktreeRecord{
+			RepoRoot:  repo,
+			Container: containerID,
+			Marker:    markerID,
+			Nonce:     nonce,
+			Rel:       containerRel + "/wt",
+			AbsPath:   filepath.Join(canonBase, "repo", key, "wt"),
+			Branch:    branch,
+			Primary:   true,
+			Worktree:  wtID,
+		}
+		if err := writeAllocationLedger(root, key, &allocationLedger{
+			StorageKey:       key,
+			TaskID:           taskID,
+			ExecutionMode:    models.ExecutionModeWorktree,
+			PendingWorktrees: []pendingWorktreeRecord{pw},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return canonBase, root, repo, pw
+	}
+
+	t.Run("partialMissing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			zeroDev bool
+			zeroIno bool
+		}{
+			{name: "zero_dev_absent", zeroDev: true},
+			{name: "zero_ino_absent", zeroIno: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				key := "r8-pm-" + tc.name
+				canonBase, root, _, pw := setupPending(t, key, "owner-r8", "cotask/"+tc.name)
+				// Remove the empty reserved wt directory so the target path is absent on disk.
+				if err := os.Remove(pw.AbsPath); err != nil {
+					t.Fatal(err)
+				}
+				rec, found, err := readAllocationLedger(root, key)
+				if err != nil || !found {
+					t.Fatalf("read ledger: found=%v err=%v", found, err)
+				}
+				if tc.zeroDev {
+					rec.PendingWorktrees[0].Worktree.Dev = 0
+				}
+				if tc.zeroIno {
+					rec.PendingWorktrees[0].Worktree.Ino = 0
+				}
+				if err := writeAllocationLedger(root, key, rec); err != nil {
+					t.Fatal(err)
+				}
+				if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+					Op:            "cleanup",
+					TaskID:        "owner-r8",
+					StorageKey:    key,
+					ExecutionMode: models.ExecutionModeWorktree,
+				}); err == nil {
+					t.Fatalf("expected fail-closed error for partial identity (%s) on absent path", tc.name)
+				}
+				if _, lerr := os.Stat(filepath.Join(canonBase, ".allocations", key+".json")); lerr != nil {
+					t.Fatalf("ledger must remain after partial identity rejection: %v", lerr)
+				}
+			})
+		}
+	})
+
+	t.Run("zeroDev", func(t *testing.T) {
+		canonBase, root, repo, pw := setupPending(t, "r8-zdev", "owner-r8", "cotask/zdev")
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("keep-zdev"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Match both recorded Dev=0 and simulated filesystem Dev=0 (ok=true) so
+		// only an explicit nonzero-component guard can block deletion.
+		rec, found, err := readAllocationLedger(root, "r8-zdev")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		origDev, origIno := pw.Worktree.Dev, pw.Worktree.Ino
+		rec.PendingWorktrees[0].Worktree.Dev = 0
+		if err := writeAllocationLedger(root, "r8-zdev", rec); err != nil {
+			t.Fatal(err)
+		}
+		origFn := fileIdentityFunc
+		fileIdentityFunc = func(fi os.FileInfo) (uint64, uint64, bool) {
+			dev, ino, ok := origFn(fi)
+			if ok && dev == origDev && ino == origIno {
+				return 0, ino, true
+			}
+			return dev, ino, ok
+		}
+		defer func() { fileIdentityFunc = origFn }()
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r8",
+			StorageKey:    "r8-zdev",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected fail-closed error when fileIdentityFunc returns dev=0 with ok=true")
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-zdev" {
+			t.Fatalf("keep file must remain intact on zeroDev: %q err=%v", data, rerr)
+		}
+		if _, lerr := os.Stat(filepath.Join(canonBase, ".allocations", "r8-zdev.json")); lerr != nil {
+			t.Fatalf("ledger must remain on zeroDev: %v", lerr)
+		}
+	})
+
+	t.Run("zeroIno", func(t *testing.T) {
+		canonBase, root, repo, pw := setupPending(t, "r8-zino", "owner-r8", "cotask/zino")
+		if _, err := git(t.Context(), repo, "worktree", "add", "-b", pw.Branch, pw.AbsPath, "main"); err != nil {
+			t.Fatal(err)
+		}
+		keepFile := filepath.Join(pw.AbsPath, "keep")
+		if err := os.WriteFile(keepFile, []byte("keep-zino"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Match both recorded Ino=0 and simulated filesystem Ino=0 (ok=true) so
+		// only an explicit nonzero-component guard can block deletion.
+		rec, found, err := readAllocationLedger(root, "r8-zino")
+		if err != nil || !found {
+			t.Fatalf("read ledger: found=%v err=%v", found, err)
+		}
+		origDev, origIno := pw.Worktree.Dev, pw.Worktree.Ino
+		rec.PendingWorktrees[0].Worktree.Ino = 0
+		if err := writeAllocationLedger(root, "r8-zino", rec); err != nil {
+			t.Fatal(err)
+		}
+		origFn := fileIdentityFunc
+		fileIdentityFunc = func(fi os.FileInfo) (uint64, uint64, bool) {
+			dev, ino, ok := origFn(fi)
+			if ok && dev == origDev && ino == origIno {
+				return dev, 0, true
+			}
+			return dev, ino, ok
+		}
+		defer func() { fileIdentityFunc = origFn }()
+
+		if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+			Op:            "cleanup",
+			TaskID:        "owner-r8",
+			StorageKey:    "r8-zino",
+			ExecutionMode: models.ExecutionModeWorktree,
+		}); err == nil {
+			t.Fatal("expected fail-closed error when fileIdentityFunc returns ino=0 with ok=true")
+		}
+		if data, rerr := os.ReadFile(keepFile); rerr != nil || string(data) != "keep-zino" {
+			t.Fatalf("keep file must remain intact on zeroIno: %q err=%v", data, rerr)
+		}
+		if _, lerr := os.Stat(filepath.Join(canonBase, ".allocations", "r8-zino.json")); lerr != nil {
+			t.Fatalf("ledger must remain on zeroIno: %v", lerr)
+		}
+	})
+
+	t.Run("captureRejectsZeroComponents", func(t *testing.T) {
+		_, root, _, pw := setupPending(t, "r8-cap", "owner-r8", "cotask/cap")
+		for _, tc := range []struct {
+			name string
+			fn   func(os.FileInfo) (uint64, uint64, bool)
+		}{
+			{name: "not_ok", fn: func(os.FileInfo) (uint64, uint64, bool) { return 0, 0, false }},
+			{name: "zero_dev", fn: func(os.FileInfo) (uint64, uint64, bool) { return 0, 42, true }},
+			{name: "zero_ino", fn: func(os.FileInfo) (uint64, uint64, bool) { return 7, 0, true }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orig := fileIdentityFunc
+				fileIdentityFunc = tc.fn
+				defer func() { fileIdentityFunc = orig }()
+				if _, err := captureDirIdentity(root, pw.Rel); err == nil {
+					t.Fatalf("captureDirIdentity(%s) must fail closed", tc.name)
+				}
+				if _, err := captureFileIdentity(root, pw.Marker.Rel); err == nil {
+					t.Fatalf("captureFileIdentity(%s) must fail closed", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("stagedEmpty", func(t *testing.T) {
+		for _, withFlag := range []bool{true, false} {
+			name := "persisted_flag"
+			key := "r8-se-flag"
+			if !withFlag {
+				name = "pre_staged_unflagged"
+				key = "r8-se-plain"
+			}
+			t.Run(name, func(t *testing.T) {
+				canonBase, root, _, pw := setupPending(t, key, "owner-r8", "cotask/"+key)
+				// Simulate interruption right after an unpopulated empty reserved wt is staged.
+				rec, found, err := readAllocationLedger(root, key)
+				if err != nil || !found {
+					t.Fatalf("read ledger: found=%v err=%v", found, err)
+				}
+				rec.PendingWorktrees[0].StagedAsEmptyDir = withFlag
+				persist := func() error { return writeAllocationLedger(root, key, rec) }
+				opRel, _, staged, err := stageForVerifiedDeletion(root, rec.PendingWorktrees[0].Worktree, true, persist)
+				if err != nil || !staged {
+					t.Fatalf("stage empty wt: staged=%v err=%v", staged, err)
+				}
+
+				// A single retry must remove the staged empty dir without invoking git worktree
+				// repair/remove and retire the ledger cleanly on the first attempt.
+				if err := cleanupWorkspace(t.Context(), &models.WorkspaceOp{
+					Op:            "cleanup",
+					TaskID:        "owner-r8",
+					StorageKey:    key,
+					ExecutionMode: models.ExecutionModeWorktree,
+				}); err != nil {
+					t.Fatalf("single retry for staged empty reservation failed: %v", err)
+				}
+				if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(opRel))); !os.IsNotExist(serr) {
+					t.Fatalf("staging op dir %s remained: %v", opRel, serr)
+				}
+				if _, serr := os.Stat(filepath.Join(canonBase, filepath.FromSlash(pw.Container.Rel))); !os.IsNotExist(serr) {
+					t.Fatalf("container remained after retry: %v", serr)
+				}
+				if _, serr := os.Stat(filepath.Join(canonBase, ".allocations", key+".json")); !os.IsNotExist(serr) {
+					t.Fatalf("ledger was not retired on single retry: %v", serr)
+				}
+			})
+		}
+	})
+}
+
+func TestR8Limits(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := filepath.Join(home, "cotask_workspaces")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonBase = filepath.Clean(canonBase)
+	root, err := os.OpenRoot(canonBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err := ensureNoFollowSubDir(root, 0o700, ".allocations"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tombstone boundaries: exact maxTombstoneFileBytes succeeds, +1 fails, trailing {} fails.
+	tombJSON, err := json.Marshal(allocationTombstone{StorageKey: "lim-tomb", TaskID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tombRel := tombstoneRel("lim-tomb")
+	exactTomb := append(append([]byte(nil), tombJSON...), []byte(strings.Repeat(" ", maxTombstoneFileBytes-len(tombJSON)))...)
+	if err := writeAtomicRootFile(root, tombRel, exactTomb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tomb, found, err := readAllocationTombstone(root, "lim-tomb"); err != nil || !found || tomb.TaskID != "t1" {
+		t.Fatalf("exact-limit tombstone failed: found=%v tomb=%+v err=%v", found, tomb, err)
+	}
+	overTomb := append(append([]byte(nil), exactTomb...), ' ')
+	if err := writeAtomicRootFile(root, tombRel, overTomb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readAllocationTombstone(root, "lim-tomb"); err == nil {
+		t.Fatal("limit+1 tombstone must fail bounded read")
+	}
+	trailingTomb := append(append([]byte(nil), tombJSON...), []byte(" {}")...)
+	if err := writeAtomicRootFile(root, tombRel, trailingTomb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readAllocationTombstone(root, "lim-tomb"); err == nil {
+		t.Fatal("tombstone with trailing JSON object within limit must fail")
+	}
+	if err := writeAllocationTombstone(root, "lim-tomb-big", strings.Repeat("x", maxTombstoneFileBytes)); err == nil {
+		t.Fatal("oversized tombstone write must be rejected before writing")
+	}
+	if _, err := root.Lstat(tombstoneRel("lim-tomb-big")); !os.IsNotExist(err) {
+		t.Fatalf("oversized tombstone must not be written to disk: %v", err)
+	}
+
+	// Ledger boundaries: exact maxLedgerFileBytes succeeds, +1 fails, trailing {} fails.
+	ledgerJSON, err := json.Marshal(&allocationLedger{
+		StorageKey:    "lim-ledg",
+		TaskID:        "t1",
+		ExecutionMode: models.ExecutionModeWorktree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledgerRel := allocationRel("lim-ledg")
+	exactLedger := append(append([]byte(nil), ledgerJSON...), []byte(strings.Repeat(" ", maxLedgerFileBytes-len(ledgerJSON)))...)
+	if err := writeAtomicRootFile(root, ledgerRel, exactLedger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec, found, err := readAllocationLedger(root, "lim-ledg"); err != nil || !found || rec.TaskID != "t1" {
+		t.Fatalf("exact-limit ledger failed: found=%v rec=%+v err=%v", found, rec, err)
+	}
+	overLedger := append(append([]byte(nil), exactLedger...), ' ')
+	if err := writeAtomicRootFile(root, ledgerRel, overLedger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readAllocationLedger(root, "lim-ledg"); err == nil {
+		t.Fatal("limit+1 ledger must fail bounded read")
+	}
+	trailingLedger := append(append([]byte(nil), ledgerJSON...), []byte(" {}")...)
+	if err := writeAtomicRootFile(root, ledgerRel, trailingLedger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readAllocationLedger(root, "lim-ledg"); err == nil {
+		t.Fatal("ledger with trailing JSON object within limit must fail")
+	}
+	if err := writeAllocationLedger(root, "lim-ledg-big", &allocationLedger{
+		StorageKey:    "lim-ledg-big",
+		TaskID:        strings.Repeat("x", maxLedgerFileBytes),
+		ExecutionMode: models.ExecutionModeWorktree,
+	}); err == nil {
+		t.Fatal("oversized ledger write must be rejected before writing")
+	}
+	if _, err := root.Lstat(allocationRel("lim-ledg-big")); !os.IsNotExist(err) {
+		t.Fatalf("oversized ledger must not be written to disk: %v", err)
+	}
+}
