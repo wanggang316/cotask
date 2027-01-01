@@ -1379,8 +1379,10 @@ func TestReviewR9_01_RejectedOrCancelledScanStartAbortsBeforeExecuteAndCleansUp(
 		})
 	}
 
-	// Ordinary non-scan turn preserves existing start-error behavior.
-	t.Run("ordinary_non_scan_turn_preserves_existing_start_behavior", func(t *testing.T) {
+	// Writable non-scan turn requires confirmed Start: transient 500 retries
+	// idempotently and executes once confirmed; persistent 500, 401, and 409
+	// abort cleanly without executing.
+	t.Run("writable_turn_retries_transient_500_and_executes_when_confirmed", func(t *testing.T) {
 		tmp := t.TempDir()
 		workDir := filepath.Join(tmp, "work")
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -1398,8 +1400,10 @@ func TestReviewR9_01_RejectedOrCancelledScanStartAbortsBeforeExecuteAndCleansUp(
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/start"):
 				starts++
-				w.WriteHeader(http.StatusInternalServerError)
-				return
+				if starts == 1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 			case strings.HasSuffix(r.URL.Path, "/complete"):
 				completes++
 			}
@@ -1410,20 +1414,74 @@ func TestReviewR9_01_RejectedOrCancelledScanStartAbortsBeforeExecuteAndCleansUp(
 		d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
 		rt := managedRuntime{provider: readOnlyProvider, execPath: bin}
 		d.runTask(t.Context(), rt, &models.ClaimedTask{
-			ID:       "r9-ordinary-turn",
+			ID:       "r9-ordinary-turn-retry",
 			Kind:     "turn",
 			Role:     "",
 			ReadOnly: false,
 			WorkDir:  workDir,
 			Prompt:   "hello",
 		})
-		if starts != 1 || completes != 1 {
-			t.Fatalf("expected ordinary turn to call /start and /complete once, got starts=%d completes=%d", starts, completes)
+		if starts != 2 || completes != 1 {
+			t.Fatalf("expected transient 500 retry to call /start twice and /complete once, got starts=%d completes=%d", starts, completes)
 		}
 		if _, err := os.Stat(sentinel); err != nil {
-			t.Fatalf("expected ordinary turn executor to run: %v", err)
+			t.Fatalf("expected confirmed turn executor to run: %v", err)
 		}
 	})
+
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantStarts int
+	}{
+		{name: "writable_turn_aborts_on_persistent_500", status: http.StatusInternalServerError, wantStarts: 3},
+		{name: "writable_turn_aborts_on_401", status: http.StatusUnauthorized, wantStarts: 1},
+		{name: "writable_turn_aborts_on_409", status: http.StatusConflict, wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			workDir := filepath.Join(tmp, "work")
+			if err := os.MkdirAll(workDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := filepath.Join(tmp, "should-not-run")
+			bin := filepath.Join(tmp, "fake-agent.sh")
+			body := fmt.Sprintf("#!/bin/sh\ntouch %q\necho '{\"type\":\"turn.completed\",\"usage\":{}}'\n", sentinel)
+			if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			starts, completes := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/start"):
+					starts++
+					w.WriteHeader(tc.status)
+					return
+				case strings.HasSuffix(r.URL.Path, "/complete"):
+					completes++
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer srv.Close()
+
+			d := daemonRun{client: newAPIClient(srv.URL, ""), logger: log.Default()}
+			rt := managedRuntime{provider: readOnlyProvider, execPath: bin}
+			d.runTask(t.Context(), rt, &models.ClaimedTask{
+				ID:       "r9-" + tc.name,
+				Kind:     "turn",
+				Role:     "",
+				ReadOnly: false,
+				WorkDir:  workDir,
+				Prompt:   "hello",
+			})
+			if starts != tc.wantStarts || completes != 0 {
+				t.Fatalf("status %d: got starts=%d completes=%d, want starts=%d completes=0", tc.status, starts, completes, tc.wantStarts)
+			}
+			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+				t.Fatalf("status %d: unconfirmed turn must not execute (stat err=%v)", tc.status, err)
+			}
+		})
+	}
 }
 
 func TestReviewR9_02_DaemonRejectsContradictoryPrecheckAndScanFlags(t *testing.T) {

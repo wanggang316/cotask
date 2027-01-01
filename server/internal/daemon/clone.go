@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -110,13 +112,27 @@ func ensureClone(ctx context.Context, base, url string) (string, error) {
 		return "", lerr
 	}
 
-	// A failed clone leaves nothing behind: it goes to a directory of its
-	// own and moves into place only when it is complete and stamped.
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".clone-")
+	// A failed clone leaves nothing behind: create an exclusive directory under
+	// root, verify its identity on rollback, and move it into place only when
+	// complete and stamped.
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", err
+	}
+	tmpSeg := ".clone-" + hex.EncodeToString(rnd[:])
+	tmpParts := append(append([]string(nil), parentParts...), tmpSeg)
+	tmpDirID, err := mkdirExclusiveNoFollow(root, 0o700, tmpParts...)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmp)
+	tmpRel := tmpDirID.Rel
+	tmp := filepath.Join(append([]string{canonBase}, tmpParts...)...)
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = removeVerifiedRelWithID(context.Background(), root, canonBase, tmpDirID, nil)
+		}
+	}()
 	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--no-checkout", "--", url, tmp)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -126,17 +142,17 @@ func ensureClone(ctx context.Context, base, url string) (string, error) {
 		}
 		return "", fmt.Errorf("git clone %s: %s", url, reason)
 	}
-	markerPath := filepath.Join(tmp, ".git", managedCloneMarker)
-	if err := os.WriteFile(markerPath, []byte("cotask-managed-clone\n"), 0o600); err != nil {
+	if err := writeAtomicRootFile(root, tmpRel+"/.git/"+managedCloneMarker, []byte("cotask-managed-clone\n"), 0o600); err != nil {
 		return "", fmt.Errorf("write managed clone marker: %w", err)
 	}
 	// Re-check that target leaf does not exist before renaming into place.
 	if _, serr := root.Lstat(relDir); !os.IsNotExist(serr) {
 		return "", fmt.Errorf("refusing to overwrite existing clone target")
 	}
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := root.Rename(tmpRel, relDir); err != nil {
 		return "", err
 	}
+	renamed = true
 	// Verify the final clone leaf is a real non-symlink directory.
 	afterFI, aerr := root.Lstat(relDir)
 	if aerr != nil || afterFI.Mode()&os.ModeSymlink != 0 || !afterFI.IsDir() {

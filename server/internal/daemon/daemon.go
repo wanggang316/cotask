@@ -485,12 +485,9 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 	defer releaseDir()
 
-	if err := d.client.Start(ctx, t.ID); err != nil {
+	if err := d.confirmStart(ctx, t); err != nil {
 		d.logger.Printf("task %s: start rejected: %v", t.ID, err)
-		var apiErr *apiError
-		if t.ReadOnly || t.Role == "bot_scan" || ctx.Err() != nil || (errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusForbidden)) {
-			return
-		}
+		return
 	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -506,11 +503,14 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 	}
 
 	var extraEnv []string
-	var tempMetaDir string
+	var metaRoot *os.Root
+	var metaDirID *dirIdentity
+	var metaFileID *dirIdentity
 	defer func() {
-		if tempMetaDir != "" {
-			if fi, err := os.Lstat(tempMetaDir); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir() {
-				_ = os.RemoveAll(tempMetaDir)
+		if metaRoot != nil {
+			defer metaRoot.Close()
+			if err := cleanupVerifiedManifest(metaRoot, metaDirID, metaFileID); err != nil {
+				d.logger.Printf("task %s: quarantine fallback manifest: %v", t.ID, err)
 			}
 		}
 	}()
@@ -554,16 +554,22 @@ func (d *daemonRun) runTask(ctx context.Context, rt managedRuntime, t *models.Cl
 				})
 			}
 			if root, rerr := os.OpenRoot(canonBase); rerr == nil {
-				if mpath, _, merr := writeWorkspaceManifest(root, canonBase, t.ID, workspaceManifest{
+				if mpath, dirID, fileID, merr := writeWorkspaceManifest(root, canonBase, t.ID, workspaceManifest{
 					TaskName:      safeName(t.ID),
 					WorkspacePath: canonWorkDir,
 					ExecutionMode: models.ExecutionModeWorktree,
 					Resources:     items,
 				}); merr == nil {
-					tempMetaDir = filepath.Dir(mpath)
+					metaRoot = root
+					metaDirID = dirID
+					metaFileID = fileID
 					extraEnv = append(extraEnv, "COTASK_PROJECT_RESOURCES="+mpath)
+				} else {
+					if dirID != nil {
+						_ = cleanupVerifiedManifest(root, dirID, fileID)
+					}
+					_ = root.Close()
 				}
-				_ = root.Close()
 			}
 		}
 	}
@@ -835,4 +841,41 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// confirmStart confirms a claimed job has transitioned to running before the
+// daemon executes it. Any 4xx response aborts immediately without retry. For
+// writable non-scan turns, transient 5xx or transport errors are retried
+// idempotently up to two additional times before aborting.
+func (d *daemonRun) confirmStart(ctx context.Context, t *models.ClaimedTask) error {
+	allowRetry := !t.ReadOnly && t.Role != "bot_scan"
+	maxAttempts := 1
+	if allowRetry {
+		maxAttempts = 3
+	}
+	delays := []time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := delays[attempt-1]
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		err := d.client.Start(ctx, t.ID)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return lastErr
 }
