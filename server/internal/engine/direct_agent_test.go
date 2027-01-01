@@ -1008,3 +1008,148 @@ steps:
 		t.Fatalf("safe repo URL and git refs altered: %+v", detailMap)
 	}
 }
+
+func TestR8Text(t *testing.T) {
+	textCases := []struct {
+		name           string
+		in             string
+		wantText       string
+		wantStructured string
+	}{
+		{
+			name:           "url_containing_known_prefix",
+			in:             "https://host/data/team/secret",
+			wantText:       "https://host/<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "known_prefix_extensionless_spaced_name",
+			in:             "/data/team/Final Report",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "known_prefix_extensionless_multiword_spaced_name",
+			in:             "/data/team/Private Final Report",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "multi_letter_cli_flag",
+			in:             "-isystem/opt/private/include",
+			wantText:       "-isystem<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "multi_letter_cli_flag_after_colon",
+			in:             "cli:-isystem/opt/private/include",
+			wantText:       "cli:-isystem<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "long_cli_flag_with_equals",
+			in:             "--sysroot=/opt/private/sysroot",
+			wantText:       "--sysroot=<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "unicode_delimiter_before_flag",
+			in:             "错误→-I/outside/private/file",
+			wantText:       "错误→-I<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "ascii_arrow_delimiter_before_flag",
+			in:             "error→-I/outside/private/file",
+			wantText:       "error→-I<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "repeated_leading_slashes_after_colon",
+			in:             "double://outside/private/file",
+			wantText:       "double:<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "repeated_leading_and_internal_slashes",
+			in:             "///var//private//file",
+			wantText:       "<local-path>",
+			wantStructured: "<local-path>",
+		},
+		{
+			name:           "safe_repo_url_preserved",
+			in:             "https://github.com/org/repo",
+			wantText:       "https://github.com/org/repo",
+			wantStructured: "https://github.com/org/repo",
+		},
+		{
+			name:           "safe_git_refs_preserved",
+			in:             "origin/main cotask/eng-1",
+			wantText:       "origin/main cotask/eng-1",
+			wantStructured: "origin/main cotask/eng-1",
+		},
+	}
+	for _, tc := range textCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactHostPaths(tc.in, nil, "/data/team"); got != tc.wantText {
+				t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.wantText)
+			}
+			gotVal := RedactSharedValue(tc.in, nil, "/data/team")
+			if gotVal != tc.wantStructured {
+				t.Fatalf("RedactSharedValue(%q) = %q, want %q", tc.in, gotVal, tc.wantStructured)
+			}
+		})
+	}
+}
+
+func TestR8Exec(t *testing.T) {
+	def := yamlDef(t, `
+name: exec-r8
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"-isystem/opt/private/include","detail":{"cli":"-isystem/opt/private/include","cliColon":"cli:-isystem/opt/private/include","unicode":"错误→-I/outside/private/file","double":"double://outside/private/file","knownUrl":"https://host/data/team/secret","-isystem/opt/private/include":"错误→-I/outside/private/file","double://outside/private/file":"/data/team/Final Report","url":"https://github.com/org/repo","refs":"origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("outcome = %v, want \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap, ok := execEv.Payload["detail"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected detail map, got %T %+v", execEv.Payload["detail"], execEv.Payload["detail"])
+	}
+	for k, v := range detailMap {
+		for _, bad := range []string{"/opt/private", "/outside/private", "/data/team", "Final Report", "-isystem", "-I/"} {
+			if strings.Contains(k, bad) {
+				t.Fatalf("EventExec detail key leaked %q: %q", bad, k)
+			}
+			if s, ok := v.(string); ok && strings.Contains(s, bad) {
+				t.Fatalf("EventExec detail[%q] leaked %q: %q", k, bad, s)
+			}
+		}
+	}
+	if detailMap["url"] != "https://github.com/org/repo" {
+		t.Fatalf("safe url altered: %+v", detailMap)
+	}
+	if detailMap["refs"] != "origin/main cotask/eng-1" {
+		t.Fatalf("safe refs altered: %+v", detailMap)
+	}
+}
