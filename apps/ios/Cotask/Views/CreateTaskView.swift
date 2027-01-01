@@ -273,9 +273,9 @@ struct CreateTaskView: View {
 
     private var closeOnMergeChip: some View {
         let labelText: String = switch closeOnMerge {
-        case nil: "PR merge: Inherit"
-        case true: "PR merge: Auto-close"
-        case false: "PR merge: Keep open"
+        case .none: "PR merge: Inherit"
+        case .some(true): "PR merge: Auto-close"
+        case .some(false): "PR merge: Keep open"
         }
         return Menu {
             Button { closeOnMerge = nil } label: {

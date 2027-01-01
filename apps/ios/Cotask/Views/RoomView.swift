@@ -325,9 +325,9 @@ struct RoomView: View {
             }
 
             let closeLabel: String = switch task.closeOnMerge {
-            case nil: "PR merge: Inherit"
-            case true: "PR merge: Auto-close"
-            case false: "PR merge: Keep open"
+            case .none: "PR merge: Inherit"
+            case .some(true): "PR merge: Auto-close"
+            case .some(false): "PR merge: Keep open"
             }
             Menu {
                 Button {
