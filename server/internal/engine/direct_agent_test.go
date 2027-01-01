@@ -1467,3 +1467,133 @@ steps:
 		t.Fatalf("safe refs altered: %+v", detailMap)
 	}
 }
+
+func TestR11Matrix(t *testing.T) {
+	for _, base := range []string{"HtTpS://github.com/org/repo", "sSh://host/repo", "GiT@host:org/repo", "git://host/repo"} {
+		for _, sep := range []string{"\u212a", "\u017f", "，", "\u00a0", "\u2007", "→", "界"} {
+			s := base + sep + "/outside/private/file"
+			if got := RedactHostPaths(s, nil); got != base+sep+"<local-path>" {
+				t.Fatalf("RedactHostPaths(%q) = %q, want %q", s, got, base+sep+"<local-path>")
+			}
+			m := RedactSharedValue(map[string]any{s: s}, nil).(map[string]any)
+			if m["<local-path>"] != "<local-path>" {
+				t.Fatalf("RedactSharedValue(%q) = %+v, want suppressed key and value", s, m)
+			}
+		}
+	}
+	for _, file := range []string{"Final Report", "Final Report (copy)", "Final Report (copy).pdf", "Final Report(copy).pdf", "Final Report(1)(2).tar.gz"} {
+		for _, space := range []string{" ", "\t", " \t ", "\u00a0"} {
+			for _, delim := range []string{"|", "→", "⇒", "←", "↔", "➜", "->", "=>", "—", "–", "-", "--", "•", "·", ":", ";", ",", "\"", "'", "]", ")", "\n", ""} {
+				suffix := space + delim
+				if delim != "" {
+					suffix += " failed"
+				}
+				in := "/data/team/" + file + suffix
+				if got := RedactHostPaths(in, nil, "/data/team"); got != "<local-path>"+suffix {
+					t.Fatalf("RedactHostPaths(%q) = %q, want %q", in, got, "<local-path>"+suffix)
+				}
+			}
+		}
+	}
+}
+
+func TestR11Contract(t *testing.T) {
+	// Uppercase and mixed-case filesystem/Git diagnostics in both free text and structured output.
+	diagCases := []struct {
+		in       string
+		wantText string
+	}{
+		{in: "OPEN /secretfile: denied", wantText: "OPEN <local-path>: denied"},
+		{in: "OpEn /secretfile: denied", wantText: "OpEn <local-path>: denied"},
+		{in: "STAT /secretfile: denied", wantText: "STAT <local-path>: denied"},
+		{in: "StAt /secretfile: denied", wantText: "StAt <local-path>: denied"},
+		{in: "LSTAT /secretfile: denied", wantText: "LSTAT <local-path>: denied"},
+		{in: "GIT -c /secretfile: failed", wantText: "GIT -c <local-path>: failed"},
+		{in: "GIT --GIT-DIR /secretfile: failed", wantText: "GIT --GIT-DIR <local-path>: failed"},
+		{in: "GIT --GIT-DIR=/secretfile: failed", wantText: "GIT --GIT-DIR=<local-path>: failed"},
+		{in: "OPEN /outside/private/Final Report (copy): denied", wantText: "OPEN <local-path>: denied"},
+		{in: "OPEN /outside/private/Final Report(copy).pdf: denied", wantText: "OPEN <local-path>: denied"},
+	}
+	for _, tc := range diagCases {
+		if got := RedactHostPaths(tc.in, nil, "/data/team"); got != tc.wantText {
+			t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.wantText)
+		}
+		if got := RedactSharedValue(tc.in, nil, "/data/team"); got != "<local-path>" {
+			t.Fatalf("RedactSharedValue(%q) = %q, want \"<local-path>\"", tc.in, got)
+		}
+	}
+
+	// Dash line endings, attached parenthesized segments, multi-group extensions, and outer parens.
+	tailCases := []struct {
+		in   string
+		want string
+	}{
+		{in: "/data/team/Final Report (copy) --\nfailed", want: "<local-path> --\nfailed"},
+		{in: "/data/team/Final Report (copy) -\r\nfailed", want: "<local-path> -\r\nfailed"},
+		{in: "/data/team/Final Report(copy).pdf | failed", want: "<local-path> | failed"},
+		{in: "/data/team/Final Report (copy).pdf | failed", want: "<local-path> | failed"},
+		{in: "/data/team/Final Report(1)(2).tar.gz | failed", want: "<local-path> | failed"},
+		{in: "(/data/team/Final Report(copy).pdf)", want: "(<local-path>)"},
+		{in: "(/data/team/Final Report (copy).pdf)", want: "(<local-path>)"},
+	}
+	for _, tc := range tailCases {
+		if got := RedactHostPaths(tc.in, nil, "/data/team"); got != tc.want {
+			t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if got := RedactSharedValue(tc.in, nil, "/data/team"); got != "<local-path>" {
+			t.Fatalf("RedactSharedValue(%q) = %q, want \"<local-path>\"", tc.in, got)
+		}
+	}
+}
+
+func TestR11Event(t *testing.T) {
+	def := yamlDef(t, `
+name: exec-r11
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"OPEN /secretfile: denied","detail":{"OPEN /secretfile: denied":"STAT /secretfile: denied","OpEn /secretfile: denied":"StAt /secretfile: denied","GIT --GIT-DIR /secretfile: failed":"OPEN /outside/private/Final Report(copy).pdf: denied","fold":"https://github.com/org/repo\u212a/outside/private/file","longs":"https://github.com/org/repo\u017f/outside/private/file","pipe":"/data/team/Final Report(copy).pdf | failed","url":"https://github.com/org/repo/issues/1","refs":"origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("outcome = %v, want \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap, ok := execEv.Payload["detail"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected detail map, got %T %+v", execEv.Payload["detail"], execEv.Payload["detail"])
+	}
+	for k, v := range detailMap {
+		for _, bad := range []string{"/secretfile", "/outside/private", "/data/team", "Final Report", "\u212a", "\u017f"} {
+			if strings.Contains(k, bad) {
+				t.Fatalf("EventExec detail key leaked %q: %q", bad, k)
+			}
+			if s, ok := v.(string); ok && strings.Contains(s, bad) {
+				t.Fatalf("EventExec detail[%q] leaked %q: %q", k, bad, s)
+			}
+		}
+	}
+	if detailMap["url"] != "https://github.com/org/repo/issues/1" {
+		t.Fatalf("safe url altered: %+v", detailMap)
+	}
+	if detailMap["refs"] != "origin/main cotask/eng-1" {
+		t.Fatalf("safe refs altered: %+v", detailMap)
+	}
+}

@@ -11,25 +11,62 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	// Explicit ASCII case-insensitive Unix top-level roots without Go RE2 (?i),
-	// preventing Unicode simple case folding from matching U+212A (K) or U+017F (ſ).
-	asciiKnownUnixRoots = `(?:[Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Vv][Aa][Rr]|[Tt][Mm][Pp]|[Oo][Pp][Tt]|[Vv][Oo][Ll][Uu][Mm][Ee][Ss]|[Mm][Nn][Tt]|[Ss][Rr][Vv]|[Ee][Tt][Cc]|[Rr][Oo][Oo][Tt]|[Ww][Oo][Rr][Kk][Ss][Pp][Aa][Cc][Ee][Ss]?)`
-	asciiHomeUnixRoots  = `(?:[Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee]|[Vv][Oo][Ll][Uu][Mm][Ee][Ss])`
-)
+// asciiCI converts every ASCII letter in word into an explicit [Aa] pair
+// without Go RE2 (?i), avoiding Unicode simple case folding (U+212A 'K' and
+// U+017F 'ſ'). Non-letter characters are escaped via regexp.QuoteMeta.
+func asciiCI(word string) string {
+	var b strings.Builder
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b.WriteByte('[')
+			b.WriteByte(c - 'a' + 'A')
+			b.WriteByte(c)
+			b.WriteByte(']')
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte('[')
+			b.WriteByte(c)
+			b.WriteByte(c - 'A' + 'a')
+			b.WriteByte(']')
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return b.String()
+}
+
+func asciiCIAlt(words ...string) string {
+	parts := make([]string, len(words))
+	for i, w := range words {
+		parts[i] = asciiCI(w)
+	}
+	return `(?:` + strings.Join(parts, "|") + `)`
+}
 
 var (
+	// Explicit ASCII case-insensitive Unix top-level roots and diagnostic verbs
+	// without Go RE2 (?i), preventing Unicode simple case folding from matching
+	// U+212A (K) or U+017F (ſ).
+	asciiKnownUnixRoots = asciiCIAlt("users", "home", "private", "var", "tmp", "opt", "volumes", "mnt", "srv", "etc", "root", "workspaces", "workspace")
+	asciiHomeUnixRoots  = asciiCIAlt("users", "home", "volumes")
+	asciiDiagPrefixes   = `(?:` + asciiCIAlt(
+		"stat", "lstat", "fstat", "chdir", "open", "mkdirat", "mkdir", "rmdir",
+		"unlink", "rename", "remove", "readlink", "symlink", "readdir", "scandir",
+		"readfile", "writefile", "chmod", "chown", "realpath", "access", "fork/exec", "exec",
+	) + `|` + asciiCI("git") + `(?:\s+` + asciiCIAlt("-c", "--git-dir", "--work-tree") + `)?)`
+
 	// Safe allowlist for shared EventExec outcome identifiers.
 	safeExecOutcomePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	// Strict positive RFC 3986 ASCII network URL base without (?i) Unicode case
 	// folding (so [A-Za-z] never matches U+212A 'K' or U+017F 'ſ'), excluding
 	// ?query, #fragment, Unicode spaces, CJK/Unicode punctuation, and diagnostic
 	// delimiters (":", ",", ";", quotes, brackets), plus ASCII git SSH remotes.
-	safeURLBasePattern = regexp.MustCompile(`(?:\b(?:[Hh][Tt][Tt][Pp][Ss]?|[Ss][Ss][Hh]|[Gg][Ii][Tt])://(?:[A-Za-z0-9._~%-]+(?::[A-Za-z0-9._~%-]*)?@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%!$&*+=@-]*)*|\b[Gg][Ii][Tt]@[A-Za-z0-9.-]+:[A-Za-z0-9._~%!$&*+=@/-]+)`)
+	safeURLBasePattern = regexp.MustCompile(`(?:\b` + asciiCIAlt("https", "http", "ssh", "git") + `://(?:[A-Za-z0-9._~%-]+(?::[A-Za-z0-9._~%-]*)?@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%!$&*+=@-]*)*|\b` + asciiCI("git") + `@[A-Za-z0-9.-]+:[A-Za-z0-9._~%!$&*+=@/-]+)`)
 	// UNC network share paths (e.g. \\server\Private Team\Quarterly Report.xlsx).
 	uncHostPathPattern = regexp.MustCompile(`(^|[^A-Za-z0-9._\\/-])(\\\\[^\s\p{Z}"'<>|;:,]+\\[^\s\p{Z}"'<>|;:,]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))+(?:\\[^\s\p{Z}"'<>|;:,]*)+)*(?:\\[^\s\p{Z}"'<>|;:,]*)*(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]|\([^:\n\r()]+\)))*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Diagnostic-prefixed absolute paths (may contain spaces, brackets, and Unicode up to ": " or quote).
-	diagHostPathPattern = regexp.MustCompile(`((?:^|[^A-Za-z0-9._/-])(?:[Ss]tat|[Ll]stat|[Cc]hdir|[Oo]pen|[Mm]kdir(?:at)?|[Rr]mdir|[Uu]nlink|[Rr]ename|[Rr]emove|[Rr]eadlink|[Cc]hmod|[Cc]hown|[Rr]ealpath|[Gg]it(?:\s+-C)?)\s+)((?:/+[^:\n\r"']+)|(?:[A-Za-z]:[\\/][^:\n\r"']+)|(?:\\\\[^:\n\r"']+))`)
+	diagHostPathPattern = regexp.MustCompile(`((?:^|[^A-Za-z0-9._/-])` + asciiDiagPrefixes + `\s+)((?:/+[^:\n\r"']+)|(?:[A-Za-z]:[\\/][^:\n\r"']+)|(?:\\\\[^:\n\r"']+))`)
 	// Quoted absolute paths (may contain spaces, Unicode, and repeated slashes).
 	quotedHostPathPattern = regexp.MustCompile(`(["'])((?:/+[^"'\n\r/]+(?:/+[^"'\n\r]+)*)|(?:[A-Za-z]:[\\/][^"'\n\r]+)|(?:\\\\[^"'\n\r]+))(["'])`)
 	// Joined short/long CLI flags immediately followed by an absolute path
@@ -227,9 +264,10 @@ func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 		}
 		knownAlt := `(?:` + strings.Join(quoted, "|") + `)`
 		plainWord := `[._-]*[\p{L}\p{N}][\p{L}\p{N}._-]*`
-		spacedWord := `(?:` + plainWord + `|(?:\[[^:\n\r\]]+\]|\([^:\n\r()]+\))(?:\.[\p{L}\p{N}]{1,10})?)`
+		groupSeg := `(?:\[[^:\n\r\[\]]+\]|\([^:\n\r()]+\))`
+		spacedWord := `(?:` + plainWord + `(?:` + groupSeg + `(?:\.[\p{L}\p{N}._-]+)?)*|` + groupSeg + `+(?:\.[\p{L}\p{N}._-]+)?)`
 		subpath := `(?:[\\/]+[^\s\p{Z}"'<>|;:,]*(?:(?: +` + spacedWord + `)+(?:[\\/]+[^\s\p{Z}"'<>|;:,]*)+)*)`
-		tailDelim := `($|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|[ \t\p{Z}]+(?:$|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|->|=>|--?(?:[ \t\p{Z}]|$)))`
+		tailDelim := `($|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|[ \t\p{Z}]+(?:$|[\n\r:;,"'\)\]|→⇒←↔➜—–•·]|->|=>|--?(?:[ \t\p{Z}\r\n]|$)))`
 		reWithSpacedTail := regexp.MustCompile(`(` + knownAlt + `(?:(?:\[[^\n\r\]]+\])*` + subpath + `)+)(?: +` + spacedWord + `)+` + tailDelim)
 		msg = reWithSpacedTail.ReplaceAllStringFunc(msg, func(m string) string {
 			sub := reWithSpacedTail.FindStringSubmatchIndex(m)
@@ -241,7 +279,7 @@ func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 			_, trailing := splitBalancedWrapper(body)
 			return "<local-path>" + trailing + delim
 		})
-		re := regexp.MustCompile(`(` + knownAlt + `(?:(?:\[[^\n\r\]]+\])|` + subpath + `)*)(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10})?`)
+		re := regexp.MustCompile(`(` + knownAlt + `(?:(?:\[[^\n\r\]]+\])|` + subpath + `)*)(?:(?: +` + spacedWord + `)* +(?:` + plainWord + `(?:` + groupSeg + `)*|` + groupSeg + `+)\.[\p{L}\p{N}]{1,10}|(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10})?`)
 		msg = re.ReplaceAllStringFunc(msg, func(m string) string {
 			_, trailing := splitBalancedWrapper(m)
 			return "<local-path>" + trailing
