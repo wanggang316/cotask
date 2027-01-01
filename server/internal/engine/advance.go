@@ -621,8 +621,9 @@ func (o *op) pollExec(c *Cursor, step *workflow.Step) (result, error) {
 		c.Wait = &Wait{Kind: WaitRetry, Since: o.e.Now()}
 		return wait(), nil
 	}
+	sharedOutcome := SafeExecOutcome(outcome)
 	detail := o.redactValue(outputs["detail"])
-	if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": outcome, "detail": detail}); err != nil {
+	if err := o.event(EventExec, map[string]any{"stepId": step.ID, "outcome": sharedOutcome, "detail": detail}); err != nil {
 		return result{}, err
 	}
 	return done(outcome, outputs), nil

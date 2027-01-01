@@ -12,41 +12,41 @@ import (
 )
 
 var (
+	// Safe allowlist for shared EventExec outcome identifiers.
+	safeExecOutcomePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	// Safe network URLs and git SSH remotes masked temporarily so path redaction never alters them.
 	safeURLPattern = regexp.MustCompile(`(?i)(?:\b(?:https?|ssh|git)://[^\s"'<>|;,\)\]\[]+|\bgit@[A-Za-z0-9._-]+:[^\s"'<>|;,\)\]\[]+)`)
-	// UNC network share paths (e.g. \\server\Private Team\repo), stopping at closing delimiters.
-	uncHostPathPattern = regexp.MustCompile(`(^|[\s"'=:(,\[\{])(\\\\[^\s"'<>|;:,\)\]\[]+\\[^\s"'<>|;:,\)\]\[]*(?:(?: +[\p{L}\p{N}._-]+)+(?:\\[^\s"'<>|;:,\)\]\[]*)+)*(?:\\[^\s"'<>|;:,\)\]\[]*)*)`)
+	// UNC network share paths (e.g. \\server\Private Team\Quarterly Report.xlsx), stopping at closing delimiters.
+	uncHostPathPattern = regexp.MustCompile(`(^|[\s"'=:(,\[\{])(\\\\[^\s"'<>|;:,\)\]\[]+\\[^\s"'<>|;:,\)\]\[]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))+(?:\\[^\s"'<>|;:,\)\]\[]*)+)*(?:\\[^\s"'<>|;:,\)\]\[]*)*(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Diagnostic-prefixed absolute paths (may contain spaces and Unicode up to ": ", quote, or closing bracket).
 	diagHostPathPattern = regexp.MustCompile(`(?i)((?:^|[\s"'=:(,\[\{])(?:stat|lstat|chdir|open|mkdir|mkdirat|rmdir|unlink|rename|remove|readlink|chmod|chown|realpath|git(?:\s+-C)?)\s+)((?:/[^:\n\r"'\)\]]+)|(?:[a-z]:[\\/][^:\n\r"'\)\]]+)|(?:\\\\[^:\n\r"'\)\]]+))`)
 	// Quoted absolute paths (may contain spaces and Unicode).
 	quotedHostPathPattern = regexp.MustCompile(`(?i)(["'])((?:/[^"'\n\r/]+(?:/[^"'\n\r]+)*)|(?:[a-z]:[\\/][^"'\n\r]+)|(?:\\\\[^"'\n\r]+))(["'])`)
 	// Spaced user/volume root paths such as /Users/Full Middle Name/private.
-	spacedHomePathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])(/(?:Users|home|Volumes)/[\p{L}\p{N}._-]+(?: +[\p{L}\p{N}._-]+){1,6}(?:/[^\s"'<>|;:,\)\]\[]+)*)`)
+	spacedHomePathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])(/(?:Users|home|Volumes)/[\p{L}\p{N}._-]+(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\])){1,6}(?:/[^\s"'<>|;:,\)\]\[]+)*(?: +[\p{L}\p{N}._-]+\.[A-Za-z0-9]{1,10})?)`)
 	// Unquoted Unix absolute paths with >= 2 segments, supporting Unicode letters/digits,
-	// bracket delimiters, and multi-word space-containing segments followed by "/" continuations.
-	unixHostPathPattern = regexp.MustCompile(`(^|[\s"'=:(,\[\{])(/[\p{L}\p{N}._-]+(?:(?:/[^\s"'<>|;:,\)\]\[]+)|(?:(?: +[\p{L}\p{N}._-]+)+(?:/[^\s"'<>|;:,\)\]\[]+)+))+)`)
+	// bracket delimiters, internal balanced [...], multi-word spaces, and trailing spaced filenames.
+	unixHostPathPattern = regexp.MustCompile(`(^|[\s"'=:(,\[\{])(/[\p{L}\p{N}._-]+(?:(?:/[^\s"'<>|;:,\)\]\[]+)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))+(?:/[^\s"'<>|;:,\)\]\[]+)+))+(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10}|(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10}))?)`)
 	// Known single-segment top-level Unix roots (e.g. /tmp, /private, /var, /opt, /Users).
-	unixKnownRootPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])(/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:(?:/[^\s"'<>|;:,\)\]\[]*)|(?:(?: +[\p{L}\p{N}._-]+)+(?:/[^\s"'<>|;:,\)\]\[]+)+))*)`)
-	// Windows drive paths including Unicode and multi-word space-containing directory segments.
-	winHostPathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])([a-z]:[\\/][^\s"'<>|;:,\)\]\[]*(?:(?: +[\p{L}\p{N}._-]+)+(?:[\\/][^\s"'<>|;:,\)\]\[]*)+)*)`)
+	unixKnownRootPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])(/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:(?:/[^\s"'<>|;:,\)\]\[]*)|(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))+(?:/[^\s"'<>|;:,\)\]\[]+)+))*(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10})?)`)
+	// Windows drive paths including Unicode, internal brackets, multi-word spaces, and trailing spaced filenames.
+	winHostPathPattern = regexp.MustCompile(`(?i)(^|[\s"'=:(,\[\{])([a-z]:[\\/][^\s"'<>|;:,\)\]\[]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))+(?:[\\/][^\s"'<>|;:,\)\]\[]*)+)*(?: +[\p{L}\p{N}._-]+\.[\p{L}\p{N}]{1,10})?)`)
+	// Conservative detector used by RedactSharedValue to suppress entire path-bearing keys/values.
+	anyHostPathHintPattern = regexp.MustCompile(`(?i)(?:^|[\s"'=:(,\[\{])(?:\\\\[^\s\\]+\\[^\s\\]+|[a-z]:[\\/]|/[\p{L}\p{N}._-]+/[\p{L}\p{N}._-]+|/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv|etc|root|workspaces?)(?:$|[/\s"'<>|;:,\)\]]))`)
 )
 
-// RedactHostPaths replaces known local workspace/resource paths and absolute
-// host filesystem paths (Unix, Unicode, Windows drive, UNC, bracketed, quoted,
-// and multi-space segments) with "<local-path>" while preserving safe URLs and
-// relative git refs.
-func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
-	if msg == "" {
-		return msg
+// SafeExecOutcome validates a command step's outcome for shared EventExec
+// events against a strict identifier allowlist, returning "completed" for any
+// non-identifier or path-bearing value while preserving internal routing.
+func SafeExecOutcome(outcome string) string {
+	trimmed := strings.TrimSpace(outcome)
+	if safeExecOutcomePattern.MatchString(trimmed) {
+		return trimmed
 	}
-	// Mask safe URLs and git SSH remotes first so path redaction preserves them.
-	var maskedURLs []string
-	msg = safeURLPattern.ReplaceAllStringFunc(msg, func(u string) string {
-		idx := len(maskedURLs)
-		maskedURLs = append(maskedURLs, u)
-		return fmt.Sprintf("\x00COTASK_URL_%d\x00", idx)
-	})
+	return "completed"
+}
 
+func collectKnownPaths(tc *Context, extraPaths ...string) []string {
 	var known []string
 	add := func(p string) {
 		p = strings.TrimSpace(p)
@@ -71,11 +71,47 @@ func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
 	for _, p := range extraPaths {
 		add(p)
 	}
-	// Replace longest known paths first, consuming full subpath continuations
-	// (including multi-word spaced and Unicode subpaths).
 	sort.Slice(known, func(i, j int) bool { return len(known[i]) > len(known[j]) })
+	return known
+}
+
+func containsHostPath(s string, tc *Context, extraPaths ...string) bool {
+	if s == "" {
+		return false
+	}
+	masked := safeURLPattern.ReplaceAllString(s, " ")
+	for _, p := range collectKnownPaths(tc, extraPaths...) {
+		if strings.Contains(masked, p) {
+			return true
+		}
+	}
+	if anyHostPathHintPattern.MatchString(masked) {
+		return true
+	}
+	return RedactHostPaths(s, tc, extraPaths...) != s
+}
+
+// RedactHostPaths replaces known local workspace/resource paths and absolute
+// host filesystem paths (Unix, Unicode, Windows drive, UNC, bracketed, quoted,
+// multi-space segments, and trailing spaced filenames) with "<local-path>" while
+// preserving safe URLs and relative git refs.
+func RedactHostPaths(msg string, tc *Context, extraPaths ...string) string {
+	if msg == "" {
+		return msg
+	}
+	// Mask safe URLs and git SSH remotes first so path redaction preserves them.
+	var maskedURLs []string
+	msg = safeURLPattern.ReplaceAllStringFunc(msg, func(u string) string {
+		idx := len(maskedURLs)
+		maskedURLs = append(maskedURLs, u)
+		return fmt.Sprintf("\x00COTASK_URL_%d\x00", idx)
+	})
+
+	known := collectKnownPaths(tc, extraPaths...)
+	// Replace longest known paths first, consuming full subpath continuations
+	// (including internal balanced [...], multi-word spaces, Unicode, and spaced filenames).
 	for _, p := range known {
-		re := regexp.MustCompile(regexp.QuoteMeta(p) + `(?:[\\/][^\s"'<>|;:,\)\]\[]*(?:(?: +[\p{L}\p{N}._-]+)+(?:[\\/][^\s"'<>|;:,\)\]\[]*)+)*)*($|[\s"'<>|;:,\)\]])`)
+		re := regexp.MustCompile(regexp.QuoteMeta(p) + `(?:[\\/][^\s"'<>|;:,\)\]\[]*(?:(?: +(?:[\p{L}\p{N}._-]+|\[[^:\n\r\]]+\]))+(?:[\\/][^\s"'<>|;:,\)\]\[]*)+)*)*(?:(?: +[\p{L}\p{N}._-]+)*\.[\p{L}\p{N}]{1,10})?($|[\s"'<>|;:,\)\]])`)
 		msg = re.ReplaceAllString(msg, "<local-path>${1}")
 	}
 	msg = uncHostPathPattern.ReplaceAllString(msg, "${1}<local-path>")
@@ -174,17 +210,25 @@ func SafeDaemonJobError(kind JobKind, status, rawErr string, _ *Context, _ ...st
 	}
 }
 
+func redactStructuredString(s string, tc *Context, extraPaths ...string) string {
+	if containsHostPath(s, tc, extraPaths...) {
+		return "<local-path>"
+	}
+	return s
+}
+
 // RedactSharedValue normalizes structured payloads into standard JSON values
 // (map[string]any, []any, string, bool, float64, nil) and recursively sanitizes
-// both map keys and string values so typed Go maps, slices, and structs never
-// leak host filesystem paths into shared room events.
+// both map keys and string values. Any key or leaf string containing a host
+// path is conservatively suppressed to "<local-path>" so partial filenames or
+// bracketed path segments never leak into shared room events.
 func RedactSharedValue(v any, tc *Context, extraPaths ...string) any {
 	if v == nil {
 		return nil
 	}
 	switch x := v.(type) {
 	case string:
-		return RedactHostPaths(x, tc, extraPaths...)
+		return redactStructuredString(x, tc, extraPaths...)
 	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return v
 	case map[string]any:
@@ -198,7 +242,7 @@ func RedactSharedValue(v any, tc *Context, extraPaths ...string) any {
 		sort.Strings(keys)
 		out := make(map[string]any, len(x))
 		for _, k := range keys {
-			rk := RedactHostPaths(k, tc, extraPaths...)
+			rk := redactStructuredString(k, tc, extraPaths...)
 			if _, exists := out[rk]; exists {
 				for n := 2; ; n++ {
 					cand := fmt.Sprintf("%s#%d", rk, n)
@@ -223,11 +267,11 @@ func RedactSharedValue(v any, tc *Context, extraPaths ...string) any {
 	default:
 		b, err := json.Marshal(v)
 		if err != nil {
-			return RedactHostPaths(fmt.Sprint(v), tc, extraPaths...)
+			return redactStructuredString(fmt.Sprint(v), tc, extraPaths...)
 		}
 		var normalized any
 		if err := json.Unmarshal(b, &normalized); err != nil {
-			return RedactHostPaths(string(b), tc, extraPaths...)
+			return redactStructuredString(string(b), tc, extraPaths...)
 		}
 		return RedactSharedValue(normalized, tc, extraPaths...)
 	}

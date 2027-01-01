@@ -871,3 +871,75 @@ func TestR5Shared(t *testing.T) {
 		t.Fatalf("expected deterministic disambiguation of colliding sanitized keys, got %+v", clean)
 	}
 }
+
+func TestR6ExecAndRedact(t *testing.T) {
+	// 1. Direct RedactHostPaths & RedactSharedValue on internal brackets, trailing
+	// spaced filenames, Unicode, and UNC paths.
+	pathCases := []struct {
+		in   string
+		want string
+	}{
+		{in: "/data/team/Client [Secret]/private/file", want: "<local-path>"},
+		{in: "/data/team/Private Final Report.pdf", want: "<local-path>"},
+		{in: "/项目/目录/内部  报表.xlsx", want: "<local-path>"},
+		{in: `\\server\Private Team\Quarterly Report.xlsx`, want: "<local-path>"},
+		{in: "/data/team/Full   Middle  Name/private/file", want: "<local-path>"},
+		{in: "https://host/org/repo origin/main cotask/eng-1", want: "https://host/org/repo origin/main cotask/eng-1"},
+	}
+	for _, tc := range pathCases {
+		if got := RedactHostPaths(tc.in, nil, "/data/team"); got != tc.want {
+			t.Fatalf("RedactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		structured := map[string][]string{tc.in: {tc.in}}
+		clean := RedactSharedValue(structured, nil, "/data/team").(map[string]any)
+		vals, ok := clean[tc.want].([]any)
+		if !ok || len(vals) != 1 || vals[0] != tc.want {
+			t.Fatalf("RedactSharedValue(%q) = %+v, want key/value %q", tc.in, clean, tc.want)
+		}
+	}
+
+	// 2. Completed EventExec must allowlist outcome and suppress path-bearing detail
+	// keys/values without losing safe references.
+	def := yamlDef(t, `
+name: exec-check
+on: { states: [Todo] }
+roles: { worker: { max_attempts: 1 } }
+steps:
+  - { launch: worker, prompt: Prepare. }
+  - id: run-1
+    run: "echo hi"
+`)
+	h := newHarness(t, "Todo", def)
+	h.s.localPaths = []string{"/data/team"}
+	h.reconcile()
+	h.workspace()
+	h.complete(h.theJob(JobTurn), "")
+	execJob := h.theJob(JobExec)
+	h.complete(execJob, `{"outcome":"/data/team/secret","detail":{"/data/team/Client [Secret]/private/file":"/data/team/Private Final Report.pdf","ref":"https://host/org/repo origin/main cotask/eng-1"}}`)
+
+	var execEv *Event
+	for i := range h.s.events[taskID] {
+		if h.s.events[taskID][i].Type == EventExec {
+			execEv = &h.s.events[taskID][i]
+		}
+	}
+	if execEv == nil {
+		t.Fatal("expected EventExec")
+	}
+	if execEv.Payload["outcome"] != "completed" {
+		t.Fatalf("EventExec outcome = %v, want allowlisted fallback \"completed\"", execEv.Payload["outcome"])
+	}
+	detailMap, ok := execEv.Payload["detail"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected detail map, got %T %+v", execEv.Payload["detail"], execEv.Payload["detail"])
+	}
+	rawDetail := fmt.Sprint(detailMap)
+	for _, bad := range []string{"/data/team", "Client", "Secret", "Final", "Report.pdf"} {
+		if strings.Contains(rawDetail, bad) {
+			t.Fatalf("EventExec detail leaked %q: %+v", bad, detailMap)
+		}
+	}
+	if detailMap["ref"] != "https://host/org/repo origin/main cotask/eng-1" {
+		t.Fatalf("safe ref in EventExec detail was altered: %+v", detailMap)
+	}
+}
